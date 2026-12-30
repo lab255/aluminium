@@ -18,12 +18,30 @@ fail() { echo "::error::winui-apps: $*"; exit 1; }
 
 cat > "$work/Cargo.toml" <<EOF
 [workspace]
-members = ["one", "two"]
+members = ["one", "two", "three", "setup"]
 resolver = "2"
+# For the copy of the setup crate.
+[workspace.package]
+version = "0.9.9"
+edition = "2021"
+license = "MIT"
+repository = "https://example.com"
+rust-version = "1.85"
 EOF
 # The versions of the repository's lock file.
 cp "$repo/Cargo.lock" "$work/"
-for app in one two; do
+# The third app is of another version of Aluminium, whose pin has one language
+# less.
+mkdir "$work/setup"
+cp -r "$setup/"{Cargo.toml,src,pin,tests} "$work/setup/"
+gone=zu-ZA/Microsoft.ui.xaml.dll.mui
+for list in files sha256; do
+  grep -vF "$gone" "$setup/pin/$list.txt" > "$work/setup/pin/$list.txt"
+  test "$(wc -l < "$work/setup/pin/$list.txt")" -lt "$(wc -l < "$setup/pin/$list.txt")" || fail "no $gone"
+done
+for app in one two three; do
+  crate=$setup
+  if [[ $app == three ]]; then crate=../setup; fi
   mkdir -p "$work/$app/src"
   cat > "$work/$app/Cargo.toml" <<EOF
 [package]
@@ -31,9 +49,9 @@ name = "$app"
 version = "0.0.0"
 edition = "2021"
 [dependencies]
-aluminium-winui-setup = { path = "$setup", default-features = false }
+aluminium-winui-setup = { path = "$crate", default-features = false }
 [build-dependencies]
-aluminium-winui-setup = { path = "$setup" }
+aluminium-winui-setup = { path = "$crate" }
 EOF
   cat > "$work/$app/src/main.rs" <<EOF
 fn main() {
@@ -58,6 +76,7 @@ fn main() {
     aluminium_winui_setup::Setup::new().accept_microsoft_licence().run();
 }
 EOF
+cp "$work/two/build.rs" "$work/three/"
 
 cd "$work"
 unset CARGO_TARGET_DIR
@@ -66,19 +85,20 @@ whole() { # what was done
   local file
   for app in one two; do "$there/$app.exe" || fail "$1: $app does not find its runtime"; done
   while read -r file; do
+    if [[ $file == "#"* ]]; then continue; fi
     test -f "$there/${file%$'\r'}" || fail "$1: $file is on the list and not there"
   done < "$there/winui-files.txt"
   cmp -s "$there/winui-files.txt" list || fail "$1: the list changed"
-  echo "$1: whole, $(wc -l < list) files on the list"
+  echo "$1: whole, $(grep -vc "^#" list) files on the list"
 }
 
-cargo build
+cargo build -p one -p two
 cp "$there/winui-files.txt" list
 test "$(grep -c '\.mui' list)" -gt 100 || fail "not every language is there"
 whole "both built"
 
 # A build with nothing to do runs no build script: they would read 58 MB.
-cargo build -v 2> again.log || { cat again.log; fail "the second build"; }
+cargo build -v -p one -p two 2> again.log || { cat again.log; fail "the second build"; }
 if grep -E 'Running .*build-script-build' again.log; then
   fail "a second build ran the build scripts again"
 fi
@@ -94,8 +114,30 @@ whole "resources.pri overwritten, the other app built"
 
 cargo clean -p one
 test -f "$there/CoreMessagingXP.dll" || fail "cargo clean -p took the runtime"
-cargo build
+cargo build -p one -p two
 whole "one app cleaned and built again"
+
+rm "$there/winui-files.txt"
+cargo build -p one
+whole "the list deleted, one app built"
+
+# Two versions of Aluminium in one folder: each app that is built has its own
+# files, and cargo says so.
+cargo build -p three 2> three.log || { cat three.log; fail "the third app"; }
+grep -E 'three@.*had the files of Windows App SDK .*replaced by those of' three.log \
+  || { cat three.log; fail "nothing said that another pin's files were replaced"; }
+"$there/three.exe" || fail "three does not find its runtime"
+test ! -e "$there/$gone" || fail "$gone is not of the third app's pin"
+cargo build -p one 2> one.log || { cat one.log; fail "the first app again"; }
+grep -F 'had the files of' one.log || { cat one.log; fail "one did not stage its own again"; }
+whole "another version's app built, and one again"
+
+# A build for docs.rs stages nothing, and the one after it does.
+DOCS_RS=1 CARGO_TARGET_DIR=docs cargo build -p two
+test ! -e docs/debug/winui-files.txt || fail "staged for docs.rs"
+CARGO_TARGET_DIR=docs cargo build -p two
+test -f docs/debug/CoreMessagingXP.dll || fail "nothing staged after a build for docs.rs"
+echo "after a build for docs.rs: staged"
 
 # An app's own resources.pri is not ours to replace.
 mkdir -p other/debug

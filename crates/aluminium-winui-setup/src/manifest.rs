@@ -49,11 +49,7 @@ const COMMON_CONTROLS: &str = r#"  <dependency xmlns="urn:schemas-microsoft-com:
 "#;
 
 /// XAML draws at each monitor's scaling.
-const SCALING: &str = r#"  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
-    </windowsSettings>
-  </application>
+const SCALING: &str = r#"      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
 "#;
 
 /// A DLL and the classes it has, each with its threading model.
@@ -144,8 +140,22 @@ pub(crate) fn merge(app: Option<&str>, servers: &[Server], arch: Arch) -> Result
     if !has_common_controls(root, arch)? {
         new.push_str(COMMON_CONTROLS);
     }
+    // Into the app's own block of settings: Windows expects one.
+    let mut inside = None;
     if !has_scaling(root) {
-        new.push_str(SCALING);
+        let block =
+            format!("    <windowsSettings xmlns=\"{V3}\">\n{SCALING}    </windowsSettings>\n");
+        let applications = || root.children().filter(|n| is(*n, V3, "application"));
+        let settings = applications().flat_map(|a| a.children());
+        inside = match settings.into_iter().find(|n| is_settings(*n)) {
+            Some(settings) => Some((settings, SCALING.to_string())),
+            None => applications().next().map(|a| (a, block.clone())),
+        };
+        if inside.is_none() {
+            new.push_str(&format!(
+                "  <application xmlns=\"{V3}\">\n{block}  </application>\n"
+            ));
+        }
     }
     let own = own_servers(root);
     for server in servers {
@@ -168,33 +178,43 @@ pub(crate) fn merge(app: Option<&str>, servers: &[Server], arch: Arch) -> Result
         new.push_str("  </asmv3:file>\n");
     }
 
-    // Before the end of the outer element, which may be written as an empty
-    // one. The rest stays as the app wrote it.
-    let range = root.range();
-    let element = &app[range.clone()];
-    let mut out = app[..range.start].to_string();
-    let close = match element.strip_suffix("/>").filter(|_| !root.has_children()) {
-        Some(open) => {
-            out.push_str(open.trim_end());
-            out.push('>');
-            let name = open[1..].split(|c: char| c.is_whitespace()).next();
-            format!("</{}>", name.unwrap_or_default())
-        }
-        None => {
-            let end = element.rfind("</").expect("an element that ends");
-            out.push_str(&element[..end]);
-            element[end..].to_string()
-        }
-    };
-    if !new.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+    // The rest stays as the app wrote it. From the back, so that the places
+    // of what comes before hold.
+    let mut out = app.to_string();
+    append(&mut out, root, &new);
+    if let Some((node, new)) = inside {
+        append(&mut out, node, &new);
     }
-    out.push_str(&new);
-    out.push_str(&close);
-    out.push_str(&app[range.end..]);
     // What was put together is read once more, as Windows will.
     document(&out).map_err(|why| format!("with WinUI's classes {why}"))?;
     Ok(out)
+}
+
+/// Put `new` before the end of the element `node` of `text`, which may be
+/// written as an empty one.
+fn append(text: &mut String, node: Node<'_, '_>, new: &str) {
+    if new.is_empty() {
+        return;
+    }
+    let range = node.range();
+    let element = &text[range.clone()];
+    let (range, new) = match element.strip_suffix("/>").filter(|_| !node.has_children()) {
+        Some(open) => {
+            let name = open[1..].split(|c: char| c.is_whitespace()).next();
+            let close = format!(">\n{new}</{}>", name.unwrap_or_default());
+            (range.start + open.trim_end().len()..range.end, close)
+        }
+        None => {
+            let end = range.start + element.rfind("</").expect("an element that ends");
+            // On lines of its own, before the space the end stands after.
+            let start = text[..end].trim_end_matches([' ', '\t']).len();
+            match text[..start].ends_with('\n') {
+                true => (start..start, new.to_string()),
+                false => (end..end, format!("\n{new}")),
+            }
+        }
+    };
+    text.replace_range(range, &new);
 }
 
 /// Whether the elements around `node` are these, from the inside out, the
@@ -261,13 +281,13 @@ fn has_common_controls(root: Node<'_, '_>, arch: Arch) -> Result<bool, String> {
             Arch::Arm64 => "arm64",
         };
         if says("type") != "win32"
-            || !says("version").starts_with("6.")
+            || says("version") != "6.0.0.0"
             || says("publicKeyToken") != "6595b64144ccf1df"
             || !["*", processor].contains(&says("processorArchitecture").as_str())
             || !["*", ""].contains(&says("language").as_str())
         {
             return Err(format!(
-                "it asks for other common controls than version 6, which WinUI needs: type {:?}, \
+                "it asks for other common controls than version 6.0.0.0, which WinUI needs: type {:?}, \
                  version {:?}, processorArchitecture {:?}, publicKeyToken {:?}, language {:?}",
                 says("type"),
                 says("version"),
@@ -281,13 +301,19 @@ fn has_common_controls(root: Node<'_, '_>, arch: Arch) -> Result<bool, String> {
     Ok(found)
 }
 
+const SETTINGS: &[&str] = &[V3, SETTINGS_2005, SETTINGS_2016];
+
+fn is_settings(node: Node<'_, '_>) -> bool {
+    SETTINGS.iter().any(|n| is(node, n, "windowsSettings"))
+}
+
 fn has_scaling(root: Node<'_, '_>) -> bool {
     root.descendants().any(|n| {
         (is(n, SETTINGS_2005, "dpiAware") || is(n, SETTINGS_2016, "dpiAwareness"))
             && within(
                 n,
                 &[
-                    (&[V3, SETTINGS_2005, SETTINGS_2016], "windowsSettings"),
+                    (SETTINGS, "windowsSettings"),
                     (&[V3], "application"),
                     ASSEMBLY,
                 ],
@@ -449,6 +475,53 @@ mod tests {
         assert_eq!(parts(&made), [1, 1, 0, 3], "the app's choice holds: {made}");
     }
 
+    /// One block of settings, the app's, however it is written.
+    #[test]
+    fn scaling_goes_into_the_apps_own_settings() {
+        const LONG: &str = "<longPathAware xmlns='http://schemas.microsoft.com/SMI/2016/\
+            WindowsSettings'>true</longPathAware>";
+        for (settings, long) in [
+            (format!("<windowsSettings>{LONG}</windowsSettings>"), 1),
+            (
+                format!("<windowsSettings>\n  {LONG}\n  </windowsSettings>"),
+                1,
+            ),
+            (
+                format!("<windowsSettings xmlns='{SETTINGS_2005}'>{LONG}</windowsSettings>"),
+                1,
+            ),
+            ("<windowsSettings/>".into(), 0),
+            ("<windowsSettings />".into(), 0),
+            (String::new(), 0),
+        ] {
+            let own = app(&format!(
+                "<application xmlns='{V3}'>{settings}</application><!-- x -->"
+            ));
+            // Without settings the block may be an empty element.
+            let empty = own.replace(
+                &format!("<application xmlns='{V3}'></application>"),
+                &format!("<application xmlns='{V3}'/>"),
+            );
+            for own in [own, empty] {
+                let made = with(&own).unwrap();
+                let parsed = document(&made).unwrap();
+                let root = parsed.root_element();
+                assert!(has_scaling(root), "{made}");
+                let blocks = |test: fn(Node<'_, '_>) -> bool| {
+                    root.descendants().filter(|n| test(*n)).count()
+                };
+                assert_eq!(blocks(|n| is(n, V3, "application")), 1, "{made}");
+                assert_eq!(blocks(is_settings), 1, "{made}");
+                assert_eq!(
+                    (count(&made, LONG), parts(&made)),
+                    (long, [1, 1, 1, 3]),
+                    "{made}"
+                );
+                assert_eq!(with(&made).unwrap(), made);
+            }
+        }
+    }
+
     /// `alu winui stage` may meet a program that `build.rs` prepared.
     #[test]
     fn merging_again_changes_nothing() {
@@ -518,6 +591,7 @@ mod tests {
             ))
         };
         let controls = OWN.replace("version=\"6.0.0.0\"", "version=\"5.82.0.0\"");
+        let later = OWN.replace("version=\"6.0.0.0\"", "version=\"6.99.0.0\"");
         let token = OWN.replace("6595b64144ccf1df", "0000000000000000");
         for (own, says) in [
             (class("Old.dll", "A.One", "both"), &["Old.dll", "A.dll"][..]),
@@ -526,6 +600,7 @@ mod tests {
             (class("a.DLL", "A.One", "both"), &["A.dll"]),
             (class("B.dll", "B.Two", "both"), &["B.dll"]),
             (controls, &["5.82.0.0", "version 6"]),
+            (later, &["6.99.0.0", "6.0.0.0"]),
             (token, &["0000000000000000"]),
             (OWN.replace("8e0f7a12", "4a2f28e3"), &["Windows 10"]),
         ] {

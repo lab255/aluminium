@@ -1,8 +1,9 @@
-//! Writes what follows from the pin of the WinUI runtime. On any system, in
-//! this folder:
+//! Writes what follows from the pin of the WinUI runtime. In this folder:
 //!
 //! - `cargo run -- lists`: the lists of files in `aluminium-winui-setup/pin`,
-//!   from the packages in `packages.txt` and the names in `files.txt`.
+//!   from the packages in `packages.txt` and the names in `files.txt`. On
+//!   Windows, as `resources.pri` is made there; elsewhere only while the
+//!   parts it is made of are the same.
 //! - `cargo run -- bindings`: `aluminium-winui-launch/src/bindings.rs`, for
 //!   the names below.
 //!
@@ -11,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use aluminium_winui_setup::{packages, Setup};
@@ -50,8 +52,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         "bindings" => bindings,
         _ => return Err("say `lists` or `bindings`".into()),
     };
-    // Unpacked anew each time: 270 MB, gone at the end.
-    let folder = std::env::temp_dir().join(format!("aluminium-winui-pin-{}", std::process::id()));
+    // Unpacked anew each time: 270 MB, gone at the end. In `target`, where
+    // Microsoft's files may lie.
+    let folder = std::env::current_exe()?.with_file_name(format!("pin-{}", std::process::id()));
     let mut unpacked = BTreeMap::new();
     let setup = Setup::new().accept_microsoft_licence();
     let done = packages()
@@ -61,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             unpacked.insert(package.name, to.join("package"));
             Ok(())
         })
-        .and_then(|()| write(&unpacked));
+        .and_then(|()| write(&unpacked, &folder));
     let _ = fs::remove_dir_all(&folder);
     done
 }
@@ -92,11 +95,42 @@ fn texts(folder: &Path) -> Result<BTreeSet<String>, Box<dyn Error>> {
     Ok(found)
 }
 
+/// The hash of a package's list of classes. That it has none is a decision,
+/// `-` in `packages.txt`; every other failure is an error.
+fn classes(file: &Path, before: &str) -> Result<String, String> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(hash(&bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound && before == "-" => Ok("-".into()),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
+}
+
+/// The two lines of `resources.pri`, or `None` for those that are there:
+/// only when it cannot be made here and no part of it changed.
+fn merged(
+    made: Result<Vec<u8>, String>,
+    changed: bool,
+    path: &str,
+) -> Result<Option<(String, String)>, String> {
+    match made {
+        Ok(bytes) => {
+            let (size, hash) = (bytes.len(), hash(&bytes));
+            Ok(Some((
+                format!("- {size} {size} {path}\n"),
+                format!("{hash} {hash} {path}\n"),
+            )))
+        }
+        Err(_) if !changed => Ok(None),
+        Err(why) => Err(format!(
+            "a part of {path} changed, so it has to be made: {why}"
+        )),
+    }
+}
+
 /// Which files is a decision: those of the lists stay, and a new one is
 /// added to `files.txt` by hand, with any size. The languages are what the
-/// packages have. `resources.pri` stays as it is: staging on Windows says the
-/// new size and hash in its error.
-fn lists(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
+/// packages have.
+fn lists(unpacked: &Unpacked, work: &Path) -> Result<(), Box<dyn Error>> {
     let read = |name: &str| fs::read_to_string(format!("{SETUP}{name}"));
     let (files, hashes, pin) = (
         read("files.txt")?,
@@ -132,14 +166,27 @@ fn lists(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
             names.extend(all.into_iter().map(|n| (package, n)));
         }
     }
+    let old = |list: &str, path: &str| {
+        let line = list.lines().find(|l| l.ends_with(&format!(" {path}")));
+        line.map(|l| format!("{l}\n"))
+    };
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut changed = false;
+    // The one that is made comes last, after its parts.
+    names.sort_by_key(|(package, _)| *package == "-");
     for (package, path) in names {
         if package == "-" {
-            let old = |list: &str| {
-                let line = list.lines().find(|l| l.ends_with(&format!(" {path}")));
-                line.map(|l| format!("{l}\n")).ok_or("a list without it")
+            let parts: Vec<_> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+            let made = Setup::merged_resources(&parts, work).map_err(|e| e.to_string());
+            let lines = match merged(made, changed, &path)? {
+                Some(lines) => lines,
+                None => (
+                    old(&files, &path).ok_or("files.txt without it")?,
+                    old(&hashes, &path).ok_or("sha256.txt without it")?,
+                ),
             };
-            new_files.push_str(&old(&files)?);
-            new_hashes.push_str(&old(&hashes)?);
+            new_files.push_str(&lines.0);
+            new_hashes.push_str(&lines.1);
             continue;
         }
         let bytes = |arch| {
@@ -157,16 +204,23 @@ fn lists(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
         };
         let (x64, arm64) = (bytes("x64")?, bytes("arm64")?);
         new_files.push_str(&format!("{package} {} {} {path}\n", x64.len(), arm64.len()));
-        new_hashes.push_str(&format!("{} {} {path}\n", hash(&x64), hash(&arm64)));
+        let line = format!("{} {} {path}\n", hash(&x64), hash(&arm64));
+        if path.ends_with(".pri") {
+            if x64 != arm64 {
+                return Err(format!("{path} is not the same on x64 and arm64").into());
+            }
+            changed |= old(&hashes, &path).as_ref() != Some(&line);
+            parts.push((path, x64));
+        }
+        new_hashes.push_str(&line);
     }
 
     let mut new_pin = String::new();
     for line in pin.lines() {
         let words: Vec<&str> = line.split(' ').collect();
         match words[..] {
-            [name, version, sha512, _] if unpacked.contains_key(name) => {
-                let classes = fs::read(unpacked[name].join(CLASSES));
-                let classes = classes.map_or("-".into(), |bytes| hash(&bytes));
+            [name, version, sha512, before] if unpacked.contains_key(name) => {
+                let classes = classes(&unpacked[name].join(CLASSES), before)?;
                 new_pin.push_str(&format!("{name} {version} {sha512} {classes}\n"));
             }
             _ => new_pin.push_str(&format!("{line}\n")),
@@ -191,7 +245,7 @@ fn runtime(package: &str, arch: &str) -> String {
     }
 }
 
-fn bindings(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
+fn bindings(unpacked: &Unpacked, _: &Path) -> Result<(), Box<dyn Error>> {
     let mut bindgen = windows_bindgen::builder();
     bindgen.input_default();
     for (package, metadata) in [
@@ -219,4 +273,34 @@ fn bindings(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
         .write();
     println!("{BINDINGS}: written");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_list_of_classes_that_is_known_to_be_missing_may_be() {
+        let missing = Path::new("no such file");
+        assert_eq!(classes(missing, "-").unwrap(), "-");
+        assert!(classes(missing, "ab12").is_err());
+        // It is there and cannot be read.
+        assert!(classes(Path::new(env!("CARGO_MANIFEST_DIR")), "-").is_err());
+        let there = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(classes(&there, "-").unwrap().len(), 64);
+    }
+
+    #[test]
+    fn a_changed_part_never_keeps_the_old_merged_file() {
+        let not_here = || Err("Windows only".to_string());
+        assert_eq!(merged(not_here(), false, "r.pri"), Ok(None));
+        assert!(merged(not_here(), true, "r.pri").is_err());
+        for changed in [false, true] {
+            let (size, hashes) = merged(Ok(b"new".into()), changed, "r.pri")
+                .unwrap()
+                .unwrap();
+            assert_eq!(size, "- 3 3 r.pri\n");
+            assert_eq!(hashes, format!("{0} {0} r.pri\n", hash(b"new")));
+        }
+    }
 }

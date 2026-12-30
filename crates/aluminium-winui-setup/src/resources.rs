@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::fetch::said;
+use crate::pin::RESOURCES;
+use crate::work::Folder;
 use crate::{Error, Result};
 
 /// The newest `makepri.exe` of the Windows SDKs that are installed.
@@ -61,13 +63,10 @@ fn newest_for(tools: &Path, processor: &str) -> Option<PathBuf> {
         .map(|(_, tool)| tool)
 }
 
-/// The merged index of `parts`, by their names.
-pub(crate) fn merge(makepri: &Path, parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
-    let work = std::env::temp_dir().join(format!("aluminium-winui-pri-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work);
-    let merged = merge_in(&work, makepri, parts);
-    let _ = fs::remove_dir_all(&work);
-    merged
+/// The merged index of `parts`, by their names, made in a new folder in
+/// `parent`.
+pub(crate) fn merge(makepri: &Path, parts: &[(&str, &[u8])], parent: &Path) -> Result<Vec<u8>> {
+    merge_in(&Folder::new(parent, RESOURCES)?, makepri, parts)
 }
 
 fn merge_in(work: &Path, makepri: &Path, parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
@@ -75,7 +74,6 @@ fn merge_in(work: &Path, makepri: &Path, parts: &[(&str, &[u8])]) -> Result<Vec<
         let path = path.to_path_buf();
         move |error| Error::File(path, error)
     };
-    fs::create_dir_all(work).map_err(failed(work))?;
     let write = |name: &str, content: &[u8]| {
         let file = work.join(name);
         fs::write(&file, content).map_err(failed(&file))
@@ -155,7 +153,7 @@ mod tests {
     #[ignore = "downloads the runtime: .github/scripts/winui-reference.sh"]
     fn every_windows_sdk_makes_the_same_file() {
         use crate::fetch::{sha256_of, Source};
-        use crate::pin::{Pin, RESOURCES};
+        use crate::pin::Pin;
         use crate::{Arch, Setup};
         let pin = Pin::of(Arch::X64);
         let source = Source::nuget(Setup::new().cache).unwrap();
@@ -179,7 +177,7 @@ mod tests {
         for version in fs::read_dir(tools).unwrap() {
             let tool = version.unwrap().path().join("x64").join("makepri.exe");
             if tool.is_file() {
-                let made = sha256_of(&merge(&tool, &parts).unwrap());
+                let made = sha256_of(&merge(&tool, &parts, &Scratch::new()).unwrap());
                 println!("{}: {made}", tool.display());
                 other.extend((made != hash).then_some(tool));
             }

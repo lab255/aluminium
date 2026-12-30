@@ -35,14 +35,19 @@ aluminium-winui-setup = "0.1"
 Build with `RUSTFLAGS=-Ctarget-feature=+crt-static`, so that your program
 needs no installed Visual C++ runtime either; without it the build warns.
 The files are then beside the program in `target/<profile>/`, and
-`winui-files.txt` there lists them. **Ship your program with every file on
+`winui-files.txt` there lists them, after a first line that says which
+version they are. **Ship your program with every file on
 that list**, in the same folders.
 
 `target/<profile>/` is shared by every app of a workspace, so a build script
 always stages the whole runtime, in all languages, and no app can take from
-another. When a staged file is missing or was changed, the next build brings
+another of the same version of Aluminium. When two apps of a workspace have
+different versions, the folder has the files of the one that was built last,
+and the build warns with both versions: move both to one. When a staged file is missing or was changed, the next build brings
 it back. The files are not cargo's: `cargo clean -p your-app` leaves them
-there, which harms nothing, and a whole `cargo clean` removes them.
+there, which harms nothing, and a whole `cargo clean` removes them. A file is only
+ever replaced or deleted when it has the runtime's own bytes or is on the
+list; every other file in the folder is your app's.
 
 **To choose the languages, or to have the app in a folder that holds nothing
 else,** stage the finished program into a folder of its own. That is also the
@@ -131,7 +136,8 @@ Microsoft's build ships them too, and so does the stage.
 The files are Microsoft's, and **your app** distributes them. These are the
 clauses that say what that means, from the
 [licence](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/2.7.2/License)
-that comes with every package and is staged as `WindowsAppSDK-license.txt`.
+that comes with the three Windows App SDK packages and is staged as
+`WindowsAppSDK-license.txt`. WebView2's package has its own, see below.
 This is our reading and no legal advice. `accept_microsoft_licence()` is a
 stop sign, no more: calling it does not fulfil any of this for you.
 
@@ -185,8 +191,8 @@ target. We test builds on Windows only.
 | … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; a virus scanner may |
 | WinUI's classes cannot be added to … | The message says why: the manifest is not UTF-8 or not well-formed, asks for other common controls, names versions of Windows without Windows 10, or gives one of WinUI's classes to another DLL. Change the manifest |
 | … cannot be staged | The message says why: the program is for another processor, or it has a manifest already and `.manifest()` names another |
-| … is in the way of the WinUI runtime | A file of your own has a name the runtime needs, often `resources.pri`. It is left as it is. WinUI reads one `resources.pri` beside a program: give up your own or stage elsewhere |
-| … is in use: close … | A program runs from that folder. The folder is as it was. Close the program and stage again |
+| … is in the way of the WinUI runtime | A file has a name the runtime needs, often `resources.pri`, and neither the runtime's bytes nor a place on the list. It is left as it is. WinUI reads one `resources.pri` beside a program: give up your own or stage elsewhere |
+| … is in use: close … | A program runs from that folder. Close it and stage again. Usually nothing was changed yet; if some files were, the next run completes it. The list is written last |
 | this target is not supported | Build for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc` |
 
 ## What is tested, and what is not
@@ -227,15 +233,14 @@ nuget.org every week and only reports.
    WebView2 at the version WinUI's package names, and the SHA-512 of each
    package. nuget.org has it in base64 as `packageHash` in the catalogue;
    compute it from the download too, and compare.
-2. In `crates/aluminium-winui-launch/pin`, a tool outside the workspace:
-   `cargo run -- lists` writes the sizes and SHA-256 of every file into
-   `pin/files.txt` and `pin/sha256.txt`, and the languages the packages have.
-   Which other files there are is a decision: add or delete their lines
-   by hand first. `cargo run -- bindings` writes the launch program's
-   bindings.
-3. `resources.pri` is made on Windows. Stage there once: the error names the
-   size and SHA-256 of the new file, for its lines in the two lists.
-4. CI's "WinUI packaging" job compares the stage with MSBuild's output and
+2. On Windows, in `crates/aluminium-winui-launch/pin`, a tool outside the
+   workspace: `cargo run -- lists` writes the sizes and SHA-256 of every file
+   into `pin/files.txt` and `pin/sha256.txt`, `resources.pri` included, which
+   it makes anew, and the languages the packages have. Which other files
+   there are is a decision: add or delete their lines by hand first. So is
+   that a package has no list of classes (`-` in `packages.txt`). `cargo run
+   -- bindings` writes the launch program's bindings, on any system.
+3. CI's "WinUI packaging" job compares the stage with MSBuild's output and
    fails for every difference that
    `crates/aluminium-winui-setup/tests/reference/differences.txt` does not
    explain, `resources.pri` included. Explain it there by its full name, or

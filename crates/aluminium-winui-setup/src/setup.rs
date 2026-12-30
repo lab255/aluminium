@@ -135,11 +135,7 @@ impl Setup {
         if self.languages != Languages::All || self.program.is_some() {
             return Err(Error::OwnFolderOnly);
         }
-        println!("cargo::rerun-if-changed=build.rs");
-        println!("cargo::rerun-if-env-changed={CACHE}");
-        for file in [&self.manifest, &self.resources].into_iter().flatten() {
-            println!("cargo::rerun-if-changed={}", file.display());
-        }
+        print!("{}", self.watched());
         if var("CARGO_CFG_TARGET_OS") != "windows" || !var("DOCS_RS").is_empty() {
             return Ok(None);
         }
@@ -169,6 +165,9 @@ impl Setup {
         for path in &staged.paths {
             println!("cargo::rerun-if-changed={}", folder.join(path).display());
         }
+        for note in &staged.notes {
+            println!("cargo::warning={note}");
+        }
         let manifest = out.join("winui.manifest");
         std::fs::write(&manifest, merged).map_err(|error| Error::File(manifest.clone(), error))?;
         println!("cargo::rustc-link-arg-bins=/MANIFEST:EMBED");
@@ -184,6 +183,27 @@ impl Setup {
             println!("cargo::warning={}", visual_cpp_note("VCRUNTIME140.dll"));
         }
         Ok(Some(staged))
+    }
+
+    /// What cargo runs the script again for, whatever comes of this run.
+    fn watched(&self) -> String {
+        let files = [&self.manifest, &self.resources].into_iter().flatten();
+        let files = files.map(|file| format!("cargo::rerun-if-changed={}\n", file.display()));
+        format!(
+            "cargo::rerun-if-changed=build.rs\ncargo::rerun-if-env-changed={CACHE}\n\
+             cargo::rerun-if-env-changed=DOCS_RS\n{}",
+            files.collect::<String>()
+        )
+    }
+
+    /// Make the `resources.pri` of these parts, by name, on Windows. For the
+    /// tool that writes the pin. A folder in `work` is used and deleted.
+    ///
+    /// # Errors
+    ///
+    /// When there is no `makepri.exe`, or it fails.
+    pub fn merged_resources(parts: &[(&str, &[u8])], work: &Path) -> Result<Vec<u8>> {
+        crate::resources::merge(&crate::resources::makepri()?, parts, work)
     }
 
     /// Fetch a package of the pin into `folder`, where it is unpacked as
@@ -437,6 +457,21 @@ mod tests {
             Setup::new().program("app.exe"),
         ] {
             assert!(matches!(setup.try_run(), Err(Error::OwnFolderOnly)));
+        }
+    }
+
+    /// A build for docs.rs stages nothing; the next one has to.
+    #[test]
+    fn cargo_is_told_every_reason_to_run_again() {
+        let watched = Setup::new().manifest("app.manifest").watched();
+        for line in [
+            "rerun-if-changed=build.rs",
+            "rerun-if-changed=app.manifest",
+            "rerun-if-env-changed=ALUMINIUM_WINUI_CACHE",
+            "rerun-if-env-changed=DOCS_RS",
+        ] {
+            let line = format!("cargo::{line}");
+            assert!(watched.lines().any(|l| l == line), "{line}");
         }
     }
 

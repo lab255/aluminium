@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+# Named one by one: a runtime that was staged in this folder never gets into
+# the published crate.
+include = ["/src/**/*.rs", "/build.rs", "/alu.manifest", "/tests/*.rs"]
 
 [[bin]]
 name = "alu"

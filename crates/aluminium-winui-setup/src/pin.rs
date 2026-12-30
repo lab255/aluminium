@@ -145,6 +145,9 @@ mod of_packages {
     /// All that staging goes by, for one processor.
     #[derive(Debug, Clone)]
     pub(crate) struct Pin {
+        /// Another for every other set of files: two versions of Aluminium
+        /// may have one version of the SDK.
+        pub name: String,
         pub arch: Arch,
         pub packages: Vec<Package>,
         /// Each with its SHA-256, in hex.
@@ -164,10 +167,21 @@ mod of_packages {
                 assert_eq!(file.path, path, "pin/: the lists have one order");
                 (file, hash)
             });
+            let files: Vec<_> = files.collect();
+            let all: String = files
+                .iter()
+                .map(|(f, h)| format!("{} {h}\n", f.path))
+                .collect();
             Self {
+                name: format!(
+                    "Windows App SDK {} for {} (pin {})",
+                    version(),
+                    arch.name(),
+                    &crate::fetch::sha256_of(all.as_bytes())[..8]
+                ),
                 arch,
                 packages: packages().collect(),
-                files: files.collect(),
+                files,
             }
         }
 

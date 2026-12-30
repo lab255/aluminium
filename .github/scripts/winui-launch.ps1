@@ -47,7 +47,8 @@ $clean = Join-Path $work 'app'
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 try {
   New-Item -ItemType Directory $clean | Out-Null
-  foreach ($file in (Get-Content (Join-Path $Built 'winui-files.txt')) + $name) {
+  $list = @(Get-Content (Join-Path $Built 'winui-files.txt') | Where-Object { $_ -notlike '#*' })
+  foreach ($file in $list + $name) {
     $to = Join-Path $clean $file
     New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
     Copy-Item (Join-Path $Built $file) $to

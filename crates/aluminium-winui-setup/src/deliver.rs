@@ -1,12 +1,15 @@
 //! Files put into a program's folder, all or none as far as Windows lets it.
 //!
-//! They are written and read back in a private folder beside it first: an
-//! error up to there leaves the program's folder as it was. Then they are
-//! moved in, what an earlier stage put there and this one does not is
-//! deleted, and the list of what is there is written last. From the first
-//! move to the list, a second file (`JOURNAL`) names everything that may be
-//! ours, so that whatever stops it, the next stage knows its own files and
+//! They are written and read back in a work folder beside it first: an error
+//! up to there leaves the program's folder as it was. Then they are moved
+//! in, what an earlier stage put there and this one does not is deleted, and
+//! the list of what is there is written last. From the first move to the
+//! list, a second list (`JOURNAL`) names everything that may be ours, so that
+//! whatever stops it, however often, the next stage knows its own files and
 //! finishes the job.
+//!
+//! A file is ours when it has the bytes the pin says, or when one of the two
+//! lists names it. Every other file is the app's.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,11 +17,15 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::fetch::sha256_of;
-use crate::pin::LIST;
+use crate::fetch::{checked, sha256_of};
+use crate::pin::{File, LIST};
+use crate::work::Folder;
 use crate::{Error, Result};
 
 const JOURNAL: &str = "winui-files.unfinished";
+
+/// How both lists start; the name of the pin follows.
+const START: &str = "# Put here by aluminium-winui-setup: ";
 
 /// A program to put into the folder.
 pub(crate) struct Program<'a> {
@@ -38,54 +45,74 @@ fn is_program(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".exe")
 }
 
-/// The paths in a list in `folder`. Only what is inside the folder: anyone
-/// may have edited the list.
-fn listed(folder: &Path, list: &str) -> Result<BTreeSet<String>> {
-    let file = folder.join(list);
-    let text = match fs::read_to_string(&file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        text => text.map_err(failed(&file))?,
+/// A list of ours.
+struct List {
+    pin: String,
+    paths: BTreeSet<String>,
+}
+
+/// The list in `folder`, if there is one. A file of that name in any other
+/// form is the app's: so no line of a list ever leads out of the folder.
+fn listed(folder: &Path, name: &str) -> Result<Option<List>> {
+    let file = folder.join(name);
+    let bytes = match fs::read(&file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) if file.is_dir() => return Err(Error::Occupied(file)),
+        read => read.map_err(failed(&file))?,
     };
-    let inside = |line: &&str| {
+    let inside = |line: &str| {
         let mut parts = Path::new(line).components();
         !line.is_empty() && parts.all(|part| matches!(part, Component::Normal(_)))
     };
-    Ok(text.lines().filter(inside).map(String::from).collect())
+    let ours = || {
+        let text = std::str::from_utf8(&bytes).ok()?.strip_suffix('\n')?;
+        let mut lines = text.lines();
+        let pin = lines.next()?.strip_prefix(START)?.to_string();
+        let paths: BTreeSet<String> = lines.map(String::from).collect();
+        let whole = paths.contains(LIST) && paths.iter().all(|p| inside(p));
+        whole.then_some(List { pin, paths })
+    };
+    ours().map(Some).ok_or(Error::Occupied(file))
 }
 
-fn list(paths: &BTreeSet<String>) -> String {
-    paths.iter().map(|p| format!("{p}\n")).collect()
+fn list(pin: &str, paths: &BTreeSet<String>) -> String {
+    let paths: String = paths.iter().map(|p| format!("{p}\n")).collect();
+    format!("{START}{pin}\n{paths}")
 }
 
-/// Put `files`, and a program, into `folder`. Returns what `LIST` says.
+/// What was done.
+#[derive(Debug)]
+pub(crate) struct Delivered {
+    /// What `LIST` says.
+    pub list: String,
+    /// The name of another pin whose files were there.
+    pub replaced: Option<String>,
+}
+
+/// Put `files` of the pin with this name, and a program, into `folder`.
+/// `others` are the pin's files that are not wanted, with their SHA-256.
 ///
 /// Programs of earlier stages stay, and stay on the list.
 pub(crate) fn deliver(
     folder: &Path,
+    pin: &str,
     files: &[(&str, &[u8])],
+    others: &[(File, &str)],
     program: Option<&Program<'_>>,
-) -> Result<String> {
+) -> Result<Delivered> {
     let folder = &std::path::absolute(folder).map_err(failed(folder))?;
-    let _turn = turn(folder)?;
-    let before = listed(folder, LIST)?;
-    let unfinished = listed(folder, JOURNAL)?;
-    let ours: BTreeSet<String> = before.union(&unfinished).cloned().collect();
-
-    let mut now: BTreeSet<String> = files.iter().map(|(path, _)| path.to_string()).collect();
-    now.insert(LIST.into());
-    now.extend(program.map(|p| p.name.clone()));
-    let new_program = |path: &str| program.is_some_and(|p| p.in_place && p.name == path);
-    for path in now.iter().filter(|p| *p != LIST && !ours.contains(*p)) {
-        if let Some(theirs) = occupied(folder, path).filter(|_| !new_program(path)) {
-            return Err(Error::Occupied(theirs));
+    let turn = turn(folder)?;
+    let parent = folder.parent().unwrap_or(folder);
+    Folder::clear(parent, &turn.of);
+    let lists = [listed(folder, LIST)?, listed(folder, JOURNAL)?];
+    let lists = || lists.iter().flatten();
+    let replaced = lists().map(|l| &l.pin).find(|p| *p != pin).cloned();
+    let mut ours: BTreeSet<String> = lists().flat_map(|l| l.paths.iter().cloned()).collect();
+    for (file, hash) in others {
+        if checked(&folder.join(file.path), Some(file.size), hash).is_ok() {
+            ours.insert(file.path.into());
         }
     }
-    now.extend(
-        ours.iter()
-            .filter(|p| is_program(p) && folder.join(p).is_file())
-            .cloned(),
-    );
-    let text = list(&now);
 
     // A file that is right already is left alone: a program that runs keeps
     // its DLLs open, and cargo looks at the time a file was written.
@@ -96,43 +123,69 @@ pub(crate) fn deliver(
             changed.push((path, bytes));
         }
     }
+    let new_program = program.filter(|p| !p.in_place).map(|p| p.name.as_str());
+    let new = changed.iter().map(|(path, _)| *path).chain(new_program);
+    for path in new.filter(|p| !ours.contains(*p)) {
+        if let Some(theirs) = occupied(folder, path) {
+            return Err(Error::Occupied(theirs));
+        }
+    }
+
+    let mut now: BTreeSet<String> = files.iter().map(|(path, _)| path.to_string()).collect();
+    now.insert(LIST.into());
+    now.extend(program.map(|p| p.name.clone()));
+    now.extend(
+        ours.iter()
+            .filter(|p| is_program(p) && folder.join(p).is_file())
+            .cloned(),
+    );
+    let text = list(pin, &now);
     let old: Vec<&String> = ours
         .difference(&now)
         .filter(|p| fs::symlink_metadata(folder.join(p)).is_ok())
         .collect();
     let same_list = fs::read(folder.join(LIST)).is_ok_and(|t| t == text.as_bytes());
+    let delivered = Delivered {
+        list: text.clone(),
+        replaced,
+    };
     if changed.is_empty() && old.is_empty() && program.is_none() && same_list {
         // Nothing but, perhaps, the last step of an earlier stage.
         remove(&folder.join(JOURNAL))?;
-        return Ok(text);
+        return Ok(delivered);
     }
 
-    let private = Private::beside(folder)?;
-    changed.push((LIST, text.as_bytes()));
+    let work = Folder::new(parent, &turn.of)?;
+    // Cargo runs a build script again when a file it names is younger than
+    // the script's last start. These are to be older than this start. But an
+    // app of another pin has to stage its own again: for it, and once more
+    // for this one, the list is as young as it is.
+    let earlier = SystemTime::now() - Duration::from_secs(10);
     for (path, bytes) in &changed {
-        private.put(path, bytes)?;
+        put(&work, path, bytes, Some(earlier))?;
     }
+    let time = delivered.replaced.is_none().then_some(earlier);
+    put(&work, LIST, text.as_bytes(), time)?;
+    let all: BTreeSet<String> = ours.union(&now).cloned().collect();
+    put(&work, JOURNAL, list(pin, &all).as_bytes(), None)?;
     if let Some(program) = program {
-        (program.write)(&private.0.join(&program.name))?;
+        (program.write)(&work.join(&program.name))?;
     }
 
     let programs = program.iter().map(|p| p.name.as_str());
-    let moved = changed.iter().map(|(path, _)| *path);
-    for path in moved.chain(old.iter().map(|p| p.as_str())).chain(programs) {
+    let moved = changed.iter().map(|(path, _)| *path).chain(programs);
+    let moved: Vec<&str> = moved.collect();
+    for path in moved.iter().copied().chain(old.iter().map(|p| p.as_str())) {
         can_change(&folder.join(path))?;
     }
+    can_change(&folder.join(LIST))?;
 
-    // From here on the folder changes.
+    // From here on the folder changes. The journal, too, is whole or not
+    // there: it may be the only one that knows an earlier stage's files.
     fs::create_dir_all(folder).map_err(failed(folder))?;
-    let journal = folder.join(JOURNAL);
-    let all: BTreeSet<String> = ours.union(&now).cloned().collect();
-    fs::write(&journal, list(&all)).map_err(failed(&journal))?;
-    let (last, first) = changed.split_last().expect("the list at least");
-    for (path, _) in first {
-        private.deliver(path, folder)?;
-    }
-    if let Some(program) = program {
-        private.deliver(&program.name, folder)?;
+    move_in(&work, JOURNAL, folder)?;
+    for path in moved {
+        move_in(&work, path, folder)?;
     }
     for path in old {
         let file = folder.join(path);
@@ -142,9 +195,9 @@ pub(crate) fn deliver(
             let _ = fs::remove_dir(parent);
         }
     }
-    private.deliver(last.0, folder)?;
-    remove(&journal)?;
-    Ok(text)
+    move_in(&work, LIST, folder)?;
+    remove(&folder.join(JOURNAL))?;
+    Ok(delivered)
 }
 
 /// What is in the way of `path`: a file or folder of that name, or a file
@@ -160,10 +213,17 @@ fn occupied(folder: &Path, path: &str) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The only stage into a folder, until it is dropped.
+struct Turn {
+    /// The folder's name in full, in small letters.
+    of: String,
+    _lock: fs::File,
+}
+
 /// One stage at a time into a folder: cargo runs the build scripts of a
 /// workspace's apps side by side. The file is of the user's temporary
 /// folder, stays there, and is empty.
-fn turn(folder: &Path) -> Result<fs::File> {
+fn turn(folder: &Path) -> Result<Turn> {
     // By the parent's real name: the folder itself may not be there yet.
     let parent = folder.parent().unwrap_or(folder);
     fs::create_dir_all(parent).map_err(failed(parent))?;
@@ -179,69 +239,53 @@ fn turn(folder: &Path) -> Result<fs::File> {
         .open(&file);
     let open = open.map_err(failed(&file))?;
     open.lock().map_err(failed(&file))?;
-    Ok(open)
+    Ok(Turn {
+        of: name,
+        _lock: open,
+    })
 }
 
-/// The private folder, gone when it is dropped.
-struct Private(PathBuf);
-
-impl Private {
-    /// On the same disk as `folder`, so that a move is only a new name.
-    fn beside(folder: &Path) -> Result<Self> {
-        let name = folder.file_name().unwrap_or_default().to_string_lossy();
-        let parent = folder.parent().unwrap_or(folder);
-        let ours = format!(".{name}.winui-");
-        // Those of stages that were killed: this is the only one here now.
-        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let process = name.to_str().and_then(|n| n.strip_prefix(&ours));
-            if process.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-        let private = parent.join(format!("{ours}{}", std::process::id()));
-        fs::create_dir_all(&private).map_err(failed(&private))?;
-        Ok(Self(private))
-    }
-
-    fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let file = self.0.join(path);
-        let parent = file.parent().expect("inside the private folder");
-        fs::create_dir_all(parent).map_err(failed(parent))?;
-        fs::write(&file, bytes).map_err(failed(&file))?;
-        // Cargo runs a build script again when a file it names is younger
-        // than the script's last start. These are younger than this start.
-        let earlier = SystemTime::now() - Duration::from_secs(10);
+/// Write a file into the work folder and read it back.
+fn put(work: &Path, path: &str, bytes: &[u8], time: Option<SystemTime>) -> Result<()> {
+    let file = work.join(path);
+    let parent = file.parent().expect("inside the work folder");
+    fs::create_dir_all(parent).map_err(failed(parent))?;
+    fs::write(&file, bytes).map_err(failed(&file))?;
+    if let Some(time) = time {
         let open = fs::File::options().write(true).open(&file);
-        open.and_then(|f| f.set_modified(earlier))
+        open.and_then(|f| f.set_modified(time))
             .map_err(failed(&file))?;
-        if fs::read(&file).map_err(failed(&file))? != bytes {
-            let error = io::Error::other("it does not have the bytes that were written");
-            return Err(Error::File(file, error));
-        }
-        Ok(())
     }
-
-    fn deliver(&self, path: &str, folder: &Path) -> Result<()> {
-        let to = folder.join(path);
-        let parent = to.parent().expect("inside the folder");
-        fs::create_dir_all(parent).map_err(failed(parent))?;
-        fs::rename(self.0.join(path), &to).map_err(|error| in_use(&to, error))
+    if fs::read(&file).map_err(failed(&file))? != bytes {
+        let error = io::Error::other("it does not have the bytes that were written");
+        return Err(Error::File(file, error));
     }
+    Ok(())
 }
 
-impl Drop for Private {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn move_in(work: &Path, path: &str, folder: &Path) -> Result<()> {
+    let to = folder.join(path);
+    let parent = to.parent().expect("inside the folder");
+    fs::create_dir_all(parent).map_err(failed(parent))?;
+    step()
+        .and_then(|()| fs::rename(work.join(path), &to))
+        .map_err(|error| in_use(&to, error))
 }
 
 fn remove(file: &Path) -> Result<()> {
-    match fs::remove_file(file) {
+    match step().and_then(|()| fs::remove_file(file)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(in_use(file, error)),
         _ => Ok(()),
     }
 }
+
+/// Before each change of the folder: where a test stops a stage.
+#[cfg(not(test))]
+fn step() -> io::Result<()> {
+    Ok(())
+}
+#[cfg(test)]
+use tests::step;
 
 /// Whether Windows will let `file` be replaced or deleted, asked before
 /// anything is: it refuses for a file that a program has open or runs from.
@@ -378,8 +422,39 @@ mod users {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::scratch::Scratch;
+
+    thread_local! {
+        /// How many changes of a folder a stage of this thread may still make.
+        static STEPS: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    pub(super) fn step() -> io::Result<()> {
+        let left = STEPS.get();
+        STEPS.set(left.saturating_sub(1));
+        match left {
+            0 => Err(io::Error::other("stopped")),
+            _ => Ok(()),
+        }
+    }
+
+    const PIN: &str = "one";
+
+    /// Of one pin, all of its files.
+    fn deliver(
+        folder: &Path,
+        files: &[(&str, &[u8])],
+        program: Option<&Program<'_>>,
+    ) -> Result<String> {
+        super::deliver(folder, PIN, files, &[], program).map(|d| d.list)
+    }
+
+    fn of(pin: &str, paths: &[&str]) -> String {
+        list(pin, &paths.iter().map(|p| p.to_string()).collect())
+    }
 
     /// Every file under `folder` with its text.
     fn all(folder: &Path) -> Vec<(String, String)> {
@@ -416,7 +491,7 @@ mod tests {
         deliver(&to, &[one("a", "1"), one("de/b", "2"), one("c", "3")], None).unwrap();
         fs::write(to.join("own"), "the app's").unwrap();
         let text = deliver(&to, &[one("a", "4"), one("c", "3")], None).unwrap();
-        assert_eq!(text, "a\nc\nwinui-files.txt\n");
+        assert_eq!(text, of(PIN, &["a", "c", LIST]));
         assert_eq!(fs::read_to_string(to.join(LIST)).unwrap(), text);
         assert_eq!(names(&to), ["a", "c", "own", LIST]);
         assert_eq!(fs::read_to_string(to.join("a")).unwrap(), "4");
@@ -441,45 +516,153 @@ mod tests {
         }
     }
 
+    /// Stopped twice, before any change it makes: the third stage finishes,
+    /// leaves nothing of the others, and nothing of the app's was touched.
     #[test]
-    fn a_stage_that_stopped_halfway_is_finished_by_the_next() {
-        let root = Scratch::new();
-        deliver(&root, &[one("a", "1"), one("old", "1")], None).unwrap();
-        // One stopped after its first moves: a new file is there, and only
-        // the journal says whose it is.
-        fs::write(root.join(JOURNAL), "a\nb\nold\nwinui-files.txt\n").unwrap();
-        fs::write(root.join("b"), "2").unwrap();
-        // It was killed, so its private folder is still there.
-        let name = root.file_name().unwrap().to_str().unwrap();
-        let private = root.with_file_name(format!(".{name}.winui-1"));
-        fs::create_dir_all(private.join("de")).unwrap();
-        deliver(&root, &[one("a", "3"), one("b", "3")], None).unwrap();
-        assert_eq!(names(&root), ["a", "b", LIST]);
-        assert!(!private.exists());
-        // One stopped before its very last step.
-        fs::write(root.join(JOURNAL), "a\n").unwrap();
-        deliver(&root, &[one("a", "3"), one("b", "3")], None).unwrap();
-        assert_eq!(names(&root), ["a", "b", LIST]);
+    fn a_stage_that_was_stopped_twice_anywhere_is_finished_by_the_next() {
+        let stop = |folder: &Path, pin: &str, files: &[(&str, &[u8])], steps: usize| {
+            STEPS.set(steps);
+            let done = super::deliver(folder, pin, files, &[], None);
+            STEPS.set(usize::MAX);
+            done.is_err()
+        };
+        let second = [one("a", "2"), one("only/second", "2")];
+        let third = [one("a", "3"), one("b", "3")];
+        let mut stops = 0;
+        for first_stop in 0.. {
+            let mut again = false;
+            for second_stop in 0.. {
+                let root = Scratch::new();
+                deliver(&root, &[one("a", "1"), one("old", "1")], None).unwrap();
+                fs::write(root.join("own"), "the app's").unwrap();
+                again = stop(&root, "two", &second, first_stop);
+                let stopped = stop(&root, "three", &third, second_stop);
+                super::deliver(&root, "three", &third, &[], None).unwrap();
+                assert_eq!(
+                    names(&root),
+                    ["a", "b", "own", LIST],
+                    "{first_stop} {second_stop}"
+                );
+                assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "3");
+                let list = fs::read_to_string(root.join(LIST)).unwrap();
+                assert_eq!(list, of("three", &["a", "b", LIST]));
+                stops += 1;
+                if !stopped {
+                    break;
+                }
+            }
+            if !again {
+                break;
+            }
+        }
+        assert!(stops > 30, "{stops}");
     }
 
-    /// A move that fails after another was made. (Windows sees this one
-    /// before the first.)
+    /// What the pin says is ours with no list at all: it was deleted, or a
+    /// stage was stopped and its journal too is gone.
     #[test]
-    fn an_error_between_two_moves_is_mended_by_the_next_stage() {
+    fn the_pins_own_files_are_ours_without_a_list() {
         let root = Scratch::new();
-        deliver(&root, &[one("b", "1")], None).unwrap();
-        fs::remove_file(root.join("b")).unwrap();
-        fs::create_dir_all(root.join("b/in the way")).unwrap();
-        deliver(&root, &[one("a", "2"), one("b", "2")], None).unwrap_err();
-        assert_eq!(root.join("a").exists(), cfg!(not(windows)));
-        assert_eq!(
-            fs::read_to_string(root.join(LIST)).unwrap(),
-            "b\nwinui-files.txt\n"
-        );
-        fs::remove_dir_all(root.join("b")).unwrap();
-        // `a` is ours, though the list does not say so.
-        deliver(&root, &[one("a", "3"), one("b", "3")], None).unwrap();
-        assert_eq!(names(&root), ["a", "b", LIST]);
+        let files = [one("a", "1"), one("de/b", "1"), one("fr/b", "2")];
+        deliver(&root, &files, None).unwrap();
+        fs::remove_file(root.join(LIST)).unwrap();
+        deliver(&root, &files, None).unwrap();
+        assert_eq!(names(&root), ["a", "de/b", "fr/b", LIST]);
+        // Those that are not wanted go; what only has such a name stays.
+        fs::remove_file(root.join(LIST)).unwrap();
+        fs::write(root.join("fr/b"), "x").unwrap();
+        let hashes = ["1", "2"].map(|text| sha256_of(text.as_bytes()));
+        let file = |path| File {
+            package: "",
+            size: 1,
+            path,
+        };
+        let others = [(file("de/b"), &*hashes[0]), (file("fr/b"), &*hashes[1])];
+        super::deliver(&root, PIN, &files[..1], &others, None).unwrap();
+        assert_eq!(names(&root), ["a", "fr/b", LIST]);
+        // Other bytes and no list: the app's.
+        fs::remove_file(root.join(LIST)).unwrap();
+        fs::write(root.join("a"), "x").unwrap();
+        let before = all(&root);
+        let error = deliver(&root, &files[..1], None);
+        assert!(matches!(error, Err(Error::Occupied(_))));
+        assert_eq!(all(&root), before);
+    }
+
+    #[test]
+    fn a_list_that_is_not_ours_is_the_apps() {
+        for name in [LIST, JOURNAL] {
+            for text in [
+                "",
+                "my own notes\n",
+                "a\nwinui-files.txt\n",
+                &of(PIN, &["../precious", LIST]),
+                &of(PIN, &["/precious", LIST]),
+                &of(PIN, &["", LIST]),
+                &of(PIN, &["a"]),
+                of(PIN, &["a", LIST]).trim_end(),
+            ] {
+                let root = Scratch::new();
+                fs::write(root.join(name), text).unwrap();
+                let error = deliver(&root, &[one("a", "1")], None).unwrap_err();
+                let Error::Occupied(file) = &error else {
+                    panic!("{error}");
+                };
+                assert_eq!(*file, root.join(name));
+                assert_eq!(all(&root), [(name.to_string(), text.to_string())]);
+            }
+            let root = Scratch::new();
+            fs::create_dir(root.join(name)).unwrap();
+            let error = deliver(&root, &[one("a", "1")], None);
+            assert!(matches!(error, Err(Error::Occupied(_))));
+        }
+    }
+
+    /// A stage that was killed leaves its work folder; the app may have one
+    /// that looks the same.
+    #[test]
+    fn the_work_folder_of_a_killed_stage_goes_and_the_apps_folder_stays() {
+        let root = Scratch::new();
+        let to = root.join("app");
+        let killed = Folder::new(&root, &turn(&to).unwrap().of).unwrap();
+        fs::write(killed.join("a.dll"), "").unwrap();
+        let left = killed.to_path_buf();
+        std::mem::forget(killed);
+        for name in [".app.winui-1987", ".winui-1987-0"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("notes"), "the app's").unwrap();
+        }
+        deliver(&to, &[one("a", "1")], None).unwrap();
+        assert!(!left.exists());
+        assert!(root.join(".app.winui-1987/notes").exists());
+        assert!(root.join(".winui-1987-0/notes").exists());
+    }
+
+    /// As long as a name may be.
+    #[test]
+    fn a_folder_with_a_long_name_is_staged() {
+        let root = Scratch::new();
+        // Windows counts the whole path.
+        let to = root.join("n".repeat(if cfg!(windows) { 60 } else { 250 }));
+        deliver(&to, &[one("a", "1")], None).unwrap();
+        assert_eq!(names(&to), ["a", LIST]);
+    }
+
+    /// Two apps in one target folder, each with a pin of its own.
+    #[test]
+    fn another_pins_files_are_replaced_and_said_and_its_app_is_told_by_the_time() {
+        let root = Scratch::new();
+        let time = || fs::metadata(root.join(LIST)).unwrap().modified().unwrap();
+        let stage = |pin: &str, text: &'static str| {
+            super::deliver(&root, pin, &[one("a", text)], &[], None).unwrap()
+        };
+        let start = SystemTime::now() - Duration::from_secs(1);
+        assert_eq!(stage("one", "1").replaced, None);
+        assert!(time() < start);
+        assert_eq!(stage("two", "2").replaced.as_deref(), Some("one"));
+        assert!(time() > start, "cargo sees that it changed");
+        assert_eq!(stage("two", "2").replaced, None);
+        assert_eq!(stage("one", "1").replaced.as_deref(), Some("two"));
     }
 
     #[test]
@@ -520,22 +703,8 @@ mod tests {
         deliver(&root, &[], Some(&program("app.exe", false))).unwrap();
         deliver(&root, &[], Some(&program("b.exe", false))).unwrap();
         let text = deliver(&root, &[one("a", "1")], None).unwrap();
-        assert_eq!(text, "a\napp.exe\nb.exe\nwinui-files.txt\n");
+        assert_eq!(text, of(PIN, &["a", "app.exe", "b.exe", LIST]));
         assert_eq!(names(&root), ["a", "app.exe", "b.exe", LIST]);
-    }
-
-    /// The list is a file anyone may edit.
-    #[test]
-    fn a_list_reaches_nothing_outside_the_folder() {
-        let root = Scratch::new();
-        let to = root.join("app");
-        fs::create_dir_all(&to).unwrap();
-        fs::write(root.join("precious"), "").unwrap();
-        let absolute = root.join("precious");
-        let list = format!("../precious\n{}\n\n", absolute.display());
-        fs::write(to.join(LIST), list).unwrap();
-        deliver(&to, &[one("a", "1")], None).unwrap();
-        assert!(absolute.exists());
     }
 
     /// Two build scripts at once, as cargo runs those of one workspace.
@@ -586,6 +755,32 @@ mod tests {
         }
         deliver(&root, &[one("b", "2"), one("a", "2")], None).unwrap();
         assert_eq!(names(&root), ["a", "b", LIST]);
+    }
+
+    /// Windows lets it be written and not be replaced, which shows only
+    /// when it is moved: after others were.
+    #[test]
+    #[cfg(windows)]
+    fn a_file_that_fails_late_is_named_and_the_next_stage_finishes() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let root = Scratch::new();
+        deliver(&root, &[one("a", "1"), one("b", "1")], None).unwrap();
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3) // reading and writing, not deleting
+            .open(root.join("b"))
+            .unwrap();
+        let error = deliver(&root, &[one("a", "2"), one("b", "2")], None).unwrap_err();
+        let Error::InUse { file, by } = &error else {
+            panic!("{error}");
+        };
+        assert!(file.ends_with("b") && !by.is_empty(), "{error}");
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "2");
+        assert!(root.join(JOURNAL).exists());
+        drop(open);
+        deliver(&root, &[one("a", "2"), one("b", "2")], None).unwrap();
+        assert_eq!(names(&root), ["a", "b", LIST]);
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "2");
     }
 
     /// As in a program that runs: nobody has the file open, and Windows

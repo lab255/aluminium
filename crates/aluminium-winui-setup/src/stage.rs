@@ -71,7 +71,8 @@ impl Setup {
     /// Every file is checked against the pin, wherever it came from. A
     /// folder that is staged into while its program runs, or that has a file
     /// of another origin in the way, is left as it was; if a stage is
-    /// stopped in its last step, the next one finishes it.
+    /// stopped in its last step, the next one finishes it. Links and
+    /// junctions inside the folder are followed: they are the app's doing.
     ///
     /// # Errors
     ///
@@ -91,10 +92,11 @@ impl Setup {
         }
         let pin = Pin::of(arch);
         let made = pin.files.iter().find(|(file, _)| file.path == RESOURCES);
-        let (_, hash) = made.expect("pin/files.txt has the merged file");
-        // The right one may be there from an earlier stage. If it has to be
-        // made, what makes it is looked for before anything is downloaded.
-        let there = checked(&folder.join(RESOURCES), hash).ok();
+        let (made, hash) = made.expect("pin/files.txt has the merged file");
+        // The right one may be there from an earlier stage, beside the parts
+        // it was made of. If it has to be made, what makes it is looked for
+        // before anything is downloaded.
+        let there = merged_before(folder, &pin);
         let makepri = match (&there, &self.resources) {
             (None, None) => Some(resources::makepri()?),
             _ => None,
@@ -107,7 +109,9 @@ impl Setup {
             }
             (None, Some(tool)) => {
                 from.replace(tool.clone());
-                resources::merge(tool, parts)
+                let folder = std::path::absolute(folder)
+                    .map_err(|error| Error::File(folder.to_path_buf(), error))?;
+                resources::merge(tool, parts, folder.parent().unwrap_or(&folder))
             }
             (None, None) => Ok(there.clone().expect("or there is a tool")),
         };
@@ -116,12 +120,13 @@ impl Setup {
             &pin,
             &Source::nuget(self.cache.clone())?,
             &|parts| {
-                let made = merge(parts)?;
-                let found = sha256_of(&made);
-                if found != *hash {
-                    return Err(Error::Resources(from.borrow().clone(), made.len(), found));
+                let merged = merge(parts)?;
+                let found = sha256_of(&merged);
+                if found != *hash || merged.len() as u64 != made.size {
+                    let from = from.borrow().clone();
+                    return Err(Error::Resources(from, merged.len(), found));
                 }
-                Ok(made)
+                Ok(merged)
             },
         )
     }
@@ -152,15 +157,26 @@ impl Setup {
             in_place: same_file(&p.from, &folder.join(&p.name)),
             write: &write,
         });
-        let list = deliver(folder, &files, delivered.as_ref())?;
+        let others = pin.files.iter().filter(|(file, _)| !self.wants(file));
+        let others: Vec<_> = others.copied().collect();
+        let done = deliver(folder, &pin.name, &files, &others, delivered.as_ref())?;
+        let replaced = done.replaced.map(|other| {
+            format!(
+                "{} had the files of {other}, which are replaced by those of {}. If two apps \
+                 share that folder, move both to one version of Aluminium",
+                folder.display(),
+                pin.name
+            )
+        });
+        let note = program.as_ref().and_then(|p| p.note.clone());
         let mut paths: Vec<String> = files.iter().map(|(path, _)| path.to_string()).collect();
         paths.push(crate::pin::LIST.into());
         let bytes: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
         let staged = Staged {
             folder: folder.to_path_buf(),
             paths,
-            bytes: (bytes + list.len()) as u64,
-            notes: program.iter().filter_map(|p| p.note.clone()).collect(),
+            bytes: (bytes + done.list.len()) as u64,
+            notes: replaced.into_iter().chain(note).collect(),
             program: program.map(|p| folder.join(p.name)),
         };
         Ok((staged, manifest))
@@ -221,14 +237,14 @@ impl Setup {
             .filter(|(file, _)| file.package == package.name && self.wants(file));
         let files = wanted.map(|(file, hash)| {
             let from = folder.join(source(file, pin.arch));
-            Ok((file.path, checked(&from, hash)?))
+            Ok((file.path, checked(&from, Some(file.size), hash)?))
         });
         let files = files.collect::<Result<_>>()?;
         let servers = match package.classes {
             None => Vec::new(),
             Some(hash) => {
                 let from = folder.join(CLASSES);
-                let text = checked(&from, hash)?;
+                let text = checked(&from, None, hash)?;
                 manifest::servers(&String::from_utf8_lossy(&text))
                     .map_err(|why| Error::Manifest(from, why))?
             }
@@ -285,6 +301,18 @@ impl Setup {
         };
         Ok((manifest, prepared))
     }
+}
+
+/// The merged file of an earlier stage, if it and its parts are this pin's.
+fn merged_before(folder: &Path, pin: &Pin) -> Option<Vec<u8>> {
+    let mut merged = None;
+    for (file, hash) in pin.files.iter().filter(|(f, _)| f.path.ends_with(".pri")) {
+        let bytes = checked(&folder.join(file.path), Some(file.size), hash).ok()?;
+        if file.path == RESOURCES {
+            merged = Some(bytes);
+        }
+    }
+    merged
 }
 
 /// A program that a stage takes along.
@@ -402,6 +430,7 @@ mod tests {
         }
         fs::write(folder.join(CLASSES), FRAGMENT).unwrap();
         let pin = Pin {
+            name: "small".into(),
             arch: Arch::X64,
             packages: vec![Package {
                 name: "Some.Package",
@@ -443,7 +472,8 @@ mod tests {
         none.stage_pin(&to, &pin, &source, &joined).unwrap();
         assert_eq!(
             list(&to),
-            "a.dll\na.pri\nb.pri\nen-us/a.mui\nresources.pri\nwinui-files.txt\n"
+            "# Put here by aluminium-winui-setup: small\n\
+             a.dll\na.pri\nb.pri\nen-us/a.mui\nresources.pri\nwinui-files.txt\n"
         );
         let german = Setup::new().languages(Languages::Only(vec!["DE-de".into()]));
         german.stage_pin(&to, &pin, &source, &joined).unwrap();
@@ -476,7 +506,46 @@ mod tests {
         assert!(matches!(error, Err(Error::Download { .. })));
         let now = fs::read_to_string(to.join("a.dll")).unwrap();
         assert_eq!(now, "of an earlier version");
-        assert_eq!(list(&to).lines().count(), 7);
+        assert_eq!(list(&to).lines().count(), 8);
+    }
+
+    /// Another pin's files are said to be replaced, by both names.
+    #[test]
+    fn the_note_names_both_pins() {
+        let root = Scratch::new();
+        let (mut pin, source) = small(&root);
+        let to = root.join("app");
+        let stage = |pin: &Pin| Setup::new().stage_pin(&to, pin, &source, &joined);
+        assert_eq!(stage(&pin).unwrap().0.notes, [""; 0]);
+        pin.name = "other".into();
+        let notes = stage(&pin).unwrap().0.notes;
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("of small,") && notes[0].contains("of other."));
+        assert_eq!(stage(&pin).unwrap().0.notes, [""; 0]);
+    }
+
+    /// A part that changed: the merged file made of the old one, right or
+    /// not by its own hash, is not taken again.
+    #[test]
+    fn a_merged_file_counts_only_beside_its_parts() {
+        let root = Scratch::new();
+        let (mut pin, source) = small(&root);
+        let to = root.join("app");
+        let merged = "a.pri+b.pri";
+        pin.files.push((
+            File {
+                package: "-",
+                size: merged.len() as u64,
+                path: RESOURCES,
+            },
+            sha256_of(merged.as_bytes()).leak(),
+        ));
+        assert_eq!(merged_before(&to, &pin), None);
+        Setup::new().stage_pin(&to, &pin, &source, &joined).unwrap();
+        assert_eq!(merged_before(&to, &pin).unwrap(), merged.as_bytes());
+        let part = pin.files.iter().position(|(f, _)| f.path == "a.pri");
+        pin.files[part.unwrap()].1 = sha256_of(b"new").leak();
+        assert_eq!(merged_before(&to, &pin), None);
     }
 
     #[test]

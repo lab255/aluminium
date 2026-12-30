@@ -46,6 +46,8 @@ mod scratch;
 mod setup;
 #[cfg(feature = "stage")]
 mod stage;
+#[cfg(feature = "stage")]
+mod work;
 
 pub use check::{check, Unusable};
 pub use pin::Arch;

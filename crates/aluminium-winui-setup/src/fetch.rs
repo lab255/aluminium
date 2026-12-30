@@ -14,6 +14,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::pin::Package;
+use crate::work::Folder;
 use crate::{Error, Result};
 
 const NUGET: &str = "https://api.nuget.org/v3-flatcontainer";
@@ -61,13 +62,8 @@ impl Source {
                 done => return done,
             }
         }
-        make_folder(&self.cache)?;
         let by_hand = self.cache.join(format!("{name}.nupkg"));
-        let work = self
-            .cache
-            .join(format!("{name}.{}.part", std::process::id()));
-        let _ = fs::remove_dir_all(&work);
-        make_folder(&work)?;
+        let work = Folder::new(&self.cache, &name)?;
         let done = self.bring(package, &by_hand, &work).and_then(|()| {
             if there {
                 // Another build may have done the same already.
@@ -79,7 +75,7 @@ impl Source {
                 Ok(()) => Ok(()),
             }
         });
-        let _ = fs::remove_dir_all(&work);
+        drop(work);
         done?;
         take(&folder)
     }
@@ -212,9 +208,16 @@ fn make_folder(folder: &Path) -> Result<()> {
 }
 
 /// The file's bytes, if they are the pin's.
-pub(crate) fn checked(path: &Path, sha256: &str) -> Result<Vec<u8>> {
+pub(crate) fn checked(path: &Path, size: Option<u64>, sha256: &str) -> Result<Vec<u8>> {
     match fs::read(path) {
-        Ok(bytes) if sha256_of(&bytes) == sha256 => Ok(bytes),
+        Ok(bytes)
+            if size.is_none_or(|size| bytes.len() as u64 == size)
+                && sha256_of(&bytes) == sha256 =>
+        {
+            Ok(bytes)
+        }
+        // Windows says "access denied" for it.
+        Err(_) if path.is_dir() => Err(Error::Changed(path.to_path_buf())),
         Ok(_) => Err(Error::Changed(path.to_path_buf())),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Err(Error::Changed(path.to_path_buf()))
@@ -289,7 +292,7 @@ mod tests {
 
     /// The one file of the package, unpacked: "hello".
     fn hello(folder: &Path) -> Result<Vec<u8>> {
-        checked(&folder.join("a.txt"), &sha256_of(b"hello"))
+        checked(&folder.join("a.txt"), Some(5), &sha256_of(b"hello"))
     }
 
     fn left(cache: &Path) -> Vec<String> {
@@ -327,13 +330,22 @@ mod tests {
             assert_eq!(source.package(&package, hello).unwrap(), b"hello");
             assert_eq!(left(&source.cache), ["Some.Package.1.0"]);
         }
+        // A folder instead of the file.
+        fs::remove_file(folder.join("a.txt")).unwrap();
+        fs::create_dir(folder.join("a.txt")).unwrap();
+        assert_eq!(source.package(&package, hello).unwrap(), b"hello");
+        // A size in the pin that is not the file's, with its hash.
+        let size = source.package(&package, |folder| {
+            checked(&folder.join("a.txt"), Some(99), &sha256_of(b"hello"))
+        });
+        assert!(matches!(size, Err(Error::Changed(_))));
         // A file instead of the folder.
         fs::remove_dir_all(&folder).unwrap();
         fs::write(&folder, "").unwrap();
         assert_eq!(source.package(&package, hello).unwrap(), b"hello");
         // The right package without the file: an error, not a third time.
         let error = source.package(&package, |folder| {
-            checked(&folder.join("b.txt"), &sha256_of(b"hello"))
+            checked(&folder.join("b.txt"), Some(5), &sha256_of(b"hello"))
         });
         assert!(matches!(error, Err(Error::Changed(_))));
         // Offline the error is the network's, and the folder stays.
