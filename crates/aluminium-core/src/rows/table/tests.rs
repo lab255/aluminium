@@ -865,6 +865,25 @@ fn a_new_estimate_leaves_the_heights_of_the_rows_held(p: TablePolicy) {
     assert_eq!(t.top_of(3), 94.0);
 }
 
+/// A row that was released keeps the height it was given, until an estimate
+/// equals it: then it is a row that was not measured, on every platform.
+fn a_released_row_follows_an_estimate_that_equals_its_height(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
+    t.put(
+        T,
+        vec![row(1, 1001, 30.0), row(2, 1002, 35.0), row(3, 1003, 30.0)],
+    );
+    t.release(&[RowId(1001), RowId(1002)]);
+    let mut heights = |estimate| {
+        t.set_model(T, model(estimate, TableSelection::Multiple));
+        [1, 2, 3].map(|i| t.height_of(i))
+    };
+    assert_eq!(heights(26.0), [30.0, 35.0, 30.0]);
+    assert_eq!(heights(30.0), [30.0, 35.0, 30.0]);
+    // Row 3 is held.
+    assert_eq!(heights(40.0), [40.0, 35.0, 30.0]);
+}
+
 /// An edit that cannot be applied changes nothing: not the rows, and not
 /// what waits for a row or follows one.
 fn an_edit_that_is_refused_changes_nothing(p: TablePolicy) {
@@ -1074,6 +1093,7 @@ on_every_platform! {
     a_column_zero_wide_fills_the_rest_of_the_viewport,
     random_messages_leave_the_table_as_they_leave_a_plain_list,
     a_new_estimate_leaves_the_heights_of_the_rows_held,
+    a_released_row_follows_an_estimate_that_equals_its_height,
     an_edit_that_is_refused_changes_nothing,
     a_put_that_names_a_row_twice_is_refused,
     the_second_click_of_another_row_is_no_double_click,

@@ -3268,7 +3268,9 @@ event for the destroyed widget.
 estimate. The backend owns the scroll anchor (a row and its distance from
 the viewport's top, in `f64`, never sent) and restores it after every edit
 or height change; `AnchorRule` overrides it for one edit. Offsets are
-computed in `f64`; the protocol sends indexes, never offsets.
+computed in `f64`; the protocol sends indexes, never offsets. A released row
+keeps the height it was given until `ForgetRowHeights`, or until a new
+estimate equals it: from then on it follows the estimate.
 
 **Clicks.** A double click is two clicks of one row, whatever the platform
 counts by place and time: a first press on blank space, or on a row that its
