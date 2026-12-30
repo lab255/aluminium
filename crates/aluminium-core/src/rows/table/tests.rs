@@ -925,6 +925,22 @@ fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
     }
 }
 
+/// Emptied and filled again, a table keeps its topmost row in its place as
+/// before: rows that come above it are above it.
+fn a_table_emptied_and_filled_again_keeps_its_top_row(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
+    let splices = [(0, 50, 0), (0, 0, 40), (0, 0, 2)];
+    for (i, (at, removed, inserted)) in splices.into_iter().enumerate() {
+        let edit = RowEdit::Splice {
+            at,
+            removed,
+            inserted,
+        };
+        t.edit(T, i as u64 + 2, edit, AnchorRule::KeepTop);
+    }
+    assert_eq!((t.offset(), t.anchor()), (48.0, Some((2, 0.0))));
+}
+
 /// A new estimate is for the rows whose heights are not known: the rows
 /// held keep theirs, those given at the old estimate too.
 fn a_new_estimate_leaves_the_heights_of_the_rows_held(p: TablePolicy) {
@@ -1203,6 +1219,7 @@ on_every_platform! {
     scroll_to_a_row_not_held_aligns_again_once_it_comes,
     a_column_zero_wide_fills_the_rest_of_the_viewport,
     random_messages_leave_the_table_as_they_leave_a_plain_list,
+    a_table_emptied_and_filled_again_keeps_its_top_row,
     a_new_estimate_leaves_the_heights_of_the_rows_held,
     a_released_row_follows_an_estimate_that_equals_its_height,
     an_edit_that_is_refused_changes_nothing,

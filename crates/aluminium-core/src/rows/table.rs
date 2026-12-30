@@ -764,6 +764,10 @@ impl TableState {
                 inserted,
             } => {
                 let (at, removed, inserted) = (*at, *removed, *inserted);
+                // An emptied table has no row to keep in its place.
+                if removed == self.count && inserted == 0 {
+                    self.anchor = None;
+                }
                 self.anchor = self.anchor.map(|(a, d)| {
                     if a < at {
                         (a, d)
