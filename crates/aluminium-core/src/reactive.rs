@@ -839,9 +839,11 @@ fn track(key: SignalKey) {
             return;
         }
         sig.last_tracked = Some((observer, generation));
-        // A nested effect run can interleave stamps and let an outer effect
-        // subscribe twice; that's harmless (the back-index bookkeeping keeps
-        // every entry individually consistent, and `queued` dedups notify).
+        // A nested effect that reads the signal takes the stamp, so an outer
+        // one that reads around it subscribes again each time. Each entry
+        // then has a back-index of its own, which
+        // `remove_effect_subscriptions` has to tell apart; `notify` queues
+        // the effect once.
         eff.deps.push((key, sig.subscribers.len()));
         sig.subscribers.push(observer);
     });
@@ -878,10 +880,11 @@ fn remove_effect_subscriptions(rt: &mut Runtime, ekey: EffectKey) {
         Some(eff) => std::mem::take(&mut eff.deps),
         None => return,
     };
-    // O(1) per dep: `swap_remove` at the recorded index, then re-point the
-    // back-index of whichever subscription got moved into the hole — which
-    // may be another entry of this very effect (its deps were taken above,
-    // so patch the local list).
+    // Per dep a `swap_remove` at the recorded index, then re-point the
+    // back-index of whichever subscription got moved into the hole. That
+    // may be another entry of this very effect: its deps were taken above,
+    // so patch the local list, and only what is still to come. An entry
+    // that is done keeps its old index, which can be the one looked for.
     let mut i = 0;
     while i < deps.len() {
         let (skey, idx) = deps[i];
@@ -894,9 +897,9 @@ fn remove_effect_subscriptions(rt: &mut Runtime, ekey: EffectKey) {
         if let Some(&moved) = sig.subscribers.get(idx) {
             let old_index = sig.subscribers.len();
             let moved_deps = if moved == ekey {
-                &mut deps
+                &mut deps[i..]
             } else if let Some(eff) = rt.effects.get_mut(moved) {
-                &mut eff.deps
+                &mut eff.deps[..]
             } else {
                 continue;
             };
@@ -1607,5 +1610,320 @@ mod tests {
         }
         let after = with_rt(|rt| rt.signals.len());
         assert_eq!(after, before, "live signal slots after 100 closed handles");
+    }
+
+    /// An effect that reads one signal around each of several nested effects
+    /// that read it too holds several subscriptions to it.
+    #[test]
+    fn an_effect_with_many_subscriptions_to_one_signal_is_disposed() {
+        for nested in 0..12 {
+            let runs = Rc::new(Cell::new(0));
+            let seen = runs.clone();
+            let theme = signal(0);
+            let (scope, ()) = create_scope(|| {
+                effect(move || {
+                    seen.set(seen.get() + 1);
+                    for _ in 0..nested {
+                        theme.get();
+                        create_scope(|| effect(move || theme.with(|_| ())));
+                    }
+                    theme.get();
+                });
+            });
+            theme.set(1);
+            assert_eq!(runs.get(), 2, "once a write, however often it reads");
+            dispose_scope(scope);
+            theme.set(2);
+            assert_eq!(runs.get(), 2);
+            check_subscriptions();
+        }
+    }
+
+    /// Every subscription is known at both ends, each to the other.
+    fn check_subscriptions() {
+        with_rt(|rt| {
+            let mut held = 0;
+            for (ekey, effect) in &rt.effects {
+                let mut seen = std::collections::HashSet::new();
+                for &(skey, at) in &effect.deps {
+                    // A signal that is gone took its list along.
+                    let Some(signal) = rt.signals.get(skey) else {
+                        continue;
+                    };
+                    assert_eq!(signal.subscribers.get(at), Some(&ekey));
+                    assert!(seen.insert((skey, at)), "two for one entry");
+                    held += 1;
+                }
+            }
+            let listed: usize = rt.signals.values().map(|s| s.subscribers.len()).sum();
+            assert_eq!(held, listed, "an entry that no effect knows");
+        });
+    }
+
+    /// What an effect does in a run, or a test inside a `track` call.
+    enum Step {
+        Read(usize),
+        /// Make an effect, in a scope of its own.
+        Nest(Rc<Vec<Step>>),
+        /// Dispose one of those made here, if there are any.
+        Drop(usize),
+    }
+
+    fn random_steps(below: &mut impl FnMut(usize) -> usize, depth: usize) -> Rc<Vec<Step>> {
+        let steps = (0..below(9)).map(|_| match below(6) {
+            0 | 1 if depth < 3 => Step::Nest(random_steps(below, depth + 1)),
+            2 => Step::Drop(below(8)),
+            _ => Step::Read(below(SIGNALS)),
+        });
+        Rc::new(steps.collect())
+    }
+
+    const SIGNALS: usize = 4;
+
+    /// The runtime, doing the steps.
+    #[derive(Default)]
+    struct Real {
+        signals: RefCell<Vec<(Scope, Signal<u32>)>>,
+        made: Cell<usize>,
+        ran: RefCell<Vec<usize>>,
+    }
+
+    type Made = Rc<RefCell<Vec<Scope>>>;
+
+    impl Real {
+        fn signal() -> (Scope, Signal<u32>) {
+            create_scope(|| signal(0))
+        }
+
+        fn number(&self) -> usize {
+            self.made.replace(self.made.get() + 1)
+        }
+
+        fn effect(self: &Rc<Self>, steps: &Rc<Vec<Step>>) -> Scope {
+            let (real, steps, made) = (self.clone(), steps.clone(), Made::default());
+            let number = self.number();
+            let run = move || {
+                real.ran.borrow_mut().push(number);
+                // As a `Dyn` does; the order is no promise.
+                let mut old = std::mem::take(&mut *made.borrow_mut());
+                if number.is_multiple_of(2) {
+                    old.reverse();
+                }
+                old.into_iter().for_each(dispose_scope);
+                real.steps(&steps, &made);
+            };
+            create_scope(|| effect(run)).0
+        }
+
+        fn tracker(self: &Rc<Self>) -> (Scope, Tracker, Made) {
+            let (real, number) = (self.clone(), self.number());
+            let heard = move || real.ran.borrow_mut().push(number);
+            let (scope, tracker) = create_scope(|| tracker(heard));
+            (scope, tracker, Made::default())
+        }
+
+        fn steps(self: &Rc<Self>, steps: &[Step], made: &Made) {
+            for step in steps {
+                match step {
+                    Step::Read(at) => {
+                        let (_, signal) = self.signals.borrow()[*at];
+                        signal.with(|_| ());
+                    }
+                    Step::Nest(steps) => {
+                        let scope = self.effect(steps);
+                        made.borrow_mut().push(scope);
+                    }
+                    Step::Drop(at) => {
+                        let mut made = made.borrow_mut();
+                        if !made.is_empty() {
+                            let at = at % made.len();
+                            dispose_scope(made.remove(at));
+                        }
+                    }
+                }
+                check_subscriptions();
+            }
+        }
+    }
+
+    /// The same without a runtime: an effect hears the signals it has read.
+    #[derive(Default)]
+    struct Model {
+        signals: Vec<usize>,
+        made: usize,
+        ran: Vec<usize>,
+        effects: BTreeMap<usize, ModelEffect>,
+    }
+
+    #[derive(Default)]
+    struct ModelEffect {
+        /// `None` for a tracker.
+        steps: Option<Rc<Vec<Step>>>,
+        reads: std::collections::BTreeSet<usize>,
+        made: Vec<usize>,
+    }
+
+    impl Model {
+        fn effect(&mut self, steps: Option<Rc<Vec<Step>>>) -> usize {
+            let number = self.made;
+            self.made += 1;
+            let runs = steps.is_some();
+            let effect = ModelEffect {
+                steps,
+                ..Default::default()
+            };
+            self.effects.insert(number, effect);
+            if runs {
+                self.run(number);
+            }
+            number
+        }
+
+        fn run(&mut self, number: usize) {
+            self.ran.push(number);
+            let effect = self.effects.get_mut(&number).unwrap();
+            effect.reads.clear();
+            if let Some(steps) = effect.steps.clone() {
+                for old in std::mem::take(&mut effect.made) {
+                    self.dispose(old);
+                }
+                self.steps(number, &steps);
+            }
+        }
+
+        fn steps(&mut self, number: usize, steps: &[Step]) {
+            for step in steps {
+                let made = match step {
+                    Step::Nest(steps) => Some(self.effect(Some(steps.clone()))),
+                    _ => None,
+                };
+                let effect = self.effects.get_mut(&number).unwrap();
+                effect.made.extend(made);
+                match step {
+                    Step::Read(at) => drop(effect.reads.insert(self.signals[*at])),
+                    Step::Drop(at) if !effect.made.is_empty() => {
+                        let old = effect.made.remove(at % effect.made.len());
+                        self.dispose(old);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn dispose(&mut self, number: usize) {
+            for made in self.effects.remove(&number).unwrap().made {
+                self.dispose(made);
+            }
+        }
+
+        fn write(&mut self, signals: &[usize]) {
+            let written: Vec<usize> = signals.iter().map(|at| self.signals[*at]).collect();
+            let hears =
+                |(_, e): &(&usize, &ModelEffect)| written.iter().any(|s| e.reads.contains(s));
+            let queue: Vec<usize> = self.effects.iter().filter(hears).map(|(n, _)| *n).collect();
+            for number in queue {
+                if self.effects.contains_key(&number) {
+                    self.run(number);
+                }
+            }
+        }
+    }
+
+    /// Effects in effects, trackers, writes and disposals in any order: the
+    /// same ones run as in the model, as often and in the same order, and no
+    /// subscription is ever wrong.
+    #[test]
+    fn random_effects_run_as_in_a_plain_model() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut most = 0;
+        for round in 0..200 {
+            let (real, mut model) = (Rc::new(Real::default()), Model::default());
+            real.signals
+                .borrow_mut()
+                .extend((0..SIGNALS).map(|_| Real::signal()));
+            model.signals.extend(0..SIGNALS);
+            let mut effects: Vec<(Scope, usize)> = Vec::new();
+            let mut trackers: Vec<(Scope, Tracker, Made, usize)> = Vec::new();
+            for step in 0..30 {
+                match below(8) {
+                    0 | 1 => {
+                        let steps = random_steps(&mut below, 0);
+                        effects.push((real.effect(&steps), model.effect(Some(steps))));
+                    }
+                    2 => {
+                        let (scope, tracker, made) = real.tracker();
+                        trackers.push((scope, tracker, made, model.effect(None)));
+                    }
+                    3 | 4 if !trackers.is_empty() => {
+                        let steps = random_steps(&mut below, 1);
+                        let (scope, tracker, made, number) = &trackers[below(trackers.len())];
+                        run_in_scope(*scope, || tracker.track(|| real.steps(&steps, made)));
+                        model.steps(*number, &steps);
+                    }
+                    5 if !effects.is_empty() => {
+                        let (scope, number) = effects.remove(below(effects.len()));
+                        dispose_scope(scope);
+                        model.dispose(number);
+                    }
+                    6 if !trackers.is_empty() && below(2) == 0 => {
+                        let (scope, _, _, number) = trackers.remove(below(trackers.len()));
+                        dispose_scope(scope);
+                        model.dispose(number);
+                    }
+                    6 => {
+                        // A signal goes while effects still hold it.
+                        let at = below(SIGNALS);
+                        let old =
+                            std::mem::replace(&mut real.signals.borrow_mut()[at], Real::signal());
+                        dispose_scope(old.0);
+                        model.signals[at] = SIGNALS + round * 30 + step;
+                    }
+                    _ => {
+                        let written: Vec<usize> = (0..=below(2)).map(|_| below(SIGNALS)).collect();
+                        batch(|| {
+                            for at in &written {
+                                let (_, signal) = real.signals.borrow()[*at];
+                                signal.set(0);
+                            }
+                        });
+                        model.write(&written);
+                    }
+                }
+                check_subscriptions();
+                assert_eq!(*real.ran.borrow(), model.ran, "round {round}, step {step}");
+                most = most.max(most_to_one_signal());
+            }
+            while !effects.is_empty() {
+                dispose_scope(effects.remove(below(effects.len())).0);
+                check_subscriptions();
+            }
+            for (scope, ..) in trackers {
+                dispose_scope(scope);
+                check_subscriptions();
+            }
+            for (scope, _) in real.signals.take() {
+                dispose_scope(scope);
+            }
+            assert_eq!(live_counts(), (0, 0, 0));
+        }
+        assert!(most > 4, "the case this is for: {most}");
+    }
+
+    /// The most subscriptions that one effect has to one signal.
+    fn most_to_one_signal() -> usize {
+        with_rt(|rt| {
+            let of = |deps: &[(SignalKey, usize)]| {
+                let count =
+                    |(s, _): &(SignalKey, usize)| deps.iter().filter(|(t, _)| t == s).count();
+                deps.iter().map(count).max().unwrap_or(0)
+            };
+            rt.effects.values().map(|e| of(&e.deps)).max().unwrap_or(0)
+        })
     }
 }
