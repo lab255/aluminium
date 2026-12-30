@@ -7,6 +7,12 @@
 //! input method is turned on: that writes the user's settings
 //! (`TF_IPPMF_ENABLEPROFILE`), and so does Microsoft's Japanese one by itself
 //! the first time it runs. The keyboard layout stays what it is.
+//!
+//! Windows itself keeps one thing: the place of its own composition window,
+//! under `HKCU\Software\Microsoft\CTF\CUAS`, from the first composition of any
+//! kind in a process. Nobody can tell whose that key is, so nothing here
+//! touches it, and tests that compose run where it matters to no one
+//! ([`may_compose`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,7 +26,20 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
 use windows::Win32::UI::TextServices::*;
 
-use super::driver_place::Place;
+/// Whether this test may compose here, with this input method or the driver's
+/// messages: in CI, or where `ALUMINIUM_TEST_COMPOSITION=1` asks for it.
+/// Otherwise it says that the test is skipped.
+pub(super) fn may_compose() -> bool {
+    let asked = std::env::var("ALUMINIUM_TEST_COMPOSITION").as_deref() == Ok("1");
+    let may = asked || std::env::var_os("CI").is_some();
+    if !may {
+        eprintln!(
+            "skipped: a composition makes Windows write to the user's registry; \
+             set ALUMINIUM_TEST_COMPOSITION=1 to compose"
+        );
+    }
+    may
+}
 
 type Edit = Box<dyn Fn(u32) -> Result<()>>;
 
@@ -186,6 +205,9 @@ impl TextService {
     /// `None`, with a message, on a machine that lets no input method run; in
     /// CI that is a failure, or nobody would notice.
     pub(super) fn start() -> Option<Self> {
+        if !may_compose() {
+            return None;
+        }
         match Self::try_start() {
             Ok(service) => Some(service),
             Err(error) => {
@@ -276,9 +298,9 @@ impl TextService {
     }
 }
 
-/// What a [`TextService`] could leave behind: the layouts there are, the one
-/// in use, and the key that [`Place`] looks after.
-pub(super) fn machine() -> (Vec<isize>, isize, bool) {
+/// What a [`TextService`] could leave behind: the layouts there are, and the
+/// one in use.
+pub(super) fn machine() -> (Vec<isize>, isize) {
     let mut there = [HKL::default(); 64];
     // SAFETY: plain queries; the list is valid for writes.
     let (n, active) = unsafe {
@@ -289,5 +311,5 @@ pub(super) fn machine() -> (Vec<isize>, isize, bool) {
     };
     let mut all: Vec<isize> = there[..n].iter().map(|l| l.0 as isize).collect();
     all.sort_unstable();
-    (all, active.0 as isize, Place::there())
+    (all, active.0 as isize)
 }

@@ -1067,6 +1067,12 @@ impl Scenario {
         })
     }
 
+    /// Whether a step has an input method compose.
+    pub fn composes(&self) -> bool {
+        let composes = |step: &Step| matches!(step, Step::Compose { .. });
+        self.steps.iter().any(composes)
+    }
+
     /// Click the main window's close button.
     pub fn request_close(self) -> Self {
         self.step(Step::Window {

@@ -408,6 +408,9 @@ fn tab_leaves_a_control_with_several_lines() {
 #[test]
 fn an_editor_types_tabs_and_ctrl_tab_leaves_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let both = Modifiers::CONTROL | Modifiers::SHIFT;
     for surface in [false, true] {
         let mut driver = start(window(move || {
@@ -925,13 +928,11 @@ fn a_dpi_change_reports_the_new_window_scale() {
 #[test]
 fn a_text_write_during_composition_is_held_then_discarded_and_the_commit_stands() {
     let _serial = serial();
-    let mut driver = start(window(|| {
-        let text = signal(String::new());
-        Column::new()
-            .child(TextInput::new().bind(text))
-            .child(Button::new("write").on_click(move || text.set("from the app".into())))
-            .into()
-    }));
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
+    let text = signal(String::new());
+    let mut driver = start(window(move || TextInput::new().bind(text).into()));
     let input = nth(&driver, WidgetKind::TextInput, 0);
     let hwnd = driver.hwnd(input).unwrap();
     driver.perform(input, NativeAction::Focus);
@@ -941,8 +942,10 @@ fn a_text_write_during_composition_is_held_then_discarded_and_the_commit_stands(
     }
     driver.pump(SETTLE);
     // The core does not know about the composition yet: its write reaches
-    // the backend, which must hold it.
-    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    // the backend, which must hold it. No press writes it: that would end the
+    // composition.
+    let write = driver.core().handle().setter(&text);
+    write.set("from the app".into());
     driver.pump(SETTLE);
     assert_eq!(
         driver.snapshot(input).unwrap().text.as_deref(),

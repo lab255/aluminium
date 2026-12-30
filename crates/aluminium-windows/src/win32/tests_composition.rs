@@ -16,7 +16,8 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind, WindowId};
 
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, window, SETTLE};
-use super::tests_text_service::{machine, TextService};
+use super::tests_drawn_menus::until;
+use super::tests_text_service::{machine, may_compose, TextService};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_SETSEL;
@@ -100,7 +101,10 @@ fn app(script: &Script, table: bool) -> App {
 /// The window in front (the Text Services Framework serves the thread that
 /// has it), and an input method in it. `None`, with a message, where there can
 /// be none.
-fn with_input_method(app: App) -> Option<(TextService, Win32TestDriver)> {
+pub(super) fn with_input_method(app: App) -> Option<(TextService, Win32TestDriver)> {
+    if !may_compose() {
+        return None;
+    }
     let mut driver = Win32TestDriver::new(app).expect("start the backend");
     super::driver_front::bring_to_front(driver.window_hwnd(WindowId(1)).unwrap());
     driver.pump(SETTLE);
@@ -396,17 +400,19 @@ fn composed_text_stays_in_a_table_s_cell() {
 #[test]
 fn a_composition_is_over_with_the_focus_though_nobody_says_so() {
     let _serial = serial();
+    if !may_compose() {
+        return;
+    }
     let script = Script::default();
     let mut driver = Win32TestDriver::new(app(&script, false)).expect("start the backend");
     driver.pump(SETTLE);
     let field = nth(&driver, WidgetKind::TextInput, 0);
     let run = |driver: &mut Win32TestDriver, order: Order| {
         script.orders.borrow_mut().push(order);
-        let end = Instant::now() + Duration::from_millis(100);
-        while Instant::now() < end {
-            driver.pump(Duration::from_millis(1));
-        }
-        assert!(script.orders.borrow().is_empty());
+        until(driver, "the app's order", |driver| {
+            script.orders.borrow().is_empty()
+                && driver.focused() == driver.session().shared.reported_focus.get()
+        });
     };
     run(&mut driver, Order::Focus(0));
     driver.compose_text(field, "か").unwrap();
@@ -504,33 +510,38 @@ impl Numbers {
         let hwnd = self.driver.hwnd(self.field).unwrap();
         // SAFETY: posting to a live control of this thread.
         unsafe { PostMessageW(Some(hwnd), WM_CHAR, WPARAM(digit as usize), LPARAM(1)) }.unwrap();
-        self.run();
-        assert_eq!(super::widgets::get_window_text(hwnd), digit.to_string());
+        until(&mut self.driver, "the digit", |_| {
+            super::widgets::get_window_text(hwnd) == digit.to_string()
+        });
     }
 
+    /// Handle what is there, and what comes of it.
     fn run(&mut self) {
-        let end = Instant::now() + Duration::from_millis(100);
-        while Instant::now() < end {
-            self.driver.pump(Duration::from_millis(1));
-        }
+        self.driver.pump(SETTLE);
     }
 
-    /// The field has heard of the composition, within five seconds, and has
-    /// had the time to tell more.
+    /// The field has heard of the composition, and has had the time to tell
+    /// more.
     fn composes(&mut self) {
-        let end = Instant::now() + Duration::from_secs(5);
-        while !composing(&self.driver, self.field) {
-            assert!(Instant::now() < end, "the field does not compose");
-            self.driver.pump(Duration::from_millis(1));
-        }
+        let field = self.field;
+        until(&mut self.driver, "a composition", |driver| {
+            composing(driver, field)
+        });
         self.run();
     }
 
-    /// The app moves the focus away.
+    /// The app moves the focus away, from its timer, and has heard what comes
+    /// of that.
     fn leave(&mut self) {
         self.leave.set(true);
+        let leave = self.leave.clone();
+        until(&mut self.driver, "the focus moves", |driver| {
+            let shared = &driver.session().shared;
+            !leave.get()
+                && shared.pending.borrow().is_empty()
+                && driver.focused() == shared.reported_focus.get()
+        });
         self.run();
-        assert!(!self.leave.get());
     }
 
     /// The values the backend told.

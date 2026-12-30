@@ -73,7 +73,6 @@ mod driver_alerts;
 mod driver_fiber;
 mod driver_front;
 pub(crate) mod driver_kinds;
-mod driver_place;
 pub(crate) mod driver_toolbar;
 mod environment;
 mod field_frame;

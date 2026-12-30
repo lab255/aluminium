@@ -721,6 +721,9 @@ fn each_search_item_has_its_own_field() {
 #[test]
 fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let query = signal(String::new());
     let log = Log::default();
     let l = log.clone();
@@ -794,6 +797,9 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
 #[test]
 fn a_composition_in_the_search_field_is_over_with_the_focus() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let query = signal(String::new());
     let log = Log::default();
     let l = log.clone();
@@ -907,6 +913,9 @@ fn commits_on_leaving(driver: &Win32TestDriver, item: ToolbarItemId, result: Opt
 #[test]
 fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let handle = FocusHandle::new();
     let log = Log::default();
     let (l, h) = (log.clone(), handle.clone());
@@ -959,6 +968,9 @@ fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
 #[test]
 fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     for by_app in [false, true] {
         let content = FocusHandle::new();
         let log = Log::default();
@@ -1092,6 +1104,9 @@ fn a_search_clicked_in_an_inactive_window_gets_the_first_character() {
 #[test]
 fn text_committed_before_a_search_was_disabled_is_reported_once() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     for removed in [false, true] {
         let (enabled, there) = (signal(true), signal(true));
         let log = Log::default();
