@@ -6,7 +6,7 @@
 //!   blinks on it, or the focus changes (the selection's paint and the
 //!   cursor's look follow it). A patch's shift moves the buffer's rows with
 //!   one `BitBlt`, and their dirty marks with them.
-//! * **Each frame** is composed in a second buffer (`behind::buffered`):
+//! * **Each frame** is composed in a second buffer (`buffer::buffered`):
 //!   paint 0's background, the rows' buffer at viewport row 0's place, the
 //!   marked text, the scroll indicator; then copied to the window at once.
 //! * **Cells** sit on whole device pixels: the core rounds the metrics up

@@ -2060,12 +2060,12 @@ fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC, print: bool) {
         right: p.size.0,
         bottom: p.size.1,
     };
-    let painted = super::behind::buffered(hdc, &all, |dc| {
+    let painted = super::buffer::buffered(hdc, &all, |dc| {
         paint_into(shared, dc, &all, &p);
         true
     });
     // Straight onto the window, then. A print's DC may start elsewhere,
-    // which Direct2D ignores (`behind::buffered`).
+    // which Direct2D ignores (`buffer::buffered`).
     if !painted && !print {
         paint_into(shared, hdc, &all, &p);
     }

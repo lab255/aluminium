@@ -34,10 +34,10 @@ use crate::logic::to_px;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    FillRect, IntersectClipRect, MapWindowPoints, OffsetRect, OffsetViewportOrgEx, RedrawWindow,
-    RestoreDC, SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-    HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, FillRect,
+    IntersectClipRect, MapWindowPoints, OffsetRect, OffsetViewportOrgEx, RedrawWindow, RestoreDC,
+    SaveDC, SelectObject, HBITMAP, HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+    RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, SendMessageW, GWL_STYLE, GW_CHILD,
@@ -1179,119 +1179,6 @@ pub(super) fn release_all(shared: &Shared) {
     shared.state.borrow_mut().snapshots = Snapshots::default();
 }
 
-/// A top-down 32-bit bitmap of `w` by `h` pixels, and those pixels.
-fn bitmap(w: i32, h: i32) -> Option<(HBITMAP, *mut std::ffi::c_void)> {
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits = std::ptr::null_mut();
-    // SAFETY: info and bits are valid for the call; the section owns its
-    // memory.
-    let made = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) };
-    Some((made.ok()?, bits))
-}
-
-/// A memory DC and its bitmap, released however the paint into it ends (a
-/// panic in it unwinds through here).
-struct Buffer {
-    dc: HDC,
-    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
-    bitmap: HBITMAP,
-    bits: *mut std::ffi::c_void,
-}
-
-impl Buffer {
-    fn new(like: HDC, w: i32, h: i32) -> Option<Buffer> {
-        let (bitmap, bits) = bitmap(w, h)?;
-        // SAFETY: a memory DC and bitmap owned by the guard.
-        unsafe {
-            let dc = CreateCompatibleDC(Some(like));
-            let old = SelectObject(dc, bitmap.into());
-            let selected = !old.is_invalid();
-            let buffer = Buffer {
-                dc,
-                old,
-                bitmap,
-                bits,
-            };
-            // Otherwise its paint would go nowhere, and a blank be copied.
-            selected.then_some(buffer)
-        }
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        // SAFETY: the DC and bitmap are owned here; the bitmap is
-        // deselected before both are deleted.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap.into());
-        }
-    }
-}
-
-/// Draw with `paint` into a bitmap of `rect`'s size, then copy it to `hdc`.
-/// Direct2D ignores a DC's origin and clipping, which a DC handed over with
-/// `WM_PRINTCLIENT` has. False when `paint` fails or `hdc` got nothing.
-pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -> bool {
-    buffered_with(hdc, rect, |dc, _| paint(dc))
-}
-
-/// [`buffered`], for a painter that reads what it drew: the bitmap's pixels
-/// come with its DC, top row first (blue in the low byte of each).
-pub(super) fn buffered_with(
-    hdc: HDC,
-    rect: &RECT,
-    paint: impl FnOnce(HDC, *const u32) -> bool,
-) -> bool {
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    if w <= 0 || h <= 0 {
-        return true;
-    }
-    let Some(buffer) = Buffer::new(hdc, w, h) else {
-        return false;
-    };
-    if !paint(buffer.dc, buffer.bits.cast()) {
-        return false;
-    }
-    #[cfg(test)]
-    if FAIL_COPY.with(std::cell::Cell::get) {
-        return false;
-    }
-    // SAFETY: both DCs are live for the copy.
-    unsafe {
-        BitBlt(
-            hdc,
-            rect.left,
-            rect.top,
-            w,
-            h,
-            Some(buffer.dc),
-            0,
-            0,
-            SRCCOPY,
-        )
-    }
-    .is_ok()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests: the copy out of [`buffered`] fails.
-    pub(super) static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
 /// Everything surface `id` covers, printed.
 fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
     let (behind, origin, size, below, key, face) = {
@@ -1339,7 +1226,7 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
     if size.0 <= 0 || size.1 <= 0 {
         return None;
     }
-    let (bitmap, _) = bitmap(size.0, size.1)?;
+    let (bitmap, _) = super::buffer::bitmap(size.0, size.1)?;
     let picture = Rc::new(Picture { bitmap, face });
     let mut at = RECT::default();
     let all = RECT {

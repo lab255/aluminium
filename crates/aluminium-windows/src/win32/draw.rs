@@ -891,7 +891,7 @@ pub(super) fn paint_clipped(
         GdiFlush, GetClipBox, IntersectRect, OffsetRect, NULLREGION,
     };
     if behind.clips.is_empty() {
-        return super::behind::buffered(hdc, rect, paint);
+        return super::buffer::buffered(hdc, rect, paint);
     }
     // What of the window shows: no more is worth cutting.
     let mut shown = RECT::default();
@@ -909,7 +909,7 @@ pub(super) fn paint_clipped(
         true => behind.bands(size),
         false => vec![whole_px(size)],
     };
-    super::behind::buffered_with(hdc, rect, |dc, pixels| {
+    super::buffer::buffered_with(hdc, rect, |dc, pixels| {
         paint(dc)
             && bands.iter().all(|band| {
                 let mut part = RECT::default();
@@ -935,7 +935,7 @@ pub(super) fn paint_clipped(
                 let mut there = behind.clone();
                 there.shift(-part.left as f32, -part.top as f32);
                 let all = whole_px((w, h));
-                super::behind::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
+                super::buffer::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
             })
     })
 }

@@ -49,6 +49,7 @@ mod alerts;
 mod appearance;
 mod appliance;
 mod behind;
+mod buffer;
 mod button;
 mod capture;
 mod cell_grid;

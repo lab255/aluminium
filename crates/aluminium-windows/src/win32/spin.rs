@@ -311,7 +311,7 @@ unsafe extern "system" fn spin_proc(
             // SAFETY: plain query on a live window.
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
             let hdc = HDC(wparam.0 as *mut _);
-            if super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
+            if super::buffer::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
                 LRESULT(0)
             } else {
                 // SAFETY: standard forwarding along the subclass chain.

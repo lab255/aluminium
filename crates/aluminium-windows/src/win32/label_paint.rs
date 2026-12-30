@@ -404,7 +404,7 @@ fn paint(
             GetSysColorBrush(COLOR_BTNFACE)
         };
         let layered = behind.is_some_and(|behind| {
-            super::behind::buffered(hdc, &client, |dc| {
+            super::buffer::buffered(hdc, &client, |dc| {
                 let all = RECT {
                     left: 0,
                     top: 0,

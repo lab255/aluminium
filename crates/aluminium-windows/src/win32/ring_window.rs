@@ -340,7 +340,7 @@ fn paint(shared: &Shared, hdc: HDC) {
         right,
         bottom,
     };
-    super::behind::buffered(hdc, &all, |dc| {
+    super::buffer::buffered(hdc, &all, |dc| {
         super::draw::paint_layers(shared, dc, &all, &look.behind);
         let mark = Mark::Focus {
             rect: D2D_RECT_F {

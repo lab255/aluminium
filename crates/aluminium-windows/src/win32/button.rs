@@ -468,7 +468,7 @@ pub(super) unsafe fn drawn_proc(
         let mut rect = RECT::default();
         // SAFETY: plain query on a live window.
         let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-        super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc))
+        super::buffer::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc))
     };
     guarded(Some(&shared), || match msg {
         WM_ERASEBKGND => LRESULT(1),

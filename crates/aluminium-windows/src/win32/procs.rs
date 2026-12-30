@@ -410,7 +410,7 @@ fn with_print_buffer(
     paint: impl FnOnce(HDC) -> bool,
 ) -> bool {
     if shared.printing.get() {
-        super::behind::buffered(hdc, rect, paint)
+        super::buffer::buffered(hdc, rect, paint)
     } else {
         paint(hdc)
     }
@@ -509,7 +509,7 @@ pub(super) fn handle_surface_message(
             let mut rect = RECT::default();
             // SAFETY: plain query on a live window.
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-            super::behind::buffered(hdc, &rect, |hdc| {
+            super::buffer::buffered(hdc, &rect, |hdc| {
                 paint_surface(shared, hwnd, hdc, &rect);
                 true
             });

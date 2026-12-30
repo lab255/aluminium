@@ -1,7 +1,7 @@
 //! Drawing a table: shapes through the session's Direct2D DC render target
 //! (`draw::paint_marks`), all text through GDI in the theme's fonts (the
 //! owner's wave-6 ruling: Win32 text is GDI-only), each frame drawn into a
-//! back buffer (`behind::buffered`) and copied in one blit.
+//! back buffer (`buffer::buffered`) and copied in one blit.
 //!
 //! The table window paints what is behind it, its background, border and
 //! header; the body paints the rows over its own client area. Colours are
