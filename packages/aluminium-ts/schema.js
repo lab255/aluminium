@@ -6682,6 +6682,9 @@ export const schema = {
       },
       {
         "ContextMenu": false
+      },
+      {
+        "TextTabKey": "MovesFocus"
       }
     ],
     "style": {
