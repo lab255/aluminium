@@ -24,6 +24,7 @@ mod macos {
     mod announce;
     mod app_menu;
     mod appearance;
+    mod behind;
     mod cell_grid;
     mod chrome;
     mod colors;
@@ -147,6 +148,7 @@ mod macos {
         tests.extend_from_slice(context_menu::TESTS);
         tests.extend_from_slice(date_picker::TESTS);
         tests.extend_from_slice(dialogs::TESTS);
+        tests.extend_from_slice(behind::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);

@@ -1,0 +1,250 @@
+//! The keyboard while a modal surface (`Prop::Modal`) is shown: what is
+//! behind it is not AppKit's first responder.
+//!
+//! The dispatch in `keyboard.rs` gives a control behind a dialog no key. But
+//! AppKit gives the first responder more than the keys that pass there: what
+//! the Edit menu and the emoji viewer insert, dictation, and what an input
+//! method was asked for. So such a control does not stay first responder. It
+//! is set aside ([`Shared::keep_in_reach`]), and has the focus back, with its
+//! selection, when nothing is over it any more and nothing else took the
+//! focus meanwhile.
+//!
+//! The core is told nothing of it: a control behind a dialog keeps the focus
+//! it had for the core, which gives it back itself where the dialog had it
+//! (`modal_focus.rs` there).
+//!
+//! Nothing in an app's own dialog has the focus on macOS until the user or
+//! the app moves it there. What the user types then goes to the dialog's
+//! first text field ([`Shared::type_into_modal`]), and Tab to its first
+//! control; without one, the key does nothing.
+
+use aluminium_core::protocol::{Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSTextField, NSTextView, NSView, NSWindow,
+};
+use objc2_foundation::NSRange;
+
+use super::app::Shared;
+use super::widget::NativeWidget;
+
+/// What had the focus of a window when a modal surface came over it.
+pub(super) struct SetAside {
+    window: WindowId,
+    view: Weak<NSView>,
+    /// The widget it is, or is in; `None` for a toolbar's search field.
+    widget: Option<WidgetId>,
+    /// What was selected in a field: AppKit selects all as it gets the
+    /// focus.
+    selected: Option<NSRange>,
+}
+
+/// Whether nothing in `window` has the focus.
+pub(super) fn nothing_focused(window: &NSWindow) -> bool {
+    let responder = window.firstResponder();
+    responder.is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), window))
+}
+
+/// The field editor that is first responder of `window`.
+fn field_editor(window: &NSWindow) -> Option<Retained<NSTextView>> {
+    let editor = window.firstResponder()?.downcast::<NSTextView>().ok()?;
+    editor.isFieldEditor().then_some(editor)
+}
+
+/// Whether a key press writes something: a character, or a dead key or an
+/// input method's, which has none yet.
+fn writes(event: &NSEvent) -> bool {
+    let command = NSEventModifierFlags::Command | NSEventModifierFlags::Control;
+    let characters = event.characters().map(|text| text.to_string());
+    let first = characters.and_then(|text| text.chars().next());
+    // AppKit's function keys are in the private use area.
+    !event.modifierFlags().intersects(command)
+        && first.is_none_or(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(&c))
+}
+
+impl Shared {
+    /// `Prop::Modal` was set on `id`.
+    pub(super) fn may_be_modal(&self, id: WidgetId) {
+        let mut modals = self.modals.borrow_mut();
+        if !modals.contains(&id) {
+            modals.push(id);
+        }
+    }
+
+    /// Whether [`keep_in_reach`](Self::keep_in_reach) may have to do
+    /// something: a modal surface is there, or something is set aside.
+    pub(super) fn has_modals(&self) -> bool {
+        let st = self.state.borrow();
+        let mut aside = self.set_aside.borrow_mut();
+        aside.retain(|aside| st.windows.contains_key(&aside.window));
+        !self.modals.borrow().is_empty() || !aside.is_empty()
+    }
+
+    /// Set aside the first responder of `window` when it is behind a modal
+    /// surface, or give the focus back to what was, when it no longer is.
+    pub(super) fn keep_in_reach(&self, window: &NSWindow) {
+        if !self.has_modals() {
+            return;
+        }
+        let Some(id) = self.id_of_window(window) else {
+            return;
+        };
+        let modal = self.topmost_modal(window);
+        // The toolbar is behind every modal surface.
+        let reached = |widget: Option<WidgetId>| match widget {
+            Some(widget) => self.in_reach(window, modal.as_deref(), widget),
+            None => modal.is_none(),
+        };
+        let take_aside = || {
+            let mut all = self.set_aside.borrow_mut();
+            let at = all.iter().position(|aside| aside.window == id);
+            at.map(|at| all.remove(at))
+        };
+        if nothing_focused(window) {
+            let Some(aside) = take_aside() else { return };
+            // Disabled or hidden meanwhile, it has lost the focus for good.
+            if aside.widget.is_some_and(|id| !self.may_keep_focus(id)) {
+                return;
+            }
+            if reached(aside.widget) {
+                self.give_back(window, &aside);
+            } else {
+                self.set_aside.borrow_mut().push(aside);
+            }
+            return;
+        }
+        let Some(responder) = window.firstResponder() else {
+            return;
+        };
+        let widget = self.widget_for_responder(&responder);
+        // It has the focus now, whatever had it before.
+        take_aside();
+        if reached(widget) {
+            return;
+        }
+        let editor = field_editor(window);
+        let view = match &editor {
+            // SAFETY: `delegate` returns the text's delegate or nil.
+            Some(editor) => unsafe {
+                let delegate: Option<Retained<AnyObject>> = msg_send![&**editor, delegate];
+                delegate.and_then(|delegate| delegate.downcast::<NSView>().ok())
+            },
+            None => responder.downcast::<NSView>().ok(),
+        };
+        if let Some(picker) = widget.and_then(|id| self.date_picker(id)) {
+            super::pickers::close_calendar_in(&picker);
+        }
+        if let Some(view) = view {
+            self.set_aside.borrow_mut().push(SetAside {
+                window: id,
+                view: Weak::from_retained(&view),
+                widget,
+                selected: editor.map(|editor| editor.selectedRange()),
+            });
+        }
+        window.makeFirstResponder(None);
+    }
+
+    fn give_back(&self, window: &NSWindow, aside: &SetAside) {
+        let view = aside.view.load().filter(|view| {
+            let its = view.window();
+            its.is_some_and(|its| std::ptr::eq(&*its, window))
+                && !view.isHiddenOrHasHiddenAncestor()
+        });
+        let Some(view) = view else { return };
+        window.makeFirstResponder(Some(&view));
+        if let (Some(selected), Some(editor)) = (aside.selected, field_editor(window)) {
+            let length = editor.string().length();
+            if selected.location + selected.length <= length {
+                editor.setSelectedRange(selected);
+            }
+        }
+    }
+
+    /// Whether widget `id`, which had the focus, could have it still. The
+    /// core does not hear of the focus of some kinds
+    /// ([`can_focus`](Self::can_focus) is about the others).
+    fn may_keep_focus(&self, id: WidgetId) -> bool {
+        let kind = self.state.borrow().widgets.get(&id).map(|e| e.kind);
+        match kind {
+            Some(WidgetKind::Label | WidgetKind::WebView | WidgetKind::LogView) => true,
+            _ => self.can_focus(id),
+        }
+    }
+
+    /// The widget of `window` that is set aside and has the focus for the
+    /// core still: while nothing else has, and it could.
+    pub(super) fn focused_behind(&self, window: &NSWindow) -> Option<WidgetId> {
+        if self.set_aside.borrow().is_empty() || !nothing_focused(window) {
+            return None;
+        }
+        let id = self.id_of_window(window)?;
+        let all = self.set_aside.borrow();
+        let aside = all.iter().find(|aside| aside.window == id)?;
+        aside.widget.filter(|id| self.can_focus(*id))
+    }
+
+    fn id_of_window(&self, window: &NSWindow) -> Option<WindowId> {
+        let st = self.state.borrow();
+        let at = window as *const NSWindow as usize;
+        st.window_by_ptr.get(&at).copied()
+    }
+
+    /// A key nothing took, while `modal` is shown and nothing has the focus:
+    /// one that writes gives it to the first text field in reach, the caret
+    /// at its end, and AppKit then types it there. One that moves the caret
+    /// or deletes does nothing: the user cannot know where. Whether it is
+    /// done with here.
+    pub(super) fn type_into_modal(
+        &self,
+        window: &NSWindow,
+        modal: Option<&NSView>,
+        event: &NSEvent,
+        key: Option<(Key, Modifiers)>,
+    ) -> bool {
+        let pastes = key == Some((Key::Character('v'), Modifiers::PRIMARY));
+        if modal.is_none() || !nothing_focused(window) || !(pastes || writes(event)) {
+            return false;
+        }
+        let Some(view) = self.first_text_field(window, modal) else {
+            return false;
+        };
+        if !window.makeFirstResponder(Some(&view)) {
+            return false;
+        }
+        if let Some(editor) = field_editor(window) {
+            editor.setSelectedRange(NSRange::new(editor.string().length(), 0));
+        }
+        if pastes {
+            let app = NSApplication::sharedApplication(self.state.borrow().mtm);
+            // SAFETY: a standard one-argument action, sent up the responder
+            // chain.
+            unsafe { app.sendAction_to_from(sel!(paste:), None, None) };
+        }
+        pastes
+    }
+
+    /// The first field of what `modal` leaves in reach that takes text now.
+    fn first_text_field(
+        &self,
+        window: &NSWindow,
+        modal: Option<&NSView>,
+    ) -> Option<Retained<NSView>> {
+        let order = self.reach(window, modal);
+        let id = order.into_iter().find(|id| {
+            let field = |field: &NSTextField| field.isEditable();
+            let writable = match self.state.borrow().widgets.get(id).map(|e| &e.widget) {
+                Some(NativeWidget::TextInput(input)) => field(input),
+                Some(NativeWidget::SecureInput(input)) => field(input),
+                Some(NativeWidget::NumberInput { field: input, .. }) => field(input),
+                Some(NativeWidget::TextArea { text, .. }) => text.isEditable(),
+                _ => false,
+            };
+            writable && self.can_focus(*id)
+        })?;
+        let st = self.state.borrow();
+        Some(super::focus::focus_view(st.widgets.get(&id)?))
+    }
+}

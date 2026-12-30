@@ -168,6 +168,12 @@ impl Shared {
     }
 
     /// [`widgets_in_order`](Self::widgets_in_order), and those in the rows
+    /// in view of every table, each after its table.
+    pub(super) fn widgets_in_view(&self, window: &NSWindow) -> Vec<WidgetId> {
+        self.in_order(window, &self.hosts_in_view())
+    }
+
+    /// [`widgets_in_order`](Self::widgets_in_order), and those in the rows
     /// that `from` is in, each after its table: a table is one stop, and only
     /// the row someone is in has more (`WAVE6.md` §3.5).
     pub(super) fn tab_order_around(&self, window: &NSWindow, from: WidgetId) -> Vec<WidgetId> {
@@ -265,11 +271,15 @@ impl Shared {
     }
 
     /// The widget that has focus natively (see the module docs). A
-    /// disabled or hidden widget holding first responder loses it here.
+    /// disabled or hidden widget holding first responder loses it here, and
+    /// one behind a modal surface is set aside (`behind.rs`).
     fn native_focus(self: &Rc<Self>) -> Option<WidgetId> {
         let window = self.focus_window()?;
+        self.keep_in_reach(&window);
         let responder = window.firstResponder()?;
-        let id = self.widget_for_responder(&responder)?;
+        let Some(id) = self.widget_for_responder(&responder) else {
+            return self.focused_behind(&window);
+        };
         let kind = self.state.borrow().widgets.get(&id)?.kind;
         if self.can_focus(id) {
             return Some(id);
@@ -377,8 +387,9 @@ impl Shared {
                 (std::mem::take(&mut st.focus_dirty), st.focused.is_some())
             };
             // A focused widget the batch disabled or hid loses focus even
-            // when AppKit left it first responder.
-            if dirty || focused {
+            // when AppKit left it first responder. Where there is a modal
+            // surface, the batch may have changed what is behind it.
+            if dirty || focused || self.has_modals() {
                 self.sync_focus();
             }
             return;
@@ -463,7 +474,7 @@ impl Shared {
 }
 
 /// The view that takes first responder to focus a widget.
-fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
+pub(super) fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
     match &entry.widget {
         NativeWidget::RadioGroup {
             buttons, selected, ..

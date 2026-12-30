@@ -480,6 +480,9 @@ impl Shared {
             ParentView::Detached => {}
         }
         self.state.borrow_mut().key_loop_dirty = true;
+        if props.contains(&Prop::Modal(true)) {
+            self.may_be_modal(id);
+        }
 
         // Apply `Range` before `Value` regardless of prop order: AppKit
         // clamps the slider's value to the current min/max.
@@ -532,6 +535,7 @@ impl Shared {
                 .remove(&(entry.view() as *const NSView as usize));
             entry
         };
+        self.modals.borrow_mut().retain(|modal| *modal != id);
         self.context_menu_widget_destroyed(id);
         self.pointer_widget_destroyed(id);
         let mut entry = entry;

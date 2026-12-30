@@ -1923,6 +1923,8 @@ impl BackendTestDriver for MacosTestDriver {
                 is_focused(input) && in_focus_window(input)
             }
         };
+        // Behind a dialog, for the core it has the focus still.
+        snapshot.focused |= focus_window.is_some_and(|w| self.shared.focused_behind(w) == Some(id));
         // The element AppKit exposes: a control's cell, else the view.
         let element: Retained<AnyObject> = {
             let element = super::a11y::element(&entry.widget);
