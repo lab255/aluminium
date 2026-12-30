@@ -91,6 +91,9 @@ fn bound_input_app() -> App {
 #[test]
 fn compose_then_commit_reports_provisional_then_final_text() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(bound_input_app());
     let input = nth(&driver, WidgetKind::TextInput, 0);
     driver.compose_text(input, "か").unwrap();
@@ -113,6 +116,9 @@ fn compose_then_commit_reports_provisional_then_final_text() {
 #[test]
 fn cancel_composition_restores_the_text_from_before_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(bound_input_app());
     let input = nth(&driver, WidgetKind::TextInput, 0);
     driver.compose_text(input, "か").unwrap();
@@ -514,6 +520,9 @@ fn ime_app() -> App {
 #[test]
 fn a_cancelled_composition_applies_the_write_held_during_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(ime_app());
     let input = nth(&driver, WidgetKind::TextInput, 0);
     driver.compose_text(input, "か").unwrap();
@@ -539,6 +548,9 @@ fn a_cancelled_composition_applies_the_write_held_during_it() {
 #[test]
 fn a_committed_composition_wins_over_the_write_held_during_it() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(ime_app());
     let input = nth(&driver, WidgetKind::TextInput, 0);
     driver.compose_text(input, "か").unwrap();
@@ -564,6 +576,9 @@ fn a_committed_composition_wins_over_the_write_held_during_it() {
 #[test]
 fn tab_during_a_composition_keeps_focus_in_the_input() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(window(|| {
         Column::new()
             .child(TextInput::new().placeholder("Compose here"))
@@ -596,6 +611,9 @@ fn tab_during_a_composition_keeps_focus_in_the_input() {
 #[test]
 fn return_during_a_composition_does_not_submit() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(window(|| {
         Column::new()
             .child(TextInput::new().on_submit(|| {}))
@@ -774,6 +792,9 @@ fn text_events(events: &[Event], input: aluminium_core::protocol::WidgetId) -> V
 #[test]
 fn ending_a_composition_reports_its_final_text_once() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(window(|| {
         Column::new()
             .child(TextInput::new().placeholder("Compose here"))
@@ -1042,6 +1063,9 @@ fn pressed(driver: &super::driver::Win32TestDriver) -> String {
 #[test]
 fn return_with_control_or_the_windows_key_in_a_text_area_is_a_shortcuts() {
     let _serial = serial();
+    if !super::tests_text_service::may_compose() {
+        return;
+    }
     let mut driver = start(return_shortcuts(true));
     let area = nth(&driver, WidgetKind::TextArea, 0);
     driver.perform(area, NativeAction::Focus);

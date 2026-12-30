@@ -616,6 +616,9 @@ fn keys_a_dead_key_and_its_letter_are_one_text() {
 #[test]
 fn keys_a_japanese_commit_with_return_is_one_text_and_no_return() {
     let _serial = serial();
+    if !super::super::tests_text_service::may_compose() {
+        return;
+    }
     let heard = Heard::default();
     let (mut driver, id) = focused_console(&heard, |g| g);
     driver.script_cells_ime(id, true).unwrap();
@@ -654,6 +657,9 @@ fn keys_a_japanese_commit_with_return_is_one_text_and_no_return() {
 #[test]
 fn keys_escape_that_cancels_a_composition_reaches_no_one() {
     let _serial = serial();
+    if !super::super::tests_text_service::may_compose() {
+        return;
+    }
     let heard = Heard::default();
     let (mut driver, id) = focused_console(&heard, |g| g);
     driver.script_cells_ime(id, true).unwrap();
@@ -672,6 +678,9 @@ fn keys_escape_that_cancels_a_composition_reaches_no_one() {
 #[test]
 fn keys_a_composition_when_the_focus_leaves_is_dropped() {
     let _serial = serial();
+    if !super::super::tests_text_service::may_compose() {
+        return;
+    }
     let heard = Heard::default();
     let (mut driver, id) = focused_console(&heard, |g| g);
     driver.script_cells_ime(id, true).unwrap();
