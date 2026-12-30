@@ -696,7 +696,7 @@ consumes it ends dispatch. "Plain" means no modifiers.
    iPadOS a web page behind a dialog can still take the keyboard back if
    WebKit itself makes it first responder. Win32 lets no key and no menu item
    through, but an input method, the emoji panel included, still writes
-   there.) Undo and Redo, whoever sends them, change nothing
+   there, and a web page that had the focus keeps the keyboard.) Undo and Redo, whoever sends them, change nothing
    behind the dialog, and their menu items are disabled where the dialog has
    nothing to undo. After it closes, what could be undone in a text area
    still can be. (On macOS each text area and each web page has an undo
