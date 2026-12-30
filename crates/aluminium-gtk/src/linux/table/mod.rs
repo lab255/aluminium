@@ -1871,12 +1871,23 @@ impl Table {
     }
 
     /// GTK's selection changed: a click or a drag the user made, reported.
-    fn native_selection_changed(&self, selection: &gtk4::SelectionModel) {
+    fn native_selection_changed(self: &Rc<Self>, selection: &gtk4::SelectionModel) {
         if self.pushing.get() {
             return;
         }
         let Some(shared) = self.shared() else { return };
         if shared.suppress.get() {
+            return;
+        }
+        if super::refuse::widget_refused(&shared, self.id) {
+            // Not inside GTK's own change.
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(table) = weak.upgrade() {
+                    table.inner.borrow_mut().pending.selection = true;
+                    table.flush();
+                }
+            });
             return;
         }
         let set = selection.selection();

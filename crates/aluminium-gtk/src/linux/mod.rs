@@ -56,6 +56,7 @@ mod adw;
 mod alerts;
 mod animate;
 mod appearance;
+mod behind;
 mod canvas;
 mod cell_grid;
 mod check;
@@ -184,6 +185,8 @@ pub(crate) struct Shared {
     ring_searches: Cell<usize>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
+    /// What lost GTK's focus to a modal surface over it, by window.
+    set_aside: RefCell<Vec<behind::SetAside>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -638,6 +641,7 @@ impl Shared {
             ring: RefCell::new(None),
             ring_searches: Cell::new(0),
             syncing_focus: Cell::new(false),
+            set_aside: RefCell::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
@@ -818,9 +822,19 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
 /// echoes emitted while a batch is being applied, and `refuse` the input of
 /// a window under an alert.
 pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
-    if shared.suppress.get() || refuse::refuses(shared, &event) {
-        return;
+    if !shared.suppress.get() && !refuse::refuses(shared, &event) {
+        deliver(shared, event);
     }
+}
+
+/// [`dispatch`] for the number typed in field `id` that it now takes.
+pub(crate) fn dispatch_typed(shared: &Rc<Shared>, id: WidgetId, event: Event) {
+    if !shared.suppress.get() && !refuse::refuses_typed(shared, id) {
+        deliver(shared, event);
+    }
+}
+
+fn deliver(shared: &Rc<Shared>, event: Event) {
     if let Some(log) = shared.event_log.borrow_mut().as_mut() {
         log.push(event.clone());
     }
@@ -864,7 +878,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
-    if shared.sheets.borrow().any() || shared.any_disabled.get() {
+    if shared.sheets.borrow().any() || shared.any_disabled.get() || behind::has_modals(shared) {
         refuse::sync(shared);
     }
 

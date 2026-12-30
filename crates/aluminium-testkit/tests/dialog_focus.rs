@@ -1265,3 +1265,186 @@ fn escape_closes_the_topmost_thing_first() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// A dialog with nothing in it that takes the focus: what had it keeps it for
+// the core, and what the app asks for behind the dialog waits all the same.
+
+/// Fields "a" (focused), "b" and "c", their handles, and notices over them:
+/// [`Notices::show`] opens another. "c" is on while `on` is.
+struct Notices {
+    ui: HeadlessUi,
+    handles: [FocusHandle; 3],
+    on: Signal<bool>,
+    shown: Shown,
+}
+
+type Shown = Rc<std::cell::RefCell<Vec<aluminium_core::view::OverlayHandle>>>;
+
+/// A press on "Show" in the content, or on the text of a notice, shows a
+/// notice; on "Replace" it does so in the place of the last.
+fn show_notice(shown: &Shown, replace: bool) {
+    if replace {
+        let last = shown.borrow_mut().pop();
+        last.expect("a notice").close();
+    }
+    let notice = || Text::new("Notice").into();
+    let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+    shown.borrow_mut().push(notice);
+}
+
+impl Notices {
+    fn new(preset: Preset) -> Self {
+        let handles: [FocusHandle; 3] = std::array::from_fn(|_| FocusHandle::new());
+        let (on, shown) = (signal(true), Shown::default());
+        let (bound, shows) = (handles.clone(), shown.clone());
+        let mut ui = self::on(preset, move || {
+            let [a, b, c] = &bound;
+            let (show, replace) = (shows.clone(), shows.clone());
+            let field = |name: &str, handle| TextInput::new().test_id(name).focus_handle(handle);
+            Column::new()
+                .child(field("a", a))
+                .child(field("b", b))
+                .child(field("c", c).enabled(move || on.get()))
+                .child(Button::new("Show").on_click(move || show_notice(&show, false)))
+                .child(Button::new("Replace").on_click(move || show_notice(&replace, true)))
+                .into()
+        });
+        let a = id(&ui, "a");
+        ui.focus(a);
+        Notices {
+            ui,
+            handles,
+            on,
+            shown,
+        }
+    }
+
+    /// Sent by the driver, whatever is over the button.
+    fn show(&mut self) {
+        self.ui.click("Show");
+        assert_eq!(focused(&self.ui), "a", "a notice takes no focus");
+    }
+
+    /// Close the notice at `at`, counted from the lowest.
+    fn close(&mut self, at: usize) {
+        let notice = self.shown.borrow_mut().remove(at);
+        notice.close();
+        self.ui.flush();
+    }
+
+    fn ask(&mut self, handle: usize) {
+        self.handles[handle].focus();
+        self.ui.flush();
+        assert_eq!(focused(&self.ui), "a", "it waits");
+    }
+}
+
+/// The last request counts; one for what had the focus is a request too.
+#[test]
+fn what_is_asked_for_behind_a_notice_has_the_focus_after() {
+    for preset in Preset::ALL {
+        for (asked, after) in [
+            (&[][..], "a"),
+            (&[1][..], "b"),
+            (&[1, 2][..], "c"),
+            (&[1, 0][..], "a"),
+        ] {
+            let mut on = Notices::new(preset);
+            on.show();
+            for handle in asked {
+                on.ask(*handle);
+            }
+            on.close(0);
+            assert_eq!(focused(&on.ui), after, "{preset} {asked:?}");
+            // Once: it is no wish for the next one.
+            let a = id(&on.ui, "a");
+            on.ui.focus(a);
+            on.show();
+            on.close(0);
+            assert_eq!(focused(&on.ui), "a", "{preset} {asked:?}, again");
+        }
+    }
+}
+
+/// Whichever dialog closes first, and with one shown in place of the first.
+#[test]
+fn it_waits_for_every_dialog_over_it() {
+    for preset in Preset::ALL {
+        for order in [[1, 0], [0, 0]] {
+            for late in [false, true] {
+                let mut on = Notices::new(preset);
+                on.show();
+                if !late {
+                    on.ask(1);
+                }
+                on.show();
+                if late {
+                    on.ask(1);
+                }
+                on.close(order[0]);
+                let what = format!("{preset} {order:?} late {late}");
+                assert_eq!(focused(&on.ui), "a", "{what}");
+                on.close(order[1]);
+                assert_eq!(focused(&on.ui), "b", "{what}");
+            }
+        }
+        // Both at once.
+        let mut on = Notices::new(preset);
+        on.show();
+        on.ask(1);
+        on.show();
+        let all = on.shown.take();
+        aluminium_core::batch(|| all.iter().for_each(|notice| notice.close()));
+        on.ui.flush();
+        assert_eq!(focused(&on.ui), "b", "{preset}: at once");
+        // One for another.
+        let mut on = Notices::new(preset);
+        on.show();
+        on.ask(1);
+        on.ui.click("Replace");
+        assert_eq!(focused(&on.ui), "a", "{preset}: replaced");
+        on.close(0);
+        assert_eq!(focused(&on.ui), "b", "{preset}: replaced");
+    }
+}
+
+/// What can no longer take the focus leaves it to what had it.
+#[test]
+fn what_was_asked_for_and_is_disabled_since_leaves_the_focus() {
+    for preset in Preset::ALL {
+        let mut on = Notices::new(preset);
+        on.show();
+        on.ask(2);
+        on.on.set(false);
+        on.ui.flush();
+        on.close(0);
+        assert_eq!(focused(&on.ui), "a", "{preset}");
+        // What the app focuses as it closes the dialog wins.
+        let mut on = Notices::new(preset);
+        on.show();
+        on.ask(1);
+        on.handles[2].focus();
+        on.close(0);
+        assert_eq!(focused(&on.ui), "c", "{preset}");
+    }
+}
+
+/// In a window the user has left nothing is asked for: that would bring it
+/// to the front.
+#[test]
+fn a_window_the_user_left_does_not_come_back_for_it() {
+    for preset in Preset::ALL {
+        let mut on = Notices::new(preset);
+        on.show();
+        on.ask(1);
+        on.ui.blur();
+        let notice = on.shown.borrow_mut().remove(0);
+        notice.close();
+        let batch = on.ui.core().flush();
+        let focus = |m: &Mutation| matches!(m, Mutation::Focus { .. });
+        assert!(!batch.iter().any(focus), "{preset}: {batch:?}");
+        on.ui.apply_mutations(batch);
+        assert_eq!(on.ui.focused(), None, "{preset}");
+    }
+}

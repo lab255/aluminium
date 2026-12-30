@@ -327,8 +327,8 @@ pub(crate) struct ChromeState {
     /// Flyouts whose control an ancestor's rebuild took away in this batch,
     /// which what closes them at its end holds.
     pub(crate) left_open: Vec<std::rc::Weak<crate::runtime::overlay::LeftOpen>>,
-    /// Where the modal overlays closed in this batch return the focus to.
-    pub(crate) returning: Vec<Rc<crate::runtime::modal_focus::ReturnTo>>,
+    /// The modal overlays closed in this batch that have a focus to give.
+    pub(crate) returning: Vec<crate::runtime::modal_focus::Returning>,
     /// How popovers closed in this batch give the focus back, if what was
     /// asked for before cannot take it.
     pub(crate) refocus: Vec<Rc<dyn Fn()>>,

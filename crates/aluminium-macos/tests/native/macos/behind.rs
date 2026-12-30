@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+use aluminium_core::view::{show_modal_overlay, Dyn, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
@@ -42,6 +42,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_field_disabled_behind_a_dialog_has_lost_the_focus,
     ),
     (
+        "behind::the_app_may_choose_what_has_the_focus_after",
+        the_app_may_choose_what_has_the_focus_after,
+    ),
+    (
         "behind::the_app_and_its_menu_keep_their_shortcuts",
         the_app_and_its_menu_keep_their_shortcuts,
     ),
@@ -72,6 +76,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "behind::a_text_the_app_sets_has_no_old_edits_to_undo",
         a_text_the_app_sets_has_no_old_edits_to_undo,
+    ),
+    (
+        "behind::the_app_answers_a_grouped_undo_once_it_is_done",
+        the_app_answers_a_grouped_undo_once_it_is_done,
     ),
     (
         "behind::undo_leaves_a_page_behind_a_dialog_alone",
@@ -342,6 +350,33 @@ fn a_field_disabled_behind_a_dialog_has_lost_the_focus() {
     click(&mut driver, "Switch");
     assert!(!driver.snapshot(id).unwrap().focused);
     assert_eq!(*heard.borrow(), [true, false]);
+}
+
+/// What the app asks for behind a dialog that never has the focus has it once
+/// that is gone, and not before.
+fn the_app_may_choose_what_has_the_focus_after() {
+    let wanted = FocusHandle::new();
+    let bound = wanted.clone();
+    let behind = move || {
+        let second = field("second").focus_handle(&bound);
+        Column::new().child(field("behind")).child(second).into()
+    };
+    let content = move || {
+        let wanted = wanted.clone();
+        Button::new("Ask").on_click(move || wanted.focus()).into()
+    };
+    let (mut driver, window) = covered(behind, content);
+    let first = enter(&mut driver, &window, "behind");
+    click(&mut driver, "Open");
+    click(&mut driver, "Ask");
+    assert!(nothing_focused(&window));
+    assert!(driver.snapshot(first).unwrap().focused);
+    click(&mut driver, "Done");
+    let second = labelled(&driver, "second");
+    assert!(driver.snapshot(second).unwrap().focused);
+    press(&mut driver, &window, "x", 7, PLAIN);
+    assert_eq!(text(&driver, "second"), "x");
+    assert_eq!(text(&driver, "behind"), "behind");
 }
 
 /// A key of the app's menu runs over a dialog as before; the key of a button
@@ -681,7 +716,17 @@ fn undo_leaves_a_page_behind_a_dialog_alone() {
         });
         let view = driver.view(id).unwrap();
         window.makeFirstResponder(Some(&view));
-        driver.pump(SETTLE);
+        // `autofocus` may come after the load.
+        let limit = std::time::Duration::from_secs(10);
+        let begun = std::time::Instant::now();
+        loop {
+            let ask = "i.focus(), document.hasFocus() && document.activeElement === i";
+            if driver.evaluate_js(id, ask, limit).unwrap() == "true" {
+                break;
+            }
+            assert!(begun.elapsed() < limit, "the page's input has no focus");
+            driver.pump(SETTLE);
+        }
         let page = |driver: &mut MacosTestDriver| {
             let limit = std::time::Duration::from_secs(10);
             driver.evaluate_js(id, "i.value", limit).unwrap()
@@ -819,4 +864,93 @@ fn a_text_the_app_sets_has_no_old_edits_to_undo() {
     undo(&mut driver, &window, Sender::Key, false);
     undo(&mut driver, &window, Sender::Key, true);
     assert_eq!(both(&driver, value), written);
+}
+
+/// Two edits of one event are undone together. The app hears of the whole
+/// once, and what it answers with is what is there: AppKit's second edit was
+/// in the middle of the text the app had taken away.
+fn the_app_answers_a_grouped_undo_once_it_is_done() {
+    /// What the app does with the next edit it hears of.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Answer {
+        Keeps,
+        Clears,
+        WritesTwice,
+        Removes,
+    }
+    use Answer::*;
+    const SEED: &str = "0123456789";
+    for redo in [false, true] {
+        for answer in [Keeps, Clears, WritesTwice, Removes] {
+            let (value, shown) = (signal(SEED.to_string()), signal(true));
+            let armed = Rc::new(std::cell::Cell::new(Keeps));
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let (hears, arm) = (heard.clone(), armed.clone());
+            let behind = move || {
+                let (hears, arm) = (hears.clone(), arm.clone());
+                let area = move || {
+                    let (hears, arm) = (hears.clone(), arm.clone());
+                    let area = TextArea::new().a11y_label("behind");
+                    let area = area.text(move || value.get());
+                    let area = area.on_input(move |to| {
+                        hears.borrow_mut().push(to.clone());
+                        value.set(to);
+                        match arm.replace(Keeps) {
+                            Keeps => {}
+                            Clears => value.set(String::new()),
+                            WritesTwice => {
+                                value.set("a longer text than there was".into());
+                                value.set("-".into());
+                            }
+                            Removes => shown.set(false),
+                        }
+                    });
+                    area.into()
+                };
+                Dyn::new(move || match shown.get() {
+                    true => area(),
+                    false => Text::new("gone").into(),
+                })
+                .into()
+            };
+            let (mut driver, window) = covered(behind, || Text::new("Notice").into());
+            enter(&mut driver, &window, "behind");
+            let view = window.firstResponder().unwrap();
+            let view = view.downcast::<NSTextView>().expect("a text view");
+            // One event, so one group.
+            for (text, at) in [("A", 10), ("B", 0)] {
+                let text = NSString::from_str(text);
+                // SAFETY: the NSTextInputClient method an input method calls.
+                let _: () = unsafe {
+                    msg_send![&*view, insertText: &*text, replacementRange: NSRange::new(at, 0)]
+                };
+            }
+            driver.pump(SETTLE);
+            assert_eq!(value.get_untracked(), "B0123456789A");
+            if redo {
+                undo(&mut driver, &window, Sender::Menu, false);
+                assert_eq!(value.get_untracked(), SEED);
+            }
+            heard.borrow_mut().clear();
+            armed.set(answer);
+            undo(&mut driver, &window, Sender::Menu, redo);
+            let whole = if redo { "B0123456789A" } else { SEED };
+            assert_eq!(*heard.borrow(), [whole], "{answer:?}, redo {redo}");
+            let after = match answer {
+                Keeps | Removes => whole,
+                Clears => "",
+                WritesTwice => "-",
+            };
+            assert_eq!(value.get_untracked(), after, "{answer:?}, redo {redo}");
+            if answer == Removes {
+                continue;
+            }
+            assert_eq!(text(&driver, "behind"), after, "{answer:?}, redo {redo}");
+            press(&mut driver, &window, "x", 7, PLAIN);
+            assert!(value.get_untracked().contains('x'));
+            undo(&mut driver, &window, Sender::Key, false);
+            assert_eq!(text(&driver, "behind"), after, "{answer:?}, redo {redo}");
+            assert_eq!(value.get_untracked(), after, "{answer:?}, redo {redo}");
+        }
+    }
 }

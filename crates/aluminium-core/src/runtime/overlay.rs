@@ -409,10 +409,11 @@ impl OverlayMount {
     }
 
     /// Give the focus of a modal overlay, just closed, back at the end of
-    /// the batch, to what had it before.
-    pub(crate) fn give_focus_back(&self) {
+    /// the batch: if it `held` it, to what had it before, and in any case to
+    /// what the app asked for behind it.
+    pub(crate) fn give_focus_back(&self, held: bool) {
         if let (Some(returns), Some(core)) = (&self.returns, self.core.upgrade()) {
-            super::modal_focus::closed(&core, returns);
+            super::modal_focus::closed(&core, returns, held);
         }
     }
 
