@@ -25,12 +25,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{map_index, map_ranges, normalize, Mapped};
+use super::{click, map_index, map_ranges, normalize, Mapped};
 use crate::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
 use crate::protocol::{
-    ActivationTargets, AnchorRule, ColumnId, Event, Key, Modifiers, RowActivation, RowAlign,
-    RowEdit, RowId, RowQuery, RowRange, RowRef, RowStep, SelectIntent, TableLook, TableModel,
-    TableRow, TableSelection, WidgetId,
+    ActivationTargets, AnchorRule, ColumnId, Event, Key, Modifiers, RowAlign, RowEdit, RowId,
+    RowQuery, RowRange, RowRef, RowStep, SelectIntent, TableLook, TableModel, TableRow,
+    TableSelection, WidgetId,
 };
 use crate::theme::Platform;
 
@@ -1159,11 +1159,7 @@ impl TableState {
         self.clicked = None;
         let Some(index) = index else { return 0 };
         self.set_clicked(index);
-        if count > 1 && before != Some(index) {
-            0
-        } else {
-            count
-        }
+        click::count_on_row(before == Some(index), count)
     }
 
     pub fn forget_clicked(&mut self) {
@@ -1180,17 +1176,13 @@ impl TableState {
     /// another row is no click; back on the row pressed it is one, as with
     /// a button.
     pub fn released_on(&self, row: Option<u32>) -> bool {
-        row.is_some() && row == self.clicked_now()
+        click::ends_click(self.clicked_now(), row)
     }
 
     /// Whether the `count`th click with `modifiers` activates.
     pub fn click_activates(&self, modifiers: Modifiers, count: u32) -> bool {
-        modifiers.is_empty()
-            && match self.model.as_ref().map(|m| m.activation) {
-                Some(RowActivation::SingleClick) => count == 1,
-                Some(_) => count == 2,
-                None => false,
-            }
+        let on = self.model.as_ref().map(|m| m.activation);
+        on.is_some_and(|on| click::activates(on, modifiers, count))
     }
 
     /// The native selection changed (a click or a drag, which the
