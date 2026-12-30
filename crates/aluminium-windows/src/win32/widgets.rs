@@ -1841,6 +1841,8 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
         let Ok(button) = created else {
             continue; // a missing row degrades the group but breaks nothing
         };
+        // The row has the focus, not the group.
+        super::input_method::keep_out(button);
         super::clipping::install(shared, button, id, WidgetKind::RadioGroup);
         // SAFETY: button is live; EnableWindow raises no core-visible
         // events.

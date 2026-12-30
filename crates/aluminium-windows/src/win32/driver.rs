@@ -28,6 +28,7 @@ use super::alerts::ArmedAlert;
 use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
 use super::driver_fiber::PumpFiber;
+use super::driver_place::Place;
 use super::menus::ArmedMenu;
 use super::state::Shared;
 use super::util::{key, wide};
@@ -97,6 +98,8 @@ pub struct Win32TestDriver {
     /// The pump, while an alert it opened is left up
     /// ([`hold_next_alert`](Self::hold_next_alert)).
     pub(super) fiber: Option<PumpFiber>,
+    /// Goes last, after the windows.
+    _place: Place,
 }
 
 /// A bit outside the `MK_*` flags that marks a `WM_MOUSEMOVE` posted by the
@@ -125,6 +128,7 @@ impl Win32TestDriver {
     }
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
+        let place = Place::keep();
         // Stubs the clipboard and URLs before the initial batch (WS-5E).
         let session = Session::start(core, platform_measurer, true, true)?;
         // A file dialog nobody armed an answer for is cancelled (through
@@ -146,6 +150,7 @@ impl Win32TestDriver {
             held_buttons: 0,
             driving_pointer: false,
             fiber: None,
+            _place: place,
         };
         // Best effort: keyboard focus behaves as for a user when the window
         // is in the foreground. Not for a background app, whose windows

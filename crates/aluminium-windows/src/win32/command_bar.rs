@@ -764,7 +764,7 @@ fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
         )
     }
     .ok()?;
-    super::input_method::take_results_at_once(edit);
+    super::input_method::settle_in_field(edit);
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the subclass releases `raw` on WM_NCDESTROY; if installing
     // it fails, it is released here.
@@ -3429,6 +3429,13 @@ unsafe extern "system" fn field_proc(
             WM_IME_ENDCOMPOSITION => {
                 // The EDIT finishes the composition first (a commit's
                 // result string is in it afterwards).
+                let result = forward();
+                end_field_composition(shared, window, hwnd);
+                result
+            }
+            // A composition is over with the focus, whether or not the input
+            // method told this field (`subclass.rs`).
+            WM_KILLFOCUS => {
                 let result = forward();
                 end_field_composition(shared, window, hwnd);
                 result

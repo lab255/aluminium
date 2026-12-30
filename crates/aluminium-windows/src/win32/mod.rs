@@ -73,6 +73,7 @@ mod driver_alerts;
 mod driver_fiber;
 mod driver_front;
 pub(crate) mod driver_kinds;
+mod driver_place;
 pub(crate) mod driver_toolbar;
 mod environment;
 mod field_frame;
@@ -151,6 +152,8 @@ mod tests_focus_state;
 mod tests_fonts;
 #[cfg(test)]
 mod tests_hooks;
+#[cfg(test)]
+mod tests_input_contexts;
 #[cfg(test)]
 mod tests_interaction;
 #[cfg(test)]

@@ -788,6 +788,43 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     assert_eq!(actions(&mut driver), [search]);
 }
 
+/// The composition in a search field is over when the focus leaves it, though
+/// the input method does not say so: the text is reported once, and what the
+/// app writes afterwards does not wait.
+#[test]
+fn a_composition_in_the_search_field_is_over_with_the_focus() {
+    let _serial = serial();
+    let query = signal(String::new());
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Ime", || Button::new("away").into())
+                .size(640.0, 200.0)
+                .toolbar(move || {
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::search("Find")
+                            .text(query)
+                            .on_change(move |t| l.borrow_mut().push(t)),
+                    )
+                }),
+        ),
+    );
+    let search = search_id(&driver);
+    driver.compose_in_toolbar_search(W, search, "ka").unwrap();
+    assert!(log.borrow().is_empty(), "provisional text is not reported");
+    let away = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(away, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(away));
+    assert_eq!(*log.borrow(), ["ka"]);
+    driver.core().handle().setter(&query).set("x".into());
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_search_text(W, search).as_deref(), Some("x"));
+    assert_eq!(*log.borrow(), ["ka"]);
+}
+
 /// The modal check fails closed: re-entered while the backend has its
 /// state borrowed (a message sent to the bar while the state changes),
 /// the bar cannot see whether a modal covers the window, so it takes

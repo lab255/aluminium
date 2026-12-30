@@ -1221,8 +1221,14 @@ pub(super) fn control_message(
                 }
                 WidgetKind::NumberInput if code == EN_KILLFOCUS => {
                     // Focus loss commits the typed value (Enter commits via
-                    // the `number_edit_proc` subclass).
-                    commit_number_edit(shared, id);
+                    // the `number_edit_proc` subclass). While the input method
+                    // composes, the field does not have the whole number
+                    // yet: `subclass.rs` commits when it does.
+                    let composing =
+                        (shared.state.borrow().widgets.get(&id.0)).is_some_and(|w| w.composing);
+                    if !composing {
+                        commit_number_edit(shared, id);
+                    }
                 }
                 // The suppress guard skips programmatic echoes
                 // (SetWindowTextW during batch application fires EN_CHANGE

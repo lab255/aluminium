@@ -835,15 +835,26 @@ and holds the app's writes until then. The input shows the text it reports. A
 `Text` later in the same batch is held like one during the composition. An
 input that is destroyed reports nothing.
 
-**Only widgets that take text have an input method**: the text inputs, a
-`Select` whose list is searched by typing, a cell grid and a web view, which
-look after their own. In every other widget, and in the window itself, a key
-is a key: Space presses the button, whatever input method is on, and no
-composition can begin there and lose its text when the focus moves. Windows
-gives every window but its own push buttons an input context, so a new window
-class of the Win32 backend that can take the focus calls
-`input_method::keep_out`, unless `create_widget` makes the window and so does
-it.
+**Only widgets that take text have an input method**: the text inputs, and a
+cell grid and a web view, which look after their own. In every other widget,
+and in the window itself, a key is a key: Space presses the button, whatever
+input method is on, and no composition can begin there and lose its text when
+the focus moves. That includes lists, tables, a read-only log and a drawn
+`Select`: typing in a list or a table selects by the key pressed, not by
+composed text. (On Windows a native `Select` has one, since its combo box
+finds its items by the text typed, and a password field has none, as Windows
+itself has it.)
+
+Windows gives every window but its own push buttons an input context, so
+whatever makes a window of the Win32 backend that can have the focus calls
+`input_method::keep_out` where it makes it, unless that is `create_widget`,
+which does so itself.
+
+**A composition is over when its input loses the focus**, whether or not the
+input method says so to that input: some tell the end to whatever has the
+focus next. The end is reported once, and before the focus is. A number
+input, which commits when it loses the focus, commits then once, with the
+text the composition left.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
