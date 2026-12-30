@@ -239,6 +239,10 @@ impl WidgetEntry {
         };
         Some(Retained::from(view))
     }
+
+    fn is_page(&self) -> bool {
+        matches!(self.native, NativeWidget::WebView(_))
+    }
 }
 
 // UIKit reports the lifetime of a physical press. Stationary is a
@@ -557,16 +561,48 @@ impl Shared {
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
     }
 
-    /// The focused text control of `window`, with the input method not
-    /// composing in it, and what the text is typed into.
-    pub(super) fn editor_in(&self, window: WindowId) -> Option<(WidgetKind, Retained<UIView>)> {
-        let id = self.focused.get()?;
-        if !self.order(window).contains(&id) {
-            return None;
+    /// Where a key the dispatcher gave back to UIKit goes: the text control
+    /// of ours in `window` that is the first responder, and what the text is
+    /// typed into. `None` when the key does nothing the driver knows of: no
+    /// text control has it, or the input method composes in it.
+    ///
+    /// # Errors
+    ///
+    /// Who has the keyboard, when that is nothing of ours.
+    pub(super) fn typed_into(
+        &self,
+        window: WindowId,
+    ) -> Result<Option<(WidgetKind, Retained<UIView>)>, String> {
+        let native = self.windows.borrow();
+        let native = native.get(&window.0).map(|entry| entry.window.clone());
+        let Some(native) = native else {
+            return Err(format!("there is no window {}", window.0));
+        };
+        let has = |who: &str| Err(format!("{who} has the keyboard, not window {}", window.0));
+        if self.prompt_in(window).is_some() {
+            return has("a page's prompt");
+        }
+        if self.is_covered(window) {
+            return has("a dialog");
+        }
+        let Some(view) = super::kept_focus::first_responder(&native) else {
+            // A button or a surface has the focus for us alone.
+            return Ok(None);
+        };
+        if !native.isKeyWindow() {
+            return has("another window");
         }
         let widgets = self.widgets.borrow();
-        let entry = widgets.get(&id.0).filter(|entry| !entry.marked())?;
-        Some((entry.kind, entry.editor()?))
+        let ours = widgets.values().find(|entry| {
+            let of_ours: &UIView = entry.native.view();
+            view.isDescendantOfView(of_ours) && (entry.editor().is_some() || entry.is_page())
+        });
+        match ours {
+            Some(entry) if entry.is_page() => has("a web page"),
+            Some(entry) if entry.marked() => Ok(None),
+            Some(entry) => Ok(entry.editor().map(|editor| (entry.kind, editor))),
+            None => has(&format!("a {}", view.class().name().to_string_lossy())),
+        }
     }
 
     pub(super) fn key_press(self: &Rc<Self>, window: WindowId, key: Key, mods: Modifiers) -> bool {

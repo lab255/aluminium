@@ -347,8 +347,9 @@ impl IosTestDriver {
     ///
     /// # Errors
     ///
-    /// When UIKit does something with the key that this does not: the text
-    /// would not show what the user's does.
+    /// When UIKit does something with the key that this does not, and the text
+    /// would not show what the user's does; or when what has the keyboard is
+    /// nothing of ours (a page, its dialog), and who that is.
     pub fn key_press(
         &mut self,
         window: WindowId,
@@ -361,8 +362,9 @@ impl IosTestDriver {
         self.type_key(window, key, modifiers)
     }
 
-    /// What UIKit does with a key in the focused text control of `window`;
-    /// in no other place does it do anything the driver knows of.
+    /// What UIKit does with a key in the text control of `window` that is the
+    /// first responder; in no other of ours does it do anything the driver
+    /// knows of.
     fn type_key(
         &self,
         window: WindowId,
@@ -370,8 +372,7 @@ impl IosTestDriver {
         modifiers: aluminium_core::Modifiers,
     ) -> DriverResult {
         use aluminium_core::Key;
-        let editor = self.shared.editor_in(window);
-        let Some((kind, view)) = editor else {
+        let Some((kind, view)) = self.shared.typed_into(window)? else {
             return Ok(());
         };
         let command = modifiers.has_control_or_meta();

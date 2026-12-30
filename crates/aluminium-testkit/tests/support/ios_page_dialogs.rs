@@ -400,6 +400,7 @@ pub fn run_focus() {
     the_focus_is_where_it_belongs();
     a_prompt_in_a_window_behind_keeps_no_focus();
     fields_that_pass_the_focus_on_come_to_rest();
+    a_key_goes_only_to_what_has_the_keyboard();
     the_focus_goes_back_after_two();
     an_app_may_act_when_a_prompt_takes_the_focus();
 }
@@ -824,6 +825,14 @@ fn a_rebuild_moves_what_the_user_is_in() {
     assert_eq!(said.unwrap(), "truekept");
 }
 
+/// Press `key`, which goes to `who`: the driver says so, and does nothing.
+#[track_caller]
+fn assert_not_ours(driver: &mut IosTestDriver, key: Key, who: &str) {
+    let pressed = driver.key_press(WINDOW, key, Modifiers::NONE);
+    let said = pressed.expect_err("the key went somewhere");
+    assert!(said.starts_with(who), "{said}");
+}
+
 fn answers() {
     let site = site("127.0.0.1");
     let mut page = Page::open(&site);
@@ -838,11 +847,13 @@ fn answers() {
         }
     );
     // The window's keys are the dialog's.
-    page.driver.key_press(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_not_ours(&mut page.driver, Key::Enter, "a dialog");
     assert_eq!(page.presses.get_untracked(), 0);
     assert_eq!(page.answer("OK", None), "undefined");
     page.wait_uncovered();
-    page.driver.key_press(WINDOW, Key::Enter, Modifiers::NONE);
+    page.driver
+        .key_press(WINDOW, Key::Enter, Modifiers::NONE)
+        .unwrap();
     assert_eq!(page.presses.get_untracked(), 1);
 
     let shown = page.ask(r"confirm('a\u202eb\ud800')");
@@ -976,7 +987,7 @@ fn a_prompt_has_the_focus_and_gives_it_back() {
     // Not by way of the app.
     page.focus_page();
     assert!(page.driver.pump_until(WAIT, has), "the page took the focus");
-    page.driver.key_press(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_not_ours(&mut page.driver, Key::Enter, "a page's prompt");
     assert_eq!(page.presses.get_untracked(), 0);
     page.answer("OK", None);
     page.wait_uncovered();
@@ -1067,6 +1078,28 @@ fn field_has_focus(driver: &IosTestDriver, field: WidgetId) -> bool {
 fn ask_later(driver: &mut IosTestDriver, id: WidgetId, ask: &str) {
     let script = format!("setTimeout(() => {ask}, 0), 'ok'");
     driver.evaluate_js(id, &script, WAIT).unwrap();
+}
+
+/// A key the app has no use for is typed where the keyboard is: not in the
+/// field behind a dialog or beside a page, though it is the app's focused one.
+fn a_key_goes_only_to_what_has_the_keyboard() {
+    let (mut driver, field, webs) = field_and_pages(|_| ());
+    let typed = |d: &IosTestDriver| d.snapshot(field).unwrap().text.unwrap();
+    let seven = Key::Character('7');
+    driver.key_press(WINDOW, seven, Modifiers::NONE).unwrap();
+    let before = typed(&driver);
+    assert!(before.contains('7'), "{before}");
+    ask_later(&mut driver, webs[0], "prompt('Name', 'Ada')");
+    let ready = |d: &IosTestDriver| d.page_dialog_ready(WINDOW) && prompt_has_focus(d);
+    assert!(driver.pump_until(WAIT, ready), "never ready");
+    assert_not_ours(&mut driver, seven, "a page's prompt");
+    let shown = driver.page_dialog(WINDOW).unwrap().field.unwrap();
+    assert_eq!((shown.0.as_str(), typed(&driver)), ("Ada", before.clone()));
+    driver.answer_page_dialog(WINDOW, "OK", None).unwrap();
+    let back = |d: &IosTestDriver| field_has_focus(d, field);
+    assert!(driver.pump_until(WAIT, back), "the focus stays away");
+    driver.key_press(WINDOW, seven, Modifiers::NONE).unwrap();
+    assert_ne!(typed(&driver), before);
 }
 
 /// Two pages ask, one after the other: the second dialog takes the focus from
@@ -1453,7 +1486,9 @@ fn the_front_window_keeps_the_focus(ends_first: bool) {
     assert!(has(&driver), "the keyboard left");
     hears(&[], "the page has gone");
     // Its keys are the field's for the app, too.
-    driver.key_press(FRONT, Key::Enter, Modifiers::NONE);
+    driver
+        .key_press(FRONT, Key::Enter, Modifiers::NONE)
+        .unwrap();
     hears(&["front submits"], "Return");
     if ends_first {
         front_view.resignFirstResponder();
