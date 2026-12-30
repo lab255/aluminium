@@ -23,7 +23,7 @@
 //! anchor (a row and its distance from the top edge), where both agree.
 //! Win32 converts to pixels when it paints.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{map_index, map_ranges, normalize, Mapped};
 use crate::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
@@ -612,7 +612,42 @@ impl TableState {
         self.dirty = true;
     }
 
-    /// One `EditRows`. Returns the ids of the held rows it ended.
+    /// Why an `EditRows` cannot be applied, if it cannot. Costs by the edit
+    /// and the rows it names, never by the rows of the table.
+    fn refuses(&self, revision: u64, edit: &RowEdit) -> Option<String> {
+        if revision != self.revision + 1 {
+            return Some(format!(
+                "EditRows to revision {revision} at revision {}",
+                self.revision
+            ));
+        }
+        let within = |first: u32, count: u32| {
+            let end = first.checked_add(count);
+            end.is_some_and(|end| end <= self.count)
+        };
+        let fits = match edit {
+            RowEdit::Splice {
+                at,
+                removed,
+                inserted,
+            } => within(*at, *removed) && (self.count - removed).checked_add(*inserted).is_some(),
+            RowEdit::Move { from, count, to } => within(*from, *count) && within(*to, *count),
+            RowEdit::Reset { count, held } => {
+                let mut ids = BTreeSet::new();
+                let mut places = BTreeSet::new();
+                for (row, index) in held {
+                    let known = *index < *count && self.index_of(*row).is_some();
+                    if !known || !ids.insert(*row) || !places.insert(*index) {
+                        return Some(format!("Reset keeps {row:?} at {index} of {count}"));
+                    }
+                }
+                true
+            }
+        };
+        (!fits).then(|| format!("{edit:?} of {} rows", self.count))
+    }
+
+    /// One `EditRows`, whole or not at all. Returns the ids of the held rows it ended.
     pub fn edit(
         &mut self,
         id: WidgetId,
@@ -620,15 +655,8 @@ impl TableState {
         edit: RowEdit,
         rule: AnchorRule,
     ) -> Vec<RowId> {
-        if revision != self.revision + 1 {
-            bug(
-                self,
-                id,
-                format!(
-                    "EditRows to revision {revision} at revision {}",
-                    self.revision
-                ),
-            );
+        if let Some(what) = self.refuses(revision, &edit) {
+            bug(self, id, what);
             return Vec::new();
         }
         let at_start = self.offset <= 0.0;
@@ -673,10 +701,6 @@ impl TableState {
                 inserted,
             } => {
                 let (at, removed, inserted) = (*at, *removed, *inserted);
-                if at.checked_add(removed).is_none_or(|end| end > self.count) {
-                    bug(self, id, format!("{edit:?} of {} rows", self.count));
-                    return ended;
-                }
                 self.anchor = self.anchor.map(|(a, d)| {
                     if a < at {
                         (a, d)
@@ -713,14 +737,7 @@ impl TableState {
                 self.count = self.count - removed + inserted;
                 self.shift_selection(&edit);
             }
-            RowEdit::Move { from, count, to } => {
-                let (from, n, to) = (*from, *count, *to);
-                let fits = from.checked_add(n).is_some_and(|e| e <= self.count)
-                    && to.checked_add(n).is_some_and(|e| e <= self.count);
-                if !fits {
-                    bug(self, id, format!("{edit:?} of {} rows", self.count));
-                    return ended;
-                }
+            RowEdit::Move { .. } => {
                 let edit_copy = edit.clone();
                 let moved = move |i: u32| match map_index(&edit_copy, i) {
                     Mapped::Index(i) => i,
@@ -739,16 +756,6 @@ impl TableState {
             }
             RowEdit::Reset { count, held } => {
                 let count = *count;
-                for (row, index) in held {
-                    if *index >= count || self.index_of(*row).is_none() {
-                        bug(
-                            self,
-                            id,
-                            format!("Reset keeps {row:?} at {index} of {count}"),
-                        );
-                        return ended;
-                    }
-                }
                 let new_index = |row: RowId| held.iter().find(|(r, _)| *r == row).map(|(_, i)| *i);
                 let mut anchor = None;
                 if let Some((a, d)) = self.anchor {
@@ -834,6 +841,11 @@ impl TableState {
             return bug(self, id, "PutRows before TableModel".into());
         };
         let columns = model.columns.len();
+        let mut named = BTreeSet::new();
+        if let Some(twice) = rows.iter().find(|r| !named.insert(r.id)) {
+            let what = format!("PutRows names {:?} twice", twice.id);
+            return bug(self, id, what);
+        }
         self.puts += 1;
         self.put_rows += rows.len() as u64;
         self.ensure_anchor();

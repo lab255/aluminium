@@ -863,6 +863,78 @@ fn a_new_estimate_leaves_the_heights_of_the_rows_held(p: TablePolicy) {
     assert_eq!(t.top_of(3), 94.0);
 }
 
+/// An edit that cannot be applied changes nothing: not the rows, and not
+/// what waits for a row or follows one.
+fn an_edit_that_is_refused_changes_nothing(p: TablePolicy) {
+    let edits = [
+        RowEdit::Splice {
+            at: 3,
+            removed: 98,
+            inserted: 0,
+        },
+        RowEdit::Splice {
+            at: 0,
+            removed: 0,
+            inserted: u32::MAX,
+        },
+        RowEdit::Move {
+            from: 3,
+            count: 5,
+            to: 96,
+        },
+        // A row it does not hold, one out of range, one row twice, and two
+        // at one place.
+        RowEdit::Reset {
+            count: 10,
+            held: vec![(RowId(1005), 1), (RowId(1), 2)],
+        },
+        RowEdit::Reset {
+            count: 10,
+            held: vec![(RowId(1005), 10)],
+        },
+        RowEdit::Reset {
+            count: 10,
+            held: vec![(RowId(1005), 1), (RowId(1005), 2)],
+        },
+        RowEdit::Reset {
+            count: 10,
+            held: vec![(RowId(1005), 1), (RowId(1006), 1)],
+        },
+    ];
+    for edit in edits {
+        let mut t = table(p, 100, 24.0, 240.0);
+        put(&mut t, 0..12);
+        t.select(T, vec![RowRange::new(4, 2).unwrap()], Some(5));
+        t.set_clicked(5);
+        t.want(50);
+        t.scroll_to_row(T, 40, RowAlign::Start);
+        let before = format!(
+            "{:?}",
+            TableState {
+                bugs: vec![],
+                ..t.clone()
+            }
+        );
+        let ended = t.edit(T, 2, edit.clone(), AnchorRule::KeepRow(RowId(1006)));
+        assert_eq!((ended, t.bugs.len()), (vec![], 1), "{edit:?}");
+        t.bugs.clear();
+        assert_eq!(format!("{t:?}"), before, "{edit:?}");
+    }
+}
+
+/// One row cannot be in two places: the rows stay as they were.
+fn a_put_that_names_a_row_twice_is_refused(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
+    put(&mut t, 0..3);
+    t.put(
+        T,
+        vec![row(1, 1001, 40.0), row(7, 5, 24.0), row(8, 5, 24.0)],
+    );
+    assert_eq!((t.held(), t.bugs.len()), (3, 1));
+    assert_eq!(t.height_of(1), 24.0);
+    assert_eq!(t.index_of(RowId(5)), None);
+}
+
 /// Every test above, once with each platform's policy.
 macro_rules! on_every_platform {
     ($($test:ident,)*) => {
@@ -906,4 +978,6 @@ on_every_platform! {
     a_column_zero_wide_fills_the_rest_of_the_viewport,
     random_messages_leave_the_table_as_they_leave_a_plain_list,
     a_new_estimate_leaves_the_heights_of_the_rows_held,
+    an_edit_that_is_refused_changes_nothing,
+    a_put_that_names_a_row_twice_is_refused,
 }
