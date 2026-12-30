@@ -4012,10 +4012,10 @@ fn download_payloads() {
     );
     for (error, bytes) in [
         (OpError::BadRecord("w".into()), [25, 1, b'w'].as_slice()),
-        (OpError::Unreadable("w".into()), &[27, 1, b'w']),
+        (OpError::Unreadable("w".into()), &[26, 1, b'w']),
         (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
-        check(error, &[&[26], bytes].concat());
+        check(error, &[&[27], bytes].concat());
     }
     check(
         Mutation::Announce {
