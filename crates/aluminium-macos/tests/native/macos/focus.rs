@@ -99,6 +99,14 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("focus::tab_leaves_a_log_view", tab_leaves_a_log_view),
     (
+        "focus::tab_from_an_editor_stays_in_the_modal_surface",
+        tab_from_an_editor_stays_in_the_modal_surface,
+    ),
+    (
+        "focus::tab_leaves_what_is_in_a_cell_of_a_table",
+        tab_leaves_what_is_in_a_cell_of_a_table,
+    ),
+    (
         "focus::button_roles_are_drawn_natively",
         button_roles_are_drawn_natively,
     ),
@@ -945,5 +953,141 @@ fn tab_leaves_a_log_view() {
         driver.pump(SETTLE);
         press(&mut driver, &window, characters, 48, flags);
         assert_eq!(focused(&driver), Some(next), "{characters:?}");
+    }
+}
+
+/// The keys that leave a text area of `tab`: which way, and as pressed.
+fn ways_out(tab: Option<TextTabKey>) -> Vec<(bool, &'static str, NSEventModifierFlags)> {
+    let mut ways = vec![(true, TAB, CONTROL), (false, BACKTAB, CONTROL | SHIFT)];
+    if tab.is_none() {
+        ways.extend([(true, TAB, PLAIN), (false, BACKTAB, SHIFT)]);
+    }
+    ways
+}
+
+/// The widget labelled `label`.
+fn labelled(driver: &MacosTestDriver, label: &str) -> WidgetId {
+    let ids = driver.widget_ids();
+    let named = |id: &WidgetId| driver.snapshot(*id).unwrap().a11y_label.as_deref() == Some(label);
+    ids.into_iter().find(named).expect("a widget of that name")
+}
+
+/// Press each of the keys that leave the text area `area`, and check where
+/// the focus goes: to `after`, or back to `before`.
+fn check_ways_out(
+    driver: &mut MacosTestDriver,
+    window: &NSWindow,
+    tab: Option<TextTabKey>,
+    area: &str,
+    [before, after]: [&str; 2],
+) {
+    let [from, before, after] = [area, before, after].map(|label| labelled(driver, label));
+    for (forward, characters, flags) in ways_out(tab) {
+        driver.perform(from, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(focused(driver), Some(from));
+        press(driver, window, characters, 48, flags);
+        let to = if forward { after } else { before };
+        assert_eq!(focused(driver), Some(to), "{tab:?} {area} {flags:?}");
+        assert_eq!(driver.snapshot(from).unwrap().text.as_deref(), Some(""));
+    }
+}
+
+/// From the last control of a dialog, an editor, Tab goes round to the first
+/// one: never to what is behind the dialog.
+fn tab_from_an_editor_stays_in_the_modal_surface() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    for tab in [None, Some(TextTabKey::InsertsTab)] {
+        let mut driver = driver(
+            App::new().window(
+                Window::new("Modal", move || {
+                    show_modal_overlay(OverlayPlacement::Center, move || {
+                        let area = TextArea::new().a11y_label("editor");
+                        Column::new()
+                            .child(TextInput::new().a11y_label("first"))
+                            .child(TextInput::new().a11y_label("second"))
+                            .child(match tab {
+                                Some(tab) => area.tab_key(tab),
+                                None => area,
+                            })
+                            .into()
+                    });
+                    TextInput::new().a11y_label("behind").into()
+                })
+                .size(400.0, 300.0),
+            ),
+        );
+        let window = make_key(&mut driver, WindowId(1));
+        check_ways_out(&mut driver, &window, tab, "editor", ["second", "first"]);
+    }
+}
+
+/// Tab leaves an editor in a table's cell for the next control of its row,
+/// then for what is after the table, or before it for the table; and so it
+/// does the other controls of the row, where AppKit has none after them.
+fn tab_leaves_what_is_in_a_cell_of_a_table() {
+    use aluminium_core::components::content::{Cell, Table, TableColumn};
+    for tab in [None, Some(TextTabKey::InsertsTab)] {
+        let mut driver = driver(
+            App::new().window(
+                Window::new("Cells", move || {
+                    let input = |name: &'static str| {
+                        move |i: &u32| {
+                            let label = format!("{name} {i}");
+                            Cell::view(move || TextInput::new().a11y_label(label.clone()))
+                        }
+                    };
+                    let editor = move |i: &u32| {
+                        let label = format!("editor {i}");
+                        Cell::view(move || {
+                            let area = TextArea::new().a11y_label(label.clone());
+                            match tab {
+                                Some(tab) => area.tab_key(tab),
+                                None => area,
+                            }
+                        })
+                    };
+                    Column::new()
+                        .child(TextInput::new().a11y_label("before"))
+                        .child(
+                            Table::new(|| vec![0u32, 1, 2], |i: &u32| *i)
+                                .label("table")
+                                .column(TableColumn::new("a", "A", input("first")))
+                                .column(TableColumn::new("b", "B", editor))
+                                .column(TableColumn::new("c", "C", input("last"))),
+                        )
+                        .child(TextInput::new().a11y_label("after"))
+                        .into()
+                })
+                .size(600.0, 400.0),
+            ),
+        );
+        let window = make_key(&mut driver, WindowId(1));
+        for row in 0..3 {
+            let [first, area, last] = ["first", "editor", "last"].map(|n| format!("{n} {row}"));
+            check_ways_out(&mut driver, &window, tab, &area, [&first, &last]);
+            // The fields beside it, on the way out of the table.
+            for (from, characters, flags, to) in [
+                (&last, TAB, PLAIN, "after"),
+                (&last, BACKTAB, SHIFT, area.as_str()),
+                (&first, TAB, PLAIN, area.as_str()),
+                (&first, BACKTAB, SHIFT, "table"),
+            ] {
+                let id = labelled(&driver, from);
+                driver.perform(id, NativeAction::Focus);
+                driver.pump(SETTLE);
+                press(&mut driver, &window, characters, 48, flags);
+                let to = labelled(&driver, to);
+                assert_eq!(focused(&driver), Some(to), "from {from} with {flags:?}");
+            }
+        }
+        // The table itself is still one stop.
+        for (characters, flags, to) in [(TAB, PLAIN, "after"), (BACKTAB, SHIFT, "before")] {
+            let id = labelled(&driver, "table");
+            driver.perform(id, NativeAction::Focus);
+            driver.pump(SETTLE);
+            press(&mut driver, &window, characters, 48, flags);
+            assert_eq!(focused(&driver), Some(labelled(&driver, to)));
+        }
     }
 }

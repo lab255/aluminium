@@ -475,9 +475,11 @@ its state, and its children in sibling (document) order.
   accessibility tree while leaving it on screen.
 * **States are live.** Whatever says that a widget is selected, checked or
   disabled must not hide whether it has the keyboard, which can be asked at
-  any time, also of a control the core draws. (On Win32 an annotated MSAA
-  state replaces the whole live one: `win32/surface_acc.rs` and
-  `win32/selected_state.rs`.)
+  any time, also of a control the core draws. An unavailable widget that
+  can have the focus (a calendar's day) says so. (On Win32 an annotated MSAA
+  state replaces the whole live one, so a surface answers for itself,
+  `win32/surface_acc.rs`, and `selected` on a native control is a server
+  that reads the live state when asked, `win32/selected_state.rs`.)
 * `AccessibilityIdentifier(s)` is a stable identifier for UI tests
   (`accessibilityIdentifier`, UIA `AutomationId`, the GTK widget name). It is
   never read aloud.
@@ -519,6 +521,10 @@ so the two can be compared.
   Ctrl-Shift-Tab leave before any shortcut (`LeavesFirst`). An open
   composition has the key first. A disabled text area and a `LogView` always
   let Tab leave.
+  Where it leaves to is where Tab goes from any other control in that place:
+  inside the modal surface while one is shown, and from a control in a
+  table's cell to the next one of the row, though the platform may have
+  neither in its own chain (AppKit's key-view loop).
 * `Focus { id }` requests focus (see [Mutations](#mutations)).
   `FocusChanged { id, focused }` reports every change, whether the user or a
   `Focus` request caused it: `focused: false` for the widget that lost focus,

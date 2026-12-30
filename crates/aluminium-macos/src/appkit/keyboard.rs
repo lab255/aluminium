@@ -451,7 +451,7 @@ impl Shared {
         if self.window_key(window, key, modifiers, modal.as_deref()) || handled {
             return true;
         }
-        if self.leave_log(window, key, modifiers, modal.as_deref()) {
+        if self.leave_by_tab(window, key, modifiers) {
             return true;
         }
         // Give modified Escape to shortcuts first. If none took it, use
@@ -655,59 +655,76 @@ impl Shared {
                 TextTabPress::Types => Focused::Native,
                 TextTabPress::Nothing => Focused::Consumed,
                 TextTabPress::LeavesFirst { forward } => {
-                    view.leave(forward);
+                    self.leave(id, forward);
                     Focused::Consumed
                 }
-                // `insertTab:` or `insertBacktab:`, which leave, and AppKit's
-                // own bindings for Ctrl-Tab.
+                // Once the shortcuts have had it (`leave_by_tab`).
                 TextTabPress::Leaves { .. } => Focused::Continue,
             },
         )
     }
 
-    /// Tab in a log view that was clicked into: on to the next control in
-    /// document order, inside `modal` when one is shown. A log is in no
-    /// key-view loop, since Tab does not stop at it, so AppKit would stay.
-    /// Returns whether the press was a log's.
-    fn leave_log(
-        &self,
-        window: &NSWindow,
-        key: Key,
-        modifiers: Modifiers,
-        modal: Option<&NSView>,
-    ) -> bool {
-        let press = TextTabKey::MovesFocus.press(key, modifiers, false);
-        let Some(TextTabPress::Leaves { forward }) = press else {
-            return false;
-        };
-        let log = window
+    /// Tab where AppKit's own key-view loop does not lead out: in a text
+    /// area, whose `NSTextView` would type it; in a log view that was clicked
+    /// into, which is in no loop, since Tab does not stop at it; and in a
+    /// table's cell, whose controls are in none either. Returns whether the
+    /// press was one of theirs.
+    fn leave_by_tab(&self, window: &NSWindow, key: Key, modifiers: Modifiers) -> bool {
+        let from = window
             .firstResponder()
             .and_then(|responder| self.widget_for_responder(&responder));
-        let Some(log) = log else { return false };
-        let mut order = self.widgets_in_order(window);
-        let stops: Vec<Retained<NSView>> = {
-            let st = self.state.borrow();
-            if st.widgets.get(&log).map(|e| e.kind) != Some(WidgetKind::LogView) {
-                return false;
-            }
-            let Some(at) = order.iter().position(|id| *id == log) else {
-                return false;
-            };
-            order.rotate_left(at);
-            let views = order.iter().skip(1).filter_map(|id| st.widgets.get(id));
-            let mut views: Vec<_> = views.flat_map(super::focus::key_views).collect();
-            if !forward {
-                views.reverse();
-            }
-            views
+        let Some(from) = from else { return false };
+        let kind = self.state.borrow().widgets.get(&from).map(|e| e.kind);
+        let control = modifiers.contains(Modifiers::CONTROL);
+        let ours = match kind {
+            Some(WidgetKind::TextArea | WidgetKind::LogView) => true,
+            // Its own Tab moves between the parts of the date.
+            Some(WidgetKind::DatePicker) => false,
+            // Ctrl-Tab does not leave the others outside a table either.
+            _ => !control && self.cell_around(from).is_some(),
         };
+        // One that types tabs has had its turn (`text_area_tab`).
+        let press = TextTabKey::MovesFocus.press(key, modifiers, true);
+        match press {
+            Some(TextTabPress::Leaves { forward }) if ours => {
+                self.leave(from, forward);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Move the focus from widget `from` to the next control in document
+    /// order (or the one before, not `forward`), wrapping round: inside the
+    /// topmost modal surface when one is shown. From a table's cell that is
+    /// the next control of its row, then what is after the table.
+    pub(super) fn leave(&self, from: WidgetId, forward: bool) {
+        let Some(window) = self.window_of(from) else {
+            return;
+        };
+        let modal = self.topmost_modal(&window);
+        let mut order = self.tab_order_around(&window, from);
+        let Some(at) = order.iter().position(|id| *id == from) else {
+            return;
+        };
+        order.rotate_left(at);
+        let mut stops: Vec<Retained<NSView>> = {
+            let st = self.state.borrow();
+            let others = order.iter().skip(1).filter_map(|id| st.widgets.get(id));
+            others.flat_map(super::focus::key_views).collect()
+        };
+        if !forward {
+            stops.reverse();
+        }
         let next = stops.iter().find(|view| {
-            view.canBecomeKeyView() && modal.is_none_or(|modal| view.isDescendantOf(modal))
+            view.canBecomeKeyView()
+                && modal
+                    .as_deref()
+                    .is_none_or(|modal| view.isDescendantOf(modal))
         });
         if let Some(next) = next {
             window.makeFirstResponder(Some(next));
         }
-        true
     }
 
     /// A native date picker's keys: those that change its value, and with

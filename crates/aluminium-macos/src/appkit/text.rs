@@ -765,12 +765,9 @@ impl AluTextView {
     }
 
     /// Move the focus to the control after this one, or before it.
-    pub(super) fn leave(&self, forward: bool) {
-        let Some(window) = self.window() else { return };
-        if forward {
-            window.selectKeyViewFollowingView(self);
-        } else {
-            window.selectKeyViewPrecedingView(self);
+    fn leave(&self, forward: bool) {
+        if let (Some(id), Some(shared)) = (self.widget(), self.ivars().shared.upgrade()) {
+            shared.leave(id, forward);
         }
     }
 
