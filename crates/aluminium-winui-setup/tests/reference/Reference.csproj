@@ -1,0 +1,24 @@
+<!-- What Microsoft's own build puts beside an unpackaged, self-contained
+     program that uses WinUI: the reference for our stage (src/reference.rs).
+     WinUiVersion comes from pin/packages.txt. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Platforms>x64;arm64</Platforms>
+    <RuntimeIdentifier>win-$(Platform)</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <!-- Not Microsoft.WindowsAppSDK, which adds the AI, machine learning and
+         widget components. This one brings Foundation, InteractiveExperiences
+         and WebView2 with it. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="[$(WinUiVersion)]" />
+  </ItemGroup>
+</Project>

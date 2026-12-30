@@ -1,0 +1,249 @@
+# WinUI's runtime beside your app
+
+> **State.** This is the packaging of an optional WinUI 3 backend for
+> Windows. The backend itself is not released: no Aluminium app draws with
+> WinUI yet, and staging the runtime changes nothing in how an app looks.
+> Windows apps draw Fluent over Win32, with nothing to ship.
+
+WinUI 3 is not a part of Windows. Its files, the Windows App SDK's runtime,
+have to be installed on the user's computer or lie beside the program.
+Aluminium takes the second way: your app's build fetches them from
+nuget.org and puts them beside your program, and your users install nothing.
+
+Nothing of Microsoft's is in Aluminium's repository, crates or npm
+packages. An app that does not ask for WinUI downloads nothing and gets no
+file.
+
+## Turn it on
+
+**A Rust app**, in `build.rs`:
+
+```rust
+fn main() {
+    aluminium_winui_setup::Setup::new()
+        .accept_microsoft_licence() // read "What you owe" below first
+        .manifest("app.manifest")   // your own, if you have one
+        .run();
+}
+```
+
+```toml
+[build-dependencies]
+aluminium-winui-setup = "0.1"
+```
+
+Build with `RUSTFLAGS=-Ctarget-feature=+crt-static`, so that your program
+needs no installed Visual C++ runtime either; without it the build warns.
+The files are then beside the program in `target/<profile>/`, and
+`winui-files.txt` there lists them, after a first line that says which
+version they are. **Ship your program with every file on
+that list**, in the same folders.
+
+`target/<profile>/` is shared by every app of a workspace, so a build script
+always stages the whole runtime, in all languages, and no app can take from
+another of the same version of Aluminium. When two apps of a workspace have
+different versions, the folder has the files of the one that was built last,
+and the build warns with both versions: move both to one. When a staged file is missing or was changed, the next build brings
+it back. The files are not cargo's: `cargo clean -p your-app` leaves them
+there, which harms nothing, and a whole `cargo clean` removes them. A file is only
+ever replaced or deleted when it has the runtime's own bytes or is on the
+list; every other file in the folder is your app's.
+
+**To choose the languages, or to have the app in a folder that holds nothing
+else,** stage the finished program into a folder of its own. That is also the
+folder to make an installer from:
+
+```sh
+alu winui stage dist --program target/release/app.exe --languages de-DE --accept-microsoft-licence
+```
+
+or, from a Rust program of yours that prepares the release,
+
+```rust
+Setup::new()
+    .accept_microsoft_licence()
+    .languages(Languages::Only(vec!["de-DE".into()]))
+    .program("target/release/app.exe")
+    .stage("dist".as_ref(), Arch::X64)?;
+```
+
+On targets other than Windows, `run()` does nothing.
+
+| Default | To change it |
+|---|---|
+| WinUI's own texts in all 86 languages | in a folder of the app's own, `.languages(Languages::Only(vec!["de-DE".into()]))`; English is always there |
+| a manifest with WinUI's classes, Windows 10, common controls 6 and scaling for each monitor | `.manifest(file)`: your settings stay, and only what you do not mention is added. What cannot go together with WinUI is an error, [below](#when-it-does-not-work) |
+| packages kept in `%LOCALAPPDATA%\aluminium\winui` | `.cache(folder)` or `ALUMINIUM_WINUI_CACHE` |
+| `resources.pri` made by the Windows SDK's `makepri.exe` | `.resources(file)`, [below](#building-on-another-system) |
+| the files go where cargo puts your programs, `target/<profile>/` | `.programs(folder)`, needed where cargo's `build.build-dir` is elsewhere |
+| an error ends the build | `.try_run()` returns it |
+
+**A TypeScript app under `alu`:**
+
+```sh
+alu winui stage dist --accept-microsoft-licence
+```
+
+fills `dist` with the runtime and a copy of `alu.exe` that has WinUI's
+classes in its manifest. `--languages de-DE,fr-FR` limits the texts,
+`--arch` names the processor, and `--program app.exe` stages another program
+in place of `alu.exe`. The copy is a changed file: sign it after staging.
+`dist\alu.exe winui check` says whether all is there. Node and Bun are not
+supported as hosts: their program files are not ours to change.
+
+## Before WinUI starts
+
+`aluminium_winui_setup::check()` (with `default-features = false`, it has no
+dependencies) finds a runtime that was not shipped whole. It looks at names
+and sizes: every DLL, `resources.pri` and the other files XAML reads, and
+WinUI's texts in English and in every language on `winui-files.txt`. It also
+asks Windows whether the program's manifest has the class
+`Microsoft.UI.Xaml.Application`. Its error names the file:
+
+> the WinUI runtime is not complete: C:\app\CoreMessagingXP.dll is missing. …
+
+It loads no DLL and starts nothing. So it does **not** find a file of the
+right size with wrong bytes, or a manifest that is wrong about another class,
+it does not look at the licences, and it is no promise that WinUI starts.
+The bytes are checked when they are staged: every file, `resources.pri` too,
+against its SHA-256 in Aluminium.
+
+## What it adds to your app
+
+Windows App SDK 2.7.2, as staged on CI's Windows runners:
+
+| | Files | Bytes |
+|---|---|---|
+| x64, all languages | 209 | 57,774,137 |
+| arm64, all languages | 209 | 65,538,131 |
+| x64, English only | 39 | 54,277,751 |
+
+Your program is not counted, but a program that `alu winui stage` copies is a line on
+the list, as in the last row. 27 of the files are DLLs, and nearly all of the
+size is theirs, so leaving languages out saves little. `alu.exe` itself grew
+by 459 KB for `alu winui`.
+
+Microsoft's own build of the same components places a few files more; the
+list of [differences](../crates/aluminium-winui-setup/tests/reference/differences.txt)
+gives the reason for each file by its name. CI compares the two: files by
+SHA-256, and what the manifests and `resources.pri` say, value by value.
+
+`resources.pri` holds XAML's styles, texts and pictures in one index.
+Without it WinUI does not start. The three other `.pri` files are its parts:
+Microsoft's build ships them too, and so does the stage.
+
+## What you owe under Microsoft's licence
+
+The files are Microsoft's, and **your app** distributes them. These are the
+clauses that say what that means, from the
+[licence](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/2.7.2/License)
+that comes with the three Windows App SDK packages and is staged as
+`WindowsAppSDK-license.txt`. WebView2's package has its own, see below.
+This is our reading and no legal advice. `accept_microsoft_licence()` is a
+stop sign, no more: calling it does not fulfil any of this for you.
+
+| Clause | What it says | What follows |
+|---|---|---|
+| §1a | "you may install and use any number of copies of the software to develop and test your applications, solely for use on Windows" | For Windows apps only. We read it as leaving room to build on a Mac or on Linux for Windows; ask a lawyer if you depend on that. |
+| §3a.i | "Any files that are binplaced with your application by the WindowsAppSDK NuGet package are, by definition, permitted to be redistributed. This applies to both framework package dependent and self-contained deployments." | You may ship the files the package places with an app. That is why the stage is compared with Microsoft's own build. |
+| §3a.iii | "You may permit distributors of your applications to copy and distribute any of this distributable code you elect to distribute with your applications." | A store or a mirror may carry them as part of your app. |
+| §3b.i | you must "add significant primary functionality to it in your applications" | Your duty. Do not ship the runtime by itself. |
+| §3b.ii | you must "require distributors and external end users to agree to terms that protect it and Microsoft at least as much as this agreement" | Your duty: your app needs licence terms of its own that do so. |
+| §3b.iii | you must "indemnify, defend, and hold harmless Microsoft from any claims, including attorneys' fees, related to the distribution or use of your applications, except to the extent that any claim is based solely on the unmodified distributable code" | Your duty, with that limit. |
+| §3c.i | you may not "use Microsoft's trademarks or trade dress in your application in any way that suggests your application comes from or is endorsed by Microsoft" | You may say that your app uses WinUI, and not suggest that it is Microsoft's. |
+| §3c.ii | you may not "modify or distribute the source code of any distributable code so that any part of it becomes subject to any license that requires that the distributable code, any other part of the software, or any of Microsoft's other intellectual property be disclosed or distributed in source code form, or that others have the right to modify it" | It is about the source code of Microsoft's files. Whether a copyleft licence for your app is compatible is a question for you; we do not answer it. |
+| §4c | you may not "remove, minimize, block, or modify any notices of Microsoft or its suppliers in the software" | Ship the four licence and notice files that are staged, unchanged. |
+| §4e | you may not "provide the software as a stand-alone offering for others to use" | As §3b.i. |
+
+WebView2's part (`Microsoft.Web.WebView2.Core.dll`) has a licence of its
+own, `WebView2-license.txt`.
+
+**Updates are yours to ship.** Windows Update does not touch files beside an
+app. When Microsoft fixes something in them, your users get it with your
+next version. One version of Aluminium has one version of the runtime, and
+we move it within two weeks of a patch. Microsoft services 2.x until
+2027-04-29.
+
+## Building on another system
+
+Everything but one file can be made on a Mac or on Linux. `resources.pri`
+comes from `makepri.exe`, a part of the Windows SDK that runs on Windows
+only. Windows also has functions that write such files
+(`MrmCreateResourceIndexer` and its family), and they too run on Windows
+only. We know of no other writer for the format, and we do not write one.
+
+So **make the file once on Windows**, take it from there, and give it to every other build with
+`.resources("resources.pri")`. For one version of the runtime it is always the
+same file, for every app and both processors, and the stage takes no other.
+`makepri.exe` of four Windows SDKs, 10.0.17763 to 10.0.26100, made it alike.
+
+Cross-building also needs a linker that embeds manifests for an `-msvc`
+target. We test builds on Windows only.
+
+## When it does not work
+
+| Message | What to do |
+|---|---|
+| cannot download the WinUI runtime from … | Connect to the network, or put the package at the place the message names: a file put there by hand is checked in the same way |
+| … is not the package this version of Aluminium was tested with | The bytes are not those of the pin. Nothing was unpacked. A proxy that changes downloads does this |
+| resources.pri needs makepri.exe of the Windows SDK | Install the Windows 11 SDK with Visual Studio's installer |
+| resources.pri … is made by a tool that runs on Windows only | Build on Windows, or see above |
+| the resources.pri of … is not the one this version of Aluminium was tested with | It is from another version, or it was changed. Take it from a stage of the version you ship. If `makepri.exe` made it, its Windows SDK is one we have not met: please report it |
+| … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; a virus scanner may |
+| WinUI's classes cannot be added to … | The message says why: the manifest is not UTF-8 or not well-formed, asks for other common controls, names versions of Windows without Windows 10, or gives one of WinUI's classes to another DLL. Change the manifest |
+| … cannot be staged | The message says why: the program is for another processor, or it has a manifest already and `.manifest()` names another |
+| … is in the way of the WinUI runtime | A file has a name the runtime needs, often `resources.pri`, and neither the runtime's bytes nor a place on the list. It is left as it is. WinUI reads one `resources.pri` beside a program: give up your own or stage elsewhere |
+| … is in use: close … | A program runs from that folder. Close it and stage again. Usually nothing was changed yet; if some files were, the next run completes it. The list is written last |
+| this target is not supported | Build for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc` |
+
+## What is tested, and what is not
+
+On GitHub's Windows runners, with 2.7.2:
+
+| | x64: Windows Server 2025, build 26100 | arm64: Windows 11, build 26200 |
+|---|---|---|
+| The stage against MSBuild's output: files, resources, manifest | the same but for the listed differences | the same but for the listed differences |
+| A program in a folder of its own, network off: shows a window, gets a typed character, loads modules from its folder and Windows' only | yes | yes |
+| A DLL or `resources.pri` missing: our error with its name, exit code 3 | yes | yes |
+| No Windows App Runtime installed | yes, but for Windows' own copies (CBS) of 1.6 and 1.8 | **no**: the image's App Installer needs 2.7.2, and Windows does not remove it. The program loaded nothing from there |
+| `alu winui stage`, and the staged `alu.exe` | yes | not run |
+
+None of the runtime's DLLs asks for Visual C++'s runtime, only for the
+universal C runtime that is a part of Windows, and the program loaded no
+`VCRUNTIME140.dll` or `MSVCP140.dll`.
+
+Two limits for arm64:
+
+- No launch has shown a computer without an installed runtime, as the table
+  says: 2.7.2 was installed on the image.
+- CI launches x64 only, whenever these files change. Of arm64 it compares the
+  files. The arm64 launches in the table were
+  made outside CI's own runs, before this was merged.
+
+**Not tested:** Windows 10, and Windows 11 22H2. Microsoft supports the SDK
+from Windows 10 1809; we have run nothing older than the runners above. Nor
+have we tested a computer that never had a Visual C++ runtime or a Windows
+SDK (the runners have both), an app in an MSIX package, or 32-bit Windows.
+
+## Moving the pin
+
+For Aluminium's own maintainers. `winui-pin.yml` compares the pin with
+nuget.org every week and only reports.
+
+1. `crates/aluminium-winui-setup/pin/packages.txt`: the new versions, with
+   WebView2 at the version WinUI's package names, and the SHA-512 of each
+   package. nuget.org has it in base64 as `packageHash` in the catalogue;
+   compute it from the download too, and compare.
+2. On Windows, in `crates/aluminium-winui-launch/pin`, a tool outside the
+   workspace: `cargo run -- lists` writes the sizes and SHA-256 of every file
+   into `pin/files.txt` and `pin/sha256.txt`, `resources.pri` included, which
+   it makes anew, and the languages the packages have. Which other files
+   there are is a decision: add or delete their lines by hand first. So is
+   that a package has no list of classes (`-` in `packages.txt`). `cargo run
+   -- bindings` writes the launch program's bindings, on any system.
+3. CI's "WinUI packaging" job compares the stage with MSBuild's output and
+   fails for every difference that
+   `crates/aluminium-winui-setup/tests/reference/differences.txt` does not
+   explain, `resources.pri` included. Explain it there by its full name, or
+   change the stage. It runs x64; run `winui-launch.ps1` on an arm64 runner
+   too before you say that arm64 works.
