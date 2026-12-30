@@ -617,14 +617,7 @@ fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
         if !same {
             return None;
         }
-        // A double click is two clicks of one row: the second does not
-        // activate another row the first click's handlers brought there.
-        let another = press.count > 1
-            && t.state.clicked_now().is_some()
-            && t.state.clicked_now() != Some(index);
-        let count = if another { 0 } else { press.count };
-        t.state.set_clicked(index);
-        Some((press.modifiers, count))
+        Some((press.modifiers, t.state.click_of(index, press.count)))
     })
     .flatten();
     // SAFETY: this thread's capture.

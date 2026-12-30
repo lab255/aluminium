@@ -1030,6 +1030,21 @@ impl TableState {
         }
     }
 
+    /// The `count`th click of a series is of the row at `index`: remember it
+    /// ([`Self::set_clicked`]), and return which click of a series on this
+    /// row it is. A double click is two clicks of one row: 0 if the row is
+    /// not the one clicked before it, which the first click's handlers may
+    /// have moved away or removed.
+    pub fn click_of(&mut self, index: u32, count: u32) -> u32 {
+        let another = count > 1 && self.clicked.is_some() && self.clicked_now() != Some(index);
+        self.set_clicked(index);
+        if another {
+            0
+        } else {
+            count
+        }
+    }
+
     pub fn forget_clicked(&mut self) {
         self.clicked = None;
     }

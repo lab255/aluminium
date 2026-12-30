@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+    Activation, BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -52,6 +52,10 @@ pub const CASES: &[Case] = &[
     (
         "table_a_double_click_activates_its_row",
         a_double_click_activates_its_row,
+    ),
+    (
+        "table_a_double_click_is_two_clicks_of_one_row",
+        a_double_click_is_two_clicks_of_one_row,
     ),
     (
         "table_a_hosted_field_keeps_text_focus_and_preedit_out_of_view",
@@ -491,6 +495,57 @@ fn a_double_click_activates_its_row() {
         .borrow()
         .is_empty()));
     assert_eq!(*activated.borrow(), vec![6]);
+}
+
+/// Between two clicks the app takes the row out, and another one comes
+/// under the pointer: the second click selects that one, and does not
+/// activate it. Without the edit the same two clicks activate the row.
+fn a_double_click_is_two_clicks_of_one_row() {
+    for removed in [false, true] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let heard = activated.clone();
+        let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+        let given = list.clone();
+        let mut d = boot(
+            App::new().window(
+                Window::new("Machines", move || {
+                    let rows = signal((0..10u32).collect::<Vec<_>>());
+                    *given.borrow_mut() = Some(rows);
+                    let heard = heard.clone();
+                    Table::new(move || rows.get(), |i: &u32| *i)
+                        .label("Machines")
+                        .column(TableColumn::new("name", "Name", |i: &u32| {
+                            Cell::text(format!("Machine {i}"))
+                        }))
+                        .selection(signal(None::<u32>))
+                        .activation(Activation::DoubleClick)
+                        .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                        .into()
+                })
+                .size(420.0, 400.0),
+            ),
+        );
+        let id = table_of(&d);
+        // Two clicks with a pause between them are a double click here.
+        let settings = gtk4::Settings::default().expect("settings");
+        let usual = settings.gtk_double_click_time();
+        settings.set_gtk_double_click_time(10_000);
+        d.click_table_row(id, 5, Modifiers::NONE).unwrap();
+        if removed {
+            let rows = list.borrow().expect("built");
+            rows.update(|rows| rows.retain(|r| *r != 5));
+            d.flush();
+        }
+        d.pump(SETTLE);
+        let title = d.table_rows(id).unwrap()[5].title.clone();
+        assert_eq!(title, format!("Machine {}", 5 + u32::from(removed)));
+        d.click_table_row(id, 5, Modifiers::NONE).unwrap();
+        d.pump(SETTLE);
+        settings.set_gtk_double_click_time(usual);
+        let expected: &[u32] = if removed { &[] } else { &[5] };
+        assert_eq!(*activated.borrow(), expected, "removed: {removed}");
+        assert_eq!(selection(&d, id), (vec![range(5, 1)], Some(5)));
+    }
 }
 
 // ---------------------------------------------------------------------------

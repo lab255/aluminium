@@ -172,6 +172,7 @@ struct Press {
     index: u32,
     row: Option<aluminium_core::protocol::RowId>,
     revision: u64,
+    /// Which click of a series on this row it is; 0 for none.
     count: u32,
     modifiers: Modifiers,
 }
@@ -1745,7 +1746,7 @@ impl Table {
             if count < 2 {
                 inner.state.forget_clicked();
             }
-            inner.state.set_clicked(index);
+            let count = inner.state.click_of(index, count);
             let row = inner.state.row(index);
             let press = Press {
                 index,

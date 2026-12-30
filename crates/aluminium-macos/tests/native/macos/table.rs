@@ -3,15 +3,19 @@
 //! back from what the table holds and what its views show, and asked by an
 //! accessibility client through AppKit's accessibility API.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
-    TableLayout,
+    Activation, BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn,
+    TableColumnWidth, TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Key, Modifiers, PointerButton, RowRange, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_core::WindowAppearance;
 use aluminium_macos::MacosTestDriver;
@@ -37,6 +41,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::shift_click_extends_from_the_anchor_and_command_click_toggles",
         shift_click_extends_from_the_anchor_and_command_click_toggles,
+    ),
+    (
+        "table::a_double_click_is_two_clicks_of_one_row",
+        a_double_click_is_two_clicks_of_one_row,
+    ),
+    (
+        "table::a_click_whose_row_its_handler_removed_activates_nothing",
+        a_click_whose_row_its_handler_removed_activates_nothing,
     ),
     (
         "table::space_continues_a_typed_prefix_and_toggles_nothing",
@@ -385,6 +397,86 @@ fn shift_click_extends_from_the_anchor_and_command_click_toggles() {
     d.click_table_row(id, 8, Modifiers::META).unwrap();
     assert!(!has(&d, id, 8), "Command-click takes a selected row out");
     assert!(has(&d, id, 7) && has(&d, id, 9));
+}
+
+/// Ten rows; selecting row 5 takes it out, so row 6 comes into its place.
+/// The rows activated go to `activated`.
+fn shrinking(activation: Activation, activated: Rc<RefCell<Vec<u32>>>) -> App {
+    App::new().window(
+        Window::new("Machines", move || {
+            let rows = signal((0..10u32).collect::<Vec<_>>());
+            let selected = signal(None::<u32>);
+            effect(move || {
+                if selected.get() == Some(5) {
+                    rows.update(|rows| rows.retain(|r| *r != 5));
+                }
+            });
+            let activated = activated.clone();
+            Table::new(move || rows.get(), |i: &u32| *i)
+                .label("Machines")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    Cell::text(format!("Machine {i}"))
+                }))
+                .selection(selected)
+                .activation(activation)
+                .on_activate(move |rows: Vec<u32>| activated.borrow_mut().extend(rows))
+                .into()
+        })
+        .size(420.0, 400.0),
+    )
+}
+
+/// The `count`th click of a series at the middle of row `index`.
+fn click_nth(d: &mut MacosTestDriver, id: WidgetId, index: u32, count: u32) {
+    let table = table_view(d, id);
+    make_key(d, W);
+    let rect = table.rectOfRow(index as isize);
+    let at = table.convertPoint_toView(
+        NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0),
+        None,
+    );
+    let height = d
+        .window(W)
+        .unwrap()
+        .contentView()
+        .unwrap()
+        .frame()
+        .size
+        .height;
+    let (x, y) = (at.x as f32, (height - at.y) as f32);
+    d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+        .unwrap();
+    d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+    d.pump(SETTLE);
+}
+
+/// The first click's handler brings another row under the pointer: the
+/// second click selects that one, and does not activate it.
+fn a_double_click_is_two_clicks_of_one_row() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::DoubleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 3, 1);
+    click_nth(&mut d, id, 3, 2);
+    assert_eq!(*activated.borrow(), [3], "a double click of one row");
+    click_nth(&mut d, id, 5, 1);
+    assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
+    click_nth(&mut d, id, 5, 2);
+    assert_eq!(*activated.borrow(), [3], "it activated the row that came");
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(5));
+}
+
+/// With one click to activate: the row that took the place of the one
+/// clicked is not activated for it.
+fn a_click_whose_row_its_handler_removed_activates_nothing() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 3, 1);
+    assert_eq!(*activated.borrow(), [3], "a click activates its row");
+    click_nth(&mut d, id, 5, 1);
+    assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
+    assert_eq!(*activated.borrow(), [3], "it activated the row that came");
 }
 
 /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and

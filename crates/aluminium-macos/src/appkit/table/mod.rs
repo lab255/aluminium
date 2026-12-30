@@ -125,6 +125,8 @@ pub(super) struct Inner {
     pub(super) state: TableState,
     /// The rows AppKit holds, as reported (`RowHeld`).
     platform_held: BTreeSet<RowId>,
+    /// Which click of a series on its row the last press is; 0 for none.
+    click: u32,
     pub(super) paint: Option<Rc<cells::Paint>>,
     pub(super) pending: Pending,
     /// When the frame's work began: the first change since the last frame
@@ -144,6 +146,7 @@ impl Inner {
         Self {
             state: TableState::new(TablePolicy::APPKIT),
             platform_held: BTreeSet::new(),
+            click: 0,
             paint: None,
             pending: Pending::default(),
             work_began: None,
@@ -1173,13 +1176,15 @@ fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
 pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
     let point = view.convertPoint_fromView(event.locationInWindow(), None);
     let row = view.rowAtPoint(point);
+    let count = u32::try_from(event.clickCount()).unwrap_or(0);
     let mut inner = view.inner();
-    if event.clickCount() <= 1 {
+    if count <= 1 {
         inner.state.forget_clicked();
     }
-    if let Ok(row) = u32::try_from(row) {
-        inner.state.set_clicked(row);
-    }
+    inner.click = match u32::try_from(row) {
+        Ok(row) => inner.state.click_of(row, count),
+        Err(_) => 0,
+    };
 }
 
 pub(super) fn released(_view: &AluTableView, _event: &NSEvent) {}
@@ -1204,11 +1209,14 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
 
 /// The table's action (`count` 1) or double action (2), sent as a click
 /// ends: a click in a table that does not select names its row, and the
-/// click that activates (by `TableModel::activation`) activates its row.
+/// click that activates (by `TableModel::activation`) activates its row:
+/// the one that was pressed, wherever its handlers moved it, and nothing if
+/// they removed it.
 pub(super) fn clicked(view: &AluTableView, count: u32) {
     let Some(shared) = view.shared() else { return };
-    let row = view.clickedRow();
-    let Ok(row) = u32::try_from(row) else { return };
+    if view.clickedRow() < 0 {
+        return;
+    }
     let mtm = view.mtm();
     let modifiers = objc2_app_kit::NSApplication::sharedApplication(mtm)
         .currentEvent()
@@ -1216,10 +1224,13 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
     let id = view.id();
     let (select_event, activate) = {
         let mut inner = view.inner();
-        let select_event = (count == 1 && inner.state.selects() == TableSelection::None)
+        let Some(row) = inner.state.clicked_now() else {
+            return;
+        };
+        // The second click of a pair on two rows activates neither.
+        let count = if inner.click == 0 { 0 } else { count };
+        let select_event = (count < 2 && inner.state.selects() == TableSelection::None)
             .then(|| inner.state.native_selection(id, Vec::new(), Some(row)));
-        // The row of the click, wherever its handlers moved it.
-        let at = inner.state.clicked_now().unwrap_or(row);
         let activate =
             inner
                 .state
@@ -1228,8 +1239,8 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
                     id,
                     revision: inner.state.revision,
                     targets: ActivationTargets::Row(RowRef::new(
-                        at,
-                        inner.state.row(at).map(|r| r.id),
+                        row,
+                        inner.state.row(row).map(|r| r.id),
                     )),
                 });
         (select_event, activate)

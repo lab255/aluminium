@@ -935,6 +935,38 @@ fn a_put_that_names_a_row_twice_is_refused(p: TablePolicy) {
     assert_eq!(t.index_of(RowId(5)), None);
 }
 
+/// A double click is two clicks of one row: if the first one's handler
+/// brought another row under the pointer, the second does not activate it.
+fn the_second_click_of_another_row_is_no_double_click(p: TablePolicy) {
+    let edits = [
+        RowEdit::Splice {
+            at: 5,
+            removed: 1,
+            inserted: 0,
+        },
+        RowEdit::Splice {
+            at: 5,
+            removed: 1,
+            inserted: 1,
+        },
+        RowEdit::Move {
+            from: 5,
+            count: 1,
+            to: 9,
+        },
+    ];
+    for edit in edits {
+        let mut t = table(p, 20, 24.0, 240.0);
+        put(&mut t, 0..20);
+        assert_eq!(t.click_of(5, 1), 1);
+        t.edit(T, 2, edit, AnchorRule::KeepTop);
+        assert_eq!(t.click_of(5, 2), 0);
+        // The next double click there is of the row there now.
+        t.forget_clicked();
+        assert_eq!((t.click_of(5, 1), t.click_of(5, 2)), (1, 2));
+    }
+}
+
 /// Every test above, once with each platform's policy.
 macro_rules! on_every_platform {
     ($($test:ident,)*) => {
@@ -980,4 +1012,5 @@ on_every_platform! {
     a_new_estimate_leaves_the_heights_of_the_rows_held,
     an_edit_that_is_refused_changes_nothing,
     a_put_that_names_a_row_twice_is_refused,
+    the_second_click_of_another_row_is_no_double_click,
 }
