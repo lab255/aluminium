@@ -1771,7 +1771,7 @@ impl Table {
                 self.inner
                     .borrow_mut()
                     .state
-                    .native_selection(self.id, vec![], Some(index));
+                    .native_selection(self.id, vec![], Some(index), false);
             let event = match (event, disabled && selects != TableSelection::None) {
                 (
                     Event::RowSelectionChanged {
@@ -1828,14 +1828,16 @@ impl Table {
         let ranges = bitset_ranges(&set);
         let event = {
             let mut inner = self.inner.borrow_mut();
-            let lead = inner
-                .press
-                .take()
+            let press = inner.press.take();
+            // A change with no press of its own (a drag goes on) leaves the
+            // anchor, as GTK leaves its own.
+            let extends = press.is_none_or(|p| p.modifiers.contains(Modifiers::SHIFT));
+            let lead = press
                 .map(|p| p.index)
                 .or(inner.clicked_lead)
                 .or_else(|| ranges.last().map(|r| r.first + r.count - 1));
             inner.touched();
-            inner.state.native_selection(self.id, ranges, lead)
+            inner.state.native_selection(self.id, ranges, lead, extends)
         };
         super::dispatch(&shared, event);
     }

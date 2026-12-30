@@ -1065,14 +1065,18 @@ impl TableState {
     }
 
     /// The native selection changed (a click or a drag, which the
-    /// platform's control handles): kept here, and reported (`WAVE6.md` §2.1).
-    /// In a table that does not select, the clicked row is the lead of
-    /// empty ranges.
+    /// platform's control handles): kept here, and reported (`WAVE6.md`
+    /// §2.1). `extends` says whether it was extended from the anchor, by a
+    /// click with Shift down: then the anchor stays, else it is `lead`.
+    /// The caller knows, from the press; the ranges do not tell.
+    /// Only a multiple selection extends. In a table that does not select,
+    /// the clicked row is the lead of empty ranges.
     pub fn native_selection(
         &mut self,
         id: WidgetId,
         ranges: Vec<RowRange>,
         lead: Option<u32>,
+        extends: bool,
     ) -> Event {
         let ranges = if self.selects() == TableSelection::None {
             Vec::new()
@@ -1081,11 +1085,9 @@ impl TableState {
         };
         self.selection = ranges.clone();
         if let Some(lead) = lead {
-            let extended = self.selection.len() == 1
-                && self.selection[0].count > 1
-                && self
-                    .selection_anchor
-                    .is_some_and(|a| self.selection[0].contains(a));
+            let extended = extends
+                && self.selects() == TableSelection::Multiple
+                && self.selection_anchor.is_some();
             if !extended {
                 self.selection_anchor = Some(lead);
             }

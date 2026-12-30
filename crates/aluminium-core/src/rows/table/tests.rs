@@ -242,7 +242,7 @@ fn a_revision_that_skips_is_a_core_bug_logged_once_and_ignored(p: TablePolicy) {
 fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
     let mut t = table(p, 50, 24.0, 240.0);
     put(&mut t, 0..12);
-    let event = t.native_selection(T, vec![RowRange::new(3, 1).unwrap()], Some(3));
+    let event = t.native_selection(T, vec![RowRange::new(3, 1).unwrap()], Some(3), false);
     assert!(matches!(
         event,
         Event::RowSelectionChanged { ref ranges, lead: Some(lead), revision: 1, .. }
@@ -250,13 +250,14 @@ fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
     ));
     assert_eq!(t.selection_anchor, Some(3));
     // A Shift-click's range keeps the anchor where it was.
-    t.native_selection(T, vec![RowRange::new(3, 4).unwrap()], Some(6));
+    t.native_selection(T, vec![RowRange::new(3, 4).unwrap()], Some(6), true);
     assert_eq!((t.lead, t.selection_anchor), (Some(6), Some(3)));
     // A Command-click's row is the anchor of the next Shift-click.
     t.native_selection(
         T,
         vec![RowRange::new(3, 4).unwrap(), RowRange::new(9, 1).unwrap()],
         Some(9),
+        false,
     );
     assert_eq!(t.selection_anchor, Some(9));
     // Ranges come back merged and in order.
@@ -264,6 +265,7 @@ fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
         T,
         vec![RowRange::new(5, 1).unwrap(), RowRange::new(3, 2).unwrap()],
         Some(5),
+        false,
     );
     assert_eq!(t.selection, vec![RowRange::new(3, 3).unwrap()]);
 }
@@ -271,7 +273,7 @@ fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
 fn a_click_in_a_table_that_does_not_select_names_the_row(p: TablePolicy) {
     let mut t = table(p, 50, 24.0, 240.0);
     t.set_model(T, model(24.0, TableSelection::None));
-    let e = t.native_selection(T, vec![RowRange::new(8, 1).unwrap()], Some(8));
+    let e = t.native_selection(T, vec![RowRange::new(8, 1).unwrap()], Some(8), false);
     assert!(
         matches!(e, Event::RowSelectionChanged { ref ranges, lead: Some(lead), .. } if ranges.is_empty() && lead.index == 8)
     );
@@ -967,6 +969,35 @@ fn the_second_click_of_another_row_is_no_double_click(p: TablePolicy) {
     }
 }
 
+/// Only Shift extends: a toggling click next to the selection makes one
+/// range with the old anchor in it, and is the new anchor all the same.
+fn a_toggling_click_beside_the_selection_moves_the_anchor(p: TablePolicy) {
+    let range = |first, count| vec![RowRange::new(first, count).unwrap()];
+    let mut t = table(p, 50, 24.0, 240.0);
+    t.native_selection(T, range(3, 1), Some(3), false);
+    t.native_selection(T, range(3, 2), Some(4), false);
+    assert_eq!(t.selection_anchor, Some(4));
+    t.native_selection(T, range(4, 5), Some(8), true);
+    assert_eq!(t.selection_anchor, Some(4));
+    // The same clicks on a table that draws its rows.
+    let mut t = table(p, 50, 24.0, 240.0);
+    t.click_selection(T, 3, Modifiers::NONE);
+    t.click_selection(T, 4, p.primary);
+    assert_eq!(
+        (t.selection.clone(), t.selection_anchor),
+        (range(3, 2), Some(4))
+    );
+    t.click_selection(T, 8, Modifiers::SHIFT);
+    assert_eq!(
+        (t.selection.clone(), t.selection_anchor),
+        (range(4, 5), Some(4))
+    );
+    // One row at a time extends nothing, whatever is held.
+    t.set_model(T, model(24.0, TableSelection::Single));
+    t.native_selection(T, range(9, 1), Some(9), true);
+    assert_eq!(t.selection_anchor, Some(9));
+}
+
 /// Every test above, once with each platform's policy.
 macro_rules! on_every_platform {
     ($($test:ident,)*) => {
@@ -1013,4 +1044,5 @@ on_every_platform! {
     an_edit_that_is_refused_changes_nothing,
     a_put_that_names_a_row_twice_is_refused,
     the_second_click_of_another_row_is_no_double_click,
+    a_toggling_click_beside_the_selection_moves_the_anchor,
 }

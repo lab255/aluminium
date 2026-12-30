@@ -42,6 +42,10 @@ pub const CASES: &[Case] = &[
         shift_click_extends_from_the_anchor_and_ctrl_click_toggles,
     ),
     (
+        "table_a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit",
+        a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit,
+    ),
+    (
         "table_ctrl_space_toggles_the_lead_and_space_continues_a_typed_prefix",
         ctrl_space_toggles_the_lead_and_space_continues_a_typed_prefix,
     ),
@@ -495,6 +499,43 @@ fn a_double_click_activates_its_row() {
         .borrow()
         .is_empty()));
     assert_eq!(*activated.borrow(), vec![6]);
+}
+
+/// A Ctrl-click next to the selected row makes one range of the two, and
+/// its row is where a Shift-click extends from, also once an edit has made
+/// GTK take the model's anchor.
+fn a_ctrl_click_beside_the_selection_moves_the_anchor_through_an_edit() {
+    let more = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = more.clone();
+    let mut d = boot(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..20u32).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .multi_selection(signal(Vec::<u32>::new()))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    d.click_table_row(id, 3, Modifiers::NONE).unwrap();
+    d.click_table_row(id, 4, Modifiers::CONTROL).unwrap();
+    assert_eq!(selection(&d, id), (vec![range(3, 2)], Some(4)));
+    let rows = more.borrow().expect("built");
+    rows.update(|rows| {
+        rows.remove(0);
+    });
+    d.flush();
+    d.pump(SETTLE);
+    assert_eq!(selection(&d, id), (vec![range(2, 2)], Some(3)));
+    d.click_table_row(id, 6, Modifiers::SHIFT).unwrap();
+    assert_eq!(selection(&d, id), (vec![range(3, 4)], Some(6)));
 }
 
 /// Between two clicks the app takes the row out, and another one comes

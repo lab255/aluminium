@@ -127,6 +127,9 @@ pub(super) struct Inner {
     platform_held: BTreeSet<RowId>,
     /// Which click of a series on its row the last press is; 0 for none.
     click: u32,
+    /// Shift is down in the press AppKit handles now: the selection it
+    /// makes is extended.
+    extends: bool,
     pub(super) paint: Option<Rc<cells::Paint>>,
     pub(super) pending: Pending,
     /// When the frame's work began: the first change since the last frame
@@ -147,6 +150,7 @@ impl Inner {
             state: TableState::new(TablePolicy::APPKIT),
             platform_held: BTreeSet::new(),
             click: 0,
+            extends: false,
             paint: None,
             pending: Pending::default(),
             work_began: None,
@@ -1181,13 +1185,17 @@ pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
     if count <= 1 {
         inner.state.forget_clicked();
     }
+    inner.extends = event.modifierFlags().contains(NSEventModifierFlags::Shift);
     inner.click = match u32::try_from(row) {
         Ok(row) => inner.state.click_of(row, count),
         Err(_) => 0,
     };
 }
 
-pub(super) fn released(_view: &AluTableView, _event: &NSEvent) {}
+/// AppKit is done with the press.
+pub(super) fn released(view: &AluTableView, _event: &NSEvent) {
+    view.inner().extends = false;
+}
 
 /// AppKit's selection changed (a click or a drag): kept and reported.
 pub(super) fn native_selection_changed(view: &AluTableView) {
@@ -1202,7 +1210,10 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
     let event = {
         let mut inner = view.inner();
         inner.touched();
-        inner.state.native_selection(view.id(), ranges, lead)
+        let extends = inner.extends;
+        inner
+            .state
+            .native_selection(view.id(), ranges, lead, extends)
     };
     shared.dispatch(event);
 }
@@ -1229,8 +1240,12 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
         };
         // The second click of a pair on two rows activates neither.
         let count = if inner.click == 0 { 0 } else { count };
-        let select_event = (count < 2 && inner.state.selects() == TableSelection::None)
-            .then(|| inner.state.native_selection(id, Vec::new(), Some(row)));
+        let select_event =
+            (count < 2 && inner.state.selects() == TableSelection::None).then(|| {
+                inner
+                    .state
+                    .native_selection(id, Vec::new(), Some(row), false)
+            });
         let activate =
             inner
                 .state
