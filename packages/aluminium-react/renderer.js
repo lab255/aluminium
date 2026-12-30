@@ -346,12 +346,12 @@ function sent(ops, number) {
 
 /** The core refused an op (see `outsider` in the binding). Whether the app need
  *  not hear of it. */
-function refused({ error, batch, node, stale = [], name, unnamed }) {
+function refused({ error, batch, node, ofRecord, name, unnamed }) {
   if (unnamed) return refusedIn(batch, error);
   const inst = shownBy.get(node);
   // What was to go is gone, or never was.
   if (inst === undefined) return name === 'RemoveNode' && error.UnknownNode === node;
-  return !stale.includes(node) && refusedFor(inst, batch, error, name);
+  return !ofRecord && refusedFor(inst, batch, error, name);
 }
 
 function refusedFor(inst, batch, error, name) {
@@ -374,7 +374,9 @@ function refusedFor(inst, batch, error, name) {
   return true;
 }
 
-/** Of something in the batch `batch` nobody knows what it was about. */
+/** Of something in the batch `batch` nobody knows what it was about: it may be any
+ *  home with an op in that batch or a later one. So a window that had none in it, but
+ *  one before the app heard of this, is made anew as well. */
 function refusedIn(batch, error) {
   for (const home of homes) {
     if (home.sent < batch || batch < home.remade || home.broken) continue;
@@ -477,14 +479,25 @@ function arrange(parent) {
   }
 }
 
-/** What was refused twice, and `inst` is in: the outermost. It is not there. */
+/** What was refused twice, and `inst` is in: the outermost. It is not there. Null
+ *  also where React has taken that out. */
 function missing(inst) {
-  let top = null;
-  for (let up = inst; up; up = up instanceof Instance ? up.parent : up.owner) if (up instanceof Instance && up.broken && up.node === null) top = up;
-  return top;
+  let [top, last] = [null, null];
+  for (let up = inst; up; up = up instanceof Instance ? up.parent : up.owner) {
+    if (up instanceof Instance && up.broken && up.node === null) top = up;
+    last = up;
+  }
+  return last instanceof Container ? top : null;
 }
 
-seam.watch({ sent, refused, busy: () => react.isAlreadyRendering() });
+/** `child` was put in `parent`, or taken out. What was refused twice there is
+ *  tried again as if it had changed itself. */
+function changedIn(parent, child) {
+  const inst = (parent instanceof Container ? parent.owner : parent.kind === SLOT ? parent.parent : parent) ?? child;
+  if (homeOf(inst).broken || inst.broken || inst.node === null) dirty.add(inst);
+}
+
+seam.watch({ sent, refused, has: (id) => shownBy.has(id), busy: () => react.isAlreadyRendering() });
 
 // ---------------------------------------------------------------------------
 // Updates: once for each instance, at the end of the commit.
@@ -620,18 +633,18 @@ function add(parent, child, before = null) {
   link(parent, child, before);
   if (child.kind === WORDS) dirty.add(parent);
   else place(parent, child, nextOf(child));
-  // What it is in may be missing.
-  if (child.kind !== WORDS && child.node === null) dirty.add(child);
+  changedIn(parent, child);
 }
 
 function take(parent, child) {
   const at = parent.children.indexOf(child);
   if (at < 0) return; // it was refused
   parent.children.splice(at, 1);
+  child.parent = null;
   dirty.delete(child);
   if (child.kind === WORDS) dirty.add(parent);
   else if (placeOf(parent) !== null) unplace(child);
-  if (homeOf(child).broken) makeGood(homeOf(child));
+  changedIn(parent, child);
 }
 
 // ---------------------------------------------------------------------------
@@ -762,7 +775,13 @@ export const hostConfig = {
     throw new TypeError('a <Fragment> has nothing of its own to refer to: put the ref on a component in it');
   },
 
-  detachDeletedInstance() {},
+  /** The app may keep a ref of what is gone. What that showed, and its root, are
+   *  not to stay for that; what a portal puts there is only kept. */
+  detachDeletedInstance(inst) {
+    if (!inst.handle) return;
+    seam.endHandle(inst.handle);
+    Object.assign(inst, new Instance(inst.kind, null, NOWHERE), { handle: inst.handle, portals: inst.portals });
+  },
   getInstanceFromNode: () => null,
   getInstanceFromScope: () => null,
   prepareScopeUpdate() {},
@@ -773,6 +792,9 @@ export const hostConfig = {
   resetFormInstance() {},
   bindToConsole: (name, args) => console[name].bind(console, ...args),
 };
+
+/** Where what is gone is. */
+const NOWHERE = new Container();
 
 /** The component of a handle, for portals. */
 const byHandle = new WeakMap();

@@ -249,6 +249,31 @@ test('a root that is closed keeps nothing of what it showed', async () => {
   await sound(s);
 });
 
+test('a late call on the handle of what is gone does nothing and keeps nothing: a window, and a hundred dialogs', async () => {
+  const s = await open('handles.mjs');
+  await s.act({ cmd: 'close', window: 2 });
+  const mark = await s.app('mark');
+  assert.equal(await s.app('late'), 0, 'what waits');
+  assert.deepEqual(await s.app('since', mark), []);
+  await s.app('dropRoot');
+  // The app has the handles still.
+  assert.deepEqual(await s.app('alive'), { models: 0, handles: 1, root: false });
+  // As in the DOM: what is put into a component that is gone is not shown, and is no error.
+  await s.app('portal');
+  await s.act(click('n 0'));
+  assert.ok(texts(s).includes('n 1') && !texts(s).some((t) => t.startsWith('put there')));
+  await s.app('drop');
+  // React may keep the last one that was there.
+  const counts = [];
+  for (const late of [false, true, true]) {
+    await s.app('dialogs', late ? 50 : 10, late);
+    const { models, handles } = await s.app('alive');
+    counts.push([models, handles]);
+  }
+  assert.ok(counts.flat().every((n) => n <= 1), JSON.stringify(counts));
+  await sound(s);
+});
+
 for (const what of ['', '&announce']) test(`a commit that fails half-way, and has ${what ? 'something announced' : 'a toast shown'} at once: one batch, which takes back what it queued`, async () => {
   const s = await open(`lab.mjs?scene=half${what}`);
   const mark = await s.app('mark');

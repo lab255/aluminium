@@ -46,7 +46,7 @@ async function play(scene, at, how) {
 }
 
 for (const [name, scene] of Object.entries(SCENES)) {
-  for (const how of ['named', 'nameless']) {
+  for (const how of ['named', 'strange', 'nameless']) {
     test(`${name}: each op is lost, ${how}`, async () => {
       const good = await play(scene, null, how);
       // The caret goes with a window that is made anew: so it is where no node is
@@ -242,6 +242,57 @@ for (const how of ['named']) {
   });
 
 }
+
+for (const change of ['append', 'prepend', 'take']) {
+  test(`what is lost twice is tried again with the next change beside it: ${change}`, async () => {
+    // Nobody can say what it was: the text is missing from the window that was made anew.
+    const s = await open('lab.mjs?scene=adds');
+    await s.app('lose', '"name 1"', 'nameless', 2);
+    await s.app('next');
+    assert.deepEqual([texts(s).includes('name 1'), await count(s, BROKEN)], [false, 1]);
+    await s.app(change);
+    const rows = { append: ['row 0', 'row 1'], prepend: ['row first', 'row 0'], take: [] }[change];
+    assert.deepEqual(texts(s).filter((t) => /^(name|row)/.test(t)), ['name 1', ...rows]);
+    await sound(s);
+    // The core names it: it is what the change is in.
+    await s.app('lose', '"box 2"', 'named', 2);
+    await s.app('next');
+    assert.ok((await s.app('reported')).at(-1).startsWith('<Group> does not show'));
+    const mark = await s.app('mark');
+    await s.app({ append: 'append', prepend: 'take', take: 'append' }[change]);
+    assert.ok(JSON.stringify(await s.app('since', mark)).includes('"box 2"'), 'it is written again');
+    await sound(s);
+  });
+}
+
+test('the core names the node of an op whose name it does not know: only that node is written again', async () => {
+  const s = await open('lab.mjs?scene=adds');
+  await s.act(type('draft', 'half a word'));
+  const { id } = labelled(s, 'draft');
+  for (const what of ['"hint 1"', '"name 2"', '"box 3"']) {
+    await s.app('lose', what, 'strange', 1);
+    await s.app('next');
+  }
+  const draft = labelled(s, 'draft');
+  assert.deepEqual([draft.id, draft.text], [id, 'half a word']);
+  assert.ok(texts(s).includes('name 3'));
+  assert.equal(await count(s, ANEW), 0);
+  assert.equal((await s.app('reported')).length, 3, 'the app hears of each');
+  await sound(s);
+});
+
+test('so it is where that may have been of a record: the record and the rest', async () => {
+  const s = await open('lab.mjs?scene=choices');
+  await s.app('lose', '"AccessibilityRequired"', 'strange', 1);
+  const mark = await s.app('mark');
+  await s.app('show', 'b');
+  assert.ok(JSON.stringify((await s.app('since', mark)).slice(1)).includes('{"AccessibilityRequired":true}'));
+  assert.deepEqual([labelled(s, 'Choice').items, labelled(s, 'Choice').enabled], [['b one', 'b two', 'b three'], true]);
+  assert.equal(await count(s, ANEW), 0);
+  await select(s, 'Choice', 1);
+  assert.deepEqual(await s.app('log'), ['b 1']);
+  await sound(s);
+});
 
 for (const how of ['named', 'nameless', 'strange']) {
   test(`a removal is lost, ${how}: all is made anew without it; and lost twice, with the next change`, async () => {

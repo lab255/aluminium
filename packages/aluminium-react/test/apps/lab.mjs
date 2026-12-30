@@ -51,10 +51,18 @@ const scenes = {
     const [chosen, setChosen] = useState({ a: 0, b: 0, c: 0 });
     api.show = setId;
     return h(ui.Page, null, h(ui.Text, null, `record ${id}`),
-      h(ui.Select, { key: keyed ? id : undefined, a11yLabel: 'Choice', items: ['one', 'two', 'three'].map((n) => `${id} ${n}`), selected: chosen[id], onSelect(i) {
+      h(ui.Select, { key: keyed ? id : undefined, a11yLabel: 'Choice', items: ['one', 'two', 'three'].map((n) => `${id} ${n}`), selected: chosen[id], a11yRequired: id === 'b', onSelect(i) {
         log.push(`${id} ${i}`);
         setChosen((all) => ({ ...all, [id]: i }));
       } }));
+  },
+  // Siblings come and go beside a text, and nothing else is rendered with that.
+  adds() {
+    const [n, setN] = useState(0);
+    api.next = () => setN((n) => n + 1);
+    return h(ui.VStack, null,
+      h(ui.TextInput, { a11yLabel: 'draft', placeholder: `hint ${n}` }),
+      h(ui.Group, { title: `box ${n}` }, h(ui.Text, null, `name ${n}`), ADDED));
   },
   // R4: the answer to a question comes back when another record is shown.
   confirm() {
@@ -298,6 +306,17 @@ function Tells({ n }) {
   }, [n]);
   return h(ui.Text, null, `tells ${n}`);
 }
+const one = (row) => h(ui.Text, { key: row }, row);
+function Added() {
+  const [rows, setRows] = useState([one('row 0')]);
+  Object.assign(api, {
+    append: () => setRows([...rows, one(`row ${rows.length}`)]),
+    prepend: () => setRows([one('row first'), ...rows]),
+    take: () => setRows(rows.slice(0, -1)),
+  });
+  return rows;
+}
+const ADDED = h(Added);
 function Words({ of }) {
   return of === null ? 'now' : use(of);
 }
@@ -339,5 +358,5 @@ if (params.has('second')) {
 offer({
   unmount: () => root.render(null),
   heap: collected,
-  ...Object.fromEntries(['show', 'state', 'finish', 'turn', 'turns', 'renders', 'suspend', 'resolve', 'leave', 'fail', 'next', 'answer', 'asked', 'way', 'write', 'order', 'focus', 'block', 'late'].map((name) => [name, (...args) => api[name](...args)])),
+  ...Object.fromEntries(['show', 'state', 'finish', 'turn', 'turns', 'renders', 'suspend', 'resolve', 'leave', 'fail', 'next', 'answer', 'asked', 'way', 'write', 'order', 'focus', 'block', 'late', 'append', 'prepend', 'take'].map((name) => [name, (...args) => api[name](...args)])),
 });

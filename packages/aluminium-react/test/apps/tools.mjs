@@ -40,7 +40,7 @@ const REFUSED = { RemoveNode: { id: NOBODY } };
  *  'strange': the node, but not what to do with it. */
 function unread(op, how) {
   const [[name, { id, child, name: prop, ...more }]] = Object.entries(op);
-  if (how !== 'named') return { NoSuchOp: how === 'strange' ? { id } : {} };
+  if (how !== 'named') return { NoSuchOp: how === 'strange' ? { id: id ?? child } : {} };
   if (name.startsWith('Insert')) return { [name]: { child } };
   const said = prop !== undefined || Object.keys(more).length > 0;
   return { [name]: said && !name.includes('Timer') ? { id, name: prop } : {} };

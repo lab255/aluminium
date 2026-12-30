@@ -727,10 +727,11 @@ const ABOUT_NO_NODE = opsBut([
   'InsertChild', 'InsertSlotChild', 'AttachCell', 'RemoveNode', 'RemoveChildren',
 ]);
 
-/** Whether nobody here can say what is not as it should be: the refused op is not
- *  known by its name, or names no node. */
+/** Whether nobody here can say what is not as it should be: the refused op names no
+ *  node, or it has an unknown name and names no component (one that was to go, or a root). */
 function isUnnamed(error, node, name) {
-  if (name === 'RemoveChildren' || !OPS.has(name)) return true;
+  if (name === 'RemoveChildren') return true;
+  if (!OPS.has(name)) return !outsider.has(node);
   return node === null && error.Unreadable !== undefined && !ABOUT_NO_NODE.has(name);
 }
 
@@ -769,8 +770,10 @@ function missed(m, number, surely) {
 /**
  * Who else keeps nodes (`__renderer.watch`), if anybody does:
  * - `sent(ops, number)`: this batch goes now;
- * - `refused({ error, batch, node, stale, name, unnamed })`: see `rejected`.
- *   `unnamed`: see `isUnnamed`. Whether the app need not hear of it;
+ * - `refused({ error, batch, node, ofRecord, name, unnamed })`: see `rejected`.
+ *   `ofRecord`: it was for a record alone, which is made good here. `unnamed`:
+ *   see `isUnnamed`. Whether the app need not hear of it;
+ * - `has(id)`: whether the node `id` is one component's;
  * - `busy()`: what is queued is half of a change, and waits for the rest.
  */
 let outsider = null;
@@ -2129,19 +2132,29 @@ class Handle {
     this._kind = kind; // the kind whose streams it writes, or null for any
     this._by = maker(this);
     this._node = null;
+    // What waits for a component waits here: nothing else keeps a handle without one.
     this._waiting = [];
+    this._asked = 0; // for the keyboard: which request it was, or 0
+    this._over = false; // whether no component will have it any more
   }
   /** Give the component's control the keyboard. */
   focus() {
     // One request waits, until its component is mounted in an open window.
-    actOn('Handle.focus()', this._by, () => {
-      waitingFocus.delete(this);
-      waitingFocus.add(this);
-      schedule();
+    this._act('Handle.focus()', () => {
+      this._asked = ++asked;
+      if (this._node) this._queue();
     });
   }
+  _queue() {
+    waitingFocus.add(this);
+    schedule();
+  }
+  /** What a call on the handle does. */
+  _act(what, effect) {
+    actOn(what, this._by, () => this._over || effect());
+  }
   _write(name, value) {
-    actOn('Handle.write()', this._by, () => this._set(name, value));
+    this._act('Handle.write()', () => this._set(name, value));
   }
   _set(name, value) {
     if (this._node) {
@@ -2154,27 +2167,37 @@ class Handle {
   _attach(m) {
     this._node = m;
     for (const [name, value] of this._waiting.splice(0)) this._set(name, value);
+    if (this._asked > 0) this._queue();
   }
   _detach(m) {
     if (this._node !== m) return;
     this._node = null;
     // A request made for the component that went is not the next one's.
     waitingFocus.delete(this);
+    this._asked = 0;
+  }
+  /** Its component is gone, and no other gets it: nothing is asked of it any more. */
+  _end() {
+    this._over = true;
+    this._waiting = [];
+    this._asked = 0;
   }
 }
 
-/** The handles asked for the keyboard since the last flush, or while they
- *  had no component, in order. */
+/** The handles with a component that were asked for the keyboard. */
 const waitingFocus = new Set();
+/** How many times one was. */
+let asked = 0;
 
 /** Send the requests whose component is mounted. Not while UI is being
  *  built: its nodes may not be in their window yet. */
 function sendFocus() {
   if (buildDepth > 0) return;
-  for (const handle of [...waitingFocus]) {
+  for (const handle of [...waitingFocus].sort((a, b) => a._asked - b._asked)) {
     const m = handle._node;
-    if (!m || m.win.afterOpen) continue;
+    if (m.win.afterOpen) continue;
     waitingFocus.delete(handle);
+    handle._asked = 0;
     if (m.win.open) pending.push({ Focus: { id: m.id } });
   }
 }
@@ -3704,7 +3727,7 @@ function rejected({ error, batch, op: at, node, request, lost, stale = [], name 
     else news = true;
     if (again) m.said = why;
   }
-  if (batch && error !== 'Quitting' && outsider?.refused({ error, batch: batch.number, node, stale, name, unnamed: at === 0 || isUnnamed(error, node ?? null, name) })) return;
+  if (batch && error !== 'Quitting' && outsider?.refused({ error, batch: batch.number, node, ofRecord: OF_RECORDS.includes(name) && stale.includes(node), name, unnamed: at === 0 || isUnnamed(error, node ?? null, name) })) return;
   if (heard && !news) return;
   const what = nodes.get(node)?.view.spec?.name;
   const place = batch ? ` (${name ? `${name}, ` : ''}op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
@@ -3929,6 +3952,8 @@ export const __renderer = Object.freeze({
   },
   /** A handle for a component of the `kind`, with what that adds. */
   makeHandle: (kind) => component(kind).handle(),
+  /** The component of `handle` is gone for good: a call on it does nothing. */
+  endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */
   fill: fillWindow,
   /** The slots of a `kind`: `{ name, single }`, and `main`: the name of the one that takes its children, or null. */

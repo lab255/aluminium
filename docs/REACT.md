@@ -147,6 +147,8 @@ elements such as `<button>`.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
   (`append` of a `LogView`, `reload` of a `WebView`). `autoFocus` gives the
   component the keyboard when it is first shown.
+  Once the component is gone, a call on a handle that the app still has does
+  nothing.
 
 ### Inputs
 
@@ -331,7 +333,8 @@ package reports the error, and the renderer makes it good, once:
 
 If that is refused as well, the error that is reported says so, for a component
 with its name and the op's. The renderer tries again when that component, or
-something in that window, next changes. Until then it may show something old.
+something in that window, next changes: a child that comes or goes counts. Until
+then it may show something old.
 
 If the op was a part of the record that a widget shows (the items of a `Select`,
 say), the widget does nothing for the user until its whole record has arrived;
