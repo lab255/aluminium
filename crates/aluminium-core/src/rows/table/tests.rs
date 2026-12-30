@@ -352,16 +352,30 @@ fn keys_move_extend_toggle_and_select_all_as_intents(p: TablePolicy) {
             extend: false
         })
     );
+    // Command-A on macOS, Ctrl-A elsewhere, written out: the policy is what
+    // is tested.
+    let select_all = match p.backend {
+        "aluminium-macos" => Modifiers::META,
+        "aluminium-gtk" | "aluminium-windows" => Modifiers::CONTROL,
+        other => panic!("{other}: which modifier selects all?"),
+    };
     assert_eq!(
-        intent(&mut t, Key::Character('a'), p.primary),
+        intent(&mut t, Key::Character('a'), select_all),
         Some(SelectIntent::All)
     );
     // Ctrl-Space toggles the lead on Windows and GNOME only (§3.5); on
     // macOS it switches the input source, and Ctrl-A is not the table's.
     let macos = p == TablePolicy::APPKIT;
     assert_eq!(
-        intent(&mut t, Key::Space, Modifiers::CONTROL),
-        (!macos).then_some(SelectIntent::ToggleLead)
+        t.key(T, Key::Space, Modifiers::CONTROL, 0, 10.0),
+        if macos {
+            KeyOutcome::Pass
+        } else {
+            KeyOutcome::Send(Event::RowSelectIntent {
+                id: T,
+                intent: SelectIntent::ToggleLead,
+            })
+        }
     );
     let other = if macos {
         Modifiers::CONTROL
@@ -384,7 +398,7 @@ fn keys_move_extend_toggle_and_select_all_as_intents(p: TablePolicy) {
     // Neither in a single selection.
     t.set_model(T, model(24.0, TableSelection::Single));
     for (key, modifiers) in [
-        (Key::Character('a'), p.primary),
+        (Key::Character('a'), select_all),
         (Key::Space, Modifiers::CONTROL),
     ] {
         assert_eq!(t.key(T, key, modifiers, 0, 10.0), KeyOutcome::Pass);
