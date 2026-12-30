@@ -5,7 +5,7 @@
 //! * **Model.** The rows are a `GListModel` of position objects
 //!   ([`rows::RowsModel`]); what the table holds, its heights, the anchor,
 //!   its selection and the requests the row step sends are
-//!   [`model::TableState`], the headless reference's rules on a height
+//!   [`TableState`], the headless reference's rules on a height
 //!   index (as W6-F's Win32 table and W6-G's AppKit table). A list item
 //!   factory binds a reused [`cells::CellView`] to a position from the rows
 //!   held; a row not held is a placeholder (its height, nothing else) and a
@@ -48,7 +48,6 @@ mod cells;
 pub(super) mod driver;
 mod layer;
 mod look;
-pub(super) mod model;
 mod rows;
 
 use std::cell::{Cell, RefCell};
@@ -62,6 +61,7 @@ use aluminium_core::protocol::{
     Rect, RowEdit, RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableSelection,
     TableSemantics, TableStyle, TextAlign, WidgetId,
 };
+use aluminium_core::rows::{KeyOutcome, TablePolicy, TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::ThemePlace;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -70,7 +70,6 @@ use super::canvas::Canvas;
 use super::Shared;
 use cells::{CellView, Paint};
 use layer::HostLayer;
-use model::{KeyOutcome, TableState, ROW_STEP_ROUNDS};
 use rows::{RowItem, RowsModel, GONE};
 
 pub(crate) use look::TableCss;
@@ -280,7 +279,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
         rows: RowsModel::default(),
         view: RefCell::new(None),
         inner: RefCell::new(Inner {
-            state: TableState::default(),
+            state: TableState::new(TablePolicy::GTK),
             paint: None,
             hosts: HashMap::new(),
             pending: Pending::default(),

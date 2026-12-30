@@ -14,6 +14,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     ActivationTargets, ColumnId, Event, Key, Modifiers, RowId, RowRef, WidgetId,
 };
+use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
 use super::super::dispatch::dispatch_event;
@@ -24,7 +25,6 @@ use super::{
 };
 use crate::logic::{to_pt, to_px};
 use crate::scroll_indicator::Press;
-use crate::table_model::KeyOutcome;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, HDC, PAINTSTRUCT};

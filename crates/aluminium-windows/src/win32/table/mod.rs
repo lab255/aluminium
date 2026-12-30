@@ -16,7 +16,7 @@
 //!   that is copied to the window in one `BitBlt`, so a scroll never
 //!   flickers (`paint.rs`).
 //! * **Model.** What the table holds, its heights, the anchor and its
-//!   selection are `crate::table_model`, the headless reference's rules on a
+//!   selection are `aluminium_core::rows::table`, the headless reference's rules on a
 //!   height index that stays a binary search at a million rows.
 //! * **The row step** runs in `pump` when its queue is empty and before the
 //!   windows a batch created are shown ([`row_step`]): it hands each
@@ -51,13 +51,13 @@ use aluminium_core::inspect::FrameTime;
 use aluminium_core::protocol::{
     CellKey, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
 };
+use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
 
 use super::dispatch::apply_batch;
 use super::procs::class_proc;
 use super::state::Shared;
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
-use crate::table_model::{TableState, ROW_STEP_ROUNDS};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -232,7 +232,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
             window,
             hwnd,
             body,
-            state: TableState::new(),
+            state: TableState::new(TablePolicy::WIN32),
             vbar: ScrollIndicator::new(Axis::Vertical),
             hbar: ScrollIndicator::new(Axis::Horizontal),
             wheel: Wheel::default(),

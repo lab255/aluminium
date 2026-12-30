@@ -1,46 +1,80 @@
-//! What a GTK table holds (`WAVE6.md` §2.1, §3.4's GTK column): the row
-//! count, the rows it was given and their heights, the shifts of `Splice`,
-//! `Move` and `Reset`, the scroll anchor, the selection as the table holds
-//! it, the row clicked last, the typed prefix, and the requests the row
-//! step sends.
+//! What a native table holds, for every backend (`WAVE6.md` §2.1, §3.4):
+//! the row count, the rows it was given and their heights, the shifts of
+//! `Splice`, `Move` and `Reset`, the scroll anchor, the selection as the
+//! table holds it, the row clicked last, the typed prefix, and the
+//! requests the row step sends.
 //!
-//! It is the headless reference's table (`aluminium_core::headless`'s
-//! `HeadlessTable`) on a height index that stays fast at a million rows,
-//! as W6-F's Win32 model and W6-G's AppKit copy are: the native table
-//! matches what that file does, step for step, and the tests run appendix
-//! A's traces against this one. The keys are GNOME's: Ctrl-A selects all
-//! and Ctrl-Space toggles the lead row.
+//! It is the headless reference's table (`headless/table.rs`) on a height
+//! index that stays fast at a million rows, and the tests run appendix A's
+//! traces against it. What differs by platform is small and named:
+//!
+//! - [`TablePolicy`] says which keys and modifiers select.
+//! - A backend whose control makes the selection reports it with
+//!   [`TableState::native_selection`] (AppKit, GTK); one that draws its
+//!   rows asks for it with [`TableState::click_selection`] (Win32).
+//! - A backend that reads back what its control shows records it with
+//!   [`TableState::push_frame`]; one that draws, with
+//!   [`TableState::presented`].
 //!
 //! Geometry is in logical points, offsets in `f64` (§2.1: offsets can pass
-//! 16 million points). GTK estimates the heights of rows it has not bound
-//! from those it has, so its offsets far from the viewport differ from
-//! these; the view maps the two through the anchor (a row and its distance
-//! from the top edge), where both agree (`super::sync`).
+//! 16 million points). `NSTableView` and GTK estimate the heights of rows
+//! they have not shown from those they have, so their offsets far from the
+//! viewport differ from these; those backends map the two through the
+//! anchor (a row and its distance from the top edge), where both agree.
+//! Win32 converts to pixels when it paints.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use aluminium_core::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
-use aluminium_core::protocol::{
-    ActivationTargets, AnchorRule, ColumnId, Event, Key, Modifiers, RowAlign, RowEdit, RowId,
-    RowQuery, RowRange, RowRef, RowStep, SelectIntent, TableLook, TableModel, TableRow,
-    TableSelection, WidgetId,
+use super::{map_index, map_ranges, normalize, Mapped};
+use crate::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
+use crate::protocol::{
+    ActivationTargets, AnchorRule, ColumnId, Event, Key, Modifiers, RowActivation, RowAlign,
+    RowEdit, RowId, RowQuery, RowRange, RowRef, RowStep, SelectIntent, TableLook, TableModel,
+    TableRow, TableSelection, WidgetId,
 };
-use aluminium_core::rows::{map_index, map_ranges, normalize, Mapped};
-
-/// The row step's budget: rounds per frame (`WAVE6.md` §2.1).
-pub(crate) const ROW_STEP_ROUNDS: u32 = 3;
 
 /// How long a pause in typing ends the typed prefix: the toolkit's
-/// interval, which the headless reference uses too. GTK's list views have
-/// no type-ahead of their own.
-pub(crate) const TYPE_SELECT_PAUSE_MS: u64 =
-    aluminium_core::components::content::TYPEAHEAD_TIMEOUT_MS;
+/// interval on every platform. AppKit's type select (turned off: the core
+/// searches) has no setting of its own, GTK's list views have none, and
+/// Windows' list view has no system setting for it.
+pub const TYPE_SELECT_PAUSE_MS: u64 = crate::components::content::TYPEAHEAD_TIMEOUT_MS;
+
+/// What the platform's convention says about a table's input (`WAVE6.md`
+/// §3.5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TablePolicy {
+    /// The backend, in the log of a core bug.
+    pub backend: &'static str,
+    /// Selects every row with A, and with a click adds or removes the row.
+    pub primary: Modifiers,
+    /// Ctrl-Space toggles the lead row. Not on macOS, where it switches the
+    /// input source.
+    pub control_space: bool,
+}
+
+impl TablePolicy {
+    pub const APPKIT: Self = Self {
+        backend: "aluminium-macos",
+        primary: Modifiers::META,
+        control_space: false,
+    };
+    pub const GTK: Self = Self {
+        backend: "aluminium-gtk",
+        primary: Modifiers::CONTROL,
+        control_space: true,
+    };
+    pub const WIN32: Self = Self {
+        backend: "aluminium-windows",
+        primary: Modifiers::CONTROL,
+        control_space: true,
+    };
+}
 
 /// The heights a table was given that differ from the estimate, with
 /// their running sum: the top of any row is a binary search, however many
 /// rows there are and however many were measured.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Heights {
+struct Heights {
     /// Row index → height, only where it is not the estimate.
     known: BTreeMap<u32, f32>,
     /// `known` in index order with the sum of `height - estimate` of every
@@ -129,7 +163,7 @@ struct ClickedRow {
 
 /// What a key does in a focused table (`WAVE6.md` §3.5).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum KeyOutcome {
+pub enum KeyOutcome {
     /// Not the table's: it goes on (to the default button, say).
     Pass,
     /// The table takes it and sends this.
@@ -139,26 +173,27 @@ pub(crate) enum KeyOutcome {
 }
 
 /// Everything a native table keeps.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct TableState {
+#[derive(Clone, Debug)]
+pub struct TableState {
+    policy: TablePolicy,
     /// `None` until the first `TableModel`.
-    pub(crate) model: Option<TableModel>,
-    pub(crate) look: Option<TableLook>,
-    pub(crate) activates: bool,
+    pub model: Option<TableModel>,
+    pub look: Option<TableLook>,
+    pub activates: bool,
     /// The revision reached; 0 with no rows.
-    pub(crate) revision: u64,
-    pub(crate) count: u32,
+    pub revision: u64,
+    pub count: u32,
     /// The rows it was given and has not released, by index.
     rows: BTreeMap<u32, TableRow>,
     /// Held rows by id, to their index.
     ids: BTreeMap<RowId, u32>,
     heights: Heights,
     /// The selection as the table holds it, at `revision`.
-    pub(crate) selection: Vec<RowRange>,
-    pub(crate) lead: Option<u32>,
+    pub selection: Vec<RowRange>,
+    pub lead: Option<u32>,
     /// Where a Shift-click extends from: the row of the last plain or
     /// toggling click (W6-C).
-    pub(crate) selection_anchor: Option<u32>,
+    pub selection_anchor: Option<u32>,
     /// The viewport's top edge, from the top of the first row.
     offset: f64,
     /// How far the columns are scrolled sideways.
@@ -178,23 +213,23 @@ pub(crate) struct TableState {
     pending_scroll: Option<(u32, RowAlign)>,
     clicked: Option<ClickedRow>,
     /// Placeholders drawn or read.
-    pub(crate) misses: u64,
+    pub misses: u64,
     /// The typed prefix and the time of its last character, ms.
     typed: (String, u64),
     /// Frames drawn since the driver last asked.
     frames: Vec<PresentedFrame>,
     /// Something drawn changed since the last frame.
-    pub(crate) dirty: bool,
+    pub dirty: bool,
     /// The row under the pointer.
-    pub(crate) hovered: Option<u32>,
+    pub hovered: Option<u32>,
     /// Requests the row step sent.
-    pub(crate) sent: u64,
-    pub(crate) puts: u64,
-    pub(crate) put_rows: u64,
-    pub(crate) releases: u64,
-    pub(crate) released_rows: u64,
+    pub sent: u64,
+    pub puts: u64,
+    pub put_rows: u64,
+    pub releases: u64,
+    pub released_rows: u64,
     /// Core bugs seen (logged once each, then ignored).
-    pub(crate) bugs: Vec<String>,
+    pub bugs: Vec<String>,
 }
 
 /// A core bug: the reference panics; a native table logs it once and
@@ -202,39 +237,75 @@ pub(crate) struct TableState {
 fn bug(state: &mut TableState, table: WidgetId, what: String) {
     let what = format!("core bug in table {table}: {what}");
     if !state.bugs.contains(&what) {
-        eprintln!("aluminium-gtk: {what}");
+        eprintln!("{}: {what}", state.policy.backend);
         state.bugs.push(what);
     }
 }
 
 impl TableState {
-    // Kept with the Win32 model this mirrors.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub fn new(policy: TablePolicy) -> Self {
+        Self {
+            policy,
+            model: None,
+            look: None,
+            activates: false,
+            revision: 0,
+            count: 0,
+            rows: BTreeMap::new(),
+            ids: BTreeMap::new(),
+            heights: Heights::default(),
+            selection: Vec::new(),
+            lead: None,
+            selection_anchor: None,
+            offset: 0.0,
+            sideways: 0.0,
+            anchor: None,
+            viewport: 0.0,
+            viewport_width: 0.0,
+            last_sent: None,
+            anchor_for_one_edit: false,
+            wanted: VecDeque::new(),
+            asking: None,
+            retry: Vec::new(),
+            locates: VecDeque::new(),
+            located: BTreeMap::new(),
+            pending_scroll: None,
+            clicked: None,
+            misses: 0,
+            typed: (String::new(), 0),
+            frames: Vec::new(),
+            dirty: false,
+            hovered: None,
+            sent: 0,
+            puts: 0,
+            put_rows: 0,
+            releases: 0,
+            released_rows: 0,
+            bugs: Vec::new(),
+        }
     }
 
-    pub(crate) fn estimate(&self) -> f32 {
+    pub fn estimate(&self) -> f32 {
         self.model.as_ref().map_or(0.0, |m| m.row_height)
     }
 
-    pub(crate) fn gap(&self) -> f32 {
+    pub fn gap(&self) -> f32 {
         self.model.as_ref().map_or(0.0, |m| m.row_gap)
     }
 
     /// The height of row `index`: the one it was given, else the estimate.
-    pub(crate) fn height_of(&self, index: u32) -> f32 {
+    pub fn height_of(&self, index: u32) -> f32 {
         self.heights.get(index)
     }
 
     /// The top of row `index` (or the end, for `count`), from the top of
     /// the first row.
-    pub(crate) fn top_of(&self, index: u32) -> f64 {
+    pub fn top_of(&self, index: u32) -> f64 {
         let (estimate, gap) = (f64::from(self.estimate()), f64::from(self.gap()));
         f64::from(index) * (estimate + gap) + self.heights.delta_before(index)
     }
 
-    pub(crate) fn content_height(&self) -> f64 {
+    pub fn content_height(&self) -> f64 {
         if self.count == 0 {
             return 0.0;
         }
@@ -242,7 +313,7 @@ impl TableState {
     }
 
     /// The row whose box (with the gap after it) holds `y`.
-    pub(crate) fn index_at(&self, y: f64) -> u32 {
+    pub fn index_at(&self, y: f64) -> u32 {
         if self.count == 0 {
             return 0;
         }
@@ -260,9 +331,7 @@ impl TableState {
 
     /// The row at `y` points below the viewport's top edge; none in a gap
     /// or below the last row.
-    // Kept with the Win32 model this mirrors.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn row_at(&self, y: f64) -> Option<u32> {
+    pub fn row_at(&self, y: f64) -> Option<u32> {
         if self.count == 0 || self.model.is_none() {
             return None;
         }
@@ -273,33 +342,28 @@ impl TableState {
             .then_some(index)
     }
 
-    pub(crate) fn offset(&self) -> f64 {
+    pub fn offset(&self) -> f64 {
         self.offset
     }
 
-    // Kept with the Win32 model this mirrors.
-    #[allow(dead_code)]
-    pub(crate) fn sideways(&self) -> f64 {
+    pub fn sideways(&self) -> f64 {
         self.sideways
     }
 
-    // Kept with the Win32 model this mirrors.
-    #[allow(dead_code)]
-    pub(crate) fn viewport(&self) -> (f64, f64) {
+    pub fn viewport(&self) -> (f64, f64) {
         (self.viewport_width, self.viewport)
     }
 
-    #[cfg(test)]
-    pub(crate) fn anchor(&self) -> Option<(u32, f64)> {
+    pub fn anchor(&self) -> Option<(u32, f64)> {
         self.anchor
     }
 
-    pub(crate) fn max_offset(&self) -> f64 {
+    pub fn max_offset(&self) -> f64 {
         (self.content_height() - self.viewport).max(0.0)
     }
 
     /// The width of every column.
-    pub(crate) fn columns_width(&self) -> f64 {
+    pub fn columns_width(&self) -> f64 {
         (0..self.column_count())
             .map(|i| f64::from(self.width_of(i)))
             .sum()
@@ -312,7 +376,7 @@ impl TableState {
     /// Column `i`'s width as drawn: the model's, or for a column 0 points
     /// wide (a list's one column), an equal share of what the others leave
     /// of the viewport.
-    pub(crate) fn width_of(&self, i: usize) -> f32 {
+    pub fn width_of(&self, i: usize) -> f32 {
         let Some(columns) = self.model.as_ref().map(|m| &m.columns) else {
             return 0.0;
         };
@@ -328,7 +392,7 @@ impl TableState {
         (share as f32).max(c.min)
     }
 
-    pub(crate) fn max_sideways(&self) -> f64 {
+    pub fn max_sideways(&self) -> f64 {
         (self.columns_width() - self.viewport_width).max(0.0)
     }
 
@@ -343,7 +407,7 @@ impl TableState {
     }
 
     /// The rows any part of which is inside the viewport.
-    pub(crate) fn visible(&self) -> Option<RowRange> {
+    pub fn visible(&self) -> Option<RowRange> {
         let first = self.top_row()?;
         let bottom = self.offset + self.viewport;
         let gap = f64::from(self.gap());
@@ -391,16 +455,15 @@ impl TableState {
         }
     }
 
-    pub(crate) fn row(&self, index: u32) -> Option<&TableRow> {
+    pub fn row(&self, index: u32) -> Option<&TableRow> {
         self.rows.get(&index)
     }
 
-    pub(crate) fn index_of(&self, id: RowId) -> Option<u32> {
+    pub fn index_of(&self, id: RowId) -> Option<u32> {
         self.ids.get(&id).copied()
     }
 
-    #[cfg(test)]
-    pub(crate) fn held(&self) -> usize {
+    pub fn held(&self) -> usize {
         self.rows.len()
     }
 
@@ -418,18 +481,16 @@ impl TableState {
         (!another).then_some(index)
     }
 
-    pub(crate) fn selects(&self) -> TableSelection {
+    pub fn selects(&self) -> TableSelection {
         self.model.as_ref().map(|m| m.selection).unwrap_or_default()
     }
 
-    // Kept with the Win32 model this mirrors.
-    #[allow(dead_code)]
-    pub(crate) fn is_selected(&self, index: u32) -> bool {
+    pub fn is_selected(&self, index: u32) -> bool {
         self.selection.iter().any(|r| r.contains(index))
     }
 
     /// The rows a page holds: those wholly in view, at least one.
-    pub(crate) fn page(&self) -> u32 {
+    pub fn page(&self) -> u32 {
         let bottom = self.offset + self.viewport;
         let whole = self.visible().map_or(0, |r| {
             (r.first..r.first + r.count)
@@ -442,26 +503,22 @@ impl TableState {
         whole.max(1) as u32
     }
 
-    pub(crate) fn column_at(&self, column: ColumnId) -> Option<usize> {
+    pub fn column_at(&self, column: ColumnId) -> Option<usize> {
         let columns = &self.model.as_ref()?.columns;
         columns.iter().position(|c| c.id == column)
     }
 
     /// The leading edge of `column`, from the first column's.
-    // Kept with the Win32 model this mirrors.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn column_x(&self, column: ColumnId) -> f64 {
+    pub fn column_x(&self, column: ColumnId) -> f64 {
         let before = self.column_at(column).unwrap_or(self.column_count());
         (0..before).map(|i| f64::from(self.width_of(i))).sum()
     }
 
-    // Kept with the Win32 model this mirrors.
-    #[allow(dead_code)]
-    pub(crate) fn located(&self, request: u64) -> Option<(u64, Option<RowRef>)> {
+    pub fn located(&self, request: u64) -> Option<(u64, Option<RowRef>)> {
         self.located.get(&request).cloned()
     }
 
-    pub(crate) fn snapshot_rows(&self) -> Vec<TableRowSnapshot> {
+    pub fn snapshot_rows(&self) -> Vec<TableRowSnapshot> {
         self.rows
             .values()
             .map(|r| {
@@ -478,21 +535,19 @@ impl TableState {
     }
 
     /// The rows in view, top to bottom.
-    pub(crate) fn rows_in_view(&self) -> Vec<u32> {
+    pub fn rows_in_view(&self) -> Vec<u32> {
         self.visible()
             .map(|r| (r.first..r.first + r.count).collect())
             .unwrap_or_default()
     }
 
-    pub(crate) fn take_frames(&mut self) -> Vec<PresentedFrame> {
+    pub fn take_frames(&mut self) -> Vec<PresentedFrame> {
         std::mem::take(&mut self.frames)
     }
 
     /// Record a frame the table drew: each visible row's content, or a
     /// placeholder. A row it does not hold is a miss.
-    // Kept with the Win32 model this mirrors.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn presented(&mut self) -> &PresentedFrame {
+    pub fn presented(&mut self) -> &PresentedFrame {
         let mut frame = PresentedFrame::default();
         if let Some(range) = self.visible() {
             for index in range.first..range.first + range.count {
@@ -519,9 +574,9 @@ impl TableState {
         self.frames.last().expect("just pushed")
     }
 
-    /// Record a frame GTK drew, read back from its bound rows: a row
-    /// without an id is a placeholder, and a miss.
-    pub(crate) fn push_frame(&mut self, frame: PresentedFrame) {
+    /// Record a frame the platform drew, read back from the rows it shows:
+    /// a row without an id is a placeholder, and a miss.
+    pub fn push_frame(&mut self, frame: PresentedFrame) {
         self.misses += frame.rows.iter().filter(|r| r.id.is_none()).count() as u64;
         if self.frames.len() >= 4096 {
             self.frames.drain(..1024);
@@ -531,7 +586,7 @@ impl TableState {
 
     // ---- mutations -----------------------------------------------------
 
-    pub(crate) fn set_model(&mut self, id: WidgetId, model: TableModel) {
+    pub fn set_model(&mut self, id: WidgetId, model: TableModel) {
         if model.columns.is_empty() {
             return bug(self, id, "a TableModel with no columns".into());
         }
@@ -556,13 +611,13 @@ impl TableState {
         self.dirty = true;
     }
 
-    pub(crate) fn set_look(&mut self, look: Option<TableLook>) {
+    pub fn set_look(&mut self, look: Option<TableLook>) {
         self.look = look;
         self.dirty = true;
     }
 
     /// One `EditRows`. Returns the ids of the held rows it ended.
-    pub(crate) fn edit(
+    pub fn edit(
         &mut self,
         id: WidgetId,
         revision: u64,
@@ -738,14 +793,6 @@ impl TableState {
                 self.selection_anchor = None;
                 self.anchor = anchor;
             }
-            other => {
-                bug(
-                    self,
-                    id,
-                    format!("an edit this table does not know: {other:?}"),
-                );
-                return ended;
-            }
         }
         self.reindex();
         self.revision = revision;
@@ -786,7 +833,7 @@ impl TableState {
         self.selection_anchor = map(self.selection_anchor);
     }
 
-    pub(crate) fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
+    pub fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
         let Some(model) = &self.model else {
             return bug(self, id, "PutRows before TableModel".into());
         };
@@ -833,7 +880,7 @@ impl TableState {
         self.dirty = true;
     }
 
-    pub(crate) fn release(&mut self, rows: &[RowId]) {
+    pub fn release(&mut self, rows: &[RowId]) {
         self.releases += 1;
         self.released_rows += rows.len() as u64;
         for id in rows {
@@ -844,14 +891,14 @@ impl TableState {
         self.dirty = true;
     }
 
-    pub(crate) fn forget_heights(&mut self) {
+    pub fn forget_heights(&mut self) {
         self.ensure_anchor();
         self.heights.clear();
         self.restore_anchor();
         self.dirty = true;
     }
 
-    pub(crate) fn select(&mut self, id: WidgetId, ranges: Vec<RowRange>, lead: Option<u32>) {
+    pub fn select(&mut self, id: WidgetId, ranges: Vec<RowRange>, lead: Option<u32>) {
         for r in &ranges {
             if r.end().is_none_or(|end| end > self.count) {
                 return bug(self, id, format!("SelectRows {r:?} of {} rows", self.count));
@@ -895,7 +942,7 @@ impl TableState {
         target.clamp(0.0, self.max_offset())
     }
 
-    pub(crate) fn scroll_to_row(&mut self, id: WidgetId, index: u32, align: RowAlign) {
+    pub fn scroll_to_row(&mut self, id: WidgetId, index: u32, align: RowAlign) {
         if index >= self.count {
             return bug(
                 self,
@@ -909,7 +956,7 @@ impl TableState {
         self.dirty = true;
     }
 
-    pub(crate) fn set_located(&mut self, request: u64, revision: u64, row: Option<RowRef>) {
+    pub fn set_located(&mut self, request: u64, revision: u64, row: Option<RowRef>) {
         self.located.insert(request, (revision, row));
         // Answers nobody reads again stay bounded.
         while self.located.len() > 256 {
@@ -920,7 +967,7 @@ impl TableState {
 
     /// The user scrolled: the topmost row in view is the anchor. Returns
     /// whether the offset moved.
-    pub(crate) fn scroll_to_offset(&mut self, offset: f64) -> bool {
+    pub fn scroll_to_offset(&mut self, offset: f64) -> bool {
         let before = self.offset;
         self.offset = offset.clamp(0.0, self.max_offset());
         self.anchor_from_offset();
@@ -930,14 +977,14 @@ impl TableState {
     }
 
     /// Scroll the columns sideways. Returns whether they moved.
-    pub(crate) fn scroll_sideways_to(&mut self, x: f64) -> bool {
+    pub fn scroll_sideways_to(&mut self, x: f64) -> bool {
         let before = self.sideways;
         self.sideways = x.clamp(0.0, self.max_sideways());
         self.dirty |= self.sideways != before;
         self.sideways != before
     }
 
-    pub(crate) fn set_viewport(&mut self, width: f64, height: f64) {
+    pub fn set_viewport(&mut self, width: f64, height: f64) {
         if (height - self.viewport).abs() > f64::EPSILON {
             self.ensure_anchor();
             self.viewport = height;
@@ -951,18 +998,14 @@ impl TableState {
         }
     }
 
-    /// An accessibility client or a scroll needs row `index`. (Kept with
-    /// the Win32 model this mirrors: GTK's rows in view are the request.)
-    #[allow(dead_code)]
-    pub(crate) fn want(&mut self, index: u32) {
+    /// An accessibility client or a scroll needs row `index`.
+    pub fn want(&mut self, index: u32) {
         if !self.wanted.contains(&index) {
             self.wanted.push_back(index);
         }
     }
 
-    // Kept with the Win32 model this mirrors.
-    #[allow(dead_code)]
-    pub(crate) fn locate(&mut self, request: u64, query: RowQuery) {
+    pub fn locate(&mut self, request: u64, query: RowQuery) {
         self.locates.push_back((request, query));
     }
 
@@ -970,7 +1013,7 @@ impl TableState {
 
     /// Before a click dispatches anything (the focus first): remember the
     /// row it is of. A first click forgets the row clicked before.
-    pub(crate) fn set_clicked(&mut self, index: u32) {
+    pub fn set_clicked(&mut self, index: u32) {
         if index < self.count {
             self.clicked = Some(ClickedRow {
                 index: Some(index),
@@ -979,30 +1022,30 @@ impl TableState {
         }
     }
 
-    pub(crate) fn forget_clicked(&mut self) {
+    pub fn forget_clicked(&mut self) {
         self.clicked = None;
     }
 
     /// Where the row clicked last is now; `None` if it is gone.
-    pub(crate) fn clicked_now(&self) -> Option<u32> {
+    pub fn clicked_now(&self) -> Option<u32> {
         self.clicked_row()
     }
 
     /// Whether the `count`th click with `modifiers` activates.
-    pub(crate) fn click_activates(&self, modifiers: Modifiers, count: u32) -> bool {
+    pub fn click_activates(&self, modifiers: Modifiers, count: u32) -> bool {
         modifiers.is_empty()
             && match self.model.as_ref().map(|m| m.activation) {
-                Some(aluminium_core::protocol::RowActivation::SingleClick) => count == 1,
+                Some(RowActivation::SingleClick) => count == 1,
                 Some(_) => count == 2,
                 None => false,
             }
     }
 
-    /// The native selection changed (a click or a rubber-band drag, which
-    /// GTK's list view handles): kept here, and reported (`WAVE6.md` §2.1).
+    /// The native selection changed (a click or a drag, which the
+    /// platform's control handles): kept here, and reported (`WAVE6.md` §2.1).
     /// In a table that does not select, the clicked row is the lead of
     /// empty ranges.
-    pub(crate) fn native_selection(
+    pub fn native_selection(
         &mut self,
         id: WidgetId,
         ranges: Vec<RowRange>,
@@ -1034,8 +1077,59 @@ impl TableState {
         }
     }
 
+    /// A click of row `index` with `modifiers`: the native selection, kept
+    /// here and reported (`WAVE6.md` §2.1). Shift extends from the
+    /// selection anchor, the primary modifier adds or removes the
+    /// row, both only in a multiple selection.
+    pub fn click_selection(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> Event {
+        let multiple = self.selects() == TableSelection::Multiple;
+        let from = self.selection_anchor.or(self.lead);
+        let extend = modifiers.contains(Modifiers::SHIFT) && from.is_some();
+        let toggle = modifiers.contains(self.policy.primary);
+        let ranges = if !multiple || !(extend || toggle) {
+            let selects = self.selects() != TableSelection::None;
+            self.selection_anchor = Some(index);
+            if selects {
+                RowRange::new(index, 1).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        } else if extend {
+            let from = from.unwrap_or(index);
+            let (first, last) = (from.min(index), from.max(index));
+            RowRange::new(first, last - first + 1).into_iter().collect()
+        } else {
+            self.selection_anchor = Some(index);
+            if self.is_selected(index) {
+                let mut kept = Vec::new();
+                for r in &self.selection {
+                    if !r.contains(index) {
+                        kept.push(*r);
+                        continue;
+                    }
+                    kept.extend(RowRange::new(r.first, index - r.first));
+                    kept.extend(RowRange::new(index + 1, r.first + r.count - index - 1));
+                }
+                normalize(kept)
+            } else {
+                let mut all = self.selection.clone();
+                all.extend(RowRange::new(index, 1));
+                normalize(all)
+            }
+        };
+        self.selection = ranges.clone();
+        self.lead = Some(index);
+        self.dirty = true;
+        Event::RowSelectionChanged {
+            id,
+            revision: self.revision,
+            ranges,
+            lead: Some(RowRef::new(index, self.row(index).map(|r| r.id))),
+        }
+    }
+
     /// The targets plain Return activates now, if the table claims it.
-    pub(crate) fn return_targets(&self) -> Option<ActivationTargets> {
+    pub fn return_targets(&self) -> Option<ActivationTargets> {
         if !self.activates {
             return None;
         }
@@ -1051,7 +1145,7 @@ impl TableState {
     /// A key pressed while the table has the focus (`WAVE6.md` §3.5), at
     /// `now_ms` on the platform's clock, with `line` points for one step
     /// sideways.
-    pub(crate) fn key(
+    pub fn key(
         &mut self,
         id: WidgetId,
         key: Key,
@@ -1074,14 +1168,15 @@ impl TableState {
                     None => KeyOutcome::Pass,
                 };
             }
-            // Ctrl-A, and Ctrl-Space toggles the lead row (§3.5, GNOME).
-            Key::Character('a' | 'A') if multiple && modifiers == Modifiers::CONTROL => {
+            Key::Character('a' | 'A') if multiple && modifiers == self.policy.primary => {
                 return KeyOutcome::Send(Event::RowSelectIntent {
                     id,
                     intent: SelectIntent::All,
                 });
             }
-            Key::Space if multiple && modifiers == Modifiers::CONTROL => {
+            Key::Space
+                if multiple && self.policy.control_space && modifiers == Modifiers::CONTROL =>
+            {
                 return KeyOutcome::Send(Event::RowSelectIntent {
                     id,
                     intent: SelectIntent::ToggleLead,
@@ -1134,7 +1229,7 @@ impl TableState {
     /// The next request of this round, if any: a pending `LocateRow`, then
     /// a `RowWanted`, then `RowsVisible` if the range or the revision
     /// differs from the last one sent.
-    pub(crate) fn next_request(&mut self, id: WidgetId, sent_visible: &mut bool) -> Option<Event> {
+    pub fn next_request(&mut self, id: WidgetId, sent_visible: &mut bool) -> Option<Event> {
         if let Some((request, query)) = self.locates.pop_front() {
             return Some(Event::LocateRow { id, request, query });
         }
@@ -1164,19 +1259,19 @@ impl TableState {
         None
     }
 
-    pub(crate) fn begin_round(&mut self) {
+    pub fn begin_round(&mut self) {
         self.refresh();
         self.wanted.extend(std::mem::take(&mut self.retry));
     }
 
-    pub(crate) fn end_step(&mut self) {
+    pub fn end_step(&mut self) {
         self.refresh();
         if self.anchor_for_one_edit {
             self.anchor_from_offset();
         }
     }
 
-    pub(crate) fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         if let Some((at, index)) = self.asking.take() {
             if at != self.revision && index < self.count && !self.rows.contains_key(&index) {
                 self.retry.push(index);
@@ -1195,7 +1290,7 @@ impl TableState {
         }
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
+    pub fn has_pending(&self) -> bool {
         !self.locates.is_empty()
             || self
                 .wanted
@@ -1209,5 +1304,4 @@ impl TableState {
 }
 
 #[cfg(test)]
-#[path = "model/tests.rs"]
 mod tests;

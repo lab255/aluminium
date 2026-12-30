@@ -518,7 +518,7 @@ impl AluTableView {
         let this = Self::alloc(mtm).set_ivars(TableIvars {
             shared,
             id,
-            inner: RefCell::new(Inner::default()),
+            inner: RefCell::new(Inner::new()),
             count: Cell::new(0),
             estimate: Cell::new(24.0),
             syncing: Cell::new(false),

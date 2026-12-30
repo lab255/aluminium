@@ -13,8 +13,7 @@ use crate::protocol::*;
 use crate::rows::{map_index, map_ranges, normalize, Mapped};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The row step's budget: rounds per frame.
-pub const ROW_STEP_ROUNDS: u32 = 3;
+pub use crate::rows::ROW_STEP_ROUNDS;
 
 /// What a headless table holds: everything a native backend keeps.
 #[derive(Clone, Debug, Default)]

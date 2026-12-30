@@ -18,7 +18,7 @@
 //!   colours.
 //! * **Model.** What the table holds, its heights, the anchor, the
 //!   selection as it holds it and the requests the row step sends are
-//!   [`model::TableState`], the headless reference's rules on a height
+//!   [`TableState`], the headless reference's rules on a height
 //!   index. `NSTableView` asks its data source for the count and heights,
 //!   and builds cells from the rows held; a row not held is a placeholder
 //!   (no text, its height and selection) and a miss.
@@ -50,7 +50,6 @@
 pub(super) mod cells;
 pub(super) mod driver;
 pub(super) mod hosted_text;
-pub(super) mod model;
 pub(super) mod view;
 
 use std::collections::BTreeSet;
@@ -63,6 +62,7 @@ use aluminium_core::protocol::{
     RowEdit, RowId, RowRef, SelectIntent, SortDirection, TableModel, TableSelection,
     TableSemantics, TableStyle, WidgetId,
 };
+use aluminium_core::rows::{KeyOutcome, TablePolicy, TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::ThemePlace;
 
 use objc2::rc::Retained;
@@ -80,7 +80,6 @@ use objc2_foundation::{
 use super::app::Shared;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::window::FlippedView;
-use model::{KeyOutcome, TableState, ROW_STEP_ROUNDS};
 use view::{AluCellView, AluRowView, AluTableView, HostLayer, RowPaint, TableClip, TableScroll};
 
 /// An edit of more rows than this reloads the table instead of inserting,
@@ -122,9 +121,10 @@ pub(super) struct Pending {
 }
 
 /// A table's state (in [`view::TableIvars`]).
-#[derive(Default)]
 pub(super) struct Inner {
     pub(super) state: TableState,
+    /// The rows AppKit holds, as reported (`RowHeld`).
+    platform_held: BTreeSet<RowId>,
     pub(super) paint: Option<Rc<cells::Paint>>,
     pub(super) pending: Pending,
     /// When the frame's work began: the first change since the last frame
@@ -140,6 +140,29 @@ pub(super) struct Inner {
 }
 
 impl Inner {
+    pub(super) fn new() -> Self {
+        Self {
+            state: TableState::new(TablePolicy::APPKIT),
+            platform_held: BTreeSet::new(),
+            paint: None,
+            pending: Pending::default(),
+            work_began: None,
+            size: (0.0, 0.0),
+            header: 0.0,
+            trailing: Vec::new(),
+        }
+    }
+
+    /// Note that AppKit holds `row`, or lets go of it; whether that changed
+    /// anything.
+    fn hold(&mut self, row: RowId, held: bool) -> bool {
+        if held {
+            self.platform_held.insert(row)
+        } else {
+            self.platform_held.remove(&row)
+        }
+    }
+
     fn touched(&mut self) {
         self.state.dirty = true;
         if self.work_began.is_none() {
@@ -1668,7 +1691,7 @@ impl Shared {
         let Some(view) = self.table_view(table) else {
             return false;
         };
-        let changed = view.inner().state.hold(row, held);
+        let changed = view.inner().hold(row, held);
         if changed {
             self.dispatch(Event::RowHeld {
                 id: table,

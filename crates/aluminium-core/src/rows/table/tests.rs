@@ -1,8 +1,9 @@
-//! The GTK table's model against the headless reference's rules and
-//! appendix A's traces (`WAVE6.md`).
+//! The table's model against the headless reference's rules and appendix
+//! A's traces (`WAVE6.md`), each test with every platform's policy.
 
+use super::super::keys::tests::Rng;
 use super::*;
-use aluminium_core::protocol::{TableCell, TableColumnSpec};
+use crate::protocol::{TableCell, TableColumnSpec};
 
 const T: WidgetId = WidgetId(7);
 
@@ -31,8 +32,8 @@ fn row(index: u32, id: u64, height: f32) -> TableRow {
 }
 
 /// A table of `count` rows at revision 1, `viewport` points tall.
-fn table(count: u32, row_height: f32, viewport: f64) -> TableState {
-    let mut t = TableState::new();
+fn table(p: TablePolicy, count: u32, row_height: f32, viewport: f64) -> TableState {
+    let mut t = TableState::new(p);
     t.set_model(T, model(row_height, TableSelection::Multiple));
     t.edit(
         T,
@@ -60,9 +61,8 @@ fn request(t: &mut TableState) -> Option<Event> {
     t.next_request(T, &mut sent)
 }
 
-#[test]
-fn a1_the_first_mount_asks_for_the_visible_rows_once() {
-    let mut t = table(1000, 24.0, 240.0);
+fn a1_the_first_mount_asks_for_the_visible_rows_once(p: TablePolicy) {
+    let mut t = table(p, 1000, 24.0, 240.0);
     assert_eq!(
         request(&mut t),
         Some(Event::RowsVisible {
@@ -82,9 +82,8 @@ fn a1_the_first_mount_asks_for_the_visible_rows_once() {
     assert_eq!(t.misses, 0);
 }
 
-#[test]
-fn a2_a_fling_keeps_the_top_row_where_it_landed_as_heights_arrive() {
-    let mut t = table(1000, 24.0, 240.0);
+fn a2_a_fling_keeps_the_top_row_where_it_landed_as_heights_arrive(p: TablePolicy) {
+    let mut t = table(p, 1000, 24.0, 240.0);
     put(&mut t, 0..15);
     t.scroll_to_offset(t.top_of(400));
     assert_eq!(t.visible(), RowRange::new(400, 10));
@@ -111,9 +110,8 @@ fn a2_a_fling_keeps_the_top_row_where_it_landed_as_heights_arrive() {
     ));
 }
 
-#[test]
-fn a4_a_splice_in_view_asks_again_at_the_new_revision() {
-    let mut t = table(100, 24.0, 240.0);
+fn a4_a_splice_in_view_asks_again_at_the_new_revision(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
     put(&mut t, 0..30);
     t.scroll_to_offset(t.top_of(10));
     let _ = request(&mut t);
@@ -136,9 +134,8 @@ fn a4_a_splice_in_view_asks_again_at_the_new_revision() {
     ));
 }
 
-#[test]
-fn a7_the_anchor_holds_through_inserts_heights_and_a_reset() {
-    let mut t = table(100, 24.0, 240.0);
+fn a7_the_anchor_holds_through_inserts_heights_and_a_reset(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
     let mut rows: Vec<TableRow> = (0..40).map(|i| row(i, 1000 + u64::from(i), 24.0)).collect();
     rows[20].height = 90.0;
     t.put(T, rows);
@@ -179,9 +176,8 @@ fn a7_the_anchor_holds_through_inserts_heights_and_a_reset() {
     assert!(t.index_of(RowId(1020)).is_none());
 }
 
-#[test]
-fn a_move_carries_rows_heights_and_the_selection() {
-    let mut t = table(20, 24.0, 240.0);
+fn a_move_carries_rows_heights_and_the_selection(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
     let mut rows: Vec<TableRow> = (0..20).map(|i| row(i, 1000 + u64::from(i), 24.0)).collect();
     rows[2].height = 40.0;
     t.put(T, rows);
@@ -203,9 +199,8 @@ fn a_move_carries_rows_heights_and_the_selection() {
     assert_eq!(t.lead, Some(10));
 }
 
-#[test]
-fn removed_rows_leave_the_selection_and_the_ids() {
-    let mut t = table(20, 24.0, 240.0);
+fn removed_rows_leave_the_selection_and_the_ids(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
     put(&mut t, 0..20);
     t.select(T, vec![RowRange::new(4, 4).unwrap()], Some(7));
     let ended = t.edit(
@@ -225,9 +220,8 @@ fn removed_rows_leave_the_selection_and_the_ids() {
     assert_eq!(t.index_of(RowId(1007)), Some(5));
 }
 
-#[test]
-fn a_revision_that_skips_is_a_core_bug_logged_once_and_ignored() {
-    let mut t = table(20, 24.0, 240.0);
+fn a_revision_that_skips_is_a_core_bug_logged_once_and_ignored(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
     for _ in 0..2 {
         t.edit(
             T,
@@ -245,9 +239,8 @@ fn a_revision_that_skips_is_a_core_bug_logged_once_and_ignored() {
     assert_eq!((t.held(), t.bugs.len()), (0, 2));
 }
 
-#[test]
-fn a_native_selection_is_kept_with_its_lead_and_its_anchor() {
-    let mut t = table(50, 24.0, 240.0);
+fn a_native_selection_is_kept_with_its_lead_and_its_anchor(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
     put(&mut t, 0..12);
     let event = t.native_selection(T, vec![RowRange::new(3, 1).unwrap()], Some(3));
     assert!(matches!(
@@ -275,9 +268,8 @@ fn a_native_selection_is_kept_with_its_lead_and_its_anchor() {
     assert_eq!(t.selection, vec![RowRange::new(3, 3).unwrap()]);
 }
 
-#[test]
-fn a_click_in_a_table_that_does_not_select_names_the_row() {
-    let mut t = table(50, 24.0, 240.0);
+fn a_click_in_a_table_that_does_not_select_names_the_row(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
     t.set_model(T, model(24.0, TableSelection::None));
     let e = t.native_selection(T, vec![RowRange::new(8, 1).unwrap()], Some(8));
     assert!(
@@ -285,9 +277,53 @@ fn a_click_in_a_table_that_does_not_select_names_the_row() {
     );
 }
 
-#[test]
-fn keys_move_extend_toggle_and_select_all_as_intents() {
-    let mut t = table(50, 24.0, 240.0);
+fn shift_click_extends_from_the_anchor_and_a_primary_click_toggles(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
+    put(&mut t, 0..12);
+    let event = t.click_selection(T, 3, Modifiers::NONE);
+    assert!(
+        matches!(event, Event::RowSelectionChanged { ref ranges, .. } if *ranges == vec![RowRange::new(3, 1).unwrap()])
+    );
+    t.click_selection(T, 6, Modifiers::SHIFT);
+    assert_eq!(t.selection, vec![RowRange::new(3, 4).unwrap()]);
+    // A second Shift-click extends from the same anchor, not the lead.
+    t.click_selection(T, 1, Modifiers::SHIFT);
+    assert_eq!(t.selection, vec![RowRange::new(1, 3).unwrap()]);
+    assert_eq!(t.lead, Some(1));
+    t.click_selection(T, 6, Modifiers::SHIFT);
+    t.click_selection(T, 9, p.primary);
+    assert_eq!(
+        t.selection,
+        vec![RowRange::new(3, 4).unwrap(), RowRange::new(9, 1).unwrap()]
+    );
+    // The primary modifier on a selected row takes it out; the anchor is that row now.
+    t.click_selection(T, 4, p.primary);
+    assert_eq!(
+        t.selection,
+        vec![
+            RowRange::new(3, 1).unwrap(),
+            RowRange::new(5, 2).unwrap(),
+            RowRange::new(9, 1).unwrap()
+        ]
+    );
+    assert_eq!(t.selection_anchor, Some(4));
+}
+
+fn a_single_selection_ignores_the_modifiers_and_no_selection_names_the_row(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
+    t.set_model(T, model(24.0, TableSelection::Single));
+    t.click_selection(T, 3, Modifiers::NONE);
+    t.click_selection(T, 6, Modifiers::SHIFT);
+    assert_eq!(t.selection, vec![RowRange::new(6, 1).unwrap()]);
+    t.set_model(T, model(24.0, TableSelection::None));
+    let e = t.click_selection(T, 8, Modifiers::NONE);
+    assert!(
+        matches!(e, Event::RowSelectionChanged { ref ranges, lead: Some(lead), .. } if ranges.is_empty() && lead.index == 8)
+    );
+}
+
+fn keys_move_extend_toggle_and_select_all_as_intents(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
     let intent = |t: &mut TableState, key, m| match t.key(T, key, m, 0, 10.0) {
         KeyOutcome::Send(Event::RowSelectIntent { intent, .. }) => Some(intent),
         _ => None,
@@ -315,12 +351,24 @@ fn keys_move_extend_toggle_and_select_all_as_intents() {
         })
     );
     assert_eq!(
-        intent(&mut t, Key::Space, Modifiers::CONTROL),
-        Some(SelectIntent::ToggleLead)
-    );
-    assert_eq!(
-        intent(&mut t, Key::Character('a'), Modifiers::CONTROL),
+        intent(&mut t, Key::Character('a'), p.primary),
         Some(SelectIntent::All)
+    );
+    // Ctrl-Space toggles the lead on Windows and GNOME only (§3.5); on
+    // macOS it switches the input source, and Ctrl-A is not the table's.
+    let macos = p == TablePolicy::APPKIT;
+    assert_eq!(
+        intent(&mut t, Key::Space, Modifiers::CONTROL),
+        (!macos).then_some(SelectIntent::ToggleLead)
+    );
+    let other = if macos {
+        Modifiers::CONTROL
+    } else {
+        Modifiers::META
+    };
+    assert_eq!(
+        t.key(T, Key::Character('a'), other, 0, 10.0),
+        KeyOutcome::Pass
     );
     // Escape and plain Space are not the table's.
     assert_eq!(
@@ -331,17 +379,18 @@ fn keys_move_extend_toggle_and_select_all_as_intents() {
         t.key(T, Key::Space, Modifiers::NONE, 0, 10.0),
         KeyOutcome::Pass
     );
-    // Ctrl-Space and Ctrl-A only in a multiple selection.
+    // Neither in a single selection.
     t.set_model(T, model(24.0, TableSelection::Single));
-    assert_eq!(
-        t.key(T, Key::Space, Modifiers::CONTROL, 0, 10.0),
-        KeyOutcome::Pass
-    );
+    for (key, modifiers) in [
+        (Key::Character('a'), p.primary),
+        (Key::Space, Modifiers::CONTROL),
+    ] {
+        assert_eq!(t.key(T, key, modifiers, 0, 10.0), KeyOutcome::Pass);
+    }
 }
 
-#[test]
-fn typing_collects_a_prefix_until_a_pause_and_takes_space_inside_it() {
-    let mut t = table(50, 24.0, 240.0);
+fn typing_collects_a_prefix_until_a_pause_and_takes_space_inside_it(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
     let typed = |o: KeyOutcome| match o {
         KeyOutcome::Send(Event::TableTypeSelect { text, .. }) => text,
         other => panic!("{other:?}"),
@@ -376,9 +425,8 @@ fn typing_collects_a_prefix_until_a_pause_and_takes_space_inside_it() {
     );
 }
 
-#[test]
-fn return_is_claimed_only_while_the_table_activates() {
-    let mut t = table(50, 24.0, 240.0);
+fn return_is_claimed_only_while_the_table_activates(p: TablePolicy) {
+    let mut t = table(p, 50, 24.0, 240.0);
     put(&mut t, 0..12);
     t.select(T, vec![RowRange::new(4, 1).unwrap()], Some(4));
     assert_eq!(
@@ -404,9 +452,8 @@ fn return_is_claimed_only_while_the_table_activates() {
     ));
 }
 
-#[test]
-fn sideways_keys_scroll_only_when_the_columns_are_wider_than_the_view() {
-    let mut t = table(10, 24.0, 240.0);
+fn sideways_keys_scroll_only_when_the_columns_are_wider_than_the_view(p: TablePolicy) {
+    let mut t = table(p, 10, 24.0, 240.0);
     assert_eq!(
         t.key(T, Key::ArrowRight, Modifiers::NONE, 0, 10.0),
         KeyOutcome::Pass
@@ -420,9 +467,8 @@ fn sideways_keys_scroll_only_when_the_columns_are_wider_than_the_view() {
     assert_eq!(t.sideways(), 80.0);
 }
 
-#[test]
-fn a_click_follows_its_row_through_the_handlers_edits() {
-    let mut t = table(20, 24.0, 240.0);
+fn a_click_follows_its_row_through_the_handlers_edits(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
     put(&mut t, 0..20);
     t.set_clicked(5);
     t.edit(
@@ -449,8 +495,7 @@ fn a_click_follows_its_row_through_the_handlers_edits() {
     assert_eq!(t.clicked_now(), None);
 }
 
-#[test]
-fn the_height_index_matches_a_plain_sum_through_random_edits() {
+fn the_height_index_matches_a_plain_sum_through_random_edits(p: TablePolicy) {
     // A small xorshift: the same sequence on every host.
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = move |n: u32| {
@@ -459,7 +504,7 @@ fn the_height_index_matches_a_plain_sum_through_random_edits() {
         seed ^= seed << 17;
         (seed % u64::from(n.max(1))) as u32
     };
-    let mut t = table(500, 20.0, 300.0);
+    let mut t = table(p, 500, 20.0, 300.0);
     let mut reference: Vec<f32> = vec![20.0; 500];
     let mut revision = 1;
     let mut id = 10_000u64;
@@ -521,9 +566,8 @@ fn the_height_index_matches_a_plain_sum_through_random_edits() {
     assert!((t.content_height() - total).abs() < 1e-6);
 }
 
-#[test]
-fn a_million_rows_keep_whole_points_past_sixteen_million() {
-    let mut t = table(1_000_000, 24.0, 600.0);
+fn a_million_rows_keep_whole_points_past_sixteen_million(p: TablePolicy) {
+    let mut t = table(p, 1_000_000, 24.0, 600.0);
     let last = t.top_of(999_999);
     assert_eq!(last, 23_999_976.0);
     t.scroll_to_offset(t.max_offset());
@@ -538,9 +582,8 @@ fn a_million_rows_keep_whole_points_past_sixteen_million() {
     assert!(start.elapsed() < std::time::Duration::from_secs(1));
 }
 
-#[test]
-fn a_wanted_row_overtaken_by_an_edit_is_asked_again_at_the_new_revision() {
-    let mut t = table(100, 24.0, 240.0);
+fn a_wanted_row_overtaken_by_an_edit_is_asked_again_at_the_new_revision(p: TablePolicy) {
+    let mut t = table(p, 100, 24.0, 240.0);
     put(&mut t, 0..15);
     let _ = request(&mut t);
     t.want(50);
@@ -575,9 +618,8 @@ fn a_wanted_row_overtaken_by_an_edit_is_asked_again_at_the_new_revision() {
     );
 }
 
-#[test]
-fn scroll_to_a_row_not_held_aligns_again_once_it_comes() {
-    let mut t = table(1000, 24.0, 240.0);
+fn scroll_to_a_row_not_held_aligns_again_once_it_comes(p: TablePolicy) {
+    let mut t = table(p, 1000, 24.0, 240.0);
     t.scroll_to_row(T, 500, RowAlign::Center);
     let estimated = t.offset();
     let mut tall: Vec<TableRow> = (490..510)
@@ -593,9 +635,8 @@ fn scroll_to_a_row_not_held_aligns_again_once_it_comes() {
 
 /// A column 0 points wide (a list's one column) fills what the others
 /// leave of the viewport, and follows the viewport's width.
-#[test]
-fn a_column_zero_wide_fills_the_rest_of_the_viewport() {
-    let mut t = TableState::new();
+fn a_column_zero_wide_fills_the_rest_of_the_viewport(p: TablePolicy) {
+    let mut t = TableState::new(p);
     t.set_model(
         T,
         TableModel::new(vec![TableColumnSpec::new(ColumnId(1), "", 0.0)], 24.0),
@@ -616,4 +657,240 @@ fn a_column_zero_wide_fills_the_rest_of_the_viewport() {
     t.set_viewport(100.0, 200.0);
     assert_eq!(t.width_of(2), 0.0);
     assert_eq!(t.width_of(0), 120.0);
+}
+
+/// A row as a plain list has it: who it is, whether the table holds it, the
+/// height it was given, whether it is selected.
+#[derive(Clone, Debug)]
+struct Plain {
+    tag: u64,
+    held: Option<RowId>,
+    height: Option<f32>,
+    selected: bool,
+}
+
+/// The table against a plain list of its rows through every kind of
+/// message: what it holds, its heights and tops, the row at an offset, the
+/// selection, the lead, the row clicked, the rows an edit ends, and the
+/// anchor, which no edit may move on the screen.
+fn random_messages_leave_the_table_as_they_leave_a_plain_list(p: TablePolicy) {
+    const ESTIMATE: f32 = 20.0;
+    const GAP: f32 = 3.0;
+    for seed in 1..=40u64 {
+        let mut rng = Rng::new(seed * 7919);
+        let mut tag = 0u64;
+        let mut fresh = |n: usize| -> Vec<Plain> {
+            (0..n)
+                .map(|_| {
+                    tag += 1;
+                    Plain {
+                        tag,
+                        held: None,
+                        height: None,
+                        selected: false,
+                    }
+                })
+                .collect()
+        };
+        let mut t = TableState::new(p);
+        let mut m = model(ESTIMATE, TableSelection::Multiple);
+        m.row_gap = GAP;
+        t.set_model(T, m);
+        t.set_viewport(400.0, 200.0);
+        let mut list: Vec<Plain> = Vec::new();
+        let (mut lead, mut clicked) = (None::<u64>, None::<u64>);
+        let mut revision = 0u64;
+        for step in 0..400 {
+            let say = format!("seed {seed}, step {step}");
+            let anchor = t.anchor().map(|(i, d)| (list[i as usize].tag, d));
+            let mut ended = Vec::new();
+            let mut edit = None;
+            match rng.below(9) {
+                0 | 1 => {
+                    let at = rng.below(list.len() + 1);
+                    let removed = rng.below((list.len() - at).min(6) + 1);
+                    let inserted = if list.len() > 120 { 0 } else { rng.below(12) };
+                    let gone = list.splice(at..at + removed, fresh(inserted));
+                    ended.extend(gone.filter_map(|r| r.held));
+                    edit = Some(RowEdit::Splice {
+                        at: at as u32,
+                        removed: removed as u32,
+                        inserted: inserted as u32,
+                    });
+                }
+                2 if !list.is_empty() => {
+                    let count = 1 + rng.below(list.len().min(5));
+                    let from = rng.below(list.len() - count + 1);
+                    let to = rng.below(list.len() - count + 1);
+                    let moved: Vec<Plain> = list.drain(from..from + count).collect();
+                    list.splice(to..to, moved);
+                    edit = Some(RowEdit::Move {
+                        from: from as u32,
+                        count: count as u32,
+                        to: to as u32,
+                    });
+                }
+                3 if rng.below(4) == 0 => {
+                    // Some of the held rows stay, in any order.
+                    let mut next = fresh(rng.below(60) + 1);
+                    let mut held = Vec::new();
+                    for old in &list {
+                        let Some(id) = old.held else { continue };
+                        let at = rng.below(next.len());
+                        let free = next[at].held.is_none();
+                        if free && rng.below(2) == 0 {
+                            next[at] = Plain {
+                                selected: false,
+                                ..old.clone()
+                            };
+                            held.push((id, at as u32));
+                        } else {
+                            ended.push(id);
+                        }
+                    }
+                    list = next;
+                    edit = Some(RowEdit::Reset {
+                        count: list.len() as u32,
+                        held,
+                    });
+                }
+                4 | 5 if !list.is_empty() => {
+                    let at = rng.below(list.len());
+                    let to = (at + 1 + rng.below(8)).min(list.len());
+                    let mut rows = Vec::new();
+                    for (i, plain) in list.iter_mut().enumerate().take(to).skip(at) {
+                        // A row has one id for good, as the core gives them.
+                        let id = *plain.held.get_or_insert(RowId(plain.tag));
+                        let height = [ESTIMATE, 31.5, 44.0][rng.below(3)];
+                        plain.height = Some(height);
+                        rows.push(row(i as u32, id.0, height));
+                    }
+                    t.put(T, rows);
+                }
+                6 => {
+                    // A released row keeps its height.
+                    let mut gone = Vec::new();
+                    for plain in &mut list {
+                        if rng.below(4) == 0 {
+                            gone.extend(plain.held.take());
+                        }
+                    }
+                    t.release(&gone);
+                }
+                7 if !list.is_empty() => {
+                    let first = rng.below(list.len());
+                    let count = 1 + rng.below(list.len() - first);
+                    let at = first + rng.below(count);
+                    for (i, plain) in list.iter_mut().enumerate() {
+                        plain.selected = (first..first + count).contains(&i);
+                    }
+                    lead = Some(list[at].tag);
+                    let range = RowRange::new(first as u32, count as u32).unwrap();
+                    t.select(T, vec![range], Some(at as u32));
+                    let at = rng.below(list.len());
+                    clicked = Some(list[at].tag);
+                    t.set_clicked(at as u32);
+                }
+                _ => {
+                    if rng.below(8) == 0 {
+                        list.iter_mut().for_each(|r| r.height = None);
+                        t.forget_heights();
+                    } else {
+                        t.scroll_to_offset(rng.below(4000) as f64);
+                    }
+                }
+            }
+            let reset = matches!(edit, Some(RowEdit::Reset { .. }));
+            let edited = edit.is_some();
+            if let Some(edit) = edit {
+                revision += 1;
+                let mut got = t.edit(T, revision, edit, AnchorRule::KeepTop);
+                got.sort();
+                ended.sort();
+                assert_eq!(got, ended, "{say}: the rows it ended");
+            }
+            assert!(t.bugs.is_empty(), "{say}: {:?}", t.bugs);
+            assert_eq!(t.count as usize, list.len(), "{say}");
+
+            let place = |tag: Option<u64>| {
+                let at = list.iter().position(|r| Some(r.tag) == tag);
+                at.map(|i| i as u32)
+            };
+            if place(lead).is_none() || reset {
+                lead = None;
+            }
+            assert_eq!(t.lead, place(lead), "{say}: the lead");
+            assert_eq!(t.clicked_now(), place(clicked), "{say}: the row clicked");
+            let mut top = 0.0;
+            for (i, plain) in list.iter().enumerate() {
+                let i = i as u32;
+                let height = plain.height.unwrap_or(ESTIMATE);
+                assert_eq!(t.row(i).map(|r| r.id), plain.held, "{say}: row {i}");
+                assert_eq!(t.height_of(i), height, "{say}: the height of {i}");
+                assert!((t.top_of(i) - top).abs() < 1e-6, "{say}: the top of {i}");
+                assert_eq!(t.is_selected(i), plain.selected, "{say}: selected {i}");
+                if let Some(id) = plain.held {
+                    assert_eq!(t.index_of(id), Some(i), "{say}: {id:?}");
+                }
+                let middle = top + f64::from(height) / 2.0;
+                assert_eq!(t.index_at(middle), i, "{say}: the row at {middle}");
+                top += f64::from(height) + f64::from(GAP);
+            }
+            assert_eq!(t.held(), list.iter().filter(|r| r.held.is_some()).count());
+            let content = (top - f64::from(GAP)).max(0.0);
+            assert!((t.content_height() - content).abs() < 1e-6, "{say}");
+            // The anchor, if its row is still there, is where it was, as far
+            // as the content reaches.
+            if let Some((tag, distance)) = anchor.filter(|_| edited) {
+                if let Some(i) = place(Some(tag)).filter(|i| !reset || t.row(*i).is_some()) {
+                    let offset = (t.top_of(i) - distance).clamp(0.0, t.max_offset());
+                    assert!((t.offset() - offset).abs() < 1e-6, "{say}: the anchor");
+                }
+            }
+        }
+    }
+}
+
+/// Every test above, once with each platform's policy.
+macro_rules! on_every_platform {
+    ($($test:ident,)*) => {
+        on_every_platform!(@ appkit APPKIT $($test)*);
+        on_every_platform!(@ gtk GTK $($test)*);
+        on_every_platform!(@ win32 WIN32 $($test)*);
+    };
+    (@ $platform:ident $policy:ident $($test:ident)*) => {
+        mod $platform {
+            $(
+                #[test]
+                fn $test() {
+                    super::$test(super::TablePolicy::$policy);
+                }
+            )*
+        }
+    };
+}
+
+on_every_platform! {
+    a1_the_first_mount_asks_for_the_visible_rows_once,
+    a2_a_fling_keeps_the_top_row_where_it_landed_as_heights_arrive,
+    a4_a_splice_in_view_asks_again_at_the_new_revision,
+    a7_the_anchor_holds_through_inserts_heights_and_a_reset,
+    a_move_carries_rows_heights_and_the_selection,
+    removed_rows_leave_the_selection_and_the_ids,
+    a_revision_that_skips_is_a_core_bug_logged_once_and_ignored,
+    a_native_selection_is_kept_with_its_lead_and_its_anchor,
+    a_click_in_a_table_that_does_not_select_names_the_row,
+    shift_click_extends_from_the_anchor_and_a_primary_click_toggles,
+    a_single_selection_ignores_the_modifiers_and_no_selection_names_the_row,
+    keys_move_extend_toggle_and_select_all_as_intents,
+    typing_collects_a_prefix_until_a_pause_and_takes_space_inside_it,
+    return_is_claimed_only_while_the_table_activates,
+    sideways_keys_scroll_only_when_the_columns_are_wider_than_the_view,
+    a_click_follows_its_row_through_the_handlers_edits,
+    the_height_index_matches_a_plain_sum_through_random_edits,
+    a_million_rows_keep_whole_points_past_sixteen_million,
+    a_wanted_row_overtaken_by_an_edit_is_asked_again_at_the_new_revision,
+    scroll_to_a_row_not_held_aligns_again_once_it_comes,
+    a_column_zero_wide_fills_the_rest_of_the_viewport,
+    random_messages_leave_the_table_as_they_leave_a_plain_list,
 }
