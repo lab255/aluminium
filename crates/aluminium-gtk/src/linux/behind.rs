@@ -8,34 +8,96 @@
 //! ([`keep_in_reach`]), and has the focus back, with its selection and caret,
 //! when nothing is over it any more and nothing else took the focus.
 //!
+//! What had the focus as the dialog opened stays the one set aside. A click
+//! on another control behind it (the toolbar is under no scrim) moves
+//! nothing; the app's own request for one does ([`ask`]).
+//!
 //! The core is told nothing of it: a control behind a dialog keeps the focus
 //! it had for the core, which gives it back itself where the dialog had it
 //! (`modal_focus.rs` there).
+//!
+//! What writes to a control without its having the focus (assistive
+//! technology, a late answer of the clipboard) is `refuse.rs`'s, which asks
+//! [`is_covered`].
 
 use super::chrome::ItemWidget;
-use super::{focus, keys, Shared};
+use super::{focus, ime, keys, number, Shared};
 use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
 use gtk4::prelude::*;
+use std::collections::HashSet;
 use std::iter::successors;
 use std::rc::Rc;
 
 /// What had the focus of a window when a modal surface came over it.
 pub(super) struct SetAside {
     window: WindowId,
-    view: gtk4::glib::WeakRef<gtk4::Widget>,
-    /// The widget it is, or is in; `None` for a toolbar's search field.
+    /// The topmost modal surface.
+    modal: WidgetId,
+    /// `None`: nothing behind it had the focus, or it is the core's to give
+    /// back, since something in the dialog has had it.
+    view: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+    /// The widget it is, or is in; `None` for a control of the toolbar.
     widget: Option<WidgetId>,
+}
+
+impl SetAside {
+    fn nothing(window: WindowId, modal: WidgetId) -> Self {
+        SetAside {
+            window,
+            modal,
+            view: None,
+            widget: None,
+        }
+    }
+}
+
+/// Whether a modal surface may be shown.
+pub(super) fn has_modals(shared: &Shared) -> bool {
+    let state = shared.state.borrow();
+    state.widgets.values().any(|entry| entry.state.modal)
+}
+
+/// The widgets behind the modal surfaces of all windows.
+pub(super) fn covered(shared: &Shared) -> HashSet<WidgetId> {
+    if !has_modals(shared) {
+        return HashSet::new();
+    }
+    let windows: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
+    let behind = |window| {
+        let modal = keys::topmost_modal(shared, window)?;
+        Some(keys::before(shared, window, modal))
+    };
+    windows.into_iter().filter_map(behind).flatten().collect()
+}
+
+/// Whether `widget` is behind a modal surface so that the user can do
+/// nothing to it: it is in the content, or a search field of the toolbar.
+/// The toolbar's buttons take clicks.
+pub(super) fn is_covered(shared: &Shared, widget: &gtk4::Widget) -> bool {
+    if !has_modals(shared) || number::settles(widget) {
+        return false;
+    }
+    let window = {
+        let state = shared.state.borrow();
+        let root = widget.root().and_downcast::<gtk4::ApplicationWindow>();
+        let mut windows = state.windows.iter();
+        root.and_then(|root| windows.find(|(_, w)| w.window == root).map(|(id, _)| *id))
+    };
+    window.is_some_and(|window| {
+        let content = focus::widget_for(&shared.state.borrow(), widget).is_some();
+        (content || in_search_field(shared, window, widget))
+            && keys::is_behind_modal(shared, window, widget)
+    })
 }
 
 /// Set aside the focus widget of each window when it is behind a modal
 /// surface, or give the focus back to what was, when it no longer is.
 pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
+    if !has_modals(shared) && shared.set_aside.borrow().is_empty() {
+        return;
+    }
     let windows: Vec<(WindowId, gtk4::Window)> = {
         let state = shared.state.borrow();
-        let modals = state.widgets.values().any(|entry| entry.state.modal);
-        if !modals && shared.set_aside.borrow().is_empty() {
-            return;
-        }
         let mut aside = shared.set_aside.borrow_mut();
         aside.retain(|aside| state.windows.contains_key(&aside.window));
         let windows = state.windows.iter();
@@ -45,38 +107,84 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
     };
     for (id, window) in windows {
         // GTK leaves the focus in a menu that has closed.
-        let focus = gtk4::prelude::RootExt::focus(&window);
-        match focus.filter(|focus| focus.is_mapped()) {
-            Some(focus) => {
-                let widget = focus::widget_for(&shared.state.borrow(), &focus);
-                if widget.is_none() && !in_search_field(shared, id, &focus) {
-                    // An alert's, or a menu's: neither is behind.
-                    continue;
-                }
-                take(shared, id);
-                if keys::is_behind_modal(shared, id, &focus) {
-                    set_aside(shared, id, &window, focus, widget);
-                }
-            }
-            None => {
-                let Some(aside) = take(shared, id) else {
-                    continue;
-                };
-                let view = aside.view.upgrade().filter(|view| {
-                    view.root().is_some_and(|root| root == window)
-                        && view.is_sensitive()
-                        && aside.widget.is_none_or(|id| may_keep_focus(shared, id))
-                });
-                // Disabled or hidden meanwhile, it has lost the focus.
-                let Some(view) = view else { continue };
-                if keys::is_behind_modal(shared, id, &view) {
-                    shared.set_aside.borrow_mut().push(aside);
-                } else {
-                    give_back(&view);
-                }
-            }
+        let focus = gtk4::prelude::RootExt::focus(&window).filter(|focus| focus.is_mapped());
+        if focus.as_ref().is_some_and(|f| over_all(shared, id, f)) {
+            continue;
         }
+        let was = take(shared, id);
+        let modal = keys::topmost_modal(shared, id);
+        let behind = |view: &gtk4::Widget| keys::is_behind_modal(shared, id, view);
+        let now = match (modal, focus) {
+            (Some(modal), Some(focus)) if behind(&focus) => {
+                let view = control(&focus);
+                // The first stays, or what a dialog had that another covers.
+                let first = match was {
+                    Some(was) if was.view.is_some() || was.modal == modal => {
+                        SetAside { modal, ..was }
+                    }
+                    _ => SetAside {
+                        view: Some(view.downgrade()),
+                        widget: focus::widget_for(&shared.state.borrow(), &focus),
+                        ..SetAside::nothing(id, modal)
+                    },
+                };
+                leave(shared, &window, &view);
+                Some(first)
+            }
+            (Some(modal), Some(_)) => Some(SetAside::nothing(id, modal)),
+            (modal, None) => {
+                let view = was.as_ref().and_then(|was| usable(shared, &window, was));
+                match (view, modal) {
+                    (Some(view), Some(modal)) if behind(&view) => {
+                        was.map(|was| SetAside { modal, ..was })
+                    }
+                    (view, modal) => {
+                        if let Some(view) = view {
+                            give_back(&view);
+                        }
+                        modal.map(|modal| SetAside::nothing(id, modal))
+                    }
+                }
+            }
+            (None, Some(_)) => None,
+        };
+        shared.set_aside.borrow_mut().extend(now);
     }
+}
+
+/// The app asks for the focus for widget `id`, whose control is `target`:
+/// whether that is behind a modal surface, and so has it once nothing is
+/// over it. What is set aside already stays as it is, selection and all.
+pub(super) fn ask(shared: &Shared, id: WidgetId, target: &gtk4::Widget) -> bool {
+    let window = {
+        let state = shared.state.borrow();
+        let root = target.root().and_downcast::<gtk4::ApplicationWindow>();
+        let mut windows = state.windows.iter();
+        root.and_then(|root| windows.find(|(_, w)| w.window == root).map(|(id, _)| *id))
+    };
+    let Some(window) = window else { return false };
+    let modal = keys::topmost_modal(shared, window);
+    let Some(modal) = modal.filter(|_| keys::is_behind_modal(shared, window, target)) else {
+        return false;
+    };
+    let was = take(shared, window);
+    let now = was
+        .filter(|was| was.widget == Some(id))
+        .unwrap_or(SetAside {
+            view: Some(inner(target).downgrade()),
+            widget: Some(id),
+            ..SetAside::nothing(window, modal)
+        });
+    shared.set_aside.borrow_mut().push(now);
+    true
+}
+
+/// What GTK focuses in `target`: a text field's text.
+fn inner(target: &gtk4::Widget) -> gtk4::Widget {
+    let editable = target.dynamic_cast_ref::<gtk4::Editable>();
+    let text = editable.and_then(|e| e.delegate());
+    let text = text.and_then(|text| text.dynamic_cast().ok());
+    text.unwrap_or_else(|| target.clone())
 }
 
 fn take(shared: &Shared, window: WindowId) -> Option<SetAside> {
@@ -85,23 +193,29 @@ fn take(shared: &Shared, window: WindowId) -> Option<SetAside> {
     Some(all.remove(at))
 }
 
-fn set_aside(
-    shared: &Shared,
-    id: WindowId,
-    window: &gtk4::Window,
-    focus: gtk4::Widget,
-    widget: Option<WidgetId>,
-) {
-    // The focus may be in something the control has open.
+/// The control `aside` keeps, unless it was disabled or hidden meanwhile, or
+/// is gone: then it has lost the focus.
+fn usable(shared: &Shared, window: &gtk4::Window, aside: &SetAside) -> Option<gtk4::Widget> {
+    let view = aside.view.as_ref()?.upgrade()?;
+    let usable = view.root().is_some_and(|root| root == *window)
+        && view.is_sensitive()
+        && match aside.widget {
+            Some(id) => may_keep_focus(shared, id),
+            None => view.is_mapped(),
+        };
+    usable.then_some(view)
+}
+
+/// The control `focus` is, or that has it in something it has open.
+fn control(focus: &gtk4::Widget) -> gtk4::Widget {
     let up = successors(Some(focus.clone()), |w| w.parent());
     let popovers = up.filter_map(|w| w.downcast::<gtk4::Popover>().ok());
     let outer = popovers.last().and_then(|popover| popover.parent());
-    let view = outer.unwrap_or(focus);
-    shared.set_aside.borrow_mut().push(SetAside {
-        window: id,
-        view: view.downgrade(),
-        widget,
-    });
+    outer.unwrap_or_else(|| focus.clone())
+}
+
+/// Take the focus from `view`, in `window`.
+fn leave(shared: &Shared, window: &gtk4::Window, view: &gtk4::Widget) {
     // An emoji chooser or a context menu writes without the focus too.
     let children = successors(view.first_child(), |w| w.next_sibling());
     for popover in children.filter_map(|w| w.downcast::<gtk4::Popover>().ok()) {
@@ -110,21 +224,29 @@ fn set_aside(
     gtk4::prelude::GtkWindowExt::set_focus(window, None::<&gtk4::Widget>);
     // After: GTK leaves out a reset it thinks is not needed, and it always
     // is once the focus has gone.
-    end_composition(&view);
+    end_composition(shared, view);
 }
 
 /// Without the focus an input method may keep what it is composing, and
-/// commit it later.
-fn end_composition(view: &gtk4::Widget) {
+/// commit it later. A control that composes nothing is not touched.
+fn end_composition(shared: &Shared, view: &gtk4::Widget) {
+    let id = focus::widget_for(&shared.state.borrow(), view);
+    if !ime::marked(view) && !id.is_some_and(|id| ime::composing(shared, id)) {
+        return;
+    }
     if let Some(view) = view.downcast_ref::<gtk4::TextView>() {
         view.reset_im_context();
     } else if let Some(text) = view.downcast_ref::<gtk4::Text>() {
-        // GTK resets the input method of a text that cannot be edited, and
-        // has no call for it alone.
-        if text.is_editable() {
-            text.set_editable(false);
-            text.set_editable(true);
-        }
+        // GTK has no call for it alone, but resets the input method of a
+        // text whose selection is set: to what it is. (Making it not
+        // editable does too, and forgets what could be undone.)
+        let caret = text.position();
+        let anchor = match text.selection_bounds() {
+            Some((start, end)) if end == caret => start,
+            Some((_, end)) => end,
+            None => caret,
+        };
+        text.select_region(anchor, caret);
     }
 }
 
@@ -156,6 +278,20 @@ fn may_keep_focus(shared: &Shared, id: WidgetId) -> bool {
         };
         (unheard.contains(&entry.kind) && shown()) || focus::can_take_focus(entry)
     })
+}
+
+/// Whether `focus` is in an alert or an open menu of `window`, which no
+/// modal surface is over. The menu of a text field is that field's.
+fn over_all(shared: &Shared, window: WindowId, focus: &gtk4::Widget) -> bool {
+    let has = |kind| focus.ancestor(kind).is_some();
+    let of_a_control = || {
+        focus::widget_for(&shared.state.borrow(), focus).is_some()
+            || in_search_field(shared, window, focus)
+    };
+    (has(libadwaita::Dialog::static_type())
+        || has(gtk4::PopoverMenu::static_type())
+        || has(gtk4::PopoverMenuBar::static_type()))
+        && !of_a_control()
 }
 
 /// Whether `focus` is in a search field of `window`'s toolbar.

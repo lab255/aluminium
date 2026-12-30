@@ -29,11 +29,19 @@
 //! refuses every click, wherever that comes from (a tap, a key, assistive
 //! technology).
 //!
+//! A control **behind a modal surface** (an in-window dialog, the contract's
+//! "Modal surfaces") refuses them too, at the moment of the change: text a
+//! clipboard answers with once the dialog is up comes as late. The scrim
+//! keeps the pointer from it and `keys.rs` the keyboard. The toolbar's
+//! buttons are not under the scrim, and do what a click on them does.
+//!
+//! [`may_change`] is the one rule for all of these.
+//!
 //! What is inside a web page is WebKit's, in another process, and is not
 //! refused.
 
 use super::native::Native;
-use super::{Shared, WidgetEntry};
+use super::{behind, Shared, WidgetEntry};
 use aluminium_core::protocol::{Event, Prop, WidgetId, WindowId};
 use gtk4::glib;
 use gtk4::glib::translate::{IntoGlib, ToGlibPtr};
@@ -72,14 +80,28 @@ fn disabled(widget: &impl IsA<gtk4::Widget>) -> bool {
     false
 }
 
-/// What refuses input to widget `id`: something blocks its window, or it
-/// is disabled.
-fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
+/// Whether the user may change `widget` now, or do anything else to it: it
+/// is not disabled, not behind a modal surface, and nothing blocks its
+/// window. What the input method is `composing` as an alert takes the focus
+/// is the user's, from before it, and still goes in; behind a modal surface
+/// the composition is over (`behind.rs`).
+fn may_change(
+    shared: &Shared,
+    widget: &impl IsA<gtk4::Widget>,
+    composing: impl FnOnce() -> bool,
+) -> bool {
+    !disabled(widget)
+        && !behind::is_covered(shared, widget.upcast_ref())
+        && (!blocked(shared, widget) || composing())
+}
+
+/// Whether input to widget `id` is refused ([`may_change`]).
+pub(super) fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
     let root = {
         let state = shared.state.borrow();
         state.widgets.get(&id).map(|entry| entry.native.root())
     };
-    root.is_some_and(|root| blocked(shared, &root) || disabled(&root))
+    root.is_some_and(|root| !may_change(shared, &root, || false))
 }
 
 /// Whether widget `id` is a surface that is disabled and stays sensitive.
@@ -99,13 +121,17 @@ pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
     native.is_some_and(|window| blocked(shared, &window))
 }
 
-/// Whether `event` is input in a blocked window, which is then undone.
+/// Whether `event` is input the user may not give, which is then undone.
 pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     match *event {
         Event::Clicked { id } => widget_refused(shared, id) || disabled_cell(shared, id),
         Event::Submitted { id }
         | Event::AccessibilityAdjusted { id, .. }
-        | Event::ContextMenuRequested { id, .. } => widget_refused(shared, id),
+        | Event::ContextMenuRequested { id, .. }
+        | Event::RowSelectionChanged { id, .. }
+        | Event::RowsActivated { id, .. }
+        | Event::RowMenuRequested { id, .. }
+        | Event::SortRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
         | Event::SelectionChanged { id, .. }
@@ -114,6 +140,8 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
             let refused = widget_refused(shared, id);
             if refused {
                 restore(shared, id);
+            } else {
+                keep(shared, id);
             }
             refused
         }
@@ -149,6 +177,17 @@ fn restore(shared: &Rc<Shared>, id: WidgetId) {
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 
+/// Widget `id` took a value while it refuses others (what was typed in it
+/// before): that is the one to give it back.
+fn keep(shared: &Shared, id: WidgetId) {
+    if let Some(kept) = shared.kept_values.borrow_mut().get_mut(&id) {
+        let state = shared.state.borrow();
+        if let Some(value) = state.widgets.get(&id).and_then(value) {
+            *kept = value;
+        }
+    }
+}
+
 /// What the control holds, as the prop that sets it. Text is not among
 /// them: an edit is stopped before it changes any.
 fn value(entry: &WidgetEntry) -> Option<Prop> {
@@ -170,13 +209,14 @@ fn value(entry: &WidgetEntry) -> Option<Prop> {
     })
 }
 
-/// What blocks changed, or a batch was applied while something blocks or a
-/// control is disabled: note the values the refusing controls keep, and
-/// hold or release the buttons of the alerts under one that blocks the
-/// whole app.
+/// What blocks changed, or a batch was applied while something blocks, a
+/// control is disabled or a modal surface is shown: note the values the
+/// refusing controls keep, and hold or release the buttons of the alerts
+/// under one that blocks the whole app.
 pub(super) fn sync(shared: &Shared) {
     let blocking = shared.sheets.borrow().any();
-    if blocking || shared.any_disabled.get() {
+    let covered = behind::covered(shared);
+    if blocking || shared.any_disabled.get() || !covered.is_empty() {
         let state = shared.state.borrow();
         let mut any_disabled = false;
         let mut values = std::collections::HashMap::new();
@@ -184,7 +224,7 @@ pub(super) fn sync(shared: &Shared) {
             let root = entry.native.root();
             let off = disabled(&root);
             any_disabled |= off;
-            if off || (blocking && blocked(shared, &root)) {
+            if off || covered.contains(id) || (blocking && blocked(shared, &root)) {
                 if let Some(value) = value(entry) {
                     values.insert(*id, value);
                 }
@@ -198,9 +238,8 @@ pub(super) fn sync(shared: &Shared) {
     super::alerts::hold_buttons(shared, shared.sheets.borrow().blocks(None));
 }
 
-/// Stop edits of `editable` (the text of widget `id`) while its window is
-/// blocked or it is disabled. What the input method still commits when the
-/// alert takes the focus is the user's, from before it.
+/// Stop edits of `editable` (the text of widget `id`) the user may not make
+/// ([`may_change`]).
 pub(super) fn guard_text(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
     guard_editable(shared, editable, move |shared| {
         super::ime::composing(shared, id)
@@ -211,7 +250,7 @@ pub(super) fn guard_text(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<
 pub(super) fn guard_editable(
     shared: &Rc<Shared>,
     editable: &impl IsA<gtk4::Editable>,
-    allowed: impl Fn(&Shared) -> bool + Clone + 'static,
+    composing: impl Fn(&Shared) -> bool + Clone + 'static,
 ) {
     // The edits' signals are the inner `GtkText`'s.
     let text = editable
@@ -222,8 +261,7 @@ pub(super) fn guard_editable(
             let Some(text) = text.dynamic_cast_ref::<gtk4::Widget>() else {
                 return false;
             };
-            !shared.suppress.get()
-                && (disabled(text) || (blocked(&shared, text) && !allowed(&shared)))
+            !shared.suppress.get() && !may_change(&shared, text, || composing(&shared))
         })
     };
     let (weak, stop) = (Rc::downgrade(shared), stops.clone());
@@ -248,9 +286,8 @@ pub(super) fn guard_buffer(shared: &Rc<Shared>, id: WidgetId, view: &gtk4::TextV
             let (Some(shared), Some(view)) = (weak.upgrade(), view.upgrade()) else {
                 return false;
             };
-            !shared.suppress.get()
-                && (disabled(&view)
-                    || (blocked(&shared, &view) && !super::ime::composing(&shared, id)))
+            let composing = || super::ime::composing(&shared, id);
+            !shared.suppress.get() && !may_change(&shared, &view, composing)
         }
     };
     let stop = stops.clone();
@@ -267,7 +304,7 @@ pub(super) fn guard_buffer(shared: &Rc<Shared>, id: WidgetId, view: &gtk4::TextV
 }
 
 /// Close `popover` again when it opens in a blocked window; whether it
-/// does.
+/// does. (Behind a modal surface `behind.rs` does, as it takes the focus.)
 pub(super) fn keep_closed(shared: &Shared, popover: &gtk4::Popover) -> bool {
     let refused = blocked(shared, popover);
     if refused {

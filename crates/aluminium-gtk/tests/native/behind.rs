@@ -2,14 +2,16 @@
 //! one in which nothing takes the focus, whichever way GTK would take it
 //! there; and the control behind has all of it again after.
 
-use crate::harness::Case;
+use crate::harness::{self, Case};
+use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::Mutation;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Rgba, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,7 +23,15 @@ const KINDS: [WidgetKind; 3] = [
     WidgetKind::TextArea,
 ];
 
+thread_local! {
+    static NOTICE: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
+}
+
 pub const CASES: &[Case] = &[
+    (
+        "behind_asking_for_what_had_the_focus_changes_nothing",
+        asking_for_what_had_the_focus_changes_nothing,
+    ),
     (
         "behind_the_focus_comes_back_with_its_selection",
         the_focus_comes_back_with_its_selection,
@@ -46,6 +56,39 @@ pub const CASES: &[Case] = &[
         "behind_a_search_field_in_the_header_bar_too",
         a_search_field_in_the_header_bar_too,
     ),
+    ("behind_what_can_be_undone_stays", what_can_be_undone_stays),
+    (
+        "behind_a_click_does_not_choose_what_has_the_focus_after",
+        a_click_does_not_choose_what_has_the_focus_after,
+    ),
+    (
+        "behind_the_app_may_choose_what_has_the_focus_after",
+        the_app_may_choose_what_has_the_focus_after,
+    ),
+    (
+        "behind_a_toolbar_button_is_set_aside",
+        a_toolbar_button_is_set_aside,
+    ),
+    (
+        "behind_a_late_paste_and_assistive_text_write_nothing",
+        a_late_paste_and_assistive_text_write_nothing,
+    ),
+    (
+        "behind_a_typed_number_is_taken_and_no_other",
+        a_typed_number_is_taken_and_no_other,
+    ),
+    (
+        "behind_a_colour_well_opens_nothing",
+        a_colour_well_opens_nothing,
+    ),
+    (
+        "behind_a_table_keeps_its_selection",
+        a_table_keeps_its_selection,
+    ),
+    (
+        "behind_a_late_paste_into_a_cell_grid_is_empty",
+        a_late_paste_into_a_cell_grid_is_empty,
+    ),
 ];
 
 /// The menu's items, and the F key of each.
@@ -58,6 +101,8 @@ struct Covered {
     /// What the field's `on_focus` heard.
     heard: Rc<RefCell<Vec<bool>>>,
     field: WidgetId,
+    /// How often the toolbar's button was pressed.
+    pressed: Rc<Cell<u32>>,
 }
 
 /// A window with a field of `kind` that has the focus and "a kept text", and
@@ -67,6 +112,8 @@ fn covered(kind: WidgetKind) -> Covered {
     let heard: Rc<RefCell<Vec<bool>>> = Rc::default();
     let hears = heard.clone();
     let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let pressed: Rc<Cell<u32>> = Rc::default();
+    let presses = pressed.clone();
     let open = shown.clone();
     let app = App::new()
         .window(
@@ -96,7 +143,14 @@ fn covered(kind: WidgetKind) -> Covered {
                 });
                 Column::new().child(field).child(open).into()
             })
-            .toolbar(|| Toolbar::new().item(ToolbarItem::search("Search")))
+            .toolbar(move || {
+                let presses = presses.clone();
+                let tool = ToolbarItem::button("Tool");
+                let tool = tool.on_action(move || presses.set(presses.get() + 1));
+                Toolbar::new()
+                    .item(tool)
+                    .item(ToolbarItem::search("Search"))
+            })
             .size(400.0, 300.0),
         )
         .menu_bar(move || {
@@ -121,6 +175,7 @@ fn covered(kind: WidgetKind) -> Covered {
         enabled,
         heard,
         field,
+        pressed,
     }
 }
 
@@ -181,6 +236,34 @@ impl Covered {
     }
 }
 
+impl Covered {
+    /// The toolbar's search field, or its button.
+    fn tool<T: IsA<gtk4::Widget>>(&self) -> T {
+        let widgets = self.driver.toolbar_widgets(MAIN).into_iter();
+        let mut widgets = widgets.filter_map(|(_, widget)| widget?.downcast().ok());
+        widgets.next().expect("the toolbar's")
+    }
+
+    /// A real click in the middle of `widget`.
+    fn click(&mut self, widget: &gtk4::Widget) {
+        let (w, h) = (widget.width() as f32, widget.height() as f32);
+        let to = self.driver.pointer_move_over(widget, w / 2.0, h / 2.0);
+        to.expect("move");
+        self.driver.pump(SETTLE);
+        for pressed in [true, false] {
+            self.driver.pointer_button(1, pressed).expect("button");
+            self.driver.pump(SETTLE);
+        }
+    }
+
+    fn act(&mut self, action: &str) {
+        self.view()
+            .activate_action(action, None)
+            .expect("the action");
+        self.driver.pump(SETTLE);
+    }
+}
+
 /// `root` or the first widget in it that `is` it.
 fn find(root: &gtk4::Widget, is: &dyn Fn(&gtk4::Widget) -> bool) -> Option<gtk4::Widget> {
     if is(root) {
@@ -204,7 +287,6 @@ fn the_focus_comes_back_with_its_selection() {
             on.driver.perform(on.field, NativeAction::Focus);
             on.driver.pump(SETTLE);
             assert_eq!(on.focus(), None, "{kind:?}");
-            on.select(from, to);
             on.type_text("x");
             assert_eq!(on.value.get_untracked(), "a kept text", "{kind:?}");
             on.choose("Close");
@@ -339,4 +421,349 @@ fn a_search_field_in_the_header_bar_too() {
     assert_eq!(on.focus(), had);
     on.type_text("x");
     assert_eq!(search.text(), "fixnd");
+}
+
+/// A dialog leaves what the user can undo and redo in the field, also where
+/// it ends a composition.
+fn what_can_be_undone_stays() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        for composing in [false, true] {
+            let mut on = covered(kind);
+            on.select(11, 11);
+            on.type_text("x");
+            on.type_text("y");
+            let told = Rc::new(Cell::new(0));
+            let hears = told.clone();
+            on.view()
+                .connect_notify_local(Some("editable"), move |_, _| {
+                    hears.set(hears.get() + 1);
+                });
+            let dialog = |on: &mut Covered| {
+                if composing {
+                    let more = format!("{}か", on.value.get_untracked());
+                    on.driver.compose_text(on.field, &more).expect("compose");
+                }
+                on.open();
+                assert_eq!(on.driver.marked_text(on.field), None, "{kind:?}");
+                on.choose("Close");
+            };
+            dialog(&mut on);
+            on.act("text.undo");
+            let undone = on.value.get_untracked();
+            let how = format!("{kind:?}, composing {composing}");
+            assert!(undone.len() < "a kept textxy".len(), "{how}: {undone}");
+            dialog(&mut on);
+            on.act("text.redo");
+            assert_eq!(on.value.get_untracked(), "a kept textxy", "{how}");
+            assert_eq!(told.get(), 0, "{how}");
+        }
+    }
+}
+
+/// The toolbar is under no scrim. Its search field takes a click, and
+/// neither the focus nor the place of what had it.
+fn a_click_does_not_choose_what_has_the_focus_after() {
+    for kind in KINDS {
+        let mut on = covered(kind);
+        on.select(2, 6);
+        on.open();
+        let search: gtk4::SearchEntry = on.tool();
+        on.click(search.upcast_ref());
+        assert_eq!(on.focus(), None, "{kind:?}");
+        on.type_text("x");
+        assert_eq!(search.text(), "", "{kind:?}");
+        assert_eq!(on.driver.focused(), Some(on.field), "{kind:?}");
+        on.choose("Close");
+        assert_eq!(on.focus(), Some(on.view()), "{kind:?}");
+        assert_eq!(on.selection(), (2, 6), "{kind:?}");
+    }
+    // Nothing had it: nothing has it after.
+    let mut on = covered(WidgetKind::TextInput);
+    let window = on.driver.window(MAIN).unwrap();
+    gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+    on.driver.pump(SETTLE);
+    on.open();
+    let search: gtk4::SearchEntry = on.tool();
+    on.click(search.upcast_ref());
+    on.choose("Close");
+    assert_eq!(on.focus(), None);
+}
+
+/// What the app itself asks the focus for has it once the dialog is gone.
+fn the_app_may_choose_what_has_the_focus_after() {
+    let mut on = covered(WidgetKind::TextInput);
+    on.open();
+    let mut all = on.driver.widgets().into_iter();
+    let button = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
+    on.driver.perform(button, NativeAction::Focus);
+    on.driver.pump(SETTLE);
+    assert_eq!(on.focus(), None);
+    assert_eq!(on.driver.focused(), Some(button));
+    on.choose("Close");
+    assert_eq!(on.focus(), on.driver.native_widget(button));
+}
+
+/// It has no focus behind a dialog, and no key presses it. A click does, and
+/// so does what assistive technology does in its place.
+fn a_toolbar_button_is_set_aside() {
+    let mut on = covered(WidgetKind::TextInput);
+    let tool: gtk4::Button = on.tool();
+    tool.grab_focus();
+    on.driver.pump(SETTLE);
+    on.open();
+    assert_eq!(on.focus(), None);
+    for key in [Key::Space, Key::Enter] {
+        on.driver.key_press(MAIN, key, Modifiers::NONE);
+        on.driver.pump(SETTLE);
+    }
+    assert_eq!(on.pressed.get(), 0, "a key");
+    on.click(tool.upcast_ref());
+    assert_eq!(on.pressed.get(), 1, "a click");
+    assert_eq!(on.focus(), None);
+    if harness::accessibility_bus_available() {
+        on.driver.a11y_press_named("Tool").expect("AT-SPI");
+        for _ in 0..25 {
+            on.driver.pump(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(on.pressed.get(), 2, "assistive technology");
+    }
+    on.choose("Close");
+    assert_eq!(on.focus(), Some(tool.upcast()));
+}
+
+/// Neither needs the focus.
+fn a_late_paste_and_assistive_text_write_nothing() {
+    for kind in KINDS {
+        let mut on = covered(kind);
+        on.view().clipboard().set_text("pasted");
+        on.select(0, 6);
+        // GTK asks the clipboard, whose answer comes with the loop.
+        let view = on.view();
+        view.activate_action("clipboard.paste", None)
+            .expect("paste");
+        on.open();
+        let shown = |on: &Covered| on.driver.snapshot(on.field).unwrap().text;
+        assert_eq!(shown(&on).as_deref(), Some("a kept text"), "{kind:?}");
+        if harness::accessibility_bus_available() {
+            on.driver.a11y_set_text(on.field, "spoken").expect("AT-SPI");
+            on.driver.pump(SETTLE);
+        }
+        assert_eq!(shown(&on).as_deref(), Some("a kept text"), "{kind:?}");
+        assert_eq!(on.value.get_untracked(), "a kept text", "{kind:?}");
+        // The app itself may.
+        on.value.set("from the app".to_string());
+        on.driver.flush();
+        on.driver.pump(SETTLE);
+        assert_eq!(shown(&on).as_deref(), Some("from the app"), "{kind:?}");
+        on.choose("Close");
+        on.select(0, 4);
+        on.act("clipboard.paste");
+        assert_eq!(on.value.get_untracked(), "pasted the app", "{kind:?}");
+    }
+}
+
+/// What is typed in a number field is its value as the focus goes to the
+/// dialog. Assistive technology then sets no other.
+fn a_typed_number_is_taken_and_no_other() {
+    for focusable in [false, true] {
+        let value = signal(1.0);
+        let app = App::new().window(
+            Window::new("Number", move || {
+                let open = Button::new("Open").on_click(move || {
+                    show_modal_overlay(OverlayPlacement::Center, move || match focusable {
+                        true => Button::new("In it").into(),
+                        false => Text::new("Notice").into(),
+                    });
+                });
+                let field = NumberInput::new(0.0, 10.0).bind(value);
+                Column::new().child(field).child(open).into()
+            })
+            .size(400.0, 300.0),
+        );
+        let mut driver = GtkTestDriver::new(app).expect("GTK test driver");
+        driver.pump(SETTLE);
+        let only = |driver: &GtkTestDriver, kind| {
+            let mut all = driver.widgets().into_iter();
+            all.find(|(_, k)| *k == kind).expect("one").0
+        };
+        let field = only(&driver, WidgetKind::NumberInput);
+        driver.perform(field, NativeAction::Focus);
+        driver.pump(SETTLE);
+        let spin = driver.native_widget(field).unwrap();
+        let spin = find(&spin, &|w| w.is::<gtk4::SpinButton>()).unwrap();
+        let spin = spin.downcast::<gtk4::SpinButton>().unwrap();
+        spin.select_region(0, -1);
+        driver.type_text(MAIN, "07");
+        driver.pump(SETTLE);
+        let open = only(&driver, WidgetKind::Button);
+        driver.perform(open, NativeAction::Click);
+        driver.pump(SETTLE);
+        assert_eq!(value.get_untracked(), 7.0, "focusable {focusable}");
+        assert_eq!(spin.text(), "7", "focusable {focusable}");
+        if harness::accessibility_bus_available() {
+            driver.a11y_set_value(field, 3.0).expect("AT-SPI");
+            driver.pump(SETTLE);
+        }
+        assert_eq!(value.get_untracked(), 7.0, "focusable {focusable}");
+        assert_eq!(spin.text(), "7", "focusable {focusable}");
+    }
+}
+
+/// A window with `content` and a button that opens a notice over it, which
+/// is put in `NOTICE`.
+fn under_a_notice(content: impl Fn() -> View + 'static) -> (GtkTestDriver, WidgetId) {
+    let app = App::new().window(
+        Window::new("Under", move || {
+            let open = Button::new("Open").on_click(|| {
+                let shown =
+                    show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
+                NOTICE.with(|n| n.replace(Some(shown)));
+            });
+            Column::new().child(content()).child(open).into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = GtkTestDriver::new(app).expect("GTK test driver");
+    driver.pump(SETTLE);
+    let mut all = driver.widgets().into_iter();
+    let open = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
+    (driver, open)
+}
+
+/// The app asks for the focus for what has it: that stays as it is.
+fn asking_for_what_had_the_focus_changes_nothing() {
+    let (mut driver, open) = under_a_notice(|| {
+        let options = ["One", "Two", "Three"];
+        RadioGroup::new(options).into()
+    });
+    let mut all = driver.widgets().into_iter();
+    let group = all.find(|(_, k)| *k == WidgetKind::RadioGroup).unwrap().0;
+    let last = driver.native_widget(group).unwrap().last_child();
+    let last = last.expect("its last row");
+    last.grab_focus();
+    driver.pump(SETTLE);
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.perform(group, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let window = driver.window(MAIN).unwrap();
+    let focus = || gtk4::prelude::RootExt::focus(&window);
+    assert_eq!(focus(), None);
+    NOTICE.with(|n| n.take()).expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(focus(), Some(last));
+}
+
+/// GTK's rows select themselves for whoever asks: not behind a dialog, and
+/// the row shown as selected is the app's.
+fn a_table_keeps_its_selection() {
+    let selected = signal(Some(1u32));
+    let (mut driver, open) = under_a_notice(move || {
+        Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+            .label("Rows")
+            .column(TableColumn::new("name", "Name", |i: &u32| {
+                TableCell::text(format!("Row {i}"))
+            }))
+            .selection(selected)
+            .into()
+    });
+    let mut all = driver.widgets().into_iter();
+    let table = all.find(|(_, k)| *k == WidgetKind::Table).unwrap().0;
+    // GTK's own model: what a row asks, whoever presses it.
+    let model = {
+        let view = driver.table_view(table).unwrap();
+        let columns = view.downcast_ref::<gtk4::ColumnView>();
+        let list = view.downcast_ref::<gtk4::ListView>();
+        let of_columns = columns.and_then(|view| view.model());
+        of_columns.or_else(|| list?.model()).expect("its model")
+    };
+    let select = |row: u32| model.select_item(row, true);
+    let shown = || {
+        let rows = model.selection();
+        let rows = (0..rows.size() as u32).map(|n| rows.nth(n));
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(shown(), [1]);
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(select(3));
+    driver.pump(SETTLE);
+    assert_eq!(selected.get_untracked(), Some(1));
+    assert_eq!(shown(), [1]);
+    NOTICE.with(|n| n.take()).expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert!(select(3));
+    driver.pump(SETTLE);
+    assert_eq!(selected.get_untracked(), Some(3));
+    assert_eq!(shown(), [3]);
+}
+
+/// Assistive technology presses a colour well: its dialog stays closed.
+fn a_colour_well_opens_nothing() {
+    for covered in [true, false] {
+        let color = signal(Rgba::rgb(10, 20, 30));
+        let (mut driver, open) = under_a_notice(move || ColorPicker::new(color).into());
+        let mut all = driver.widgets().into_iter();
+        let well = all.find(|(_, k)| *k == WidgetKind::ColorWell).unwrap().0;
+        let native = driver.native_widget(well).unwrap();
+        let button = find(&native, &|w| w.is::<gtk4::Button>()).expect("its button");
+        if covered {
+            driver.perform(open, NativeAction::Click);
+            driver.pump(SETTLE);
+        }
+        button
+            .downcast_ref::<gtk4::Button>()
+            .unwrap()
+            .emit_clicked();
+        driver.pump(SETTLE);
+        let dialog = super::pickers::dialog();
+        assert_eq!(dialog.is_none(), covered);
+        if let Some(dialog) = dialog {
+            dialog.close();
+            driver.pump(SETTLE);
+        }
+    }
+}
+
+/// The clipboard's answer comes once the dialog is up.
+fn a_late_paste_into_a_cell_grid_is_empty() {
+    for covered in [true, false] {
+        let heard: Rc<RefCell<Vec<String>>> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, open) = under_a_notice(move || {
+            let hears = hears.clone();
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            CellGrid::new(&CellGridHandle::new())
+                .size(size)
+                .on_input(move |input| {
+                    if let CellInput::Paste(text) = input {
+                        hears.borrow_mut().push(text);
+                    }
+                })
+                .into()
+        });
+        let mut all = driver.widgets().into_iter();
+        let grid = all.find(|(_, k)| *k == WidgetKind::CellGrid).unwrap().0;
+        driver.perform(grid, NativeAction::Focus);
+        driver.pump(SETTLE);
+        // The desktop's clipboard, which answers in its own time.
+        driver.use_real_services();
+        let window = driver.window(MAIN).unwrap();
+        window.clipboard().set_text("pasted");
+        // What Ctrl+Shift+V has the core send.
+        driver.apply_mutations(vec![Mutation::PasteCells { id: grid }]);
+        assert!(heard.borrow().is_empty(), "answered already");
+        if covered {
+            driver.perform(open, NativeAction::Click);
+        }
+        driver.pump(SETTLE);
+        let whole = heard.borrow().concat();
+        assert_eq!(whole, if covered { "" } else { "pasted" });
+    }
 }

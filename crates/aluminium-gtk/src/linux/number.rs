@@ -31,6 +31,22 @@ const MOST_CHARS: i32 = 10;
 /// The key the backend's [`Allocated`] is under, on a spin button.
 const ALLOCATED: &str = "alu-number-allocated";
 
+/// The object data key of a spin button's [`State::settles`].
+const SETTLES: &str = "alu-number-settles";
+
+/// Whether `widget` is a number field, or its text, that is taking what was
+/// typed in it as its value (Enter, or the focus went): that was the user's
+/// already, whatever has come over the field since.
+pub(super) fn settles(widget: &gtk4::Widget) -> bool {
+    let spin = widget.ancestor(gtk4::SpinButton::static_type());
+    spin.is_some_and(|spin| {
+        // SAFETY: `NumberField::new` only ever stores an `Rc<Cell<bool>>`
+        // under the key.
+        let settles = unsafe { spin.data::<Rc<Cell<bool>>>(SETTLES) };
+        settles.is_some_and(|s| unsafe { s.as_ref() }.get())
+    })
+}
+
 /// What hears a spin button's minimum width each time it is laid out.
 type Allocated = Rc<dyn Fn(i32)>;
 
@@ -102,6 +118,8 @@ struct State {
     last_raw: Cell<f64>,
     /// True while this backend changes the adjustment itself.
     ours: Cell<bool>,
+    /// See [`settles`].
+    settles: Rc<Cell<bool>>,
     /// The minimum width the core was last told.
     needs: Cell<i32>,
     /// The font its text is drawn in.
@@ -126,9 +144,12 @@ impl NumberField {
             unit: Cell::new(1.0),
             last_raw: Cell::new(0.0),
             ours: Cell::new(false),
+            settles: Rc::default(),
             needs: Cell::new(-1),
             font: RefCell::default(),
         });
+        // SAFETY: `settles` reads this type under the key.
+        unsafe { spin.set_data(SETTLES, state.settles.clone()) };
         let field = NumberField { spin, state };
         let on_change: Rc<dyn Fn(f64)> = Rc::new(on_change);
 
@@ -136,6 +157,7 @@ impl NumberField {
         let typed = field.clone();
         let notify = on_change.clone();
         field.spin.connect_input(move |spin| {
+            typed.settle();
             let text = spin.text();
             let current = typed.value();
             if text != props::format_number(current) {
@@ -281,6 +303,18 @@ impl NumberField {
         let more = (f64::from(own) / f64::from(usual)).max(1.0);
         let chars = (f64::from(chars) * more - 0.01).ceil();
         self.spin.set_width_chars(chars as i32);
+    }
+
+    /// GTK takes what is typed in the field as its value, or shows the value
+    /// again, all in this turn of the loop ([`settles`]).
+    fn settle(&self) {
+        if !self.state.settles.replace(true) {
+            let settles = self.state.settles.clone();
+            gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                settles.set(false);
+                gtk4::glib::ControlFlow::Break
+            });
+        }
     }
 
     /// Hold `value` exactly and show it; the adjustment follows in units.

@@ -868,7 +868,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
-    if shared.sheets.borrow().any() || shared.any_disabled.get() {
+    if shared.sheets.borrow().any() || shared.any_disabled.get() || behind::has_modals(shared) {
         refuse::sync(shared);
     }
 

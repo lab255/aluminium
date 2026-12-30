@@ -151,6 +151,9 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
             window.present();
         }
     }
+    if super::behind::ask(shared, id, &target) {
+        return;
+    }
     // GTK scrolls to what gets the focus. Not to what a press is on: that
     // would move under the pointer (a colour picker's square, taller than
     // the flyout it scrolls in).
