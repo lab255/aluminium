@@ -347,15 +347,18 @@ impl IosTestDriver {
     ///
     /// # Errors
     ///
-    /// When UIKit does something with the key that this does not, and the text
-    /// would not show what the user's does; or when what has the keyboard is
-    /// nothing of ours (a page, its dialog), and who that is.
+    /// When `window` is not the one with the keyboard, before anything hears
+    /// of the key; when UIKit does something with the key that this does not,
+    /// and the text would not show what the user's does; or when what has the
+    /// keyboard is nothing of ours (a page, its dialog). It says who has it.
     pub fn key_press(
         &mut self,
         window: WindowId,
         key: aluminium_core::Key,
         modifiers: aluminium_core::Modifiers,
     ) -> DriverResult {
+        // UIKit gives the keys to the key window alone.
+        self.shared.has_keyboard(window)?;
         if self.shared.key_press(window, key, modifiers) {
             return Ok(());
         }

@@ -405,6 +405,11 @@ pub fn run_focus() {
     an_app_may_act_when_a_prompt_takes_the_focus();
 }
 
+/// Which window has the keyboard: after a scenario with two of them.
+pub fn run_windows() {
+    a_key_for_a_window_behind_is_refused();
+}
+
 /// How a dialog says who asks: after another scenario, for the time it takes.
 pub fn run_who_asks() {
     who_asks_stays_in_sight();
@@ -1078,6 +1083,53 @@ fn field_has_focus(driver: &IosTestDriver, field: WidgetId) -> bool {
 fn ask_later(driver: &mut IosTestDriver, id: WidgetId, ask: &str) {
     let script = format!("setTimeout(() => {ask}, 0), 'ok'");
     driver.evaluate_js(id, &script, WAIT).unwrap();
+}
+
+/// A key for a window without the keyboard is an error that says who has it,
+/// and does nothing there: no typing, though its field was focused last, and
+/// no Default button.
+fn a_key_for_a_window_behind_is_refused() {
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let window = |name: &'static str| {
+        let clicks = clicks.clone();
+        Window::new(name, move || {
+            let clicks = clicks.clone();
+            let button = Button::new("Go").role(ButtonRole::Default);
+            let button = button.on_click(move || clicks.borrow_mut().push(name));
+            let field = TextInput::new().placeholder(name);
+            Column::new().child(field).child(button).into()
+        })
+    };
+    let app = App::new().window(window("Behind")).window(window("Front"));
+    let mut driver = IosTestDriver::with_measurer(app, HeuristicMeasurer).unwrap();
+    let [behind, front] = [WINDOW, WindowId(2)];
+    let ids = driver.widget_ids().into_iter();
+    let ids = ids.filter(|&id| driver.snapshot(id).unwrap().kind == WidgetKind::TextInput);
+    let views = ids.map(|id| (id, driver.view(id).unwrap().window().unwrap()));
+    let fields: Vec<_> = views.collect();
+    let (_, front_view) = fields.iter().find(|(_, w)| w.isKeyWindow()).unwrap();
+    let (field, _) = fields.iter().find(|(_, w)| w != front_view).unwrap();
+    driver.perform(*field, NativeAction::Focus);
+    let typed = |d: &IosTestDriver| d.snapshot(*field).unwrap().text.unwrap_or_default();
+    let x = Key::Character('x');
+    driver.key_press(behind, x, Modifiers::NONE).unwrap();
+    assert_eq!(typed(&driver), "x");
+
+    // As a touch does it.
+    front_view.makeKeyWindow();
+    for key in [x, Key::Enter, Key::Tab, Key::Backspace] {
+        let said = driver.key_press(behind, key, Modifiers::NONE);
+        let expected = "window 2 has the keyboard, not window 1";
+        assert_eq!(said, Err(expected.to_string()), "{key:?}");
+    }
+    assert_eq!(typed(&driver), "x");
+    assert!(clicks.borrow().is_empty());
+    let none = driver.key_press(WindowId(9), x, Modifiers::NONE);
+    assert_eq!(none, Err("there is no window 9".to_string()));
+    driver
+        .key_press(front, Key::Enter, Modifiers::NONE)
+        .unwrap();
+    assert_eq!(*clicks.borrow(), ["Front"]);
 }
 
 /// A key the app has no use for is typed where the keyboard is: not in the

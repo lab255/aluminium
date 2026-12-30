@@ -561,6 +561,28 @@ impl Shared {
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
     }
 
+    /// Whether `window` is the one UIKit gives the keys to. The backend has
+    /// one scene, so there is one such window in the app.
+    ///
+    /// # Errors
+    ///
+    /// Which window it is, if not `window`.
+    pub(super) fn has_keyboard(&self, window: WindowId) -> Result<(), String> {
+        let windows = self.windows.borrow();
+        let Some(named) = windows.get(&window.0) else {
+            return Err(format!("there is no window {}", window.0));
+        };
+        if named.window.isKeyWindow() {
+            return Ok(());
+        }
+        let mut others = windows.iter().filter(|(_, w)| w.window.isKeyWindow());
+        let who = match others.next() {
+            Some((id, _)) => format!("window {id}"),
+            None => "no window of the app".into(),
+        };
+        Err(format!("{who} has the keyboard, not window {}", window.0))
+    }
+
     /// Where a key the dispatcher gave back to UIKit goes: the text control
     /// of ours in `window` that is the first responder, and what the text is
     /// typed into. `None` when the key does nothing the driver knows of: no
@@ -591,9 +613,6 @@ impl Shared {
         let Some(view) = first.filter(|view| !std::ptr::eq::<UIView>(&**view, &**native)) else {
             return Ok(None);
         };
-        if !native.isKeyWindow() {
-            return has("another window");
-        }
         let widgets = self.widgets.borrow();
         let ours = widgets.values().find(|entry| {
             let of_ours: &UIView = entry.native.view();
