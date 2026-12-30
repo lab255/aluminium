@@ -1241,6 +1241,11 @@ impl BackendTestDriver for IosTestDriver {
             NativeWidget::Placeholder(_) if entry.kind == WidgetKind::Surface => {}
             NativeWidget::Placeholder(_) => return None,
         }
+        // A field behind a dialog of the app's has the focus, if not the
+        // keyboard.
+        let editor = entry.editor();
+        out.focused |= self.shared.focused.get() == Some(id)
+            && editor.is_some_and(|editor| self.shared.is_set_aside(&editor));
         out.a11y_label = element.accessibilityLabel(mtm).map(|l| l.to_string());
         Some(out)
     }

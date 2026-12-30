@@ -408,6 +408,7 @@ pub fn run_focus() {
 /// Which window has the keyboard: after a scenario with two of them.
 pub fn run_windows() {
     a_key_for_a_window_behind_is_refused();
+    nothing_is_typed_behind_a_notice();
 }
 
 /// How a dialog says who asks: after another scenario, for the time it takes.
@@ -1130,6 +1131,104 @@ fn a_key_for_a_window_behind_is_refused() {
         .key_press(front, Key::Enter, Modifiers::NONE)
         .unwrap();
     assert_eq!(*clicks.borrow(), ["Front"]);
+}
+
+/// A dialog with nothing that takes the focus leaves it, for the app, where
+/// it was: but what the user types, on whatever keyboard, does not go there
+/// until the dialog closes.
+fn nothing_is_typed_behind_a_notice() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    type Shown = Rc<RefCell<Option<OverlayHandle>>>;
+    let shown: Shown = Rc::default();
+    let heard = signal(Vec::<bool>::new());
+    let open = shown.clone();
+    let app = App::new().window(Window::new("Notice", move || {
+        let open = open.clone();
+        let button = Button::new("Open").on_click(move || {
+            // Escape closes it. A surface with a role takes no focus.
+            let shown = open.clone();
+            let notice = move || {
+                let shown = shown.clone();
+                let close = move || {
+                    let notice = shown.borrow_mut().take();
+                    notice.unwrap().close();
+                };
+                let notice = Surface::new().child(Text::new("Notice"));
+                notice
+                    .on_click(close)
+                    .button_role(ButtonRole::Cancel)
+                    .into()
+            };
+            let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+            *open.borrow_mut() = Some(notice);
+        });
+        let hears = move |focused| heard.update(|all| all.push(focused));
+        let field = TextInput::new().on_focus(hears);
+        let button = button.shortcut(Shortcut::primary('o'));
+        let page = WebView::new("data:text/html,<input id=i>").height(100.0);
+        Column::new().child(field).child(page).child(button).into()
+    }));
+    let mut driver = IosTestDriver::with_measurer(app, HeuristicMeasurer).unwrap();
+    let find = |kind| {
+        let mut ids = driver.widget_ids().into_iter();
+        ids.find(|&id| driver.snapshot(id).unwrap().kind == kind)
+            .unwrap()
+    };
+    let (field, page) = (find(WidgetKind::TextInput), find(WidgetKind::WebView));
+    let loaded = |d: &IosTestDriver| d.web_view_loading(page) == Some(false);
+    assert!(driver.pump_until(WAIT, loaded), "the page never loads");
+    driver.perform(field, NativeAction::Focus);
+    let press = |driver: &mut IosTestDriver, c, modifiers| {
+        let _ = driver.key_press(WINDOW, Key::Character(c), modifiers);
+    };
+    let typed = |d: &IosTestDriver| d.snapshot(field).unwrap().text.unwrap_or_default();
+    press(&mut driver, 'a', Modifiers::NONE);
+    press(&mut driver, 'o', Modifiers::PRIMARY);
+    assert!(shown.borrow().is_some(), "no dialog");
+    press(&mut driver, 'x', Modifiers::NONE);
+    assert_eq!(typed(&driver), "a", "behind the dialog");
+    // The on-screen keyboard and the edit menu go by the first responder.
+    assert!(
+        !field_has_focus(&driver, field),
+        "the field has the keyboard"
+    );
+    assert!(driver.snapshot(field).unwrap().focused);
+    let escape = driver.key_press(WINDOW, Key::Escape, Modifiers::NONE);
+    assert_eq!(escape, Ok(()));
+    assert!(shown.borrow().is_none(), "the dialog stays");
+    assert!(field_has_focus(&driver, field), "the focus stays away");
+    press(&mut driver, 'b', Modifiers::NONE);
+    assert_eq!(typed(&driver), "ab");
+    assert_eq!(heard.get_untracked(), [true], "the app heard of it");
+
+    // A page has the keyboard for itself: not behind a dialog.
+    let native = driver.view(page).unwrap();
+    driver.evaluate_js(page, "i.focus()", WAIT).unwrap();
+    let inner = |view: &UIView| {
+        let all = view.subviews();
+        let mut all: Vec<_> = all.iter().collect();
+        while let Some(view) = all.pop() {
+            if view.class().name().to_bytes() == b"WKContentView" {
+                return Some(view);
+            }
+            all.extend(view.subviews().iter());
+        }
+        None
+    };
+    assert!(inner(&native).unwrap().becomeFirstResponder());
+    press(&mut driver, 'o', Modifiers::PRIMARY);
+    assert!(shown.borrow().is_some(), "no dialog over the page");
+    assert!(
+        first_responder(&native).is_none(),
+        "the page has the keyboard"
+    );
+    let escape = driver.key_press(WINDOW, Key::Escape, Modifiers::NONE);
+    assert_eq!(escape, Ok(()));
+    assert!(shown.borrow().is_none(), "the dialog stays");
+    assert!(
+        first_responder(&native).is_some(),
+        "the page lost the keyboard"
+    );
 }
 
 /// A key the app has no use for is typed where the keyboard is: not in the

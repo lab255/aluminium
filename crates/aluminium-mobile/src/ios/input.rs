@@ -231,7 +231,7 @@ impl WidgetEntry {
             }
     }
 
-    fn editor(&self) -> Option<Retained<UIView>> {
+    pub(super) fn editor(&self) -> Option<Retained<UIView>> {
         let view: &UIView = match &self.native {
             NativeWidget::NumberInput { field, .. } | NativeWidget::TextInput(field) => field,
             NativeWidget::TextArea(area) => area,
@@ -375,7 +375,7 @@ impl Shared {
 
     /// Walk actual siblings after insertion/reorder. Do not enter UIKit's
     /// private control subviews or the content of a hidden ancestor.
-    fn order(&self, window: WindowId) -> Vec<WidgetId> {
+    pub(super) fn order(&self, window: WindowId) -> Vec<WidgetId> {
         fn visit(
             parent: &UIView,
             views: &HashMap<usize, WidgetId>,
@@ -556,7 +556,7 @@ impl Shared {
         self.dispatch(Event::FocusChanged { id, focused });
     }
 
-    fn top_modal(&self, order: &[WidgetId]) -> Option<WidgetId> {
+    pub(super) fn top_modal(&self, order: &[WidgetId]) -> Option<WidgetId> {
         let first = *order.first()?;
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
     }
