@@ -3,15 +3,20 @@
 //! back from what the table holds and what its views show, and asked by an
 //! accessibility client through AppKit's accessibility API.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
-    TableLayout,
+    Activation, BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn,
+    TableColumnWidth, TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    AnchorRule, Key, Modifiers, Mutation, PointerButton, RowEdit, RowRange, WidgetId, WidgetKind,
+    WindowId,
+};
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_core::WindowAppearance;
 use aluminium_macos::MacosTestDriver;
@@ -23,7 +28,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSString};
 
-use super::common::{driver, make_key, SETTLE};
+use super::common::{driver, find_text, make_key, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -37,6 +42,34 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::shift_click_extends_from_the_anchor_and_command_click_toggles",
         shift_click_extends_from_the_anchor_and_command_click_toggles,
+    ),
+    (
+        "table::a_double_click_is_two_clicks_of_one_row",
+        a_double_click_is_two_clicks_of_one_row,
+    ),
+    (
+        "table::a_reset_brings_the_native_rows_back_after_a_refused_edit",
+        a_reset_brings_the_native_rows_back_after_a_refused_edit,
+    ),
+    (
+        "table::a_drag_over_rows_activates_none",
+        a_drag_over_rows_activates_none,
+    ),
+    (
+        "table::a_click_activates_by_the_modifiers_of_its_press",
+        a_click_activates_by_the_modifiers_of_its_press,
+    ),
+    (
+        "table::a_press_on_blank_space_is_no_first_click",
+        a_press_on_blank_space_is_no_first_click,
+    ),
+    (
+        "table::a_double_click_in_a_composed_list_is_two_clicks_of_one_row",
+        a_double_click_in_a_composed_list_is_two_clicks_of_one_row,
+    ),
+    (
+        "table::a_click_whose_row_its_handler_removed_activates_nothing",
+        a_click_whose_row_its_handler_removed_activates_nothing,
     ),
     (
         "table::space_continues_a_typed_prefix_and_toggles_nothing",
@@ -385,6 +418,292 @@ fn shift_click_extends_from_the_anchor_and_command_click_toggles() {
     d.click_table_row(id, 8, Modifiers::META).unwrap();
     assert!(!has(&d, id, 8), "Command-click takes a selected row out");
     assert!(has(&d, id, 7) && has(&d, id, 9));
+}
+
+/// Ten rows; selecting row 5 takes it out, so row 6 comes into its place.
+/// The rows activated go to `activated`.
+fn shrinking(activation: Activation, activated: Rc<RefCell<Vec<u32>>>) -> App {
+    App::new().window(
+        Window::new("Machines", move || {
+            let rows = signal((0..10u32).collect::<Vec<_>>());
+            let selected = signal(None::<u32>);
+            effect(move || {
+                if selected.get() == Some(5) {
+                    rows.update(|rows| rows.retain(|r| *r != 5));
+                }
+            });
+            let activated = activated.clone();
+            Table::new(move || rows.get(), |i: &u32| *i)
+                .label("Machines")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    Cell::text(format!("Machine {i}"))
+                }))
+                .selection(selected)
+                .activation(activation)
+                .on_activate(move |rows: Vec<u32>| activated.borrow_mut().extend(rows))
+                .into()
+        })
+        .size(420.0, 400.0),
+    )
+}
+
+/// The `count`th click of a series at the middle of row `index`.
+fn click_nth(d: &mut MacosTestDriver, id: WidgetId, index: u32, count: u32) {
+    let table = table_view(d, id);
+    make_key(d, W);
+    let rect = table.rectOfRow(index as isize);
+    let at = table.convertPoint_toView(
+        NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0),
+        None,
+    );
+    let height = d
+        .window(W)
+        .unwrap()
+        .contentView()
+        .unwrap()
+        .frame()
+        .size
+        .height;
+    let (x, y) = (at.x as f32, (height - at.y) as f32);
+    d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+        .unwrap();
+    d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+    d.pump(SETTLE);
+}
+
+/// The first click's handler brings another row under the pointer: the
+/// second click selects that one, and does not activate it.
+fn a_double_click_is_two_clicks_of_one_row() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::DoubleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 3, 1);
+    click_nth(&mut d, id, 3, 2);
+    assert_eq!(*activated.borrow(), [3], "a double click of one row");
+    click_nth(&mut d, id, 5, 1);
+    assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
+    click_nth(&mut d, id, 5, 2);
+    assert_eq!(*activated.borrow(), [3], "it activated the row that came");
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(5));
+}
+
+/// A press on the blank space below the rows, and a row comes under the
+/// pointer before the next one: AppKit counts two, the row was clicked once.
+fn a_press_on_blank_space_is_no_first_click() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let heard = activated.clone();
+    let list = Rc::new(RefCell::new(None::<Signal<Vec<u32>>>));
+    let given = list.clone();
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..4u32).collect::<Vec<_>>());
+                *given.borrow_mut() = Some(rows);
+                let heard = heard.clone();
+                Table::new(move || rows.get(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .selection(signal(None::<u32>))
+                    .activation(Activation::DoubleClick)
+                    .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    make_key(&mut d, W);
+    let table = table_view(&d, id);
+    let rect = table.rectOfRow(3);
+    let at = table.convertPoint_toView(
+        NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0),
+        None,
+    );
+    let content = d.window(W).unwrap().contentView().unwrap();
+    let (x, y) = (at.x as f32, (content.frame().size.height - at.y) as f32);
+    let rows = list.borrow().expect("built");
+    let set = |d: &mut MacosTestDriver, count: u32| {
+        rows.set((0..count).collect());
+        let batch = d.core().flush();
+        d.apply(batch);
+        d.run_for(SETTLE);
+        assert_eq!(table.numberOfRows(), count as isize);
+    };
+    let press = |d: &mut MacosTestDriver, count: u32| {
+        d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+            .unwrap();
+        d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+        d.pump(SETTLE);
+    };
+    set(&mut d, 3);
+    press(&mut d, 1);
+    set(&mut d, 4);
+    press(&mut d, 2);
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(3), "it selects");
+    assert_eq!(*activated.borrow(), [0u32; 0], "it was clicked once");
+    press(&mut d, 1);
+    press(&mut d, 2);
+    assert_eq!(*activated.borrow(), [3]);
+}
+
+/// The same in a list whose rows are views: there too AppKit counts the
+/// clicks by place alone.
+fn a_double_click_in_a_composed_list_is_two_clicks_of_one_row() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let heard = activated.clone();
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", move || {
+                let rows = signal((0..6u32).collect::<Vec<_>>());
+                let selected = signal(None::<u32>);
+                effect(move || {
+                    if selected.get() == Some(3) {
+                        rows.update(|rows| rows.retain(|r| *r != 3));
+                    }
+                });
+                let heard = heard.clone();
+                List::new(
+                    move || rows.get(),
+                    |i: &u32| *i,
+                    |i: &u32| ListRow::new(format!("Machine {i}")),
+                )
+                .label("Machines")
+                .selection(selected)
+                .on_activate(move |rows: Vec<u32>| heard.borrow_mut().extend(rows))
+                .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    make_key(&mut d, W);
+    let mut click = |row: &str, count: u32| {
+        let text = find_text(&d, row);
+        let view = d.view(text).expect("a view");
+        let rect = view.convertRect_toView(view.bounds(), None);
+        let content = d.window(W).unwrap().contentView().unwrap();
+        let x = (rect.origin.x + 4.0) as f32;
+        let y = (content.frame().size.height - rect.origin.y - rect.size.height / 2.0) as f32;
+        d.pointer_down_with(W, x, y, PointerButton::Primary, Modifiers::NONE, count)
+            .unwrap();
+        d.pointer_up(W, x, y, PointerButton::Primary).unwrap();
+        d.pump(SETTLE);
+        (x, y)
+    };
+    click("Machine 1", 1);
+    click("Machine 1", 2);
+    assert_eq!(*activated.borrow(), [1], "a double click of one row");
+    let place = click("Machine 3", 1);
+    assert_eq!(click("Machine 4", 2), place, "it came under the pointer");
+    assert_eq!(*activated.borrow(), [1], "it activated the row that came");
+}
+
+/// With one click to activate: the row that took the place of the one
+/// clicked is not activated for it.
+fn a_click_whose_row_its_handler_removed_activates_nothing() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 3, 1);
+    assert_eq!(*activated.borrow(), [3], "a click activates its row");
+    click_nth(&mut d, id, 5, 1);
+    assert_eq!(d.table_rows(id).unwrap()[5].title, "Machine 6");
+    assert_eq!(*activated.borrow(), [3], "it activated the row that came");
+}
+
+/// A core bug: an edit that skips a revision. AppKit's rows stay as they
+/// are, and follow the next `Reset`.
+fn a_reset_brings_the_native_rows_back_after_a_refused_edit() {
+    let mut d = driver(machines(10, false));
+    let id = table_of(&d);
+    let table = table_view(&d, id);
+    let mut reset = |revision, count| {
+        d.apply(vec![Mutation::EditRows {
+            id,
+            revision,
+            edit: RowEdit::Reset {
+                count,
+                held: Vec::new(),
+            },
+            anchor: AnchorRule::KeepTop,
+        }]);
+        table.numberOfRows()
+    };
+    assert_eq!(reset(50, 20), 10, "it skips");
+    assert_eq!(reset(51, 30), 30, "it did not come back");
+}
+
+/// A press on row 3 dragged to row 7: AppKit selects the row it was dragged
+/// to, and the row pressed is not activated for it.
+fn a_drag_over_rows_activates_none() {
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+    let id = table_of(&d);
+    click_nth(&mut d, id, 2, 1);
+    assert_eq!(*activated.borrow(), [2], "a click activates its row");
+    let table = table_view(&d, id);
+    let window = d.window(W).unwrap();
+    let event = |kind, row| {
+        let rect = table.rectOfRow(row);
+        let at = NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0);
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            table.convertPoint_toView(at, None),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("an event")
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(table.mtm());
+    // AppKit tracks the press in a loop of its own: what follows it waits.
+    app.postEvent_atStart(&event(NSEventType::LeftMouseDragged, 7), false);
+    app.postEvent_atStart(&event(NSEventType::LeftMouseUp, 7), false);
+    app.sendEvent(&event(NSEventType::LeftMouseDown, 3));
+    d.pump(SETTLE);
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(7), "no drag");
+    assert_eq!(*activated.borrow(), [2], "the drag activated a row");
+}
+
+/// Shift let go before the button is still a Shift-click, which activates
+/// nothing; pressed only after the button, the click is a plain one.
+fn a_click_activates_by_the_modifiers_of_its_press() {
+    let shift = NSEventModifierFlags::Shift;
+    let none = NSEventModifierFlags::empty();
+    for (press, release, expected) in [(shift, none, &[][..]), (none, shift, &[3][..])] {
+        let activated = Rc::new(RefCell::new(Vec::new()));
+        let mut d = driver(shrinking(Activation::SingleClick, activated.clone()));
+        let id = table_of(&d);
+        let table = table_view(&d, id);
+        let window = d.window(W).unwrap();
+        let rect = table.rectOfRow(3);
+        let at = NSPoint::new(rect.origin.x + 12.0, rect.origin.y + rect.size.height / 2.0);
+        let event = |kind, flags| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                table.convertPoint_toView(at, None),
+                flags,
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+            .expect("an event")
+        };
+        let app = objc2_app_kit::NSApplication::sharedApplication(table.mtm());
+        app.postEvent_atStart(&event(NSEventType::LeftMouseUp, release), false);
+        app.sendEvent(&event(NSEventType::LeftMouseDown, press));
+        d.pump(SETTLE);
+        assert_eq!(d.table_selection(id).unwrap().lead, Some(3), "no click");
+        assert_eq!(*activated.borrow(), expected, "pressed with {press:?}");
+    }
 }
 
 /// On macOS Space toggles nothing (§3.5: Ctrl-Space toggles on Windows and

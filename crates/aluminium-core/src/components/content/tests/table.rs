@@ -365,6 +365,7 @@ fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
     assert_eq!(selection.get(), Some(3));
     list::key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(*activated.borrow(), vec![vec![3]]);
+    list::click(&mut ui, "vm 5", Modifiers::NONE, 1);
     list::click(&mut ui, "vm 5", Modifiers::NONE, 2);
     assert_eq!(selection.get(), Some(5));
     assert_eq!(activated.borrow().last(), Some(&vec![5]));
@@ -2316,10 +2317,10 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
     let primary = crate::protocol::PointerButton::Primary;
     ui.pointer_down(w, t.x + 4.0, t.y + header / 2.0, primary);
     ui.pointer_up(w, t.x + 4.0, t.y + header / 2.0, primary);
-    assert_eq!(ui.table(table).clicked_row(), None, "the header is no row");
+    assert_eq!(ui.table(table).clicked_now(), None, "the header is no row");
     ui.pointer_down(w, t.x + 4.0, my, primary);
     ui.pointer_up(w, t.x + 4.0, my, primary);
-    assert_eq!(ui.table(table).clicked_row(), Some(row));
+    assert_eq!(ui.table(table).clicked_now(), Some(row));
     ui.click(&format!("Info {row}"));
     let details = ui.find_by_test_id("details").expect("popover shown");
     assert_eq!(ui.widget(details).text, format!("Details {row}"));
