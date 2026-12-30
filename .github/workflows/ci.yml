@@ -35,6 +35,10 @@ name: CI
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
+#   winui         packaging of the optional WinUI runtime on Windows: our
+#                 stage against MSBuild's output, x64 and arm64, and a launch
+#                 without a network. On main, and when alu or
+#                 those files change.
 #   rebaseline    a pull request changes a native golden only with the
 #                 `rebaseline` label and a linked before/after report
 #                 (.github/scripts/rebaseline-check.sh)
@@ -110,6 +114,7 @@ jobs:
       bench: ${{ steps.plan.outputs.bench }}
       selftest: ${{ steps.plan.outputs.selftest }}
       captures: ${{ steps.plan.outputs.captures }}
+      winui: ${{ steps.plan.outputs.winui }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -979,6 +984,7 @@ jobs:
         run: |
           bun packages/aluminium-ts/test/reactive.test.mjs
           bun packages/aluminium-ts/test/matching.test.mjs
+          bun packages/aluminium-ts/test/batches.test.mjs
 
   # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
   # pull request that changes a native golden (tests/visual/baselines/
@@ -1013,11 +1019,73 @@ jobs:
           export LABELS BODY CHANGED
           .github/scripts/rebaseline-check.sh
 
+  # The WinUI runtime beside a program (docs/WINUI.md). Microsoft's files
+  # are fetched and compared here and never leave the runner: no artifact, no
+  # cache, and the last step deletes them.
+  winui:
+    name: WinUI packaging
+    needs: plan
+    if: needs.plan.outputs.winui == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      ALUMINIUM_WINUI_CACHE: ${{ github.workspace }}\target\winui-cache
+      # What the scripts make, theirs and Microsoft's.
+      OWN: target/winui-job
+      # So that the programs need no installed C++ runtime.
+      RUSTFLAGS: -Ctarget-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test the setup crate, build the programs
+        shell: bash
+        run: |
+          cargo test --locked -p aluminium-winui-setup
+          cargo build --locked -p aluminium-winui-launch --features runtime
+          cargo build --locked -p alu
+      - name: The pin's lists follow from its packages, and stay out of the crates
+        shell: bash
+        run: |
+          .github/scripts/winui-crates.sh
+          cd crates/aluminium-winui-launch/pin
+          export CARGO_TARGET_DIR=../../../target/pin-tool
+          cargo test --locked
+          cargo run --locked -- lists
+          git diff --exit-code -- ../../aluminium-winui-setup/pin
+      - name: Two apps in one workspace, and one of another version
+        shell: bash
+        run: .github/scripts/winui-apps.sh "$OWN"
+      - name: Stage with alu, and ask the staged alu
+        shell: bash
+        run: |
+          target/debug/alu.exe winui stage "$OWN/alu" --languages en-US --accept-microsoft-licence
+          "$OWN/alu/alu.exe" winui check
+          "$OWN/alu/alu.exe" run --headless examples/counter.ts
+      - name: Compare with MSBuild's output, x64
+        shell: bash
+        run: |
+          launch="target/debug/aluminium-winui-launch.exe=crates/aluminium-winui-setup/tests/reference/app.manifest"
+          alu="$OWN/alu/alu.exe=target/debug/alu.exe"
+          .github/scripts/winui-reference.sh x64 "$OWN" "$launch;$alu"
+      - name: Compare with MSBuild's output, arm64
+        shell: bash
+        run: .github/scripts/winui-reference.sh arm64 "$OWN"
+      - name: Minimise the runner's own windows
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+      - name: Launch without a network, and with parts missing
+        shell: pwsh
+        run: .github/scripts/winui-launch.ps1 target/debug $env:OWN
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target
+
   # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]
+    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline, winui]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

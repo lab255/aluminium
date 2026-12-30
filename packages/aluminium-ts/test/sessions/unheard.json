@@ -1,16 +1,22 @@
 [
-  { "name": "refused, and the app is at a third account before it hears of that: what is shown may be the first one's", "do": [
+  { "name": "refused, and the app is at a third account before it hears of that: that one is shown, and deletes there", "do": [
     {"cmd": "menu", "path": ["Refused first", "C"], "queued": true},
     {"cmd": "menu", "path": ["Go", "D"], "queued": true},
     {"cmd": "flush"},
-    {"check": "text", "is": "A 41 listed"},
-    {"cmd": "contextMenu", "label": "A 41 listed"},
+    {"cmd": "table", "of": "Table", "is": {"rows": [{"cells": ["Shared 41"]}, {"cells": ["D 42"]}]}},
+    {"check": "text", "is": "Shared 41 listed"},
+    {"check": "text", "is": "Shared 41 nav"},
+    {"check": "text", "is": "D 42 listed"},
+    {"check": "text", "is": "D 42 nav"},
+    {"cmd": "contextMenu", "label": "Shared 41 listed"},
     {"cmd": "choose", "path": ["Delete"]},
+    {"check": "text", "is": "1: listed D/41"},
     {"cmd": "row", "of": "Table", "index": 0, "do": "menu"},
     {"cmd": "choose", "path": ["Delete"]},
-    {"cmd": "contextMenu", "label": "D 42 listed"},
+    {"check": "text", "is": "2: tabled D/41"},
+    {"cmd": "contextMenu", "label": "D 42 nav"},
     {"cmd": "choose", "path": ["Delete"]},
-    {"check": "text", "is": "nothing"}
+    {"check": "text", "is": "3: nav D/42"}
   ] },
   { "name": "the next switch shows all of its rows", "do": [
     {"cmd": "menu", "path": ["Go", "B"]},
@@ -25,12 +31,12 @@
     {"check": "text", "is": "B 44 nav"},
     {"cmd": "contextMenu", "label": "B 42 listed"},
     {"cmd": "choose", "path": ["Delete"]},
-    {"check": "text", "is": "1: listed B/42"},
+    {"check": "text", "is": "4: listed B/42"},
     {"cmd": "row", "of": "Table", "index": 0, "do": "menu"},
     {"cmd": "choose", "path": ["Delete"]},
-    {"check": "text", "is": "2: tabled B/41"},
+    {"check": "text", "is": "5: tabled B/41"},
     {"cmd": "contextMenu", "label": "B 44 nav"},
     {"cmd": "choose", "path": ["Delete"]},
-    {"check": "text", "is": "3: nav B/44"}
+    {"check": "text", "is": "6: nav B/44"}
   ] }
 ]

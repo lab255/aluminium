@@ -6,6 +6,10 @@
 #   native=true|false    whether the native jobs run
 #   bench=true|false     whether the benchmarks run
 #   selftest=true|false  whether the benchmark check's 2x self-test runs
+#   winui=true           run the WinUI packaging job: on every push to main,
+#                        and on a pull request, a draft too, that changes alu,
+#                        the WinUI crates or scripts, or ci.yml. What reaches
+#                        it otherwise (Cargo.lock) is found on main
 #   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
 #                        builds the visual runner, `native` only takes the
 #                        captures, and ci-ok fails, as nothing was tested
@@ -45,6 +49,7 @@ changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
 # Code a benchmark measures, or the benchmark machinery.
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
+winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
@@ -53,6 +58,11 @@ emit() { # oses native bench selftest reason
   echo "plan: oses=$1 native=$2 bench=$3 selftest=$4 ($5)" >&2
   printf 'oses=%s\nnative=%s\nbench=%s\nselftest=%s\n' "$1" "$2" "$3" "$4"
 }
+
+if [[ ${EVENT:-} == push ]] || { [[ ${EVENT:-} == pull_request ]] && winui_changed; }; then
+  echo "plan: WinUI packaging" >&2
+  echo "winui=true"
+fi
 
 case ${EVENT:-} in
   push)

@@ -14,7 +14,7 @@
 import { createScope, effect as createEffect, probe, signal as createSignal, untrack } from './reactive.js';
 import { schema } from './schema.js';
 import { __internals as I } from './index.js';
-import { callbackOf, register, retire } from './shell.js';
+import { callbackOf, callbacksWhere, register, retire } from './shell.js';
 import { NODE_TIMERS } from './cells.js';
 
 const own = (o, name) => Object.prototype.hasOwnProperty.call(o, name);
@@ -215,8 +215,9 @@ const flagValue = (v) => `{"Bool":${!!v}}`;
 
 /** What the core asks for by its callback id when a row is on screen. */
 class Factory {
-  constructor(build) {
+  constructor(build, m) {
     this.build = build;
+    this.m = m;
   }
 }
 
@@ -236,7 +237,7 @@ function factory(entry, slot, build, what) {
   if (typeof build !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
   const known = entry.views?.get(slot);
   const { era } = entry;
-  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build));
+  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry.m));
   entry.next ??= new Map();
   entry.next.set(slot, { build, id, era });
   return `{"Int":${id}}`;
@@ -360,6 +361,8 @@ class Rows {
     this.waiting = false;
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
+    /** Whether some of what changed here was not sent. */
+    this.partial = false;
     this.sort = undefined;
     this.layout = undefined;
     this.own = {};
@@ -414,7 +417,7 @@ class Rows {
           I.report(`error in the rows of ui.${view.spec.name}`, e);
           // Part of what changed may be made here, and none of it is sent.
           this.reader?.missed(touched);
-          this.m.unsure = true;
+          this.partial = true;
           this.strays();
           this.leave();
         }
@@ -525,7 +528,7 @@ class Rows {
     // `views`: its factories; `core`: those the core has.
     // `failed`: its record is not of `item`, which could not be shown.
     // `era`: how often it became the row of another record.
-    return { era: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
+    return { m: this.m, era: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
   }
 
   /** Whether `raw` is another key than the one of `entry` which the core has by
@@ -602,21 +605,27 @@ class Rows {
 
   write(name, json) {
     this.left = null;
-    I.emitRaw(`{"SetCompositeProp":{"id":${this.m.id},"name":"${name}","value":{"List":[${json}]}}}`, this.m.id);
+    const edits = name === 'rows' ? json : undefined;
+    I.emitRaw(`{"SetCompositeProp":{"id":${this.m.id},"name":"${name}","value":{"List":[${json}]}}}`, this.m.id, edits);
   }
 
   edits(list) {
     if (list.length === 0) return;
-    if (this.m.unsure) I.sendAgain(this.m);
-    else {
-      this.write('rows', list.join(','));
-      I.edited(this.m);
-    }
+    if (this.partial) I.sendWhole(this.m);
+    else this.write('rows', list.join(','));
   }
 
   /** Every row, whatever the core has. */
-  sendAll() {
-    if (this.sent) this.write('items', records(this.shown, 0, this.shown.length));
+  whole() {
+    this.left = null;
+    this.partial = false;
+    const all = records(this.shown, 0, this.shown.length);
+    // What was queued and is not sent now is no row's, and the core never
+    // hears of it.
+    const has = new Set();
+    for (const { views } of this.shown) for (const { id } of views?.values() ?? []) has.add(id);
+    retire(callbacksWhere((run) => run instanceof Factory && run.m === this.m).filter((id) => !has.has(id)));
+    return all;
   }
 
   /** The rows whose own signals changed. */
@@ -1066,6 +1075,7 @@ function followBound(rows, name, json) {
     rows[name] = text;
     const op = { SetCompositeProp: { id: rows.m.id, name, value: value ?? 'Null' } };
     if (name === 'selected') {
+      rows.m.told.set(name, value);
       rows.left = null;
       rows.selectedIn = I.batchNow();
       if (rows.gone.batch === rows.selectedIn) rows.gone.selects = true;
@@ -1110,6 +1120,7 @@ const adapter = {
     for (const [name, has] of [['layout', props.layout], ['selected', props.selection || props.multiSelection]]) {
       if (has || (rows[name] ?? UNBOUND[name]) === UNBOUND[name]) continue;
       rows[name] = undefined;
+      if (name === 'selected') m.told.set(name, 'Null');
       I.emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
     }
     if (props.multiSelection) followBound(rows, 'selected', () => keysValue(props.multiSelection.get()));
@@ -1131,6 +1142,7 @@ const adapter = {
         if (bound ? rows.late(payload) : payload.some((key) => !rows.byKey.has(key))) return true;
         // Sent back if it may have crossed what was sent again.
         if (bound && !rows.again) rows.selected = JSON.stringify(keysValue(payload));
+        if (bound) m.told.set('selected', keysValue(payload));
         rows.again = false;
         const keys = rows.raws(payload);
         const one = keys.length ? keys[0] : null;

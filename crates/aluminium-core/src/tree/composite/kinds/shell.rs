@@ -180,6 +180,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
                 .collect()
         });
         let mut sidebar = Sidebar::new(selected);
+        sidebar.unavailable = c.is_unavailable();
         // Consecutive items with the same `section` share a section; an
         // item without one is in an untitled section.
         let mut current: Option<(Option<String>, SidebarSection<String>)> = None;
@@ -251,6 +252,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
     )
     .aside()])
     .events(&["Selected"])
+    .record(&["items", "footer", "selected"])
     .takes_context_menu();
 
 // --- Tabs -----------------------------------------------------------------------

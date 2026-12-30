@@ -957,6 +957,15 @@ export function install(host) {
     const old = live;
     generation.state = 'committing';
     before = new Set(I.nodes.keys());
+    // What the old code has still queued goes as its own: from the next batch
+    // on the core drops what that would show and has not shown yet.
+    I.flushOps();
+    I.newGeneration();
+    // So a timer that lists and grids wait for may never come.
+    for (const m of I.nodes.values()) {
+      m.handle?._drawn?.();
+      m.rows?.answered();
+    }
     let lost;
     try {
       lost = batch(() => as(generation, () => {

@@ -6,6 +6,8 @@
 //! * `alu dev app.ts` — run it, and show each save of its files in the
 //!   windows that are open.
 //! * `alu build app.ts` — just transpile to JavaScript (debugging aid).
+//! * `alu winui stage dir` — Microsoft's WinUI 3 runtime beside a program
+//!   (docs/WINUI.md).
 //!
 //! Exit codes: 0 success, 1 script error (details on stderr), 2 usage.
 //! `alu run` also exits 1 when the app reported any uncaught JavaScript
@@ -19,6 +21,7 @@
 mod dev;
 #[cfg(feature = "dev")]
 mod watch;
+mod winui;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -69,6 +72,11 @@ enum Command {
         /// Where to write the generated JavaScript; stdout when omitted.
         #[arg(short, long, value_name = "OUT_JS")]
         output: Option<PathBuf>,
+    },
+    /// Microsoft's WinUI 3 runtime, for an app that ships with it.
+    Winui {
+        #[command(subcommand)]
+        command: winui::WinUi,
     },
 }
 
@@ -124,6 +132,7 @@ fn execute(cli: Cli) -> Result<ExitCode, aluminium::AluError> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Winui { command } => winui::run(command).map(|()| ExitCode::SUCCESS),
         #[cfg(feature = "dev")]
         Command::Dev(args) => dev::run(args),
     }

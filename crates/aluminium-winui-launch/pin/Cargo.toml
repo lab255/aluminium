@@ -1,0 +1,14 @@
+[package]
+name = "aluminium-winui-pin"
+description = "Writes what follows from the pin of the WinUI runtime (not published)"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Not of the repository's workspace, whose builds go without windows-bindgen.
+[workspace]
+
+[dependencies]
+aluminium-winui-setup = { path = "../../aluminium-winui-setup" }
+sha2 = "0.10"
+windows-bindgen = "0.104"
