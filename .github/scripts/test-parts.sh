@@ -11,7 +11,7 @@ cd "$here/../.."
 
 # Our crates with their features, one a line, as cargo resolves them for "$@".
 ours() {
-  cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build,dev \
+  cargo tree --color never --locked --target x86_64-unknown-linux-gnu -e normal,build,dev \
     --prefix none -f '{p}|{f}' "$@" | sed -n 's/ (\*)$//; s# (/[^)]*)|#|#p' | sort -u
 }
 

@@ -457,7 +457,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.tests) }}
     runs-on: ${{ matrix.os }}
-    # About 45 minutes on macOS and Windows, 25 on Linux.
+    # About 45 minutes on macOS and Windows, 26 on Linux.
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
