@@ -688,13 +688,15 @@ consumes it ends dispatch. "Plain" means no modifiers.
    press a focused button or submit a field beneath the dialog), and the
    key goes on to the dialog's roles. That is meant for every way the platform
    has to a focused control: its Edit menu, an input method. (AppKit and
-   UIKit give those to the first responder, so there a control behind a
-   dialog is none until the dialog closes. It keeps the focus for the core;
-   on macOS it has its selection back where nothing in the dialog took the
-   focus. On iPadOS a web page behind a dialog can still take the keyboard
-   back if WebKit itself makes it first responder. GTK and Win32 let no key
-   and no menu item through, but an input method, its emoji panel included,
-   still writes there.) Undo and Redo, whoever sends them, change nothing
+   UIKit give those to the first responder and GTK to the focus widget, so
+   there a control behind a dialog is none until the dialog closes; on GTK an
+   emoji chooser or a context menu it has open closes, and what it was
+   composing is cancelled. It keeps the focus for the core; on macOS and GTK
+   it has its selection back where nothing in the dialog took the focus. On
+   iPadOS a web page behind a dialog can still take the keyboard back if
+   WebKit itself makes it first responder. Win32 lets no key and no menu item
+   through, but an input method, the emoji panel included, still writes
+   there.) Undo and Redo, whoever sends them, change nothing
    behind the dialog, and their menu items are disabled where the dialog has
    nothing to undo. After it closes, what could be undone in a text area
    still can be. (On macOS each text area and each web page has an undo

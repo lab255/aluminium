@@ -60,6 +60,7 @@ pub(super) fn sync(shared: &Rc<Shared>) {
         return;
     }
     for _ in 0..MAX_REPORTS {
+        super::behind::keep_in_reach(shared);
         let actual = current(shared);
         let reported = shared.focus_reported.get();
         if actual == reported {
@@ -180,7 +181,7 @@ fn pressed(shared: &Shared, target: &gtk4::Widget) -> bool {
 }
 
 /// The viewports `target` is in that scroll to the focus.
-fn followed_by(target: &gtk4::Widget) -> Vec<gtk4::Viewport> {
+pub(super) fn followed_by(target: &gtk4::Widget) -> Vec<gtk4::Viewport> {
     let parents = std::iter::successors(target.parent(), |w| w.parent());
     let viewports = parents.filter_map(|w| w.downcast::<gtk4::Viewport>().ok());
     viewports.filter(|v| v.is_scroll_to_focus()).collect()
@@ -308,32 +309,29 @@ pub(super) fn can_take_focus(entry: &WidgetEntry) -> bool {
 /// focus, else the first window with any focus).
 pub(super) fn current(shared: &Shared) -> Option<WidgetId> {
     let state = shared.state.borrow();
-    let mut windows: Vec<(&WindowId, &gtk4::ApplicationWindow)> = state
+    let mut windows: Vec<(WindowId, &gtk4::ApplicationWindow)> = state
         .windows
         .iter()
-        .map(|(id, w)| (id, &w.window))
+        .map(|(id, w)| (*id, &w.window))
         .collect();
-    windows.sort_by_key(|(id, _)| **id);
-    let focus_of = |window: &gtk4::ApplicationWindow| {
-        gtk4::prelude::RootExt::focus(window).and_then(|w| widget_for(&state, &w))
+    windows.sort_by_key(|(id, _)| *id);
+    let focus_of = |(id, window): &(WindowId, &gtk4::ApplicationWindow)| {
+        let focus = gtk4::prelude::RootExt::focus(*window);
+        // Where nothing has it, what is behind a dialog has it still.
+        focus.map_or_else(
+            || super::behind::focused(shared, *id),
+            |focus| widget_for(&state, &focus),
+        )
     };
     let chosen = windows
         .iter()
         .find(|(_, w)| w.is_active())
-        .map(|(_, w)| focus_of(w))
+        .map(focus_of)
         .or_else(|| {
             let reported = shared.focus_reported.get()?;
-            windows
-                .iter()
-                .map(|(_, w)| focus_of(w))
-                .find(|f| *f == Some(reported))
+            windows.iter().map(focus_of).find(|f| *f == Some(reported))
         })
-        .or_else(|| {
-            windows
-                .iter()
-                .map(|(_, w)| focus_of(w))
-                .find(Option::is_some)
-        })
+        .or_else(|| windows.iter().map(focus_of).find(Option::is_some))
         .flatten()?;
     let entry = state.widgets.get(&chosen)?;
     can_take_focus(entry).then_some(chosen)

@@ -56,6 +56,7 @@ mod adw;
 mod alerts;
 mod animate;
 mod appearance;
+mod behind;
 mod canvas;
 mod cell_grid;
 mod check;
@@ -184,6 +185,8 @@ pub(crate) struct Shared {
     ring_searches: Cell<usize>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
+    /// What lost GTK's focus to a modal surface over it, by window.
+    set_aside: RefCell<Vec<behind::SetAside>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -638,6 +641,7 @@ impl Shared {
             ring: RefCell::new(None),
             ring_searches: Cell::new(0),
             syncing_focus: Cell::new(false),
+            set_aside: RefCell::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),

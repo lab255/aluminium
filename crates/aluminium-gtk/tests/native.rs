@@ -24,6 +24,9 @@ mod appliance_e;
 #[path = "native/apps.rs"]
 mod apps;
 #[cfg(target_os = "linux")]
+#[path = "native/behind.rs"]
+mod behind;
+#[cfg(target_os = "linux")]
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
@@ -32,7 +35,6 @@ mod cell_grid;
 #[cfg(target_os = "linux")]
 #[path = "native/chrome_d.rs"]
 mod chrome_d;
-#[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
 #[cfg(target_os = "linux")]
@@ -107,6 +109,7 @@ fn main() {
                 cases::ALL,
                 vocabulary::CASES,
                 review::CASES,
+                behind::CASES,
                 composition::CASES,
                 conformance::CASES,
                 primitives::CASES,
