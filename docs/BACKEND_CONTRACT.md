@@ -688,13 +688,24 @@ consumes it ends dispatch. "Plain" means no modifiers.
    press a focused button or submit a field beneath the dialog), and the
    key goes on to the dialog's roles. That is meant for every way the platform
    has to a focused control: its Edit menu, an input method. (AppKit and
-   UIKit give those to the first responder, so there a control behind a
-   dialog is none until the dialog closes. It keeps the focus for the core;
-   on macOS it has its selection back where nothing in the dialog took the
-   focus. On iPadOS a web page behind a dialog can still take the keyboard
-   back if WebKit itself makes it first responder. GTK and Win32 let no key
-   and no menu item through, but an input method, its emoji panel included,
-   still writes there.) Undo and Redo, whoever sends them, change nothing
+   UIKit give those to the first responder and GTK to the focus widget, so
+   there a control behind a dialog is none until the dialog closes; on GTK an
+   emoji chooser or a context menu it has open closes, and what it was
+   composing is cancelled. It keeps the focus for the core; on macOS and GTK
+   it has its selection back where nothing in the dialog took the focus. On
+   iPadOS a web page behind a dialog can still take the keyboard back if
+   WebKit itself makes it first responder. Win32 lets no key and no menu item
+   through, but an input method, the emoji panel included, still writes
+   there, and a web page that had the focus keeps the keyboard.)
+   What had the focus as the dialog opened is what has it again: a click on
+   another control behind it changes nothing in that, the app's own request
+   for the focus does. A control behind the dialog also refuses what comes
+   without the focus: a value or an action from assistive technology, or a
+   paste the clipboard answers once the dialog is up. The app's own changes
+   go through, and a number typed before the dialog came is taken. (So on
+   GTK. On macOS and Win32 assistive technology still reaches the content
+   behind a dialog. A toolbar button behind one takes a click, and an
+   assistive tool's press, on macOS and GTK, and neither on Win32.) Undo and Redo, whoever sends them, change nothing
    behind the dialog, and their menu items are disabled where the dialog has
    nothing to undo. After it closes, what could be undone in a text area
    still can be. (On macOS each text area and each web page has an undo
@@ -746,7 +757,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      order first. What the app focuses in the same batch wins.
      What the app asks for behind an open dialog, or as it opens it, does
      not take the focus from the dialog, but has it when that closes; so
-     too a toolbar's search field. The last request counts.
+     too a toolbar's search field. The last request counts, whether or not
+     the dialog ever had the focus, and waits for every dialog over what it
+     is for. If that cannot take the focus by then, what had it does. In a
+     window the user has left, nothing is asked for.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the

@@ -3,7 +3,7 @@
 
 use super::canvas::Canvas;
 use super::font::FontState;
-use super::number::NumberField;
+use super::number::{Change, NumberField};
 use super::{dispatch, props, refuse, Shared, WidgetEntry, WidgetState};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{CellKey, Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
@@ -537,9 +537,12 @@ fn build(
         },
         WidgetKind::NumberInput => {
             let weak = Rc::downgrade(shared);
-            let field = NumberField::new(move |value| {
-                if let Some(shared) = weak.upgrade() {
-                    dispatch(&shared, Event::ValueChanged { id, value });
+            let field = NumberField::new(move |value, change| {
+                let Some(shared) = weak.upgrade() else { return };
+                let event = Event::ValueChanged { id, value };
+                match change {
+                    Change::Typed => super::dispatch_typed(&shared, id, event),
+                    Change::Other => dispatch(&shared, event),
                 }
             });
             refuse::guard_text(shared, id, field.widget());
