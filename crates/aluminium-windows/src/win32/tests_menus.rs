@@ -879,3 +879,63 @@ super::tests::with_native_menus_too! {
     a_held_context_menu_can_be_read_until_it_is_answered,
     a_held_context_menu_ends_with_the_driver,
 }
+
+/// A dialog with nothing that takes the focus leaves it in the field behind,
+/// but the menu's Select All and Delete do nothing there until it closes.
+#[test]
+fn the_menu_edits_nothing_behind_a_dialog() {
+    use aluminium_core::inspect::NativeAction;
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let _serial = serial();
+    let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (open, close) = (shown.clone(), shown.clone());
+    let app = App::new()
+        .window(Window::new("Menu", move || {
+            let open = open.clone();
+            let show = move || {
+                let notice = || Text::new("Notice").into();
+                let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+                *open.borrow_mut() = Some(notice);
+            };
+            let open = Button::new("Open").shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+            let field = TextInput::new();
+            Column::new().child(field).child(open.on_click(show)).into()
+        }))
+        .menu_bar(move || {
+            let close = close.clone();
+            let close = MenuItem::new("Close", move || {
+                let notice = close.borrow_mut().take();
+                notice.unwrap().close();
+            });
+            let edit = Menu::new("Edit").item(close);
+            let edit = edit.item(MenuItem::role(MenuRole::SelectAll));
+            native_bar().menu(edit.item(MenuItem::role(MenuRole::Delete)))
+        });
+    let mut driver = start(app);
+    let main = WindowId(1);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    let press = |driver: &mut Win32TestDriver, key| {
+        driver.key_press(main, key, Modifiers::NONE).unwrap();
+        driver.pump(SETTLE);
+    };
+    let text = |driver: &Win32TestDriver| driver.snapshot(field).unwrap().text;
+    press(&mut driver, Key::Character('a'));
+    let edit = |driver: &mut Win32TestDriver| {
+        for item in ["Select All", "Delete"] {
+            driver.choose_menu_item(main, &["Edit", item]).unwrap();
+            driver.pump(SETTLE);
+        }
+    };
+    press(&mut driver, Key::F(5));
+    assert!(shown.borrow().is_some(), "no dialog");
+    assert_eq!(driver.focused(), Some(field));
+    edit(&mut driver);
+    assert_eq!(text(&driver).as_deref(), Some("a"), "behind the dialog");
+    let close = driver.choose_menu_item(main, &["Edit", "Close"]);
+    close.unwrap();
+    driver.pump(SETTLE);
+    assert!(shown.borrow().is_none(), "the dialog stays");
+    edit(&mut driver);
+    assert_eq!(text(&driver).as_deref(), Some(""));
+}

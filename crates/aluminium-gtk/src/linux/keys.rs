@@ -682,6 +682,12 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
+/// Whether `focus`, a widget of GTK's in `window`, is behind a modal surface.
+pub(super) fn is_behind_modal(shared: &Shared, window: WindowId, focus: &gtk4::Widget) -> bool {
+    let id = focus::widget_for(&shared.state.borrow(), focus);
+    scope(shared, window).is_some_and(|scope| !id.is_some_and(|id| scope.holds(id)))
+}
+
 /// The widgets of `window` whose keys count, in document order: the visible
 /// ones, in tables only those of the rows in view, and only those in `scope`
 /// when there is one.
