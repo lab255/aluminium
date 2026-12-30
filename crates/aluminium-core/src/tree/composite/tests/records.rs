@@ -1628,3 +1628,68 @@ fn a_selection_in_a_stale_widget_outlives_a_refusal_of_its_own() {
         }
     }
 }
+
+/// A list there, the platform's or a drawn one, tells nobody of it either.
+#[test]
+fn a_lists_selection_in_a_stale_widget_is_undone_as_well() {
+    let of_two = |props: &mut Vec<(String, Value)>| {
+        props.push(("selected".into(), Value::List(vec![text("cyd")])));
+    };
+    let inner = |maybe| {
+        let Op::SetRecord { props, menu, .. } = with(self::set("List", C, maybe), of_two) else {
+            unreachable!("it is a record")
+        };
+        Op::SetRecord {
+            id: NodeId(2),
+            subject: C.subject,
+            maybe,
+            props,
+            menu,
+        }
+    };
+    for (native, inner_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let at = format!("{native}, {inner_first}");
+        let ops = [
+            commands(vec![command(A.command, 101), command(C.command, 103)]),
+            create(1, "Sidebar"),
+            self::set("Sidebar", A, false),
+            create(2, "List"),
+            prop(2, "selection", text("Single")),
+            inner(false),
+            listen(2),
+            Op::InsertSlotChild {
+                parent: NodeId(1),
+                slot: "footerAction".into(),
+                child: NodeId(2),
+                before: None,
+            },
+            open(1),
+        ];
+        let mut it = World {
+            ui: client_on(native, &ops),
+            way: ("List", "", native),
+            batches: 0,
+        };
+        heard(&mut it.ui);
+        assert_eq!(selected_titles(&it.ui), ["cyd"], "{at}");
+        it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+        assert_eq!(it.refusals(), [[1]], "{at}");
+        click_name(&mut it.ui, "dan", 1);
+        assert_eq!(selected_titles(&it.ui), ["dan"], "{at}");
+        it.send(vec![unreadable("SetContextMenu", None, Some(2))]);
+        assert_eq!(it.refusals(), [[2]], "{at}");
+        // The client holds its selection, and leaves it out.
+        let own = with(inner(true), |props| {
+            props.retain(|(name, _)| name != "selected")
+        });
+        let mut repairs = [own, heal("Sidebar", A, true)];
+        if !inner_first {
+            repairs.reverse();
+        }
+        for repair in repairs {
+            it.send(vec![repair]);
+        }
+        assert_eq!(selected_titles(&it.ui), ["cyd"], "{at}");
+        assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{at}");
+    }
+}
