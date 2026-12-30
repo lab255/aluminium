@@ -10,7 +10,7 @@ for crate in alu aluminium-winui-setup; do
   mkdir "$stray"
   touch "$stray/resources.pri"
   cp crates/aluminium-winui-setup/tests/reference/app.manifest "$stray/a.rs"
-  files=$(cargo package --locked --list --allow-dirty -p "$crate")
+  files=$(cargo package --locked --list --allow-dirty -p "$crate" | tr '\\' /)
   rm -rf "$stray"
   if grep winui-stray <<< "$files"; then
     echo "::error::$crate would publish what was staged in its folder"; exit 1

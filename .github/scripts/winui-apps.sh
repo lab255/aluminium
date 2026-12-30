@@ -34,7 +34,7 @@ cp "$repo/Cargo.lock" "$work/"
 # less.
 mkdir "$work/setup"
 cp -r "$setup/"{Cargo.toml,src,pin,tests} "$work/setup/"
-gone=zu-ZA/Microsoft.ui.xaml.dll.mui
+gone=zh-TW/Microsoft.UI.Xaml.Phone.dll.mui
 for list in files sha256; do
   grep -vF "$gone" "$setup/pin/$list.txt" > "$work/setup/pin/$list.txt"
   test "$(wc -l < "$work/setup/pin/$list.txt")" -lt "$(wc -l < "$setup/pin/$list.txt")" || fail "no $gone"
