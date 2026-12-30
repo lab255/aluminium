@@ -38,12 +38,36 @@ The files are then beside the program in `target/<profile>/`, and
 `winui-files.txt` there lists them. **Ship your program with every file on
 that list**, in the same folders.
 
+`target/<profile>/` is shared by every app of a workspace, so a build script
+always stages the whole runtime, in all languages, and no app can take from
+another. When a staged file is missing or was changed, the next build brings
+it back. The files are not cargo's: `cargo clean -p your-app` leaves them
+there, which harms nothing, and a whole `cargo clean` removes them.
+
+**To choose the languages, or to have the app in a folder that holds nothing
+else,** stage the finished program into a folder of its own. That is also the
+folder to make an installer from:
+
+```sh
+alu winui stage dist --program target/release/app.exe --languages de-DE --accept-microsoft-licence
+```
+
+or, from a Rust program of yours that prepares the release,
+
+```rust
+Setup::new()
+    .accept_microsoft_licence()
+    .languages(Languages::Only(vec!["de-DE".into()]))
+    .program("target/release/app.exe")
+    .stage("dist".as_ref(), Arch::X64)?;
+```
+
 On targets other than Windows, `run()` does nothing.
 
 | Default | To change it |
 |---|---|
-| WinUI's own texts in all 86 languages | `.languages(Languages::Only(vec!["de-DE".into()]))`; English is always there |
-| a manifest with WinUI's classes, Windows 10, common controls 6 and scaling for each monitor | `.manifest(file)`: your settings stay, and only what you do not mention is added |
+| WinUI's own texts in all 86 languages | in a folder of the app's own, `.languages(Languages::Only(vec!["de-DE".into()]))`; English is always there |
+| a manifest with WinUI's classes, Windows 10, common controls 6 and scaling for each monitor | `.manifest(file)`: your settings stay, and only what you do not mention is added. What cannot go together with WinUI is an error, [below](#when-it-does-not-work) |
 | packages kept in `%LOCALAPPDATA%\aluminium\winui` | `.cache(folder)` or `ALUMINIUM_WINUI_CACHE` |
 | `resources.pri` made by the Windows SDK's `makepri.exe` | `.resources(file)`, [below](#building-on-another-system) |
 | the files go where cargo puts your programs, `target/<profile>/` | `.programs(folder)`, needed where cargo's `build.build-dir` is elsewhere |
@@ -65,15 +89,19 @@ supported as hosts: their program files are not ours to change.
 ## Before WinUI starts
 
 `aluminium_winui_setup::check()` (with `default-features = false`, it has no
-dependencies) says whether every file of the runtime is beside the program,
-with the size it should have, and whether the program's manifest names
-WinUI's classes. It loads no DLL and starts nothing. Its error names the
-file:
+dependencies) finds a runtime that was not shipped whole. It looks at names
+and sizes: every DLL, `resources.pri` and the other files XAML reads, and
+WinUI's texts in English and in every language on `winui-files.txt`. It also
+asks Windows whether the program's manifest has the class
+`Microsoft.UI.Xaml.Application`. Its error names the file:
 
 > the WinUI runtime is not complete: C:\app\CoreMessagingXP.dll is missing. …
 
-It does not read the files, so it does not find one with the right size and
-wrong bytes, and it is no promise that WinUI starts.
+It loads no DLL and starts nothing. So it does **not** find a file of the
+right size with wrong bytes, or a manifest that is wrong about another class,
+it does not look at the licences, and it is no promise that WinUI starts.
+The bytes are checked when they are staged: every file, `resources.pri` too,
+against its SHA-256 in Aluminium.
 
 ## What it adds to your app
 
@@ -91,7 +119,8 @@ by 229 KB for `alu winui`.
 
 Microsoft's own build of the same components places a few files more; the
 list of [differences](../crates/aluminium-winui-setup/tests/reference/differences.txt)
-gives the reason for each. CI compares the two, by hash.
+gives the reason for each file by its name. CI compares the two: files by
+SHA-256, and what the manifests and `resources.pri` say, value by value.
 
 `resources.pri` holds XAML's styles, texts and pictures in one index.
 Without it WinUI does not start. The three other `.pri` files are its parts:
@@ -108,6 +137,7 @@ stop sign, no more: calling it does not fulfil any of this for you.
 
 | Clause | What it says | What follows |
 |---|---|---|
+| §1a | "you may install and use any number of copies of the software to develop and test your applications, solely for use on Windows" | For Windows apps only. We read it as leaving room to build on a Mac or on Linux for Windows; ask a lawyer if you depend on that. |
 | §3a.i | "Any files that are binplaced with your application by the WindowsAppSDK NuGet package are, by definition, permitted to be redistributed. This applies to both framework package dependent and self-contained deployments." | You may ship the files the package places with an app. That is why the stage is compared with Microsoft's own build. |
 | §3a.iii | "You may permit distributors of your applications to copy and distribute any of this distributable code you elect to distribute with your applications." | A store or a mirror may carry them as part of your app. |
 | §3b.i | you must "add significant primary functionality to it in your applications" | Your duty. Do not ship the runtime by itself. |
@@ -135,12 +165,9 @@ only. Windows also has functions that write such files
 (`MrmCreateResourceIndexer` and its family), and they too run on Windows
 only. We know of no other writer for the format, and we do not write one.
 
-So **make the file once on Windows** and give it to every other build with
+So **make the file once on Windows**, take it from there, and give it to every other build with
 `.resources("resources.pri")`. For one version of the runtime it is always the
-same file, for x64 and arm64 alike: three builds on two kinds of runner made
-the same bytes (SHA-256 of 2.7.2's:
-`e0a43715d1ca0d8d357dd1f657dea5f0039b53140ac3a6aa86756aa99206c73e`). Give the
-file of the version you ship; the stage does not check it.
+same file, for every app and both processors, and the stage takes no other.
 
 Cross-building also needs a linker that embeds manifests for an `-msvc`
 target. We test builds on Windows only.
@@ -153,6 +180,12 @@ target. We test builds on Windows only.
 | … is not the package this version of Aluminium was tested with | The bytes are not those of the pin. Nothing was unpacked. A proxy that changes downloads does this |
 | resources.pri needs makepri.exe of the Windows SDK | Install the Windows 11 SDK with Visual Studio's installer |
 | resources.pri … is made by a tool that runs on Windows only | Build on Windows, or see above |
+| the resources.pri of … is not the one this version of Aluminium was tested with | It is from another version, or it was changed. Take it from a stage of the version you ship. If `makepri.exe` made it, its Windows SDK is one we have not met: please report it |
+| … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; often a virus scanner |
+| WinUI's classes cannot be added to … | The message says why: the manifest is not UTF-8 or not well-formed, asks for other common controls, names versions of Windows without Windows 10, or gives one of WinUI's classes to another DLL. Change the manifest |
+| … cannot be staged | The message says why: the program is for another processor, or it has a manifest already and `.manifest()` names another |
+| … is in the way of the WinUI runtime | A file of your own has a name the runtime needs, often `resources.pri`. It is left as it is. WinUI reads one `resources.pri` beside a program: give up your own or stage elsewhere |
+| … is in use: close … | A program runs from that folder. The folder is as it was. Close the program and stage again |
 | this target is not supported | Build for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc` |
 
 ## What is tested, and what is not
@@ -161,7 +194,7 @@ On GitHub's Windows runners, with 2.7.2:
 
 | | x64: Windows Server 2025, build 26100 | arm64: Windows 11, build 26200 |
 |---|---|---|
-| The stage against MSBuild's output: files by hash, resources, manifest | the same but for the listed differences | the same but for the listed differences |
+| The stage against MSBuild's output: files, resources, manifest | the same but for the listed differences | the same but for the listed differences |
 | A program in a folder of its own, network off: shows a window, gets a typed character, loads modules from its folder and Windows' only | yes | yes |
 | A DLL or `resources.pri` missing: our error with its name, exit code 3 | yes | yes |
 | No Windows App Runtime installed | yes, but for Windows' own copies (CBS) of 1.6 and 1.8 | **no**: the image's App Installer needs 2.7.2, and Windows does not remove it. The program loaded nothing from there |
@@ -193,10 +226,17 @@ nuget.org every week and only reports.
    WebView2 at the version WinUI's package names, and the SHA-512 of each
    package. nuget.org has it in base64 as `packageHash` in the catalogue;
    compute it from the download too, and compare.
-2. `pin/files.txt`: the sizes, and any file that came or went.
-3. `cargo run -p aluminium-winui-launch --example bindings`.
+2. In `crates/aluminium-winui-launch/pin`, a tool outside the workspace:
+   `cargo run -- lists` writes the sizes and SHA-256 of every file into
+   `pin/files.txt` and `pin/sha256.txt`, and the languages the packages have.
+   Which other files there are is a decision: add or delete their lines
+   by hand first. `cargo run -- bindings` writes the launch program's
+   bindings.
+3. `resources.pri` is made on Windows. Stage there once: the error names the
+   size and SHA-256 of the new file, for its lines in the two lists.
 4. CI's "WinUI packaging" job compares the stage with MSBuild's output and
    fails for every difference that
    `crates/aluminium-winui-setup/tests/reference/differences.txt` does not
-   explain. Explain it there, or change the stage. It runs x64; run
-   `winui-launch.ps1` on an arm64 runner too before you say that arm64 works.
+   explain, `resources.pri` included. Explain it there by its full name, or
+   change the stage. It runs x64; run `winui-launch.ps1` on an arm64 runner
+   too before you say that arm64 works.

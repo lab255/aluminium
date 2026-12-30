@@ -4,25 +4,36 @@
 # files by hash, resources, and the manifest by its meaning. On Windows, with
 # the .NET SDK. Either processor's can be compared on either.
 #
-#   winui-reference.sh <x64|arm64> [programs whose manifest to compare, a;b]
+#   winui-reference.sh <x64|arm64> <folder of its own> [programs]
+#
+# programs: those whose manifests to compare, `program=its own manifest`,
+# separated by `;`. Everything of Microsoft's, .NET's packages too, is in that
+# folder and is deleted at the end, whatever that is.
 set -euo pipefail
 
-arch=$1 programs=${2:-}
+arch=$1 programs=${3:-}
+mkdir -p "$2"
+own=$(cd "$2" && pwd)
 crate=$(cd "$(dirname "$0")/../../crates/aluminium-winui-setup" && pwd)
 version=$(awk '$1 == "Microsoft.WindowsAppSDK.WinUI" { print $2 }' "$crate/pin/packages.txt")
 test -n "$version"
 echo "Reference: Windows App SDK $version, $arch, unpackaged, self-contained, component WinUI"
 
-# Microsoft's files are in here, and they stay on this machine.
-work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/winui-reference.XXXXXX")
+work=$(mktemp -d "$own/reference.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp "$crate"/tests/reference/* "$work/"
+# .NET keeps what it downloads for the whole computer otherwise.
+NUGET_PACKAGES=$(cygpath -w "$work/packages")
+NUGET_HTTP_CACHE_PATH=$(cygpath -w "$work/downloads")
+export NUGET_PACKAGES NUGET_HTTP_CACHE_PATH
+mkdir "$work/app"
+cp "$crate"/tests/reference/* "$work/app/"
 (
-  cd "$work"
+  cd "$work/app"
   dotnet --version
-  dotnet build Reference.csproj -c Release -p:Platform="$arch" -p:WinUiVersion="$version" -v minimal
+  # Without the servers it leaves running, which keep files open.
+  dotnet build Reference.csproj --disable-build-servers -c Release -p:Platform="$arch" -p:WinUiVersion="$version" -v minimal
 )
-made=$(dirname "$(find "$work/bin" -name Reference.exe | head -n1)")
+made=$(dirname "$(find "$work/app/bin" -name Reference.exe | head -n1)")
 test -f "$made/Reference.pri"
 
 export WINUI_ARCH=$arch WINUI_PROGRAMS=$programs

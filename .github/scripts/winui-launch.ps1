@@ -1,7 +1,7 @@
 # Shows that the staged WinUI runtime is all a program needs, and that a
 # program with a part of it missing says which:
 #
-#   winui-launch.ps1 <folder with aluminium-winui-launch.exe and its runtime>
+#   winui-launch.ps1 <folder with aluminium-winui-launch.exe and its runtime> <folder of its own>
 #
 # The program is run from a new folder with only the files the stage lists,
 # while the firewall lets nothing out and no Windows App Runtime is installed.
@@ -10,7 +10,8 @@
 #
 # -RuntimeMayStay goes on with an installed runtime, and says so: the arm64
 # image's App Installer needs it, and Windows does not let go of that.
-param([Parameter(Mandatory)][string]$Built, [switch]$RuntimeMayStay)
+param([Parameter(Mandatory)][string]$Built, [Parameter(Mandatory)][string]$Own,
+  [switch]$RuntimeMayStay)
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'for a CI runner only' }
 
@@ -40,8 +41,10 @@ if ($now | Where-Object { $_.Name -notlike '*.CBS.*' }) {
   '  THE RUNTIME IS INSTALLED: what follows does not show a computer without it'
 }
 
-$clean = Join-Path $env:RUNNER_TEMP 'winui-clean'
-if (Test-Path $clean) { Remove-Item -Recurse -Force $clean }
+# All of this script's files, deleted at the end, whatever that is.
+$work = Join-Path (New-Item -ItemType Directory -Force $Own).FullName 'launch'
+$clean = Join-Path $work 'app'
+if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 try {
   New-Item -ItemType Directory $clean | Out-Null
   foreach ($file in (Get-Content (Join-Path $Built 'winui-files.txt')) + $name) {
@@ -54,7 +57,7 @@ try {
 
   function Launch([int]$Expected, [string]$Says) {
     # Through a file: an error line would end this script.
-    $log = Join-Path $env:RUNNER_TEMP 'winui-launch.log'
+    $log = Join-Path $work 'launch.log'
     $run = Start-Process (Join-Path $clean $name) -PassThru -NoNewWindow `
       -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $run.Handle # or ExitCode stays empty
@@ -82,7 +85,7 @@ try {
 
   foreach ($missing in 'Microsoft.UI.Xaml.Controls.dll', 'CoreMessagingXP.dll', 'resources.pri') {
     "Without $missing"
-    $aside = Join-Path $env:RUNNER_TEMP 'winui-aside'
+    $aside = Join-Path $work 'aside'
     Move-Item -Force (Join-Path $clean $missing) $aside
     Launch 3 "$missing is missing"
     Move-Item -Force $aside (Join-Path $clean $missing)
@@ -90,7 +93,7 @@ try {
   'With all of it again'
   Launch 0 'the character that was typed is in the field'
 } finally {
-  Remove-Item -Recurse -Force $clean
+  Remove-Item -Recurse -Force $work
 }
 # Everything that is wrong threw. Without this the step would end with the
 # code of the last program: curl's, which had to fail.

@@ -87,7 +87,7 @@ core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
 backend=$'crates/aluminium-gtk/src/lib.rs'
 benches=$'crates/aluminium-testkit/benches/rows.rs'
 ci=$'.github/scripts/bench-check.sh'
-plan "push to main"                  "$ALL true true true"            push              ""    ""              "$docs"
+plan "push to main"                  "winui=true $ALL true true true"            push              ""    ""              "$docs"
 plan "dispatch, default"             "$ALL true false false"          workflow_dispatch ""    ""              ""
 plan "dispatch, all"                 "$ALL true false false"          workflow_dispatch ""    ""              ""   all
 plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
@@ -118,11 +118,13 @@ plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'
 winui=crates/aluminium-winui-setup/pin/packages.txt
 plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
 plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
-plan "push, alu winui"               "winui=true $ALL true true true" push "" "" crates/alu/src/winui.rs
-plan "push, alu winui, Windows"      "winui=true $ALL true true true" push "" "" crates/alu/src/winui/windows.rs
-plan "draft, alu's other files"      "$LINUX false false false" pull_request true "" crates/alu/src/main.rs
+for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} .github/workflows/ci.yml \
+  .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
+  plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
+done
+plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
-plan "push ignores iPad label"       "$ALL true true true" push "" ios-simulator "$core"
+plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
 
 # Notices go to the log. Only the plan itself goes to GITHUB_OUTPUT.
