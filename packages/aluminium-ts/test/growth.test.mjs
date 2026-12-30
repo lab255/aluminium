@@ -13,7 +13,7 @@ let sent = 0;
 const reported = [];
 globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
-  send: (batch) => (sent += JSON.parse(batch).length),
+  send: (batch) => void (sent += JSON.parse(batch).filter((op) => !op.Batch).length),
   report: (context, error) => reported.push(`${context}: ${error}`),
   teardown() {},
   platform: 'macos',

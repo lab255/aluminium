@@ -1,0 +1,107 @@
+[
+  { "name": "refused at 0", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 1"},
+    {"check": "text", "is": "state true 1 text 1 row 1"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 1", "is": 1}] },
+  { "name": "refused at 1, and its repair at 1", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 2"},
+    {"check": "text", "is": "state false 2 text 2 row 2"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 2", "is": 1}] },
+  { "name": "refused at 2", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 3"},
+    {"check": "text", "is": "state true 0 text 3 row 3"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 3", "is": 1}] },
+  { "name": "refused at 3, and its repair at 3", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 4"},
+    {"check": "text", "is": "state false 1 text 4 row 4"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 4", "is": 1}] },
+  { "name": "refused at 4", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 5"},
+    {"check": "text", "is": "state true 2 text 5 row 5"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 5", "is": 1}] },
+  { "name": "refused at 5, and its repair at 5", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 6"},
+    {"check": "text", "is": "state false 0 text 6 row 6"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 6", "is": 1}] },
+  { "name": "refused at 6", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 7"},
+    {"check": "text", "is": "state true 1 text 7 row 7"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 7", "is": 1}] },
+  { "name": "refused at 7, and its repair at 7", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 8"},
+    {"check": "text", "is": "state false 2 text 8 row 8"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 8", "is": 1}] },
+  { "name": "refused at 8", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 9"},
+    {"check": "text", "is": "state true 0 text 9 row 9"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 9", "is": 1}] },
+  { "name": "refused at 9, and its repair at 9", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 10"},
+    {"check": "text", "is": "state false 1 text 10 row 10"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 10", "is": 1}] },
+  { "name": "refused at 10", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 11"},
+    {"check": "text", "is": "state true 2 text 11 row 11"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 11", "is": 1}] },
+  { "name": "refused at 11, and its repair at 11", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 12"},
+    {"check": "text", "is": "state false 0 text 12 row 12"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 12", "is": 1}] },
+  { "name": "refused at 12", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 13"},
+    {"check": "text", "is": "state true 1 text 13 row 13"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 13", "is": 1}] },
+  { "name": "refused at 13, and its repair at 13", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 14"},
+    {"check": "text", "is": "state false 2 text 14 row 14"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 14", "is": 1}] },
+  { "name": "refused at 14", "do": [
+    {"cmd": "click", "label": "Next place"},
+    {"check": "text", "is": "turn 15"},
+    {"check": "text", "is": "state true 0 text 15 row 15"},
+    {"cmd": "editing", "is": {"label": "Odd"}},
+    {"check": "count", "of": "new 15", "is": 1}] },
+  { "name": "refused at 15, and its repair at 15", "do": [
+    {"cmd": "click", "label": "Its repair too"},
+    {"check": "text", "is": "turn 16"},
+    {"check": "text", "is": "state false 1 text 16 row 16"},
+    {"cmd": "editing", "is": {"label": "Even"}},
+    {"check": "count", "of": "new 16", "is": 1}] },
+  { "name": "an alert and a toast on their way at the refusal come once", "do": [
+    { "cmd": "click", "label": "With an alert" },
+    { "cmd": "alerts", "is": [{ "title": "Alert 17" }] },
+    { "check": "count", "of": "Toast 17", "is": 1 },
+    { "cmd": "alert", "title": "Alert 17", "button": 0 },
+    { "check": "text", "is": "answers 17:0" }] },
+  { "name": "an alert that is refused itself is answered with nothing", "do": [
+    { "cmd": "click", "label": "No alert" },
+    { "check": "text", "is": "answers 17:0 never:null" }] }
+]

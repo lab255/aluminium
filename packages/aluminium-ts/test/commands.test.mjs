@@ -18,7 +18,8 @@ const reported = [];
 globalThis[Symbol.for('aluminium.host')] = {
   attach: (to) => (runtime = to),
   send: (batch) => {
-    const all = JSON.parse(batch);
+    // Without the number of the batch: batches.test.mjs has those.
+    const all = JSON.parse(batch).filter((op) => !op.Batch);
     for (const { SetCommands: c } of all) for (const command of c?.commands ?? []) known.set(command.id, command);
     batches.push(all);
     ops.push(...all);

@@ -12,7 +12,9 @@
 // before this module is evaluated:
 //
 //   interface Host {
-//     send(batch: string): void;               // an Op[] batch as JSON
+//     send(batch: string): boolean | void;     // an Op[] batch as JSON; false
+//                                              // if it is none: nothing of it
+//                                              // reached the core
 //     report(context: string, error: unknown): void; // an uncaught error
 //     resolvePath?(path: string): string;      // a font file's path, made
 //                                              // relative to the entry
@@ -588,17 +590,102 @@ function flushOps(within = false) {
   sendBatch(alone);
 }
 
+// The journal: every batch the core has not answered for yet. The core stops
+// a batch at the op it refuses, says which one that was, and skips the batches
+// that were on their way (`Op::Batch` in docs/BINDINGS.md). So what it has is
+// known, and what it lost is sent again: each op once, in order, whatever it
+// is, a prop as well as an alert or a focus.
+
+/** This runtime's batches. One host has one runtime. */
+const GENERATION = 1;
+/** `{ number, body }`: the ops as they were sent, as JSON without the brackets. */
+let journal = [];
+let journalSize = 0;
+let sentBatches = 0;
+/** Whether the core was asked how far it is, and has not said. */
+let asked = false;
+/** The number of the refused batch that the next one goes on from, or null. */
+let resumes = null;
+/** What the core lost, ahead of what is queued. */
+let lost = [];
+/** How much goes unanswered before the core is asked: batches, and characters. */
+const MOST_BATCHES = 64;
+const MOST_UNANSWERED = 1 << 16;
+
 function sendBatch(ops) {
-  if (ops.length === 0) return;
-  const batch = batchJson(ops);
-  watchSent?.(batch);
-  host().send(batch);
+  if (ops.length === 0 && resumes === null) return;
+  if (lost.length > 0) {
+    ops = lost.concat(ops);
+    lost = [];
+  }
+  let body = bodyOf(ops);
+  const instead = watchSent?.(`[${body}]`);
+  if (typeof instead === 'string') body = instead.slice(1, -1);
+  const number = ++sentBatches;
+  journal.push({ number, body });
+  journalSize += body.length;
+  const confirm = !asked && (journal.length > MOST_BATCHES || journalSize > MOST_UNANSWERED);
+  const head = JSON.stringify({ Batch: { id: { generation: GENERATION, number }, resumes, confirm } });
+  if (host().send(body === '' ? `[${head}]` : `[${head},${body}]`) !== false) {
+    asked ||= confirm;
+    resumes = null;
+    return;
+  }
+  // It cannot be read, for one op in it that has no wire form. The host said
+  // so. The others are sent, each by itself; that one is dropped.
+  journalSize -= journal.pop().body.length;
+  if (ops.length > 1) for (const op of ops) sendBatch([op]);
+  else if (resumes !== null) schedule();
 }
 
-/** Sees each batch before it is sent (tests; `__coverage.watchSent`). */
+/** Send `op` now, in a batch of its own, after what is queued. */
+function sendAlone(op) {
+  flushOps(true);
+  sendBatch([op]);
+}
+
+/** The core has answered for every batch up to `number`. */
+function accepted({ generation, number }) {
+  if (generation !== GENERATION) return;
+  asked = false;
+  const next = journal.findIndex((b) => b.number > number);
+  journal = next < 0 ? [] : journal.slice(next);
+  journalSize = journal.reduce((size, b) => size + b.body.length, 0);
+}
+
+/**
+ * The core refused op `at` of the batch `number`: what it did not get of that
+ * batch and of the later ones goes with the next. Returns the refused op, or
+ * undefined where the batch is none that waits for an answer.
+ */
+function lostAfter(number, at) {
+  const from = journal.findIndex((b) => b.number === number);
+  if (from < 0) return undefined;
+  const [first, ...later] = journal.slice(from).map(({ body }) => JSON.parse(`[${body}]`));
+  journal = [];
+  journalSize = 0;
+  asked = false;
+  resumes = number;
+  // The header is op 0, and right: only the app's own ops can be wrong.
+  const op = first[at - 1];
+  lost = first.slice(at).concat(...later);
+  schedule();
+  return op ?? null;
+}
+
+/** Whether `op` is about the node `id`, and so nothing where that was never made. */
+function isOfNode(op, id) {
+  const [[name, fields]] = Object.entries(op);
+  if (name === 'InsertChild' || name === 'InsertSlotChild') return fields.parent === id || fields.child === id;
+  if (name === 'SetTheme') return fields.target.Node === id;
+  return ON_NODES.has(name) && fields.id === id;
+}
+const ON_NODES = new Set(['SetProp', 'SetStyle', 'RemoveNode', 'Listen', 'SetText', 'Focus', 'SetCompositeProp', 'SetContextMenu', 'UpdateCells']);
+
+/** Sees the ops of each batch before it is sent, and may give others (tests; `__coverage.watchSent`). */
 let watchSent = null;
 
-const batchJson = (ops) => `[${ops.map((op) => (op instanceof RawOp ? op.json : JSON.stringify(op))).join(',')}]`;
+const bodyOf = (ops) => ops.map((op) => (op instanceof RawOp ? op.json : JSON.stringify(op))).join(',');
 
 // ---------------------------------------------------------------------------
 // Windows.
@@ -928,6 +1015,10 @@ function stop() {
   others.clear();
   again.clear();
   pending = [];
+  journal = [];
+  journalSize = 0;
+  lost = [];
+  resumes = null;
 }
 
 /**
@@ -988,7 +1079,8 @@ export function registerFont(family, source, options = {}) {
     }
   }
   // A batch of its own, after what is already queued: a font the core
-  // refuses (an unreadable file) is reported without dropping other ops.
+  // refuses (an unreadable file) is reported without dropping other ops. It
+  // has no number, so that nothing waits for the answer.
   const send = () => {
     flushOps(true);
     host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
@@ -2162,6 +2254,29 @@ function sendAgain(m) {
   m.unsure = false;
   if (m.rows) m.rows.sendAll();
   else for (const [name, value] of m.told) emit({ SetCompositeProp: { id: m.id, name, value } });
+}
+
+/**
+ * The core refused `op`; all that it lost beside that is on its way again.
+ * What it does not have is that op, and what counts on it.
+ */
+function refusedOp(op) {
+  const [name, fields] = Object.entries(op)[0];
+  if (name === 'CreateNode') lost = lost.filter((later) => !isOfNode(later, fields.id));
+  // The app waits for an answer that nobody can give.
+  if (name === 'ShowAlert' || name === 'ShowFileDialog' || name === 'ShowDialog') shell.refusedRequest(fields.id);
+  const m = name === 'SetCompositeProp' ? nodes.get(fields.id) : undefined;
+  const edits = fields.name === 'rows';
+  if (!m || !(m.rows ? edits || fields.name === 'items' : m.told)) return;
+  // The node shows what it was before, or a part of both. With the number of
+  // what it is now, a choice in that would reach the new record: so the number
+  // comes with the next thing that brings all the rest (see `sendAgain`).
+  const without = new Set(['subject', 'maybeSubject', ...(m.rows ? ['items', 'rows'] : [])]);
+  lost = lost.filter(({ SetCompositeProp: p }) => p?.id !== m.id || !without.has(p.name));
+  m.unsure = true;
+  // Edits of rows count on the ones before. All rows say the same, at once;
+  // where those are what was refused, the next ones may do better.
+  if (edits) renumber(m, m.unheard);
 }
 
 /**
@@ -3511,17 +3626,30 @@ function dispatch(events) {
       } else if (event.Undeliverable) {
         const { event: name, error } = event.Undeliverable;
         report('an event from the core was lost (a bug in aluminium)', `${name}: ${error}`);
+      } else if (event.Accepted) {
+        accepted(event.Accepted.batch);
       } else if (!event.Rejected) {
         shell.shellEvent(event);
       } else {
-        refused();
-        rejectedRequests(event.Rejected.error);
-        report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(event.Rejected.error));
+        rejected(event.Rejected);
       }
     });
     handlerWindow = null;
   }
   flushOps();
+}
+
+/** The core refused a batch. A host of an earlier wire does not say which. */
+function rejected({ error, batch, op: at }) {
+  if (batch && batch.generation !== GENERATION) return; // of the runtime before this one
+  // At op 0 it is the batch as a whole: the app quits, or this runtime is not
+  // the core's any more. Sent again, it would only be refused again.
+  const op = batch && at > 0 ? lostAfter(batch.number, at) : undefined;
+  if (op) refusedOp(op);
+  else if (!batch) refused();
+  rejectedRequests(error);
+  const [name] = op ? Object.keys(op) : [];
+  report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(error) + (name ? ` (op ${at}, ${name})` : ''));
 }
 
 // ---------------------------------------------------------------------------
@@ -3606,6 +3734,7 @@ export const __internals = {
   emitSelection,
   live: () => live,
   selectAgain,
+  sendAlone,
   batchNow,
   sendAgain,
   renumber,
@@ -3789,11 +3918,13 @@ export const __coverage = {
         const { props, client, handlers } = specOf(name);
         return [...props.keys(), ...client.keys(), ...handlers.keys()];
       }),
-  /** Have `watch` see each batch that is sent, as JSON. */
+  /** Have `watch` see each batch that is sent, as JSON: a text it returns is sent instead. */
   watchSent(watch) {
     watchSent = watch;
   },
   held,
+  /** How many batches the core has not answered for, and their size. */
+  journal: () => ({ batches: journal.length, size: journalSize, lost: lost.length }),
   /**
    * The op batch that mounting `view` would send, captured instead of
    * sent: the parity test checks what each builder and setter emits.
@@ -3811,7 +3942,7 @@ export const __coverage = {
     };
     try {
       buildApart(win.scope, win, () => forget(mountDetached(toView(view), win)));
-      return JSON.parse(batchJson(pending));
+      return JSON.parse(`[${bodyOf(pending)}]`);
     } finally {
       pending = saved;
       win.scope.dispose();

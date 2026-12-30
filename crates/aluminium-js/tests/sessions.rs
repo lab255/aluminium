@@ -151,6 +151,14 @@ fn rejected() {
     assert_eq!(reported.len(), 3, "{reported:?}");
 }
 
+/// The core refuses an op at every place of a batch, and in every other turn
+/// one of the repair as well: the turn is shown whole, at once.
+#[test]
+fn refusals() {
+    let reported = play_with("refusals", "refusals");
+    assert_eq!(reported.len(), 26, "{reported:?}");
+}
+
 /// Each refusal comes with a toast or a font in the turn, which the core has in
 /// a batch of its own; it cannot read the font either.
 #[test]

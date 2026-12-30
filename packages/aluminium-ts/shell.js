@@ -858,9 +858,7 @@ export function dropRequests(gone) {
 function send(what, by, win, make, gone) {
   const show = () => {
     const op = make();
-    if (!op) return;
-    I.flushOps(true);
-    I.host().send(JSON.stringify([op]));
+    if (op) I.sendAlone(op);
   };
   I.act(what, by, () => (win?.afterOpen ? win.afterOpen.push(show) : show()), gone);
 }
@@ -876,6 +874,9 @@ function answer(id, value) {
 export function settleRequests(gone) {
   for (const [id, request] of [...requests]) if (gone(request)) answer(id, null);
 }
+
+/** The core refused the request `id`: it is settled without an answer. */
+export const refusedRequest = (id) => answer(id, null);
 
 /** The window an option names, or else the one the app is busy with. */
 export function targetWindow(options, what) {
@@ -1062,7 +1063,7 @@ export function announce(message, options = {}) {
     if (!heard()) said = false;
     // Sent without the capability too: the core says once, in debug builds,
     // what is missing.
-    else I.host().send(JSON.stringify([{ Announce: { window: win ? win.id : null, message, priority } }]));
+    else I.sendAlone({ Announce: { window: win ? win.id : null, message, priority } });
   };
   const later = () => (win?.afterOpen ? win.afterOpen.push(show) : show());
   I.act('announce()', options.window?._by, later, () => (said = false));
