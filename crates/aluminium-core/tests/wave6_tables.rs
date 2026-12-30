@@ -2980,6 +2980,21 @@ fn a_headless_table_has_a_default() {
     assert!(table.sent.is_empty());
 }
 
+#[test]
+fn every_frame_drawn_waits_until_it_is_taken() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    f.ui.take_presented(f.table);
+    for i in 0..5000 {
+        f.apply(vec![Mutation::SelectRows {
+            id: f.table,
+            ranges: vec![range(i % 10, 1)],
+            lead: None,
+        }]);
+    }
+    assert_eq!(f.ui.take_presented(f.table).len(), 5000);
+    assert!(f.ui.take_presented(f.table).is_empty());
+}
+
 /// The first press is on the blank space below the rows, and rows come
 /// under the pointer before the second: a row clicked once.
 #[test]

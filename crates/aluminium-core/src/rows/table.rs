@@ -54,7 +54,14 @@ pub struct TablePolicy {
     /// Ctrl-Space toggles the lead row. Not on macOS, where it switches the
     /// input source.
     pub control_space: bool,
+    /// How many drawn frames wait for [`TableState::take_frames`] at most;
+    /// then the oldest go. Every one in the headless reference. In an app
+    /// nothing takes a native table's.
+    pub frames_kept: usize,
 }
+
+/// A few seconds of a native table's frames.
+const NATIVE_FRAMES: usize = 4096;
 
 impl TablePolicy {
     /// The headless reference's, with `platform`'s keyboard.
@@ -67,6 +74,7 @@ impl TablePolicy {
         Self {
             backend: "headless",
             bugs_panic: true,
+            frames_kept: usize::MAX,
             ..keys
         }
     }
@@ -76,18 +84,21 @@ impl TablePolicy {
         bugs_panic: false,
         primary: Modifiers::META,
         control_space: false,
+        frames_kept: NATIVE_FRAMES,
     };
     pub const GTK: Self = Self {
         backend: "aluminium-gtk",
         bugs_panic: false,
         primary: Modifiers::CONTROL,
         control_space: true,
+        frames_kept: NATIVE_FRAMES,
     };
     pub const WIN32: Self = Self {
         backend: "aluminium-windows",
         bugs_panic: false,
         primary: Modifiers::CONTROL,
         control_space: true,
+        frames_kept: NATIVE_FRAMES,
     };
 }
 
@@ -564,8 +575,18 @@ impl TableState {
             .unwrap_or_default()
     }
 
+    /// The frames recorded since the last call: at most the last
+    /// [`TablePolicy::frames_kept`], and never fewer than three quarters of
+    /// that once some have gone.
     pub fn take_frames(&mut self) -> Vec<PresentedFrame> {
         std::mem::take(&mut self.frames)
+    }
+
+    fn keep_frame(&mut self, frame: PresentedFrame) {
+        if self.frames.len() >= self.policy.frames_kept {
+            self.frames.drain(..self.policy.frames_kept / 4);
+        }
+        self.frames.push(frame);
     }
 
     /// Record a frame the table drew: each visible row's content, or a
@@ -589,11 +610,7 @@ impl TableState {
                 ));
             }
         }
-        // A driver that never asks keeps no more than a few seconds of them.
-        if self.frames.len() >= 4096 {
-            self.frames.drain(..1024);
-        }
-        self.frames.push(frame);
+        self.keep_frame(frame);
         self.frames.last().expect("just pushed")
     }
 
@@ -601,10 +618,7 @@ impl TableState {
     /// a row without an id is a placeholder, and a miss.
     pub fn push_frame(&mut self, frame: PresentedFrame) {
         self.misses += frame.rows.iter().filter(|r| r.id.is_none()).count() as u64;
-        if self.frames.len() >= 4096 {
-            self.frames.drain(..1024);
-        }
-        self.frames.push(frame);
+        self.keep_frame(frame);
     }
 
     // ---- mutations -----------------------------------------------------

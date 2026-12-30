@@ -817,7 +817,8 @@ impl HeadlessUi {
         self.event(Event::RowHeld { id, row, held });
     }
 
-    /// The frames of table or grid `id` drawn since the last call.
+    /// The frames of table or grid `id` drawn since the last call, all of
+    /// them.
     pub fn take_presented(&mut self, id: WidgetId) -> Vec<PresentedFrame> {
         if let Some(table) = self.tables.get_mut(&id) {
             return table.take_frames();
