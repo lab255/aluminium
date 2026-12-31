@@ -1031,7 +1031,7 @@ export function useWindow() {
  * (DESIGN_SYSTEM.md §6.3). The window root is a column pinned to the
  * window's content size. A column-like root view (Column, Scroll, Surface)
  * grows along it unless the app gave it a height or a grow factor of its
- * own, so its `justify`, Spacers and growing children act on the whole
+ * own (one that fills by default grows with a height too), so its `justify`, Spacers and growing children act on the whole
  * window. A Row or a single control keeps its content height. The rule
  * passes through a Dyn (its host column fills, and so does every view it
  * builds) and a scope, which has the layout of its content; a keyed List at the root is several siblings, which stack.
@@ -1059,7 +1059,18 @@ function fillWindow(view) {
   if (view instanceof Component && view.spec.hasLayout && view.spec.slots.some((s) => !s.aside) && !ROW_COMPONENTS.has(view.spec.name)) {
     return filled(view);
   }
+  if (fillsByDefault(view) && (view.style.height !== undefined || view.layout.has('height'))) return filled(view);
   return view;
+}
+
+/** The components that fill the space left along their parent, and the props that
+ *  have them take their own size instead: `crate::style::Fills` in the core. */
+const FILLING = { CellGrid: ['columns', 'rows'], List: ['sizing', 'maxVisibleRows'], LogView: [], SplitView: [], Table: [], WebView: [] };
+
+function fillsByDefault(view) {
+  if (view.kind === 'scroll') return true;
+  if (!(view instanceof Component) || !Object.hasOwn(FILLING, view.spec.name)) return false;
+  return !FILLING[view.spec.name].some((name) => view.values.has(name));
 }
 
 const fillIfView = (out) => (out instanceof V || out instanceof Component ? fillWindow(out) : out);
@@ -1074,6 +1085,7 @@ const ROW_COMPONENTS = new Set(['HStack', 'StatusBar']);
 function filled(view) {
   const copy = Object.assign(Object.create(Object.getPrototypeOf(view)), view);
   copy.style = Object.assign({}, view.style);
+  if (fillsByDefault(view)) copy.style.flex_grow ??= 1;
   fill(copy.style);
   return copy;
 }
@@ -1787,7 +1799,6 @@ export function Divider() { return new V('divider'); }
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content) {
   const v = container('scroll', [content]);
-  v.style.flex_grow = 1;
   v.style.align_self = 'Stretch';
   return v;
 }
@@ -2548,8 +2559,10 @@ function configureComponent(m, view, win, fresh, content) {
   if (!kept('layout')) {
     for (const [name, value] of view.layout) {
       const [field, convert] = LAYOUT_PROPS[name];
-      track(value, convert, (wire) => {
-        style[field] = wire;
+      // Undefined says nothing, as when the prop is not there.
+      track(value, (v) => (v === undefined ? view.style[field] : convert(v)), (wire) => {
+        if (wire === undefined) delete style[field];
+        else style[field] = wire;
         sendStyle();
       });
     }

@@ -2,6 +2,29 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Every view that fills its space keeps the size it is given
+
+What the next section says of `CellGrid` now goes for `Scroll`, `List`, `Table`,
+`WebView`, `LogView` and `SplitView` too, in Rust, TypeScript and React: a grow
+factor that the app says wins, then a size, and only without either does the
+view fill the space left in its column or row. A `ui.List` with `height: 100` in
+a column with 700 points was 700 high, and is 100. If it is to fill, take the
+size away, make it a minimum, or say `grow`:
+
+```ts
+ui.List({ ...props, height: 100, grow: 1 })
+```
+
+`grow: 0` now keeps such a view from filling in TypeScript and React, as
+`.flex_grow(0.0)` does in Rust. A view that is all of a window's content still
+has the window's height.
+
+With wire NEXT the grow factor of a `Style` is optional. A client in another
+language says nothing of it by leaving `flex_grow` out or with `null`; 0, which
+said nothing before, now means that the view does not fill. A `Scroll` node of
+which the client says nothing fills too: `flex_grow: 1` is no longer needed. In
+Rust `Style::default()` says nothing.
+
 ## A `CellGrid` keeps the size it is given
 
 A grid without a fixed number of `columns` and `rows` fills its column or row.

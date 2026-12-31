@@ -501,3 +501,70 @@ fn a_clients_grid_fills_only_where_it_has_no_size() {
         }
     }
 }
+
+/// What a client says of any view that fills its space: a grow factor wins, 0
+/// too, then a size, and taken back the view fills again. A size across the line
+/// has no say in it.
+#[test]
+fn a_clients_grow_factor_wins_over_its_size_and_the_size_over_filling() {
+    let composite = |name: &str| {
+        let spec = registry().iter().find(|s| s.name == name).unwrap();
+        filled(spec)
+    };
+    let mut scroll = vec![primitive(1, NodeKind::Scroll)];
+    scroll.extend(label(10, "a line"));
+    scroll.push(insert(1, 10));
+    let mut views = vec![("Scroll", scroll)];
+    for name in [
+        "List",
+        "Table",
+        "WebView",
+        "LogView",
+        "SplitView",
+        "CellGrid",
+    ] {
+        views.push((name, composite(name)));
+    }
+    for (name, node) in views {
+        for row in [false, true] {
+            let mut ui = client(&in_a_line(row, node.clone()));
+            // Said nothing, without a `SetStyle` too.
+            let filled = length_of(&ui, row);
+            assert!(filled > 200.0, "{name} in a row {row}: {filled}");
+            let said = |along: Option<f32>, across: Option<f32>, grow: Option<f32>| {
+                let dim = |size: Option<f32>| size.map_or(Dim::Auto, Dim::Px);
+                let (width, height) = if row {
+                    (along, across)
+                } else {
+                    (across, along)
+                };
+                let mut style = Style {
+                    width: dim(width),
+                    height: dim(height),
+                    ..Style::default()
+                };
+                style.say_grow(grow);
+                style
+            };
+            let nothing = said(None, None, None);
+            let mut now = |style: &Style| {
+                ui.core().apply_ops(&[restyle(1, style)]).unwrap();
+                ui.flush();
+                length_of(&ui, row)
+            };
+            for (style, expected) in [
+                (said(Some(120.0), None, None), 120.0),
+                (nothing.clone(), filled),
+                (said(Some(120.0), None, Some(1.0)), filled),
+                (said(Some(120.0), None, Some(0.0)), 120.0),
+                (nothing.clone(), filled),
+                (said(None, Some(90.0), None), filled),
+            ] {
+                assert_eq!(now(&style), expected, "{name} in a row {row}: {style:?}");
+            }
+            let its_own = now(&said(None, None, Some(0.0)));
+            assert!(its_own < filled, "{name} in a row {row}: {its_own}");
+            assert_eq!(now(&nothing), filled, "{name} in a row {row}, taken back");
+        }
+    }
+}

@@ -243,6 +243,31 @@ fn a_page_fills_and_keeps_the_window_margin() {
     }
 }
 
+/// A scroll view of which the app says nothing takes what the rest of a page
+/// leaves, as one that grows does, however much is in it; and with a height it
+/// has that.
+#[test]
+fn a_scroll_view_in_a_page_takes_the_rest_or_its_height() {
+    let shown = |said: fn(Scroll) -> Scroll| {
+        let ui = run(LayoutMetrics::macos(), 500.0, 400.0, move || {
+            let tall = Surface::new().width(50.0).height(2000.0);
+            Page::new()
+                .child(Text::new("first"))
+                .child(said(Scroll::new(tall)).test_id("list"))
+                .child(Text::new("last"))
+                .into()
+        });
+        let list = ui.widget(ui.find_by_test_id("list").unwrap()).frame;
+        (frame(&ui, "first"), list, frame(&ui, "last"))
+    };
+    let rest = shown(|s| s);
+    assert_eq!(rest, shown(|s| s.grow()));
+    assert!(rest.1.height > 250.0, "{rest:?}");
+    let sized = shown(|s| s.height(120.0));
+    assert_eq!(sized.1.height, 120.0);
+    assert_eq!(sized.0.height, rest.0.height);
+}
+
 #[test]
 fn a_page_inside_a_container_fills_it_and_follows_a_theme_scope() {
     let ui = run(LayoutMetrics::macos(), 400.0, 300.0, || {

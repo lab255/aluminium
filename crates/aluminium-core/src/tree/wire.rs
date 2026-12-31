@@ -99,7 +99,7 @@ mod style {
     use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
+        Align, Dim, Edges, Fills, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
         LayoutTokens, Style,
     };
     use crate::theme::{Insets, Length};
@@ -147,7 +147,8 @@ mod style {
         min_height: WireDim,
         max_width: WireDim,
         max_height: WireDim,
-        flex_grow: f32,
+        /// `None` where nothing was said: a view that fills its space does.
+        flex_grow: Option<f32>,
         flex_shrink: f32,
         flex_basis: WireDim,
         padding: WireEdges,
@@ -461,7 +462,8 @@ mod style {
             min_height,
             max_width,
             max_height,
-            flex_grow,
+            flex_grow: _,
+            no_grow: _,
             flex_shrink,
             flex_basis,
             padding,
@@ -500,7 +502,7 @@ mod style {
             min_height: dim(min_height),
             max_width: dim(max_width),
             max_height: dim(max_height),
-            flex_grow,
+            flex_grow: style.grow_said(),
             flex_shrink,
             flex_basis: dim(flex_basis),
             padding: edges(padding),
@@ -526,14 +528,15 @@ mod style {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Style, D::Error> {
         let w = WireStyle::deserialize(d)?;
-        Ok(Style {
+        let mut style = Style {
             width: from_dim(w.width),
             height: from_dim(w.height),
             min_width: from_dim(w.min_width),
             min_height: from_dim(w.min_height),
             max_width: from_dim(w.max_width),
             max_height: from_dim(w.max_height),
-            flex_grow: w.flex_grow,
+            flex_grow: 0.0,
+            no_grow: false,
             flex_shrink: w.flex_shrink,
             flex_basis: from_dim(w.flex_basis),
             padding: from_edges(w.padding),
@@ -549,14 +552,16 @@ mod style {
             wrap: w.wrap,
             text_align: w.text_align,
             control_size: w.control_size,
-            fills: false,
+            fills: Fills::No,
             tokens: from_tokens::<D::Error>(w.tokens)?,
             font_weight: w.font_weight,
             line_height: w.line_height,
             absolute: None,
             control_kind: None,
             semantics: from_semantics(w.semantics),
-        })
+        };
+        style.say_grow(w.flex_grow);
+        Ok(style)
     }
 
     /// The mirror's enums are wire tags too: each variant encodes as its
@@ -884,6 +889,7 @@ mod tests {
             max_width: Dim::Percent(100.0),
             max_height: Dim::Px(2.0),
             flex_grow: 1.0,
+            no_grow: false,
             flex_shrink: 0.0,
             flex_basis: Dim::Percent(25.0),
             padding: Edges {
@@ -909,7 +915,7 @@ mod tests {
             wrap: true,
             text_align: TextAlign::Center,
             control_size: crate::protocol::ControlSize::Small,
-            fills: false,
+            fills: crate::style::Fills::No,
             // Not encoded (see `serialize`).
             tokens: None,
             font_weight: None,
@@ -924,14 +930,14 @@ mod tests {
     fn style_golden_bytes() {
         // version; width Px(10); height Percent(50); min_width Auto;
         // min_height Px(1); max_width Percent(100); max_height Px(2);
-        // grow 1, shrink 0, basis Percent(25); padding 1-4; margin 5-8;
+        // Some(grow 1), shrink 0, basis Percent(25); padding 1-4; margin 5-8;
         // gap 9; Some(Stretch 3), Some(SpaceEvenly 5), Some(Center 1);
         // Some(13.0); bold; Mono (1); Some(ff0080ff); wrap; Center;
         // Small; then version 4's font_weight, line_height, tokens and
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "1b0100002041020000484200010000803f020000c84201000000400000803f\
+            "1b0100002041020000484200010000803f020000c8420100000040010000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -955,7 +961,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "1b000000000000000000000000803f00000000000000000000000000000000\
+                    "1b000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -1457,6 +1463,7 @@ mod tests {
                 min_width: self.dim(),
                 max_height: self.dim(),
                 flex_grow: self.f32(),
+                no_grow: false,
                 flex_basis: self.dim(),
                 padding: self.edges(),
                 margin: self.edges(),
@@ -1846,6 +1853,20 @@ mod tests {
             round_trip(&rng.style());
         }
         round_trip(&Style::default());
+        let mut style = Style::default();
+        style.say_grow(Some(0.0));
+        round_trip(&style);
+    }
+
+    /// 0 is something that a client says, and not what is there without it.
+    #[test]
+    fn a_style_tells_a_grow_factor_of_0_from_none() {
+        for said in [None, Some(0.0), Some(2.0)] {
+            let mut style = Style::default();
+            style.say_grow(said);
+            let there: Style = decode(&encode(&style).unwrap()).unwrap();
+            assert_eq!(there.grow_said(), said);
+        }
     }
 
     /// The listener bits are on the wire too.

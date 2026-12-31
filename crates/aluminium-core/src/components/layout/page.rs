@@ -2,7 +2,7 @@
 
 use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
-use crate::style::{Align, Dim, Edges, HeightToken, WidthToken};
+use crate::style::{Align, Dim, Edges, Fills, HeightToken, WidthToken};
 use crate::theme::{Insets, Length, Space, TextRole};
 use crate::view::{Column, ElementKind, ScopedView, Scroll, Text, View, ViewNode};
 
@@ -230,8 +230,14 @@ fn list_fills_the_rest(child: View) -> View {
         node => return View { node, place },
     };
     let s = &mut el.style;
-    if el.kind == ElementKind::Scroll && s.flex_grow > 0.0 {
-        if s.flex_basis == Dim::Auto {
+    let fills = match s.grow_said() {
+        Some(grow) => grow > 0.0,
+        None => s.fills != Fills::No && s.height == Dim::Auto,
+    };
+    if el.kind == ElementKind::Scroll && fills {
+        if s.grow_said().is_none() {
+            s.fills = Fills::FromNothing;
+        } else if s.flex_basis == Dim::Auto {
             s.flex_basis = Dim::Px(0.0);
         }
         if s.min_height == Dim::Auto {
