@@ -1981,7 +1981,8 @@ that widget until the `Up` of the same button:
 * If a modal surface (`Prop::Modal`) comes over the capturing widget, its
   capture ends in the same way, in the batch that shows the surface. The
   release reports nothing, not even once the surface has gone. A cell grid's
-  drag ends so too. See "Modal surfaces" for what a native control does.
+  drag ends so too. An `Up` that was still to be told as the surface came is
+  told as that `Cancel`, if its `Down` was. See "Modal surfaces" for what a native control does.
 * If the capturing widget is destroyed, end the capture silently.
 * A `Clickable(true)` surface still reports `Clicked` when a primary press
   that started on it ends over it, after the `Up`. A press that was

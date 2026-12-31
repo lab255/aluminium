@@ -23,14 +23,16 @@
 //! is being composed is cancelled before anything else gets the focus, and
 //! what holds the pointer lets go of it. One input can also come to two events,
 //! and the app's answer to the first be a dialog: the second is not told
-//! ([`too_late`]). That holds when the dialog is gone again by then: what the
+//! ([`too_late`]), and if it is the release of a press the app has heard of,
+//! the press is told to be taken away ([`taken_away`]). That holds when the
+//! dialog is gone again by then: what the
 //! user did before it is not done after it. So an input that goes on after the
 //! app was told of it asks whether one came since it [`Began`] (`modals.rs`).
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, PointerEvent, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::modals::Began;
 use super::state::State;
@@ -186,6 +188,25 @@ fn forget_unusable(shared: &Win32Content) {
             root.is_some_and(|root| still_usable(shared, &st, root, *control).is_some())
         });
     }
+}
+
+/// `event`, whose turn it is, as `Cancel`, if it is the release of a press that
+/// the app has heard of and a modal surface came since it was queued: every
+/// `Down` ends once, and with an `Up` the app would do what was let go for. The
+/// capture is gone by then, so nothing else ends it.
+pub(super) fn taken_away(shared: &Win32Content, began: Began, event: &Event) -> Option<Event> {
+    let Event::Pointer(up) = event else {
+        return None;
+    };
+    let st = shared.state.borrow();
+    let heard = shared.unheard_press.get() != Some(up.id);
+    if up.phase != PointerPhase::Up || !heard || !began.is_late(shared, &st, up.id) {
+        return None;
+    }
+    // Where the app last heard of it, as any other `Cancel`.
+    let (x, y) = st.content.widgets.get(&up.id.0)?.last_pointer;
+    let cancel = PointerEvent::new(up.id, PointerPhase::Cancel, x, y);
+    Some(Event::Pointer(cancel.button(up.button)))
 }
 
 /// Whether `event`, whose turn it is, says what the user did to something that

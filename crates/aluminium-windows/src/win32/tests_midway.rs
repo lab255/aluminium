@@ -324,6 +324,89 @@ fn a_release_that_opens_a_dialog_is_no_click() {
     }
 }
 
+/// The release comes while the app still answers the press, or something before
+/// it, and that answer opens a dialog. A press the app has heard of ends with
+/// `Cancel`, and one it has not is not told at all.
+#[test]
+fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
+    let _serial = serial();
+    use PointerPhase::{Cancel, Down, Up};
+    for kind in [WidgetKind::Surface, WidgetKind::CellGrid] {
+        for heard in [true, false] {
+            for answer in Answer::ALL {
+                let pad = Rc::new(Cell::new(HWND::default()));
+                let clicks = Rc::new(Cell::new(0));
+                let (its, counts) = (pad.clone(), clicks.clone());
+                let mut on = midway(move || {
+                    let (of_press, of_go) = (its.clone(), its.clone());
+                    let counts = counts.clone();
+                    let pressed = move |phase| {
+                        if heard && phase == PointerPhase::Down {
+                            send(of_press.get(), WM_LBUTTONUP, 0, at(30, 9));
+                            answer.give();
+                        }
+                    };
+                    let below: View = match kind {
+                        WidgetKind::Surface => Surface::new()
+                            .width(200.0)
+                            .height(40.0)
+                            .on_pointer(move |e| pressed(e.phase))
+                            .on_click(move || counts.set(counts.get() + 1))
+                            .into(),
+                        _ => CellGrid::new(&CellGridHandle::new())
+                            .size(GridSize::Fixed {
+                                columns: 20,
+                                rows: 4,
+                            })
+                            .mouse(CellMouse::Report)
+                            .on_input(move |input| {
+                                if let CellInput::Pointer(e) = input {
+                                    if matches!(e.action, CellPointerAction::Press(_)) {
+                                        pressed(PointerPhase::Down);
+                                    }
+                                }
+                            })
+                            .into(),
+                    };
+                    let go = Button::new("Go").on_click(move || {
+                        send(of_go.get(), WM_LBUTTONDOWN, 1, at(20, 8));
+                        send(of_go.get(), WM_LBUTTONUP, 0, at(30, 9));
+                        answer.give();
+                    });
+                    Column::new().child(go).child(below).into()
+                });
+                pad.set(on.hwnd(kind, 0));
+                on.driver.take_events();
+                match heard {
+                    true => send(pad.get(), WM_LBUTTONDOWN, 1, at(20, 8)),
+                    false => send(on.hwnd(WidgetKind::Button, 0), BM_CLICK, 0, 0),
+                };
+                on.driver.run_for(Duration::from_millis(50));
+                let what = format!("{kind:?}, heard: {heard}, {answer:?}");
+                answer.was_given(&on, &what);
+                let events = on.driver.take_events();
+                let expected: &[PointerPhase] = match (answer.comes(), heard) {
+                    (false, _) => &[Down, Up],
+                    (true, true) => &[Down, Cancel],
+                    (true, false) => &[],
+                };
+                assert_eq!(phases(&events), expected, "{what}");
+                let click = kind == WidgetKind::Surface && !answer.comes();
+                assert_eq!(clicks.get(), u32::from(click), "{what}");
+                let at = |phase| {
+                    events.iter().find_map(|e| match e {
+                        Event::Pointer(e) if e.phase == phase => Some((e.x, e.y, e.button)),
+                        _ => None,
+                    })
+                };
+                if kind == WidgetKind::Surface && heard && answer.comes() {
+                    assert_eq!(at(Cancel), at(Down), "{what}: where it was last");
+                }
+            }
+        }
+    }
+}
+
 /// A press held on `hwnd` as the dialog comes ends there. What the pointer
 /// does after goes to nobody, and what `shown` says stays.
 #[track_caller]

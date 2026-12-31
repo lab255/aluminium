@@ -747,8 +747,11 @@ fn note_change(shared: &Win32Content, mutation: &Mutation) {
 /// app's. `None` when that is all there is to it.
 ///
 /// Nor is anything told of what a dialog has come over in the meantime
-/// (`set_aside.rs`).
+/// (`set_aside.rs`), but that a press it has heard of was taken away.
 fn telling(shared: &Rc<Win32Content>, began: Began, event: Event) -> Option<Event> {
+    if let Some(cancel) = set_aside::taken_away(shared, began, &event) {
+        return Some(cancel);
+    }
     if set_aside::too_late(shared, began, &event) {
         return None;
     }
