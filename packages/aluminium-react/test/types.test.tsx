@@ -3,7 +3,7 @@ import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
   Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, LogView, NavigationSplit, Page, run, Section, Select, signal, Slider,
   StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView, type Handle,
-} from '@aluminium/react';
+} from '@able.online/aluminium-react';
 
 const count = signal(0);
 const name = signal('');

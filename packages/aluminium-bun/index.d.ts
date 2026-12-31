@@ -1,9 +1,9 @@
-// @aluminium/bun: run Aluminium apps on Bun, the UI on the main
+// @able.online/aluminium-bun: run Aluminium apps on Bun, the UI on the main
 // thread and the app's JavaScript in a worker (docs/TYPESCRIPT.md).
 
-import type { Entry, OpenOptions, RunOptions, Session } from 'aluminium/host/runner.js';
+import type { Entry, OpenOptions, RunOptions, Session } from '@able.online/aluminium/host/runner.js';
 
-export type { DriverCommand, Entry, OpenOptions, RunOptions, Session } from 'aluminium/host/runner.js';
+export type { DriverCommand, Entry, OpenOptions, RunOptions, Session } from '@able.online/aluminium/host/runner.js';
 
 /**
  * Run the app whose entry module is `entry` (a path or file URL) until it

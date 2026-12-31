@@ -44,8 +44,8 @@ import {
   useBreakpoint,
   useAppearance,
   run,
-} from 'aluminium';
-import type { ImageFit, Signal, StackBuilder } from 'aluminium';
+} from '@able.online/aluminium';
+import type { ImageFit, Signal, StackBuilder } from '@able.online/aluminium';
 
 /** The default theme's spacing steps, in points (see the header). */
 const SPACE = { xs: 4, related: 6, control: 8, sm: 8, md: 12, lg: 16, group: 20 };

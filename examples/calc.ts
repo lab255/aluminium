@@ -11,7 +11,7 @@
 // Run natively:            cargo run -p alu -- run examples/calc.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/calc.ts --headless
 
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 // ---- State machine ------------------------------------------------------
 
