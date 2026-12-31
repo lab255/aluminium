@@ -2232,7 +2232,7 @@ impl HeadlessUi {
 
     /// The topmost (last in document order) visible modal surface in
     /// `window`, if one is shown.
-    fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
+    pub fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
         self.widgets_in_order(window)
             .into_iter()
             .rev()

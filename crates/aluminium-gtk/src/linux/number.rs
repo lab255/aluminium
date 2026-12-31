@@ -31,6 +31,31 @@ const MOST_CHARS: i32 = 10;
 /// The key the backend's [`Allocated`] is under, on a spin button.
 const ALLOCATED: &str = "alu-number-allocated";
 
+/// The object data key of a spin button's [`State::shows`].
+const SHOWS: &str = "alu-number-shows";
+
+/// Whether `widget` is a number field, or its text, that is writing its own
+/// value out: no edit of the user's. True inside [`NumberField::show`] only.
+pub(super) fn shows(widget: &gtk4::Widget) -> bool {
+    let spin = widget.ancestor(gtk4::SpinButton::static_type());
+    spin.is_some_and(|spin| {
+        // SAFETY: `NumberField::new` only ever stores an `Rc<Cell<bool>>`
+        // under the key.
+        let shows = unsafe { spin.data::<Rc<Cell<bool>>>(SHOWS) };
+        shows.is_some_and(|s| unsafe { s.as_ref() }.get())
+    })
+}
+
+/// How a field's value changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// The text in it was taken: the field refuses an edit it may not have,
+    /// so that is one from before.
+    Typed,
+    /// A step, or assistive technology.
+    Other,
+}
+
 /// What hears a spin button's minimum width each time it is laid out.
 type Allocated = Rc<dyn Fn(i32)>;
 
@@ -102,6 +127,8 @@ struct State {
     last_raw: Cell<f64>,
     /// True while this backend changes the adjustment itself.
     ours: Cell<bool>,
+    /// See [`shows`].
+    shows: Rc<Cell<bool>>,
     /// The minimum width the core was last told.
     needs: Cell<i32>,
     /// The font its text is drawn in.
@@ -111,7 +138,7 @@ struct State {
 impl NumberField {
     /// `on_change` receives every change of the exact value, whatever its
     /// source (the caller's dispatch drops programmatic ones).
-    pub(crate) fn new(on_change: impl Fn(f64) + 'static) -> Self {
+    pub(crate) fn new(on_change: impl Fn(f64, Change) + 'static) -> Self {
         // Placeholder range and step; the contract sends `Range` (and the
         // builder always sends `Step`) at create time.
         let spin = gtk4::SpinButton::with_range(0.0, 1.0, 1.0);
@@ -126,11 +153,14 @@ impl NumberField {
             unit: Cell::new(1.0),
             last_raw: Cell::new(0.0),
             ours: Cell::new(false),
+            shows: Rc::default(),
             needs: Cell::new(-1),
             font: RefCell::default(),
         });
+        // SAFETY: `shows` reads this type under the key.
+        unsafe { spin.set_data(SHOWS, state.shows.clone()) };
         let field = NumberField { spin, state };
-        let on_change: Rc<dyn Fn(f64)> = Rc::new(on_change);
+        let on_change: Rc<dyn Fn(f64, Change)> = Rc::new(on_change);
 
         // Typing: Enter, focus-out or `update()` asks for the typed value.
         let typed = field.clone();
@@ -144,7 +174,7 @@ impl NumberField {
                     let value = clamp(value, typed.state.min.get(), typed.state.max.get());
                     if value != current {
                         typed.commit(value);
-                        notify(value);
+                        notify(value, Change::Typed);
                     }
                 }
             }
@@ -153,11 +183,8 @@ impl NumberField {
         });
 
         let shown = field.clone();
-        field.spin.connect_output(move |spin| {
-            let text = props::format_number(shown.value());
-            if spin.text() != text {
-                spin.set_text(&text);
-            }
+        field.spin.connect_output(move |_| {
+            shown.show();
             gtk4::glib::Propagation::Stop
         });
 
@@ -194,7 +221,7 @@ impl NumberField {
                 // technology after this handler: announce once it has.
                 let later = stepped.clone();
                 gtk4::glib::idle_add_local_once(move || later.announce());
-                on_change(value);
+                on_change(value, Change::Other);
             }
         });
         field
@@ -283,6 +310,16 @@ impl NumberField {
         self.spin.set_width_chars(chars as i32);
     }
 
+    /// Show the value held, whatever has come over the field ([`shows`]).
+    fn show(&self) {
+        let text = props::format_number(self.value());
+        if self.spin.text() != text {
+            let was = self.state.shows.replace(true);
+            self.spin.set_text(&text);
+            self.state.shows.set(was);
+        }
+    }
+
     /// Hold `value` exactly and show it; the adjustment follows in units.
     fn commit(&self, value: f64) {
         let state = &self.state;
@@ -291,10 +328,7 @@ impl NumberField {
         self.spin.adjustment().set_value(value / state.unit.get());
         state.ours.set(false);
         state.last_raw.set(self.spin.adjustment().value());
-        let text = props::format_number(value);
-        if self.spin.text() != text {
-            self.spin.set_text(&text);
-        }
+        self.show();
         self.announce();
     }
 
@@ -337,10 +371,7 @@ impl NumberField {
         self.spin.set_climb_rate(step);
         state.ours.set(false);
         state.last_raw.set(self.spin.adjustment().value());
-        let text = props::format_number(state.value.get());
-        if self.spin.text() != text {
-            self.spin.set_text(&text);
-        }
+        self.show();
         self.announce();
     }
 }

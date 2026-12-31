@@ -1309,12 +1309,32 @@ pub(crate) mod atspi {
         Ok(reply.child_value(0).get::<bool>().unwrap_or(false))
     }
 
-    /// Set the value of widget `id`, as assistive technology does.
-    pub(crate) fn set_value(shared: &Shared, id: WidgetId, value: f64) -> Result<(), String> {
+    /// Set the value of widget `id` to each of `values`, as assistive
+    /// technology does: all are sent before the first is answered.
+    pub(crate) fn set_values(shared: &Shared, id: WidgetId, values: &[f64]) -> Result<(), String> {
+        const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
         let bus = Bus::connect()?;
         let node = locate(&bus, shared, id)?;
-        let args = ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
-        bus.call(&node, "org.freedesktop.DBus.Properties", "Set", Some(&args))?;
+        let args =
+            |value: f64| ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
+        let Some((last, others)) = values.split_last() else {
+            return Ok(());
+        };
+        for value in others {
+            bus.conn.call(
+                Some(&node.bus),
+                &node.path,
+                PROPERTIES,
+                "Set",
+                Some(&args(*value)),
+                None,
+                gio::DBusCallFlags::NONE,
+                TIMEOUT_MS,
+                gio::Cancellable::NONE,
+                |_| {},
+            );
+        }
+        bus.call(&node, PROPERTIES, "Set", Some(&args(*last)))?;
         Ok(())
     }
 

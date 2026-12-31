@@ -324,7 +324,12 @@ impl GtkTestDriver {
 
     /// Set `id`'s value over AT-SPI, as a screen reader does.
     pub fn a11y_set_value(&mut self, id: WidgetId, value: f64) -> Result<(), String> {
-        a11y::atspi::set_value(&self.shared, id, value)
+        self.a11y_set_values(id, &[value])
+    }
+
+    /// The same with each of `values`, all sent before one is answered.
+    pub fn a11y_set_values(&mut self, id: WidgetId, values: &[f64]) -> Result<(), String> {
+        a11y::atspi::set_values(&self.shared, id, values)
     }
 
     /// Replace `id`'s text over AT-SPI, as a screen reader does.

@@ -828,7 +828,7 @@ impl SurfaceView {
         let (Some(value), Some(shared)) = (value, self.ivars().shared.upgrade()) else {
             return false;
         };
-        if shared.refuse_input(self.window()) {
+        if shared.refuse_change(self) {
             return false;
         }
         shared.dispatch(Event::AccessibilityAdjusted {
@@ -1304,7 +1304,7 @@ impl SurfaceView {
             return;
         }
         if let Some(shared) = self.ivars().shared.upgrade() {
-            if shared.refuse_input(self.window()) {
+            if shared.refuse_change(self) {
                 return;
             }
             shared.dispatch(Event::Clicked {

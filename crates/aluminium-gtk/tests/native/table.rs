@@ -1871,6 +1871,9 @@ fn tables_switched_into_a_kit_settle_and_paint() {
         !d.presented(id).unwrap().is_empty(),
         "the platform's tables painted"
     );
+    // Over the table, the pointer has GTK fade its scroll bar in and out
+    // again: frames that come to an end.
+    d.pointer_move(id, 100.0, 100.0).unwrap();
     design.set(1);
     d.flush();
     d.pump(SETTLE);
@@ -1878,18 +1881,20 @@ fn tables_switched_into_a_kit_settle_and_paint() {
     let painted = pump_until(&mut d, Duration::from_secs(5), |d| {
         d.presented(id).is_ok_and(|f| !f.is_empty())
     });
-    let window = d.window(W).unwrap();
-    let pending = window.frame_clock().map(|c| c.frame_counter());
-    d.pump(Duration::from_millis(500));
-    let later = window.frame_clock().map(|c| c.frame_counter());
-    println!("table kit: painted {painted}, frames over 0.5 s idle: {pending:?} -> {later:?}");
+    let clock = d.window(W).unwrap().frame_clock().expect("a frame clock");
+    let mut counts = Vec::new();
+    let rests = pump_until(&mut d, Duration::from_secs(5), |d| {
+        let (before, start) = (clock.frame_counter(), Instant::now());
+        while start.elapsed() < Duration::from_millis(500) {
+            d.pump(Duration::from_millis(20));
+        }
+        counts.push(clock.frame_counter() - before);
+        counts.last() < Some(&10)
+    });
+    println!("table kit: painted {painted}, frames in each 0.5 s: {counts:?}");
     assert!(painted, "the kit's table never painted");
     assert_frames_whole(&mut d, id);
-    let frames = later.unwrap_or(0) - pending.unwrap_or(0);
-    assert!(
-        frames < 10,
-        "the window keeps laying out: {frames} frames in 0.5 s idle"
-    );
+    assert!(rests, "the window keeps laying out: {counts:?} frames");
     // Inside the kit's border the rows start where the model has them.
     let adj = d.table_scrolled(id).unwrap().vadjustment();
     assert_eq!(adj.value(), 0.0, "GTK scrolled off the top");

@@ -540,7 +540,7 @@ fn scope(shared: &Shared, window: WindowId) -> Option<Scope> {
 }
 
 /// The topmost modal surface of `window`.
-fn topmost_modal(shared: &Shared, window: WindowId) -> Option<WidgetId> {
+pub(super) fn topmost_modal(shared: &Shared, window: WindowId) -> Option<WidgetId> {
     scope(shared, window).map(|scope| scope.modal)
 }
 
@@ -650,12 +650,7 @@ fn composing(shared: &Shared, window: WindowId) -> bool {
     let Some(focus) = gtk4::prelude::RootExt::focus(&gtk_window) else {
         return false;
     };
-    // SAFETY: `ime::track` only ever stores a `bool` under the key.
-    unsafe {
-        focus
-            .data::<bool>(super::ime::PREEDIT)
-            .is_some_and(|p| *p.as_ref())
-    }
+    super::ime::marked(&focus)
 }
 
 /// The focused core widget of `window`, if it can take focus.
@@ -682,10 +677,20 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// Whether `focus`, a widget of GTK's in `window`, is behind a modal surface.
-pub(super) fn is_behind_modal(shared: &Shared, window: WindowId, focus: &gtk4::Widget) -> bool {
-    let id = focus::widget_for(&shared.state.borrow(), focus);
-    scope(shared, window).is_some_and(|scope| !id.is_some_and(|id| scope.holds(id)))
+/// Whether `widget`, one of GTK's in `window`, is behind a modal surface: in
+/// the content before it, or in the window's own chrome.
+pub(super) fn is_behind_modal(shared: &Shared, window: WindowId, widget: &gtk4::Widget) -> bool {
+    let id = focus::widget_for(&shared.state.borrow(), widget);
+    topmost_modal(shared, window)
+        .is_some_and(|modal| id.is_none_or(|id| before(shared, window, modal).contains(&id)))
+}
+
+/// The widgets of `window` before its surface `modal` in document order,
+/// hidden ones too: a control in a dialog that hides is not behind it.
+pub(super) fn before(shared: &Shared, window: WindowId, modal: WidgetId) -> Vec<WidgetId> {
+    let mut order = focus::document_order(shared, window, false);
+    order.truncate(order.iter().position(|id| *id == modal).unwrap_or(0));
+    order
 }
 
 /// The widgets of `window` whose keys count, in document order: the visible

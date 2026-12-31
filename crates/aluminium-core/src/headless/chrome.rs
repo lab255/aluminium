@@ -715,7 +715,8 @@ impl HeadlessUi {
     }
 
     /// Click a toolbar button as the user would: nothing happens for a
-    /// disabled or unknown item (the platform greys it out).
+    /// disabled or unknown item (the platform greys it out), or behind a
+    /// modal surface, where every item is.
     pub fn click_toolbar(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
         let found = self
             .windows
@@ -723,7 +724,7 @@ impl HeadlessUi {
             .and_then(|w| w.toolbar.as_ref())
             .and_then(|t| t.items.iter().find(|i| i.id == item))
             .ok_or_else(|| format!("no toolbar item {item:?} in {window:?}"))?;
-        if !found.enabled {
+        if !found.enabled || self.topmost_modal(window).is_some() {
             return Err(format!("toolbar item {item:?} is disabled"));
         }
         if found.kind != ToolbarItemKind::Button {
@@ -773,7 +774,9 @@ impl HeadlessUi {
             .and_then(|t| t.items.iter().find(|i| i.id == item))
             .expect("unknown toolbar item");
         assert!(
-            matches!(found.kind, ToolbarItemKind::Search { .. }) && found.enabled,
+            matches!(found.kind, ToolbarItemKind::Search { .. })
+                && found.enabled
+                && self.topmost_modal(window).is_none(),
             "toolbar item {item:?} is not an enabled search field"
         );
         self.windows
