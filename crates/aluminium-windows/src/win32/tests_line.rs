@@ -100,6 +100,8 @@ struct Answers {
     popup: Option<(HWND, WindowId)>,
     /// Emitted at the next mutation it applies.
     in_apply: Option<Event>,
+    /// Written by the core the next time a key that waited is offered.
+    in_declined: Option<Mutation>,
     /// Told in the next idle turn, and queued in it.
     in_idle: Option<(Event, Event)>,
     /// The events it lets nobody hear, by name.
@@ -146,6 +148,7 @@ impl Recorder {
                 declined: false,
                 popup: None,
                 in_apply: None,
+                in_declined: None,
                 in_idle: None,
                 drops: "none",
             }),
@@ -352,6 +355,10 @@ impl Content for Recorder {
     fn declined(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
         note("declined");
         self.asked.borrow_mut().push(widget);
+        let write = self.answers.borrow_mut().in_declined.take();
+        if let Some(write) = write {
+            super::batch::apply_batch(&self.shell.shared, vec![write]).expect("apply");
+        }
         self.answers.borrow().declined
     }
 
@@ -1762,6 +1769,24 @@ fn a_value_behind_a_key_is_queued_while_the_key_does_its_work() {
     // Nothing is left of either.
     run.queue([Event::Clicked { id: go }]);
     assert_eq!(run.writes(), [Prop::Value(74.0)]);
+
+    // The button's click is queued too, so the app writes when all is back.
+    // The account holds in between as well: a write while the queue is out.
+    let write = |value| {
+        let prop = Prop::Value(value);
+        Some(Mutation::SetProp { id, prop })
+    };
+    run.answer(|a| (a.role, a.in_declined) = (Ok(None), write(1.0)));
+    press_and_move(56.0);
+    assert_eq!(
+        run.writes(),
+        [Prop::Value(1.0)],
+        "after the value, not before"
+    );
+    run.answer(|a| (a.drops, a.in_declined) = ("none", write(2.0)));
+    press_and_move(57.0);
+    assert_eq!(run.writes(), [], "with the queue out");
+    assert_eq!(app.has().0, 57.0);
 }
 
 /// The slider's limits change with its value: at once, and the user's value is
