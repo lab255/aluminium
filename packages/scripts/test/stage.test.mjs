@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
-import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary } from '../../aluminium-ts/host/platform.js';
-import { HOSTS, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
+import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
@@ -33,7 +33,7 @@ test('each platform package is installable only where it runs and ships one libr
       assert.deepEqual(m.os, [platform.os]);
       assert.deepEqual(m.cpu, [platform.cpu]);
       assert.equal(m.libc?.[0], platform.os === 'linux' ? 'glibc' : undefined, m.name);
-      assert.deepEqual(m.files, [m.main]);
+      assert.deepEqual(m.files, [m.main, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.txt']);
     }
   }
   assert.equal(platformManifest(HOSTS[1], PLATFORMS.find((p) => p.os === 'win32')).main, 'aluminium_capi.dll');
@@ -41,7 +41,7 @@ test('each platform package is installable only where it runs and ships one libr
 });
 
 test('every file a package lists exists, and its bin and main are among them', () => {
-  for (const dir of ['aluminium-ts', ...HOSTS.map((h) => h.dir)]) {
+  for (const dir of JS_PACKAGES) {
     const root = new URL(`../../${dir}/`, import.meta.url);
     const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
     for (const file of pkg.files) assert.ok(existsSync(new URL(file, root)), `${dir}: ${file} is listed but missing`);
@@ -124,6 +124,41 @@ test('a freshly staged library wins over an older cargo build', () => {
 test('with nothing built the error names every place it looked', () => {
   const c = fakeCheckout();
   assert.throws(() => find(c), (e) => e.message.includes(c.staged) && e.message.includes(c.built) && e.message.includes('cargo build -p fake-host'));
+});
+
+test('a version reaches every package of ours that a manifest names, and no other', () => {
+  const node = JSON.parse(readFileSync(new URL('../../aluminium-node/package.json', import.meta.url), 'utf8'));
+  const at = atVersion(node, '9.8.7-next.1');
+  assert.equal(at.version, '9.8.7-next.1');
+  assert.deepEqual(new Set([...Object.values(at.dependencies), ...Object.values(at.optionalDependencies)]), new Set(['9.8.7-next.1']));
+  const react = JSON.parse(readFileSync(new URL('../../aluminium-react/package.json', import.meta.url), 'utf8'));
+  const { peerDependencies, dependencies } = atVersion(react, '9.8.7');
+  assert.equal(peerDependencies['@able.online/aluminium'], '9.8.7');
+  assert.equal(peerDependencies.react, react.peerDependencies.react);
+  assert.deepEqual(dependencies, react.dependencies);
+});
+
+test('an installed host without its library says why, and what to do', () => {
+  const root = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  checkouts.push(root);
+  const dir = join(root, 'node_modules', '@able.online', 'aluminium-node');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), '{"version":"9.8.7"}');
+  const scope = '@aluminium-test/none';
+  assert.throws(
+    () => findNativeLibrary({ env: 'ALU_FAKE_UNSET', scope, file: 'lib.bin', stem: 'fake_host', packageUrl: pathToFileURL(join(dir, 'index.js')).href }),
+    (e) => e.message.includes(`${scope}-${currentPlatform().key}@9.8.7`) && e.message.includes('--omit=optional') && !e.message.includes('cargo build'),
+  );
+  const target = PLATFORMS.find((p) => p.key === 'linux-x64-gnu');
+  assert.match(notInstalled({ scope, env: 'E', target, version: '1', musl: true }), /musl, such as Alpine/);
+  assert.match(notInstalled({ scope, env: 'E', target: undefined, version: '1', platform: 'freebsd', arch: 'x64' }), /no library for freebsd-x64.*linux-x64-gnu/);
+});
+
+test('a library that does not load keeps the reason', () => {
+  const cause = new Error('the reason');
+  const e = loadFailure(cause, '/a/lib.node', false);
+  assert.match(e.message, /\/a\/lib\.node: the reason/);
+  assert.equal(e.cause, cause);
 });
 
 await run();

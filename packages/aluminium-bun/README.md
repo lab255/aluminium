@@ -8,7 +8,7 @@ a busy app does not freeze its windows.
 > Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
 
 ```sh
-bun add aluminium @able.online/aluminium-bun
+bun add @able.online/aluminium @able.online/aluminium-bun
 ```
 
 `app.ts`:

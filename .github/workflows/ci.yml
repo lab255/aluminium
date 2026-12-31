@@ -410,6 +410,13 @@ jobs:
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
 
+      # The packages as npm would have them, installed by name with npm and Bun
+      # into an empty project outside the repository, and used there.
+      - name: The packages, packed and installed (npm and Bun)
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: node packages/scripts/test/install.test.mjs
+
       # @able.online/aluminium-react on the same libraries: its own tests, and its examples
       # against those of the signals API. (The `typescript` job, which has no
       # core, checks its types.)

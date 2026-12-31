@@ -39,7 +39,9 @@ npx tsc && npx alu-node run app.js     # Node needs it compiled
 
 ## React's version
 
-REACT_RANGE
+React 19.3, any patch release. The renderer uses `react-reconciler` 0.34, which
+goes with React 19.3 and no other minor version, so a new minor version of React
+needs a new version of this package.
 
 ## More
 

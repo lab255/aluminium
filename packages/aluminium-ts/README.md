@@ -33,7 +33,8 @@ npx alu-node run app.ts --headless   # build and check it without one, for CI
 ## Types
 
 The package brings its own. On Node and Bun, `@types/node` or `@types/bun` has
-the types of `console` and the timers. For an app that only `alu run` starts, the
+the types of `console` and the timers; name it in the tsconfig, as
+`"types": ["node"]` or `"types": ["bun"]`. For an app that only `alu run` starts, the
 package has them itself:
 
 ```jsonc
