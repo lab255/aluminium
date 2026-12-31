@@ -1,5 +1,6 @@
 // `CellGrid`: a program writes in it through its ref, so a frame costs no render.
-import { assert, growth, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { assert, growth, HOST, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
 
 const at = (props = {}, more = '') => open(`cells.mjs?props=${encodeURIComponent(JSON.stringify(props))}${more}`);
 const cells = (s) => s.command({ cmd: 'cells' });
@@ -38,8 +39,8 @@ const STEPS = {
   'one frame of it is drawn': (s) => drawn(s, 2),
   'the user clears it': async (s) => s.act(await clear(s)),
   'its whole screen comes': (s) => drawn(s, 2),
-  'the text is larger': (s) => s.app('set', { fontSize: 20 }),
-  'and it is written again': (s) => drawn(s, 2),
+  // Not two steps: it is written again by itself, with the frame or before it.
+  'the text is larger, and it is written again': (s) => s.app('set', { fontSize: 20 }).then(() => drawn(s, 2)),
   'another name': (s) => s.app('set', { label: 'Terminal 2' }),
   'and back': (s) => s.app('set', { label: 'Terminal' }),
   'the window is another size': (s) => s.act({ cmd: 'resize', window: 1, width: 250, height: 200 }),
@@ -49,20 +50,31 @@ const STEPS = {
   'it is back': (s) => s.app('set', { shown: true }),
   'and has what the program has': (s) => drawn(s, 2),
 };
+/** Whether both have the same `what` at a step, and if not, all that each has: it may
+ *  not happen again. (The steps are always the same ones: there is no seed.) */
+function both(step, what, react, twin) {
+  if (isDeepStrictEqual(react, twin)) return;
+  const n = Object.keys(STEPS).indexOf(step) + 1;
+  assert.fail(`${HOST}, step ${n} of ${Object.keys(STEPS).length}, '${step}': ${what}\n  React: ${JSON.stringify(react)}\n  twin:  ${JSON.stringify(twin)}`);
+}
 test('it shows what its twin does, and sends the same, at every step', async () => {
   const [react, twin] = [await at({ fontSize: 13 }), await at({ fontSize: 13 }, '&with=ui')];
   const seen = (s) => (node(s) === undefined ? null : cells(s));
   const first = async (s) => plain([(await s.app('since', 0)).flat().filter((op, _, ops) => Object.values(op)[0].id === ops.find((o) => o.CreateNode?.kind === 'CellGrid').CreateNode.id)])[0].sort();
-  assert.deepEqual(await first(react), await first(twin));
+  both('at first', 'what is sent', await first(react), await first(twin));
   assert.ok((await first(react)).length >= 5);
-  assert.deepEqual(seen(react), seen(twin), 'at first');
+  both('at first', 'what is shown', seen(react), seen(twin));
   for (const [name, step] of Object.entries(STEPS)) {
     const [mine, its] = [await sent(react, () => step(react)), await sent(twin, () => step(twin))];
     // One makes a node before it writes to it, the other puts it in first: the order is each one's own.
-    const same = (batches) => (['it goes', 'it is back'].includes(name) ? names(batches).flat().filter((n) => n !== 'Batch').sort() : plain(batches).map((ops) => ops.slice(1)));
-    assert.deepEqual(same(mine), same(its), name);
-    assert.deepEqual(seen(react), seen(twin), name);
-    assert.deepEqual(await did(react), await did(twin), name);
+    const same = (batches) => {
+      if (['it goes', 'it is back'].includes(name)) return names(batches).flat().filter((n) => n !== 'Batch').sort();
+      const ops = plain(batches).map((ops) => ops.slice(1));
+      return name.startsWith('the text is larger') ? ops.flat() : ops;
+    };
+    both(name, 'what is sent', same(mine), same(its));
+    both(name, 'what is shown', seen(react), seen(twin));
+    both(name, 'what the app heard', await did(react), await did(twin));
   }
   assert.deepEqual(rows(react).filter(Boolean), await react.app('screen'));
   await sound(react);
