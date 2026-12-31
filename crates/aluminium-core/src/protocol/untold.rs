@@ -25,6 +25,10 @@ impl Event {
         self.given().is_some()
     }
 
+    fn is_provisional(&self) -> bool {
+        matches!(self, Event::TextEdited(edit) if edit.composing)
+    }
+
     /// What the control shows with this event.
     fn shown(&self) -> Option<Prop> {
         match self {
@@ -78,6 +82,10 @@ struct Untold {
     owed: Option<Prop>,
     /// That is a `Text` of which no edit has said yet that it was discarded.
     unsaid: bool,
+    /// The last edit queued is a provisional one. The account goes on when all
+    /// is told: the field holds the writes that come now, and the end of the
+    /// composition may be dropped with them.
+    composing: bool,
     /// What bounds the value changed, so the control may show another one.
     bounds: bool,
 }
@@ -88,8 +96,10 @@ impl UntoldValues {
         let Some((id, shown_by)) = event.given() else {
             return;
         };
+        let composing = event.is_provisional();
         if let Some(control) = self.control(id) {
             control.values += 1;
+            control.composing = composing;
             return;
         }
         self.controls.push(Untold {
@@ -99,6 +109,7 @@ impl UntoldValues {
             of_gone: 0,
             owed: None,
             unsaid: false,
+            composing,
             bounds: false,
         });
     }
@@ -111,13 +122,16 @@ impl UntoldValues {
         }
         match mutation {
             Mutation::SetProp { id, prop } => {
-                let Some(control) = self.control(*id).filter(|c| c.values > 0) else {
+                let Some(control) = self.control(*id) else {
                     return false;
                 };
+                if control.values == 0 && !control.composing {
+                    return false;
+                }
                 if control.shown_by == discriminant(prop) {
                     control.owed = Some(prop.clone());
                     control.unsaid = matches!(prop, Prop::Text(_));
-                    return true;
+                    return control.values > 0;
                 }
                 control.bounds |= matches!(
                     prop,
@@ -125,11 +139,16 @@ impl UntoldValues {
                 );
             }
             Mutation::Destroy { id } => {
-                if let Some(control) = self.control(*id) {
+                if let Some(at) = self.controls.iter().position(|c| c.id == *id) {
+                    let control = &mut self.controls[at];
                     control.of_gone += take(&mut control.values);
                     control.owed = None;
                     control.unsaid = false;
+                    control.composing = false;
                     control.bounds = false;
+                    if control.of_gone == 0 {
+                        self.end(at);
+                    }
                 }
             }
             _ => {}
@@ -152,9 +171,9 @@ impl UntoldValues {
         let (id, _) = event.given()?;
         let (at, last) = self.turn(id)?;
         let control = &mut self.controls[at];
-        let provisional = matches!(event, Event::TextEdited(edit) if edit.composing);
-        if provisional && control.unsaid {
-            return if last { self.end(at).owed } else { None }.map(|prop| set(id, prop));
+        if event.is_provisional() {
+            let owed = control.owed.clone().filter(|_| last && control.unsaid);
+            return owed.map(|prop| set(id, prop));
         }
         if take(&mut control.unsaid) {
             say_discarded(event);
@@ -173,14 +192,20 @@ impl UntoldValues {
 
     /// The turn of an event of `id`'s has come, and the core does not hear it.
     /// Returns what has to be applied, silently: the write that was held back
-    /// for it, or what the user gave that the core heard since.
+    /// for it, or what the user gave that the core heard since. In the middle of
+    /// a composition the field holds that, and has it once more if the end is
+    /// dropped too. An end whose composition the core has heard of is told.
     pub fn dropped(&mut self, event: &Event) -> Option<Mutation> {
         if self.controls.is_empty() {
             return None;
         }
         let (id, _) = event.given()?;
         let (at, last) = self.turn(id)?;
-        let owed = if last { self.end(at).owed } else { None };
+        let owed = match last {
+            true if self.controls[at].composing => self.controls[at].owed.clone(),
+            true => self.end(at).owed,
+            false => None,
+        };
         owed.map(|prop| set(id, prop))
     }
 
@@ -422,6 +447,8 @@ mod tests {
             hears(&mut untold, first.clone()),
             (first, Some(text("own")))
         );
+        // It goes with the field, and with the end.
+        assert!(!untold.holds_back(&Mutation::Destroy { id: ID }));
         assert!(untold.controls.is_empty());
     }
 
@@ -437,5 +464,28 @@ mod tests {
         hears(&mut untold, edit("a"));
         let shows = untold.dropped(&Event::TextEdited(edit("ab")));
         assert_eq!(shows, Some(text("a")));
+    }
+
+    /// A dialog comes over the field during a composition that the core has not
+    /// heard of: it hears neither the drafts nor the end.
+    #[test]
+    fn a_write_that_the_field_held_comes_when_the_end_is_not_told() {
+        for before in [false, true] {
+            let draft = edit("k").composing(true);
+            let mut untold = typed(std::slice::from_ref(&draft));
+            if before {
+                assert!(untold.holds_back(&text("own")));
+            }
+            let shows = untold.dropped(&Event::TextEdited(draft));
+            assert_eq!(shows, before.then(|| text("own")));
+            if !before {
+                // The field holds it, not the queue.
+                assert!(!untold.holds_back(&text("own")));
+            }
+            let end = Event::TextEdited(edit("K").discarded_text(true));
+            untold.queued(&end);
+            assert_eq!(untold.dropped(&end), Some(text("own")));
+            assert!(untold.controls.is_empty());
+        }
     }
 }

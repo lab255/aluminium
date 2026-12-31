@@ -99,7 +99,8 @@ impl Shell {
         let Some(mut event) = self.queue.pop_front() else {
             return;
         };
-        let last = self.queue.is_empty();
+        // A draft decides nothing: its end is still to come.
+        let last = self.queue.is_empty() && self.composing.is_none();
         let wrote = self.wrote;
         self.wrote &= !last;
         let shows = match told {
@@ -148,7 +149,8 @@ impl Shell {
 
     fn apply(&mut self, batch: Vec<Mutation>) {
         for mutation in batch {
-            if self.text_in(&mutation).is_some() && !self.queue.is_empty() {
+            let waits = !self.queue.is_empty() || self.composing.is_some();
+            if self.text_in(&mutation).is_some() && waits {
                 self.wrote = true;
             }
             if !self.untold.holds_back(&mutation) {
@@ -419,6 +421,34 @@ fn a_client_that_answers_late_has_only_its_last_answer_shown() {
     shell.agree("the last answer");
 }
 
+/// A dialog comes over the field: the core hears neither of the draft nor of
+/// its end, and the field has the write that was held.
+#[test]
+fn a_composition_that_is_not_told_leaves_the_write() {
+    for (name, app) in apps() {
+        for committed in [None, Some('K')] {
+            // Before the draft's turn, and after it.
+            for early in [true, false] {
+                let mut shell = Shell::of(app());
+                shell.composes('k');
+                if early {
+                    shell.write("w");
+                }
+                shell.next(false);
+                if !early {
+                    shell.write("w");
+                }
+                assert_eq!(shell.shown, "k", "{name}");
+                shell.ends(committed);
+                shell.next(false);
+                assert_eq!(shell.shown, "w", "{name}, {committed:?}, {early}");
+                shell.settle();
+                shell.agree(&name);
+            }
+        }
+    }
+}
+
 /// Every order of up to six steps.
 #[test]
 fn the_app_and_the_field_agree_in_every_order() {
@@ -458,21 +488,22 @@ fn run(app: &dyn Fn() -> TestApp, order: u32, steps: u32) -> Option<Shell> {
         }
     }
     let mut shell = Shell::of(app());
+    // The last thing that the core heard is a draft.
+    let mut heard = false;
     for at in 0..steps {
         match step(at) {
             0 => shell.types(char::from(b'a' + at as u8)),
             1 => shell.composes(char::from(b'p' + at as u8)),
             2 => shell.ends(Some(char::from(b'A' + at as u8))),
             3 => shell.ends(None),
-            4 => shell.next(true),
+            4 => {
+                let front = shell.queue.front();
+                heard = matches!(front, Some(Event::TextEdited(edit)) if edit.composing);
+                shell.next(true);
+            }
             5 => {
-                // The core has to hear of all that is composed.
-                let Some(Event::TextEdited(edit)) = shell.queue.front() else {
-                    unreachable!()
-                };
-                // Only what ends a composition is a capital here.
-                let ended = edit.cancelled || edit.text.ends_with(char::is_uppercase);
-                if edit.composing || ended {
+                // Then it has to hear of the end.
+                if heard {
                     return None;
                 }
                 shell.next(false);

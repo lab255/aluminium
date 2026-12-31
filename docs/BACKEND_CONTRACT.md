@@ -986,9 +986,12 @@ input is queued:
   like any other: it is held while later edits are queued, and the answer to
   the last edit is applied. Applying one keeps the selection by its numbers, so
   a text that got shorter for a moment would leave the caret behind;
-* an edit may turn out not to be told, though not one of a composition, of whose
-  end the core has to hear. If it was the last one, the input gets the last
-  `Text` that was held or, if an edit was told since, the text of that edit;
+* an edit may turn out not to be told (its input is behind a dialog by then). If
+  it was the last one, the input gets the last `Text` that was held or, if an
+  edit was told since, the text of that edit. Of a composition that the core has
+  not heard of, neither the drafts nor the end are told then; the `Text` that
+  the input held during it is applied when the end's turn has come. Of one that
+  the core has heard of, it always hears the end, and exactly once;
 * `Destroy` ends all of it.
 
 The numbers that a client of the ops gives its writes (`Op::SetText`) are not
@@ -999,13 +1002,6 @@ write that answers an older one before it comes to the backend.
 is attempted. If the app empties the field on Return and the user typed on
 meanwhile, "hi", Return, "yo" leaves "hiyo" in the field and in the app: the
 edit that is told after Return has the whole text.
-
-A backend whose toolkit reports an edit later than it makes it (XAML's
-`TextChanged`) compares, before it applies a `Text`, the field's text with the
-last text it reported or wrote there. If they differ, the user has edited: it
-reports that edit first, and the `Text` is held like any that comes while an
-edit is queued. The toolkit's own report of the same text, when it comes, is
-dropped. On Windows a content does this with `Shell::emit_before`.
 
 The search field of a toolbar has the same rule. Its events have no flags, so
 the backend decides itself: `SetToolbarSearchText` waits while a
