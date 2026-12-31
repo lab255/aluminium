@@ -297,11 +297,9 @@ pub fn slider_queue() {
         println!("SAID {:?}", d.since(m));
         d.settle();
         let (has, shows) = (HAS.load(Ordering::SeqCst), d.value("slider"));
-        // The core takes the later value for what the slider shows, though it
-        // wrote its own after it (card UV-1). When that is mended this says
-        // so, and the line becomes one as the others.
-        let differ = f64::from(has) != shows;
-        check("EXPECTED FAIL, UV-1: they differ", differ, (has, shows));
+        // And no value of the user's after the app's own is lost.
+        let both = (has, shows) == (57, 57.0);
+        check("after keys in its loop", both, (has, shows));
         // Two programs, each with a value.
         ANSWER.store(true, Ordering::SeqCst);
         let m = d.mark();
