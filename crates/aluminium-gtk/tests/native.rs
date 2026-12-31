@@ -98,6 +98,7 @@ mod themed_d;
 #[cfg(target_os = "linux")]
 #[path = "native/toolbar.rs"]
 mod toolbar;
+#[cfg(target_os = "linux")]
 #[path = "native/touch.rs"]
 mod touch;
 #[cfg(target_os = "linux")]

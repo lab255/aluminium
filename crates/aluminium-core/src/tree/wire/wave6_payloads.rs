@@ -879,346 +879,346 @@ fn encoded() -> Vec<(&'static str, String)> {
 const GOLDEN: &[(&str, &str)] = &[
     (
         "Prop::TableModel",
-        "1d4401010b044e616d650000f1420000214201006096430200010100020101020000c44100001040010c01",
+        "1e4401010b044e616d650000f1420000214201006096430200010100020101020000c44100001040010c01",
     ),
     (
         "Prop::TableLook",
-        "1d4501000a0b0c0d001e1f20210028292a2b00323334350014151617001e1f20210028292a2b0028292a2b0032333435003c3d3e3f0032333435003c3d3e3f0046474849003c3d3e3f0046474849005051525300464748490050515253005a5b5c5d0050515253005a5b5c5d0064656667005a5b5c5d0000c03f0064656667000030400000d04000008840",
+        "1e4501000a0b0c0d001e1f20210028292a2b00323334350014151617001e1f20210028292a2b0028292a2b0032333435003c3d3e3f0032333435003c3d3e3f0046474849003c3d3e3f0046474849005051525300464748490050515253005a5b5c5d0050515253005a5b5c5d0064656667005a5b5c5d0000c03f0064656667000030400000d04000008840",
     ),
     (
         "Prop::TableActivates",
-        "1d4601",
+        "1e4601",
     ),
     (
         "Prop::DateValue",
-        "1d47b61f0c0c0b0c0d",
+        "1e47b61f0c0c0b0c0d",
     ),
     (
         "Prop::DateLimits",
-        "1d4801b81f010d0c0d0e01ba1f020e0d0e0f",
+        "1e4801b81f010d0c0d0e01ba1f020e0d0e0f",
     ),
     (
         "Prop::DateParts",
-        "1d4902",
+        "1e4902",
     ),
     (
         "Prop::DateStyle",
-        "1d4a01",
+        "1e4a01",
     ),
     (
         "Prop::WellColor",
-        "1d4b0b0c0d0e",
+        "1e4b0b0c0d0e",
     ),
     (
         "Prop::WellAlpha",
-        "1d4c01",
+        "1e4c01",
     ),
     (
         "Prop::WellUpdate",
-        "1d4d01",
+        "1e4d01",
     ),
     (
         "Prop::Gradient",
-        "1d4e010000003e0000803e0000403f0000603f02000000000b0c0d0e0000003f15161718",
+        "1e4e010000003e0000803e0000403f0000603f02000000000b0c0d0e0000003f15161718",
     ),
     (
         "Prop::AccessibilityRange",
-        "1d4f01000000000000e03f000000000000d03f000000000000f83f000000000000c03f03353025",
+        "1e4f01000000000000e03f000000000000d03f000000000000f83f000000000000c03f03353025",
     ),
     (
         "Prop::CellMetrics",
-        "1d50000008410000824100004c4100005841",
+        "1e50000008410000824100004c4100005841",
     ),
     (
         "Prop::CellInput",
-        "1d5101",
+        "1e5101",
     ),
     (
         "Prop::OptionAsMeta",
-        "1d5201",
+        "1e5201",
     ),
     (
         "Mutation::EditRows Splice",
-        "1d28030b000c0d0e02",
+        "1e28030b000c0d0e02",
     ),
     (
         "Mutation::EditRows Move",
-        "1d280315011617180119",
+        "1e280315011617180119",
     ),
     (
         "Mutation::EditRows Reset",
-        "1d28031f0220022122232404",
+        "1e28031f0220022122232404",
     ),
     (
         "Mutation::PutRows",
-        "1d2903010b0c0000e44100010341646108456e67696e65657202030201010106706572736f6e0101010e000022420000a241010c416461204c6f76656c616365054120726f7707726f772e616461",
+        "1e2903010b0c0000e44100010341646108456e67696e65657202030201010106706572736f6e0101010e000022420000a241010c416461204c6f76656c616365054120726f7707726f772e616461",
     ),
     (
         "Mutation::ReleaseRows",
-        "1d2a03020b0c",
+        "1e2a03020b0c",
     ),
     (
         "Mutation::ForgetRowHeights",
-        "1d2b03",
+        "1e2b03",
     ),
     (
         "Mutation::SelectRows",
-        "1d2c03020b0c1e04010d",
+        "1e2c03020b0c1e04010d",
     ),
     (
         "Mutation::ScrollToRow",
-        "1d2d030b03",
+        "1e2d030b03",
     ),
     (
         "Mutation::RowLocated",
-        "1d2e030b0c010d010e",
+        "1e2e030b0c010d010e",
     ),
     (
         "Mutation::UpdateCells",
-        "1d2f030b010c50180d0e0f0105001e1f2021010028292a2b01000301010214050106070803e7958c0202050211120101000101090a10",
+        "1e2f030b010c50180d0e0f0105001e1f2021010028292a2b01000301010214050106070803e7958c0202050211120101000101090a10",
     ),
     (
         "Mutation::PasteCells",
-        "1d3003",
+        "1e3003",
     ),
     (
         "Event::RowsVisible",
-        "1d28030b0c0d",
+        "1e28030b0c0d",
     ),
     (
         "Event::RowWanted",
-        "1d29030b0c",
+        "1e29030b0c",
     ),
     (
         "Event::RowSelectionChanged",
-        "1d2a030b010c0d010e010f",
+        "1e2a030b010c0d010e010f",
     ),
     (
         "Event::RowSelectIntent",
-        "1d2b0301020b01",
+        "1e2b0301020b01",
     ),
     (
         "Event::RowsActivated",
-        "1d2c030b01020c0d0e0f",
+        "1e2c030b01020c0d0e0f",
     ),
     (
         "Event::LocateRow",
-        "1d2d030b0207726f772e616461010c",
+        "1e2d030b0207726f772e616461010c",
     ),
     (
         "Event::RowMenuRequested",
-        "1d2e030b010c010d0000c03f00003040",
+        "1e2e030b010c010d0000c03f00003040",
     ),
     (
         "Event::RowHeld",
-        "1d2f030b01",
+        "1e2f030b01",
     ),
     (
         "Event::TableTypeSelect",
-        "1d3003026164",
+        "1e3003026164",
     ),
     (
         "Event::ColumnResized",
-        "1d31030b00800c43",
+        "1e31030b00800c43",
     ),
     (
         "Event::ColumnMoved",
-        "1d32030b0c",
+        "1e32030b0c",
     ),
     (
         "Event::SortRequested",
-        "1d33030b",
+        "1e33030b",
     ),
     (
         "Event::DateChanged",
-        "1d3403b61f0c0c0b0c0d",
+        "1e3403b61f0c0c0b0c0d",
     ),
     (
         "Event::ColorChanged",
-        "1d35030b0c0d0e01",
+        "1e35030b0c0d0e01",
     ),
     (
         "Event::AccessibilityAdjusted",
-        "1d3603000000000000e43f",
+        "1e3603000000000000e43f",
     ),
     (
         "Event::CellText",
-        "1d3703026c73",
+        "1e3703026c73",
     ),
     (
         "Event::CellComposition",
-        "1d380306e381abe381bb0b",
+        "1e380306e381abe381bb0b",
     ),
     (
         "Event::CellPaste",
-        "1d3903046563686f",
+        "1e3903046563686f",
     ),
     (
         "Event::CellScrolled",
-        "1d3a030000000000002740",
+        "1e3a030000000000002740",
     ),
     (
         "Event::CellSnapshotRequested",
-        "1d3b03010b",
+        "1e3b03010b",
     ),
     (
         "Event::CellSelectRequested",
-        "1d3c030b0c0d0e",
+        "1e3c030b0c0d0e",
     ),
     (
         "Op::ShowAlert",
-        "1d0f0b010c000744656c6574653f08466f72206576657200000000",
+        "1e0f0b010c000744656c6574653f08466f72206576657200000000",
     ),
     (
         "Op::ShowFileDialog",
-        "1d100b0c01044f70656e01037478740105612e7478740100000103776879",
+        "1e100b0c01044f70656e01037478740105612e7478740100000103776879",
     ),
     (
         "Op::ShowDialog",
-        "1d110b0c0652656e616d6501024f4b0101010d",
+        "1e110b0c0652656e616d6501024f4b0101010d",
     ),
     (
         "Op::CloseDialog",
-        "1d120b",
+        "1e120b",
     ),
     (
         "Op::ShowToast",
-        "1d130c0573617665640553617665640104556e646f0f10",
+        "1e130c0573617665640553617665640104556e646f0f10",
     ),
     (
         "Op::SetCommands",
-        "1d14010b636f6e746163742e6e6577034e657701000100016e08010001010d416464206120636f6e74616374010005537572653f00000000001f010605546f6f6c7303000b636f6e746163742e6e6577010206526563656e7401000c636f6e746163742e6f70656e010001",
+        "1e14010b636f6e746163742e6e6577034e657701000100016e08010001010d416464206120636f6e74616374010005537572653f00000000001f010605546f6f6c7303000b636f6e746163742e6e6577010206526563656e7401000c636f6e746163742e6f70656e010001",
     ),
     (
         "Op::SetCommandState",
-        "1d150b636f6e746163742e6e6577010100",
+        "1e150b636f6e746163742e6e6577010100",
     ),
     (
         "Op::SetToolbar",
-        "1d160c03010466696e640446696e6403616461010204047669657702044c69737401060447726964000d000200",
+        "1e160c03010466696e640446696e6403616461010204047669657702044c69737401060447726964000d000200",
     ),
     (
         "Op::SetContextMenu",
-        "1d170d02000b636f6e746163742e6e657701",
+        "1e170d02000b636f6e746163742e6e657701",
     ),
     (
         "Op::SetWindowTitle",
-        "1d180c08436f6e7461637473",
+        "1e180c08436f6e7461637473",
     ),
     (
         "Op::SetWindowAppearance",
-        "1d190c02",
+        "1e190c02",
     ),
     (
         "Op::FocusWindow",
-        "1d1a0c",
+        "1e1a0c",
     ),
     (
         "Op::UpdateCells",
-        "1d1b0d0b000b0c02242002c9033233343501000102000100010d0e0f02101123031301045119050114150000010607080101036f6c640105000000000000000001090376696d0a",
+        "1e1b0d0b000b0c02242002c9033233343501000102000100010d0e0f02101123031301045119050114150000010607080101036f6c640105000000000000000001090376696d0a",
     ),
     (
         "Op::AttachCell",
-        "1d1c151617180d",
+        "1e1c151617180d",
     ),
     (
         "AppEvent::Alert",
-        "1d040b010c01",
+        "1e040b010c01",
     ),
     (
         "AppEvent::FileDialog",
-        "1d050b02000a2f746d702f612e74787400112f746d702f72c3a973756dc3a92e747874",
+        "1e050b02000a2f746d702f612e74787400112f746d702f72c3a973756dc3a92e747874",
     ),
     (
         "AppEvent::Dialog",
-        "1d060b010c",
+        "1e060b010c",
     ),
     (
         "AppEvent::Command",
-        "1d070b636f6e746163742e6e65770b010c010d0e0201610162",
+        "1e070b636f6e746163742e6e65770b010c010d0e0201610162",
     ),
     (
         "AppEvent::CallbacksRetired",
-        "1d08020b0c",
+        "1e08020b0c",
     ),
     (
         "AppEvent::ToolbarSearch",
-        "1d090c0466696e6403616461",
+        "1e090c0466696e6403616461",
     ),
     (
         "AppEvent::ToolbarChoice",
-        "1d0a0c04766965770d",
+        "1e0a0c04766965770d",
     ),
     (
         "AppEvent::ToastAction",
-        "1d0b0c0573617665640b",
+        "1e0b0c0573617665640b",
     ),
     (
         "AppEvent::Undeliverable",
-        "1d0c0a46696c654469616c6f67026e6f",
+        "1e0c0a46696c654469616c6f67026e6f",
     ),
     (
         "NodeEventKind::Pointer",
-        "1d1203000000c03f0000304001010100",
+        "1e1203000000c03f0000304001010100",
     ),
     (
         "NodeEventKind::DateChanged",
-        "1d13b61f0c0c0b0c0d",
+        "1e13b61f0c0c0b0c0d",
     ),
     (
         "NodeEventKind::ColorChanged",
-        "1d140b0c0d0e01",
+        "1e140b0c0d0e01",
     ),
     (
         "NodeEventKind::SortRequested",
-        "1d15046e616d6501",
+        "1e15046e616d6501",
     ),
     (
         "NodeEventKind::ColumnsChanged",
-        "1d1602046e616d650000f142046d61696c00404843",
+        "1e1602046e616d650000f142046d61696c00404843",
     ),
     (
         "NodeEventKind::CellsWanted",
-        "1d1701151617181f",
+        "1e1701151617181f",
     ),
     (
         "NodeEventKind::CellsReleased",
-        "1d180115161718",
+        "1e180115161718",
     ),
     (
         "NodeEventKind::CellInput Pointer",
-        "1d19030201000b0c01",
+        "1e19030201000b0c01",
     ),
     (
         "NodeEventKind::CellInput Key",
-        "1d19011001",
+        "1e19011001",
     ),
     (
         "NodeEventKind::CellsResized",
-        "1d1a5119",
+        "1e1a5119",
     ),
-    ("NodeEventKind::CellsCleared", "1d1b"),
-    ("NodeEventKind::AccessibilityAdjusted", "1d1c000000000000e83f"),
-    ("NodeEventKind::RowMenuShown", "1d1d0201610162"),
+    ("NodeEventKind::CellsCleared", "1e1b"),
+    ("NodeEventKind::AccessibilityAdjusted", "1e1c000000000000e83f"),
+    ("NodeEventKind::RowMenuShown", "1e1d0201610162"),
     (
         "NodeKind::CellGrid",
-        "1d000b15",
+        "1e000b15",
     ),
     (
         "OpError",
-        "1d03130c636f6e746163742e6e6f706500000000000000",
+        "1e03130c636f6e746163742e6e6f706500000000000000",
     ),
     (
         "OpError",
-        "1d03140b00000000000000",
+        "1e03140b00000000000000",
     ),
     (
         "OpError",
-        "1d03150b1500000000000000",
+        "1e03150b1500000000000000",
     ),
     (
         "OpError",
-        "1d03160d4f703a3a53686f77546f61737400000000000000",
+        "1e03160d4f703a3a53686f77546f61737400000000000000",
     ),
 ];
 
@@ -1337,7 +1337,7 @@ fn a_file_dialog_path_that_is_not_unicode_has_golden_bytes() {
         use std::os::unix::ffi::OsStrExt;
         (
             std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/sample-\xff.txt")),
-            "1d050b02000a2f746d702f612e74787401112f746d702f73616d706c652dff2e747874",
+            "1e050b02000a2f746d702f612e74787401112f746d702f73616d706c652dff2e747874",
         )
     };
     #[cfg(windows)]
@@ -1347,7 +1347,7 @@ fn a_file_dialog_path_that_is_not_unicode_has_golden_bytes() {
             std::path::PathBuf::from(std::ffi::OsString::from_wide(&[
                 0x43, 0x3a, 0x5c, 0xd800, 0x2e, 0x74,
             ])),
-            "1d050b02000a2f746d702f612e7478740206433a5c80b0032e74",
+            "1e050b02000a2f746d702f612e7478740206433a5c80b0032e74",
         )
     };
     let event = AppEvent::FileDialog {
@@ -1371,12 +1371,12 @@ fn backend_file_dialog_paths_have_golden_bytes() {
                 id: 11,
                 path: Some("/tmp/a.txt".into()),
             },
-            "1d0c0b01000a2f746d702f612e747874",
+            "1e0c0b01000a2f746d702f612e747874",
         ),
         (
             "FileDialogCompleted cancelled",
             Event::FileDialogCompleted { id: 12, path: None },
-            "1d0c0c00",
+            "1e0c0c00",
         ),
         (
             "FileDialogFinished",
@@ -1384,7 +1384,7 @@ fn backend_file_dialog_paths_have_golden_bytes() {
                 13,
                 vec!["/tmp/a.txt".into(), "/tmp/résumé.txt".into()],
             )),
-            "1d150d02000a2f746d702f612e74787400112f746d702f72c3a973756dc3a92e747874",
+            "1e150d02000a2f746d702f612e74787400112f746d702f72c3a973756dc3a92e747874",
         ),
     ];
     for (name, event, want) in &cases {
@@ -1406,8 +1406,8 @@ fn a_backend_path_that_is_not_unicode_has_golden_bytes() {
     };
     let finished = Event::FileDialogFinished(FileDialogResult::new(12, vec![odd]));
     for (event, want) in [
-        (completed, "1d0c0b0101112f746d702f73616d706c652dff2e747874"),
-        (finished, "1d150c0101112f746d702f73616d706c652dff2e747874"),
+        (completed, "1e0c0b0101112f746d702f73616d706c652dff2e747874"),
+        (finished, "1e150c0101112f746d702f73616d706c652dff2e747874"),
     ] {
         let bytes = encode(&event).unwrap();
         assert_eq!(hex(&bytes), want, "{event:?}");

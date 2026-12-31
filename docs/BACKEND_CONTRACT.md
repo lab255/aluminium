@@ -3962,7 +3962,7 @@ indicator and paints.
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
-| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 29; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
+| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 30; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target

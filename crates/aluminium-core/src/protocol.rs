@@ -1487,7 +1487,7 @@ impl Capabilities {
 ///
 /// Added in wave 7 (wire 27): `Surface` takes `ModalToolbar`.
 ///
-/// Added in wave 7 (wire 29): `Surface` takes `AccessibilityActions`.
+/// Added in wave 7 (wire 30): `Surface` takes `AccessibilityActions`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1774,7 +1774,7 @@ pub enum Prop {
     /// What assistive technology may do with a `Surface` as with a row of a
     /// native table ([`AccessibilityActions`]): press it, select it. `NONE`
     /// when never sent. Only `Surface` takes it, and reports what is asked
-    /// for with [`Event::AccessibilityAction`]. Added in version 29.
+    /// for with [`Event::AccessibilityAction`]. Added in version 30.
     AccessibilityActions(AccessibilityActions),
 }
 

@@ -221,12 +221,12 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
 /// [`DialogSpec`] ends with `toolbar`.
 ///
-/// Version 29 (wave 7, ROW-1): assistive technology presses and selects the
+/// Version 30 (wave 7, ROW-1): assistive technology presses and selects the
 /// rows of a composed list. `Prop::AccessibilityActions` and
 /// `Event::AccessibilityAction` are new in the backend protocol; the ops
-/// vocabulary is unchanged, since the core builds such rows itself. (Version
-/// 28 is the capability `native_controls_preferred`.)
-pub const PROTOCOL_VERSION: u32 = 29;
+/// vocabulary is unchanged, since the core builds such rows itself. (Versions
+/// 28 and 29 are other changes of wave 7.)
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
