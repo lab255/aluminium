@@ -57,6 +57,7 @@ pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
 
 /// Put `event` in the queue, and no more.
 pub(super) fn push(shared: &Shared, event: Event) {
+    shared.untold.borrow_mut().queued(&event);
     let queued = Queued::Event(Began::now(shared), event);
     shared.pending.borrow_mut().push_back(queued);
 }
@@ -74,6 +75,9 @@ pub(super) enum Queued {
 pub(super) fn queue_key(shared: &Shared, key: super::keyboard::Waiting) {
     if shared.quit.get() {
         return;
+    }
+    if let Some(event) = key.event() {
+        shared.untold.borrow_mut().queued(event);
     }
     shared.pending.borrow_mut().push_back(Queued::Key(key));
     wake_for_pending(shared);
@@ -113,7 +117,28 @@ pub(super) fn queue_menu(shared: &Shared, event: Event, by_keyboard: bool) {
 /// `event` as the core gets it, now that its turn has come; `None` when there
 /// is nothing to tell any more. What came over the toolbar in the meantime
 /// ends what the user did there before.
+///
+/// A value of the user's has kept what the core wrote to the control from it
+/// (`batch.rs`): the control shows what it has to before the core goes on.
 pub(super) fn when_told(
+    shared: &Rc<Shared>,
+    content: &dyn Content,
+    began: Began,
+    event: Event,
+) -> Option<Event> {
+    let is_value = event.user_value().is_some();
+    let queued = is_value.then(|| event.clone());
+    let event = as_told(shared, content, began, event);
+    if let Some(queued) = queued {
+        let shows = shared.untold.borrow_mut().taken(&queued, event.is_some());
+        if let Some(shows) = shows {
+            apply(shared, vec![shows]);
+        }
+    }
+    event
+}
+
+fn as_told(
     shared: &Rc<Shared>,
     content: &dyn Content,
     began: Began,
@@ -219,6 +244,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
+        shared.untold.take();
     }
 }
 

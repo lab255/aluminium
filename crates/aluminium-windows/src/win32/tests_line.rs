@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, WidgetId,
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, WidgetId,
     WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
@@ -100,6 +100,8 @@ struct Answers {
     popup: Option<(HWND, WindowId)>,
     /// Emitted at the next mutation it applies.
     in_apply: Option<Event>,
+    /// Written by the core the next time a key that waited is offered.
+    in_declined: Option<Mutation>,
     /// Told in the next idle turn, and queued in it.
     in_idle: Option<(Event, Event)>,
     /// The events it lets nobody hear, by name.
@@ -114,6 +116,8 @@ struct Recorder {
     kinds: RefCell<HashMap<u64, WidgetKind>>,
     /// Its widget with the focus.
     focused: Cell<Option<WidgetId>>,
+    /// The values that were written to its controls.
+    writes: RefCell<Vec<(WidgetId, Prop)>>,
     /// The widgets it was asked about a key of that waited.
     asked: RefCell<Vec<WidgetId>>,
     answers: RefCell<Answers>,
@@ -129,6 +133,7 @@ impl Recorder {
             widgets: Default::default(),
             kinds: Default::default(),
             focused: Cell::new(None),
+            writes: Default::default(),
             asked: Default::default(),
             answers: RefCell::new(Answers {
                 offer: Offered::Pass { walk: false },
@@ -143,6 +148,7 @@ impl Recorder {
                 declined: false,
                 popup: None,
                 in_apply: None,
+                in_declined: None,
                 in_idle: None,
                 drops: "none",
             }),
@@ -276,6 +282,20 @@ impl Content for Recorder {
             Mutation::Destroy { id } => {
                 self.widgets.borrow_mut().remove(&id.0);
             }
+            Mutation::SetProp { id, prop } => {
+                assert!(self.widgets.borrow().contains_key(&id.0), "{id} is gone");
+                let is_value = matches!(
+                    prop,
+                    Prop::Checked(_)
+                        | Prop::Value(_)
+                        | Prop::Selected(_)
+                        | Prop::DateValue(_)
+                        | Prop::WellColor(_)
+                );
+                if is_value {
+                    self.writes.borrow_mut().push((id, prop));
+                }
+            }
             _ => {}
         }
         let event = self.answers.borrow_mut().in_apply.take();
@@ -335,6 +355,10 @@ impl Content for Recorder {
     fn declined(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
         note("declined");
         self.asked.borrow_mut().push(widget);
+        let write = self.answers.borrow_mut().in_declined.take();
+        if let Some(write) = write {
+            super::batch::apply_batch(&self.shell.shared, vec![write]).expect("apply");
+        }
         self.answers.borrow().declined
     }
 
@@ -1571,4 +1595,231 @@ fn a_focus_that_cannot_be_given_yet_is_given_later() {
     run.answer(|a| a.focus_in_use = false);
     shell.later();
     assert_eq!(asked(&run), 1);
+}
+
+/// A slider, a checkbox and a select, and what the app writes to them.
+#[derive(Clone, Copy)]
+struct Values {
+    level: Signal<f64>,
+    on: Signal<bool>,
+    at: Signal<usize>,
+    /// Whether the slider is there.
+    there: Signal<bool>,
+}
+
+impl Values {
+    fn has(self) -> (f64, bool, usize) {
+        (self.level.get(), self.on.get(), self.at.get())
+    }
+}
+
+/// An app with [`Values`] under a button that does `on_click` to them.
+fn values(on_click: fn(Values)) -> (Run, Values) {
+    let values = Values {
+        level: signal(0.0),
+        on: signal(false),
+        at: signal(0),
+        there: signal(true),
+    };
+    let view = move || {
+        let items: Vec<String> = (0..9).map(|n| n.to_string()).collect();
+        Column::new()
+            .child(Button::new("Go").on_click(move || on_click(values)))
+            .child(Checkbox::new("On").bind(values.on))
+            .child(Select::new(items).bind(values.at))
+            .child(Dyn::new(move || match values.there.get() {
+                true => Slider::new(0.0, 100.0).bind(values.level).into(),
+                false => Text::new("gone").into(),
+            }))
+            .into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Values", view))));
+    run.content.writes.take();
+    (run, values)
+}
+
+impl Run {
+    fn of_kind(&self, kind: WidgetKind) -> WidgetId {
+        let kinds = self.content.kinds.borrow();
+        let mut of = kinds.iter().filter(|(_, k)| **k == kind);
+        WidgetId(*of.next().expect("one of the kind").0)
+    }
+
+    /// Queue what the user did, all of it before the core hears any.
+    fn queue(&self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            self.content.shell.emit(event);
+        }
+    }
+
+    /// The values the controls got since the last call, once all is told.
+    fn writes(&self) -> Vec<Prop> {
+        self.pump();
+        let writes = self.content.writes.take();
+        writes.into_iter().map(|(_, prop)| prop).collect()
+    }
+}
+
+/// The app writes to a control whose value the user has changed since, more
+/// than once: the control keeps the user's, which the app gets.
+#[test]
+fn a_queued_value_wins_over_a_write_before_it() {
+    let _serial = serial();
+    let (run, app) = values(|app| {
+        app.level.set(50.0);
+        app.on.set(true);
+        app.at.set(7);
+    });
+    let go = run.of_kind(WidgetKind::Button);
+    let slider = run.of_kind(WidgetKind::Slider);
+    let (check, select) = (
+        run.of_kind(WidgetKind::Checkbox),
+        run.of_kind(WidgetKind::Select),
+    );
+    let moved = |value| Event::ValueChanged { id: slider, value };
+    let toggled = |value| Event::Toggled { id: check, value };
+    let chosen = |index| Event::SelectionChanged { id: select, index };
+    run.queue([
+        Event::Clicked { id: go },
+        moved(54.0),
+        toggled(true),
+        chosen(1),
+        moved(55.0),
+        toggled(false),
+        chosen(2),
+        moved(56.0),
+        toggled(true),
+        toggled(false),
+        chosen(3),
+    ]);
+    assert_eq!(run.writes(), []);
+    assert_eq!(app.has(), (56.0, false, 3));
+
+    // Nothing is queued: the write is one.
+    run.queue([Event::Clicked { id: go }]);
+    let all = [Prop::Value(50.0), Prop::Checked(true), Prop::Selected(7)];
+    let writes = run.writes();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(all.iter().all(|prop| writes.contains(prop)), "{writes:?}");
+
+    // A batch that answers nothing, as from a timer; and a value that comes
+    // with a key.
+    let shell = run.content.shell.clone();
+    let (key, none) = (Key::ArrowRight, Modifiers::NONE);
+    shell.emit_key(W, slider, Some(moved(57.0)), key, none, Rest::Steps);
+    let write = Mutation::SetProp {
+        id: slider,
+        prop: Prop::Value(9.0),
+    };
+    super::batch::apply_batch(&run.session.shared, vec![write]).expect("apply");
+    assert_eq!(run.writes(), []);
+    assert_eq!(app.has().0, 57.0);
+}
+
+/// The content lets nobody hear of the user's value: the control gets what the
+/// app wrote last.
+#[test]
+fn a_write_that_was_held_back_comes_when_the_value_is_not_told() {
+    let _serial = serial();
+    let (run, app) = values(|app| app.level.update(|level| *level += 10.0));
+    let go = run.of_kind(WidgetKind::Button);
+    let id = run.of_kind(WidgetKind::Slider);
+    run.answer(|a| a.drops = "ValueChanged");
+    let clicked = Event::Clicked { id: go };
+    let moved = |value| Event::ValueChanged { id, value };
+    run.queue([clicked.clone(), clicked.clone(), moved(54.0), moved(55.0)]);
+    assert_eq!(run.writes(), [Prop::Value(20.0)]);
+    assert_eq!(app.has().0, 20.0);
+    // With a key whose window is gone by then.
+    let shell = run.content.shell.clone();
+    let (key, none) = (Key::ArrowRight, Modifiers::NONE);
+    shell.emit_key(WindowId(9), id, Some(moved(56.0)), key, none, Rest::Steps);
+    assert_eq!(run.writes(), []);
+    run.queue([clicked]);
+    assert_eq!(run.writes(), [Prop::Value(30.0)]);
+}
+
+/// The queue is empty while a key does its work, and what was queued behind the
+/// key is back in it afterwards: a value among that is queued all the while.
+#[test]
+fn a_value_behind_a_key_is_queued_while_the_key_does_its_work() {
+    let _serial = serial();
+    let (run, app) = values(|app| app.level.update(|level| *level += 10.0));
+    let go = run.of_kind(WidgetKind::Button);
+    let id = run.of_kind(WidgetKind::Slider);
+    let shell = run.content.shell.clone();
+    run.answer(|a| a.role = Ok(Some(go)));
+    // The key presses the button, and the app writes.
+    let press_and_move = |value| {
+        let (key, none) = (Key::Enter, Modifiers::NONE);
+        shell.emit_key(W, id, None, key, none, Rest::StepsThenUntaken);
+        run.queue([Event::ValueChanged { id, value }]);
+        run.events();
+    };
+    press_and_move(54.0);
+    assert_eq!(run.writes(), []);
+    let moved = Event::ValueChanged { id, value: 54.0 };
+    assert_eq!(run.events(), [Event::Clicked { id: go }, moved]);
+    assert_eq!(app.has().0, 54.0);
+    // It is not told.
+    run.answer(|a| a.drops = "ValueChanged");
+    press_and_move(55.0);
+    assert_eq!(run.writes(), [Prop::Value(64.0)]);
+    assert_eq!(app.has().0, 64.0);
+    // Nothing is left of either.
+    run.queue([Event::Clicked { id: go }]);
+    assert_eq!(run.writes(), [Prop::Value(74.0)]);
+
+    // The button's click is queued too, so the app writes when all is back.
+    // The account holds in between as well: a write while the queue is out.
+    let write = |value| {
+        let prop = Prop::Value(value);
+        Some(Mutation::SetProp { id, prop })
+    };
+    run.answer(|a| (a.role, a.in_declined) = (Ok(None), write(1.0)));
+    press_and_move(56.0);
+    assert_eq!(
+        run.writes(),
+        [Prop::Value(1.0)],
+        "after the value, not before"
+    );
+    run.answer(|a| (a.drops, a.in_declined) = ("none", write(2.0)));
+    press_and_move(57.0);
+    assert_eq!(run.writes(), [], "with the queue out");
+    assert_eq!(app.has().0, 57.0);
+}
+
+/// The slider's limits change with its value: at once, and the user's value is
+/// shown again within them. A slider that goes takes all of it along.
+#[test]
+fn a_queued_value_is_shown_in_the_new_limits_and_ends_with_its_widget() {
+    let _serial = serial();
+    let (run, app) = values(|app| app.there.set(false));
+    let id = run.of_kind(WidgetKind::Slider);
+    let moved = |value| Event::ValueChanged { id, value };
+    let set = |prop| Mutation::SetProp { id, prop };
+    let apply = |batch| {
+        super::batch::apply_batch(&run.session.shared, batch).expect("apply");
+    };
+    run.queue([moved(54.0), moved(55.0)]);
+    CALLS.take();
+    let range = Prop::Range {
+        min: 0.0,
+        max: 60.0,
+    };
+    apply(vec![set(range), set(Prop::Value(5.0))]);
+    assert_eq!(only(&["apply"]), ["apply SetProp"], "the limits alone");
+    assert_eq!(run.writes(), [Prop::Value(55.0)]);
+    assert_eq!(app.has().0, 55.0);
+    let calls = CALLS.take();
+    let shown = calls.iter().position(|call| call == "apply SetProp");
+    let told = calls
+        .iter()
+        .rposition(|call| call == "telling ValueChanged");
+    assert!(told < shown, "{calls:#?}");
+
+    let go = run.of_kind(WidgetKind::Button);
+    run.queue([Event::Clicked { id: go }, moved(56.0), moved(57.0)]);
+    apply(vec![set(Prop::Value(6.0))]);
+    assert_eq!(run.writes(), []);
 }
