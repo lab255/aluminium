@@ -2,8 +2,8 @@
 # CI's aggregate result, the one check branch protection needs. Reads
 # `toJSON(needs)` from NEEDS_JSON and passes only if every required job
 # succeeded. `plan` (ci-plan.sh) decides what a run builds, so a job may be
-# skipped only where the plan said so: `check` when its list of runner
-# images is empty (a docs-only pull request), `native` when the plan's
+# skipped only where the plan said so: `check` and `test` when its list of
+# runner images is empty (a docs-only pull request), `native` when the plan's
 # `native` is false, `bench` when its `bench` is false, and `winui` unless
 # its `winui` is true. Anything else
 # (a failure, a cancellation, a job skipped for any other reason, a job
@@ -11,7 +11,7 @@
 # whatever its jobs say: they tested nothing.
 set -uo pipefail
 
-REQUIRED=(plan check native bench msrv deny typescript rebaseline winui)
+REQUIRED=(plan check test native bench msrv deny typescript rebaseline winui)
 
 if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$NEEDS_JSON"; then
   echo "::error::NEEDS_JSON is not the needs object"
@@ -26,7 +26,7 @@ planned=false
 may_skip() {
   $planned || return 1
   case $1 in
-    check)  [[ $(plan oses) == "[]" ]] ;;
+    check|test)  [[ $(plan oses) == "[]" ]] ;;
     native) [[ $(plan native) == false ]] ;;
     bench)  [[ $(plan bench) == false ]] ;;
     winui)  [[ $(plan winui) != true ]] ;;

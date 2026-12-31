@@ -79,6 +79,17 @@ else
   grep -q -- "--save-baseline base$" "$work/cargo.log" || fail "the baseline was not saved as 'base'"
 fi
 
+# Again, as a repeated attempt does: measured in the same worktree.
+if ! run "$with_bench" base; then
+  fail "a base that is there already was not measured again"
+elif ! grep -qxF "target=$base/target" "$work/cargo.log" 2>/dev/null; then
+  fail "the base measured again was not run in its own target directory"
+fi
+# Another commit in its place is not the base.
+if run "$no_bench" base || [[ -f $work/cargo.log ]]; then
+  fail "a worktree of another commit was taken for the base"
+fi
+
 run "$no_bench" base-old
 if (($? != 0)) || [[ -f $work/cargo.log ]] || ! grep -q "no benchmarks yet" "$work/log"; then
   fail "a base without benchmarks was not skipped"
