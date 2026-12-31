@@ -17,14 +17,16 @@ use super::asked::What;
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::W;
-use super::tests_midway::{midway, Answer};
+use super::tests_midway::{close_notice, midway, notice, Answer};
 use super::tests_refused_changes::{asked, element, pattern, send};
 use super::uia_actions::{provider, provider_of, RAISED};
 
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::EM_GETRECT;
+use windows::Win32::UI::WindowsAndMessaging::BM_CLICK;
 
 thread_local! {
     static ACTIVATED: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
@@ -492,6 +494,52 @@ fn an_action_does_not_come_after_the_dialog() {
     }
 }
 
+/// Two things wait as the dialog comes, a check box's change and the action:
+/// the change comes, and the app closes the dialog at that. The action, whose
+/// turn is after, does not come over it.
+#[test]
+fn an_action_does_not_come_past_a_dialog_that_has_gone() {
+    let _serial = serial();
+    for comes in [false, true] {
+        let heard = std::rc::Rc::new(Cell::new(0));
+        type Ask = Box<dyn Fn()>;
+        let ask: std::rc::Rc<RefCell<Option<Ask>>> = Default::default();
+        let (hears, asks) = (heard.clone(), ask.clone());
+        let mut on = midway(move || {
+            let (hears, asks) = (hears.clone(), asks.clone());
+            let own = Surface::new()
+                .height(40.0)
+                .a11y_actions(|| Actions::SELECT, move |_| hears.set(hears.get() + 1));
+            let check = Checkbox::new("Check").on_toggle(|_| close_notice());
+            let go = Button::new("Go").on_click(move || {
+                asks.borrow().as_ref().expect("what waits")();
+                if comes {
+                    notice();
+                }
+            });
+            Column::new().child(own).child(check).child(go).into()
+        });
+        let shared = on.driver.session().shared.clone();
+        let hwnd = on.hwnd(WidgetKind::Surface, 0);
+        let check = on.hwnd(WidgetKind::Checkbox, 0);
+        let id = nth(&on.driver, WidgetKind::Surface, 0);
+        ask.replace(Some(Box::new(move || {
+            send(check, BM_CLICK, 0, 0);
+            let number = super::asked::accept(&shared, id, What::Action(Action::Select));
+            send(hwnd, super::window::asked_message(), number, 0);
+        })));
+        on.driver.take_events();
+        let go = nth(&on.driver, WidgetKind::Button, 0);
+        on.driver.perform(go, NativeAction::Click);
+        on.driver.run_for(Duration::from_millis(50));
+        let events = on.driver.take_events();
+        let toggled = |e: &Event| matches!(e, Event::Toggled { .. });
+        assert!(events.iter().any(toggled), "{comes}: {events:?}");
+        assert!(on.modals_are_gone(), "{comes}");
+        assert_eq!(heard.get(), u32::from(!comes), "{comes}: {events:?}");
+    }
+}
+
 /// `SelectionItem.IsSelected` changes are told, with what it is now.
 #[test]
 fn a_changed_selected_state_is_told() {
@@ -721,6 +769,24 @@ fn what_was_accepted_comes_or_nothing() {
     }
 }
 
+/// Nor is the click that was accepted one of a surface that takes none by then.
+#[test]
+fn an_accepted_click_needs_a_clickable_surface() {
+    let _serial = serial();
+    let mut driver = own(None, true, Actions::NONE);
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    for clickable in [false, true] {
+        came(&mut driver);
+        let shared = driver.session().shared.clone();
+        super::asked::press(&shared, hwnd).expect("it is taken");
+        set(&mut driver, id, Prop::Clickable(clickable));
+        let expected = clickable.then_some(Event::Clicked { id });
+        assert_eq!(came(&mut driver), Vec::from_iter(expected), "{clickable}");
+        set(&mut driver, id, Prop::Clickable(true));
+    }
+}
+
 /// The window of a surface with `within` in it, and another beside it.
 fn beside(actions: Actions) -> (Win32TestDriver, [WidgetId; 3]) {
     let driver = boot(move || {
@@ -899,6 +965,34 @@ fn a_group_that_offers_is_not_left_out() {
         let shown = unsafe { element(hwnd, None).CurrentIsControlElement() }.unwrap();
         assert_eq!(shown.as_bool(), there, "{actions:?}");
     }
+}
+
+/// Nor is it the chrome of a field: an editor in it keeps its own frame.
+#[test]
+fn an_editor_in_a_group_that_offers_keeps_its_frame() {
+    let _serial = serial();
+    let driver = boot(|| {
+        let group = |actions: Actions| {
+            Surface::new()
+                .a11y_role(AccessibilityRole::Group)
+                .a11y_actions(move || actions, |_| {})
+                .child(TextInput::new())
+        };
+        let offers = group(Actions::PRESS);
+        Column::new()
+            .child(group(Actions::NONE))
+            .child(offers)
+            .into()
+    });
+    // (The text starts further in where there is a frame.)
+    let text_left = |n: usize| {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
+        let mut rect = RECT::default();
+        send(hwnd, EM_GETRECT, 0, &mut rect as *mut RECT as isize);
+        rect.left
+    };
+    let lefts = [text_left(0), text_left(1)];
+    assert!(lefts[0] < lefts[1], "{lefts:?}");
 }
 
 /// A field commits what was typed as it loses the focus, and the app may
