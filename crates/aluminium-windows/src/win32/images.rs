@@ -6,9 +6,9 @@ use std::time::SystemTime;
 
 use aluminium_core::protocol::{Icon, ImageFit, Rgba, SystemColor, WidgetId};
 
-use super::state::Shared;
+use super::palette::composite;
 use super::util::{session_com, wide};
-use super::widgets::composite;
+use super::Win32Content;
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;
@@ -45,7 +45,7 @@ fn file_stamp(path: &str) -> Option<(SystemTime, u64)> {
 /// The decoded first frame of `source`, from the cache when the file is
 /// unchanged.
 fn decoded(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     factory: &IWICImagingFactory,
     source: &str,
 ) -> windows::core::Result<IWICBitmap> {
@@ -81,10 +81,11 @@ fn decoded(
 }
 
 /// Drop decoded images no live `Image` widget shows any more.
-pub(super) fn prune_image_cache(shared: &Rc<Shared>) {
+pub(super) fn prune_image_cache(shared: &Rc<Win32Content>) {
     let st = shared.state.borrow();
     shared.images.borrow_mut().retain(|path, _| {
-        st.widgets
+        st.content
+            .widgets
             .values()
             .any(|w| w.image.as_ref().is_some_and(|img| &img.source == path))
     });
@@ -92,11 +93,11 @@ pub(super) fn prune_image_cache(shared: &Rc<Shared>) {
 
 /// The shared WIC factory, created on first use, under the session's COM
 /// initialization; any real problem surfaces at CoCreateInstance.
-pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
+pub(super) fn wic_factory(shared: &Rc<Win32Content>) -> Option<IWICImagingFactory> {
     if let Some(factory) = shared.wic.borrow().as_ref() {
         return Some(factory.clone());
     }
-    session_com(shared);
+    session_com(&shared.kit);
     // SAFETY: standard in-process WIC factory activation.
     let created: windows::core::Result<IWICImagingFactory> =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
@@ -116,26 +117,31 @@ pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
 /// device pixels and hand it to the STATIC. `force` re-renders even at an
 /// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
 /// pure moves keep the bitmap. A source that fails to load renders empty.
-pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
+pub(super) fn refresh_image(shared: &Rc<Win32Content>, id: WidgetId, force: bool) {
     let (hwnd, source, fit, w_px, h_px, bg, symbol) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         let Some(img) = w.image.as_ref() else {
             return;
         };
-        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let dpi = st
+            .shell
+            .windows
+            .get(&w.window.0)
+            .map(|d| d.dpi)
+            .unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        let palette = super::appearance::Palette::of(&st, w.window);
+        let palette = super::palette::Palette::of(&st, w.window);
         let bg = super::behind::behind(&st, id).color(palette.face());
         if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
         let symbol = img.symbol.clone().map(|name| {
             let tint = img.tint.map_or_else(
-                || super::appearance::system_rgba(SystemColor::Label, palette),
-                |c| super::appearance::resolve(c, palette),
+                || super::palette::system_rgba(SystemColor::Label, palette),
+                |c| super::palette::resolve(c, palette),
             );
             (name, composite(tint, bg))
         });
@@ -155,7 +161,12 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
     };
     let old = {
         let mut st = shared.state.borrow_mut();
-        let Some(img) = st.widgets.get_mut(&id.0).and_then(|w| w.image.as_mut()) else {
+        let Some(img) = st
+            .content
+            .widgets
+            .get_mut(&id.0)
+            .and_then(|w| w.image.as_mut())
+        else {
             return;
         };
         img.size_px = (w_px, h_px);
@@ -187,10 +198,11 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
 /// Every image whose size or background changed since it was rendered
 /// renders again (after a batch or an animation step: a card under a
 /// transparent image may have changed colour).
-pub(super) fn refresh_changed(shared: &Rc<Shared>) {
+pub(super) fn refresh_changed(shared: &Rc<Win32Content>) {
     let images: Vec<WidgetId> = {
         let st = shared.state.borrow();
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| {
                 w.image
@@ -210,7 +222,7 @@ pub(super) fn refresh_changed(shared: &Rc<Shared>) {
 /// composed over `bg` (the window colour), which fills both the
 /// Contain letterbox bars and any source alpha.
 pub(super) fn render_image_pixels(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     factory: &IWICImagingFactory,
     source: &str,
     fit: ImageFit,
@@ -376,7 +388,7 @@ pub(super) fn symbol_icon(name: &str) -> Option<Icon> {
 /// stroke is 1/24 of the side (the bundled drawings' own weight is 2/24),
 /// at least 1.5 pixels.
 fn render_symbol(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     name: &str,
     tint: Rgba,
     w_px: i32,

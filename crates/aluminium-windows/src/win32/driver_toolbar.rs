@@ -53,7 +53,7 @@ pub enum ToolbarFocus {
 impl Win32TestDriver {
     fn with_bar<R>(&self, window: WindowId, f: impl FnOnce(&CommandBar, u32) -> R) -> Option<R> {
         let st = self.session().shared.state.borrow();
-        let w = st.windows.get(&window.0)?;
+        let w = st.shell.windows.get(&window.0)?;
         w.bar.as_ref().map(|bar| f(bar, w.dpi))
     }
 
@@ -126,7 +126,7 @@ impl Win32TestDriver {
         let edit = self
             .with_bar(window, |bar, _| bar.field(item).map(|f| f.edit))
             .flatten()?;
-        Some(super::widgets::get_window_text(edit))
+        Some(super::text::get_window_text(edit))
     }
 
     /// The tooltip window `window`'s command bar shows over item `item`
@@ -152,7 +152,7 @@ impl Win32TestDriver {
     /// bar, else zero.
     pub fn content_top(&self, window: WindowId) -> f32 {
         let st = self.session().shared.state.borrow();
-        let dpi = st.windows.get(&window.0).map_or(96, |w| w.dpi);
+        let dpi = st.shell.windows.get(&window.0).map_or(96, |w| w.dpi);
         to_pt(command_bar::content_top_px(&st, window), dpi)
     }
 
@@ -315,7 +315,7 @@ impl Win32TestDriver {
             );
         }
         let text = committed.unwrap_or(before);
-        if super::widgets::get_window_text(edit) != text {
+        if super::text::get_window_text(edit) != text {
             self.type_into(edit, text);
         }
         // SAFETY: posting to a live control of this thread.

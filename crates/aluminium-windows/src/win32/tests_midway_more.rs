@@ -1,5 +1,5 @@
 //! More of a dialog that comes in the middle of something the user does
-//! (`set_aside::Began`), of what the app does then to the thing itself, and of
+//! (`modals::Began`), of what the app does then to the thing itself, and of
 //! the focus and the pointer that go while the state is borrowed.
 
 use std::cell::{Cell, RefCell};
@@ -15,8 +15,8 @@ use aluminium_core::protocol::{
     ButtonRole, Event, Key, Modifiers, Mutation, PointerPhase, WidgetId, WidgetKind, WindowId,
 };
 
+use super::content::Win32Content;
 use super::driver_front::bring_to_front;
-use super::state::Shared;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
 use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
@@ -46,7 +46,7 @@ fn told_of(id: WidgetId, mut events: Vec<Event>) -> Vec<PointerPhase> {
 }
 
 /// The middle of the scroll indicator of grid `id`, whose window is `hwnd`.
-fn on_thumb(shared: &Shared, id: WidgetId, hwnd: HWND) -> (i32, i32) {
+fn on_thumb(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> (i32, i32) {
     let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(shared, id));
     let thumb = super::cell_grid::read(shared, id, |g| g.bar.thumb(g.extent(), &track));
     let thumb = thumb.flatten().expect("a scroll indicator");
@@ -301,7 +301,7 @@ fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
         ] {
             super::dispatch::push(&shared, event);
         }
-        super::dispatch::pump(&shared);
+        super::dispatch::pump(&shared.shell.shared);
         on.driver.run_for(Duration::from_millis(50));
         assert_eq!(closed.get(), 1, "the slider told its value");
         assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");
@@ -561,7 +561,7 @@ fn the_wheel_scrolls_nothing_in_the_window_behind() {
         driver.run_for(Duration::from_millis(100));
         let shared = driver.session().shared.clone();
         let ids = [0, 1].map(|n| nth(&driver, kind, n));
-        let window_of = |id: WidgetId| shared.state.borrow().widgets[&id.0].window;
+        let window_of = |id: WidgetId| shared.state.borrow().content.widgets[&id.0].window;
         let of = |w: WindowId| ids.into_iter().find(|id| window_of(*id) == w).unwrap();
         let places = || {
             [of(W), of(WindowId(2))].map(|id| match kind {
@@ -588,7 +588,14 @@ fn the_wheel_scrolls_nothing_in_the_window_behind() {
         assert_eq!(after[1], before[1], "{kind:?}: the rear one does not");
         come.set(true);
         super::tests_drawn_menus::until(&mut driver, "a dialog", |driver| {
-            !driver.session().shared.state.borrow().modals.is_empty()
+            !driver
+                .session()
+                .shared
+                .state
+                .borrow()
+                .content
+                .modals
+                .is_empty()
         });
         let before = places();
         wheel();
