@@ -219,6 +219,14 @@ unsafe fn edit_subclass(
                 }
                 LRESULT(0)
             }
+            // Another program's text, or assistive technology's.
+            WM_SETTEXT if shared.as_deref().is_some_and(|s| s.kit.suppress.get() == 0) => {
+                if let Some(shared) = &shared {
+                    // SAFETY: the message's own parameter.
+                    unsafe { text_from_outside(shared, id, hwnd, lparam) };
+                }
+                LRESULT(1)
+            }
             // An editor without a frame is as tall as its field: its one line
             // of text goes in the middle, which an EDIT cannot do, so the
             // client area is that line and the rest is painted as a margin.
@@ -603,6 +611,31 @@ fn end_composition(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
             .discarded_text(held.is_some())
             .cancelled(!committed),
     ));
+}
+
+/// A text for widget `id`'s field that is not the backend's own (`outside_text.rs`).
+///
+/// # Safety
+/// `lparam` must be the `WM_SETTEXT`'s own.
+unsafe fn text_from_outside(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+    let composing = is_composing(shared, id);
+    let set = |on: bool| {
+        if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+            (w.composing, w.ime_result) = (on, on);
+        }
+    };
+    if composing {
+        // Its own end reports nothing: the text is not the last one yet.
+        set(false);
+    }
+    // SAFETY: the caller's word.
+    unsafe { super::outside_text::write(&shared.kit, hwnd, lparam, is_multiline(hwnd), composing) };
+    if composing {
+        // It ended with this text, which the user chose.
+        set(true);
+        end_composition(shared, id, hwnd);
+    }
+    commit_number_edit(shared, id);
 }
 
 /// The field lost the focus, and Windows has told everyone. A composition is
