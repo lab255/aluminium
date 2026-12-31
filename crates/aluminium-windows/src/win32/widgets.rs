@@ -12,23 +12,20 @@ use aluminium_core::protocol::{
 use aluminium_core::AluError;
 
 use super::comctl::comctl32;
-use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
 use super::modals::Began;
 use super::order::place;
 use super::palette::{composite, resolve, Palette};
 use super::pointer::hover_prop_changed;
-use super::state::{
-    A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
-};
+use super::state::{A11yData, ImageData, NumberData, RadioData, ScrollData, State, WidgetData};
 use super::subclass::{edit_proc, number_edit_proc, text_area_proc};
 use super::text::{create_font, get_window_text, text_metrics};
 use super::tooltip::{remove_tooltip, set_tooltip};
 use super::util::{colorref, key, static_style_bits, wide};
 use super::widget_look::theme_subtree;
 use super::{
-    a11y, ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
-    SLIDER_TICKS, UPDOWN_RANGE,
+    a11y, Win32Content, ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS,
+    PROGRESS_TICKS, SLIDER_TICKS, UPDOWN_RANGE,
 };
 use crate::logic::{
     clamp_range, clamp_selection, commit_number, format_number, radio_row_rects, step_number,
@@ -63,7 +60,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(super) fn create_widget(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     kind: WidgetKind,
     parent: NativeParent,
@@ -638,7 +635,7 @@ fn is_editor(kind: WidgetKind) -> bool {
     )
 }
 
-pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let (hwnd, kind) = {
         let st = shared.state.borrow();
         match st.content.widgets.get(&id.0) {
@@ -1216,7 +1213,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             super::behind::repaint_over(&shared.state.borrow(), id, None);
             hover_prop_changed(shared, id);
             if hidden {
-                super::menus::close_out_of_reach(shared);
+                shared.shell.hidden();
                 super::pointer::capture_hidden(shared);
             }
         }
@@ -1385,7 +1382,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
 
 /// Choose item `index` of combo box `hwnd` for the app, which may while the
 /// user may not (`clipping.rs`).
-pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
+pub(super) fn choose_item(shared: &Win32Content, hwnd: HWND, index: usize) {
     shared.kit.suppress.set(shared.kit.suppress.get() + 1);
     // SAFETY: a plain message to a live combobox.
     unsafe {
@@ -1399,7 +1396,7 @@ pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
 /// `WM_SETTEXT` behaviour of moving the caret to the start. A controlled
 /// input that transforms what is typed (upper-casing, say) then keeps the
 /// caret in place.
-pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
+pub(super) fn set_edit_text(shared: &Win32Content, hwnd: HWND, text: &str) {
     let (mut start, mut end) = (0u32, 0u32);
     // SAFETY: hwnd is a live EDIT; EM_GETSEL writes two DWORDs through the
     // pointers, which outlive the call. Raises no notifications.
@@ -1423,7 +1420,7 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
 /// with the controls inside it. Controls on a plain surface take the brush;
 /// what surfaces and controls paint otherwise comes from `behind.rs`, which
 /// also knows the siblings and content behind them.
-pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn refresh_surface_fill(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, old_brush, children) = {
         let mut st = shared.state.borrow_mut();
         let Some((parent, window)) = st.content.widgets.get(&id.0).map(|w| (w.parent, w.window))
@@ -1496,7 +1493,7 @@ pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<
 
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
 /// A radio group's rows render the text, so they receive the font too.
-pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn apply_font(shared: &Rc<Win32Content>, id: WidgetId) {
     let (targets, size, weight, dpi, family, figures) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1555,7 +1552,7 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
 /// dropped-down extent, which comctl32 v6 sizes to the items anyway) and
 /// derives the field's height from its font; `CB_SETITEMHEIGHT` with index
 /// -1 sets the field height, so adjust it by the difference.
-pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn fit_select_field(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, target) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1596,7 +1593,7 @@ pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// A label's or button's numeric weight, then its font.
-fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
+fn set_weight(shared: &Rc<Win32Content>, id: WidgetId, weight: u16) {
     if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.weight = weight;
     }
@@ -1607,7 +1604,7 @@ fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
 /// its line height (`tmHeight`) in pixels.
 #[cfg(test)]
 pub(super) fn get_font(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     size: f32,
     weight: u16,
     dpi: u32,
@@ -1625,7 +1622,7 @@ pub(super) fn get_font(
 /// [`get_font`] in `family` with `figures`: a registered family's face
 /// (`fonts::resolve`), else the UI face.
 pub(super) fn get_font_in(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     family: FontFamily,
     figures: Figures,
     size: f32,
@@ -1659,7 +1656,7 @@ pub(super) fn get_font_in(
 }
 
 /// Re-derive a label's STATIC style bits after Wrap/Align changes.
-pub(super) fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_label_style(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, align, wrap, truncation, lines, hidden) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1699,7 +1696,7 @@ pub(super) fn slider_tick(value: f64, min: f64, max: f64) -> f64 {
 }
 
 /// Push the stored slider value to the trackbar as a tick position.
-pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_trackbar_pos(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, tick) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1715,7 +1712,7 @@ pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
 
 /// Push the stored progress value to the bar as a tick position. A no-op in
 /// marquee mode; `set_progress_marquee` re-sends the value on the way out.
-pub(super) fn update_progress_pos(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_progress_pos(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, tick) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1742,7 +1739,7 @@ pub(super) fn update_progress_pos(shared: &Rc<Shared>, id: WidgetId) {
 /// Switch a progress bar in or out of marquee mode. The PBS_MARQUEE style
 /// bit must be present before PBM_SETMARQUEE starts the animation; leaving
 /// marquee restores the most recent determinate value.
-pub(super) fn set_progress_marquee(shared: &Rc<Shared>, id: WidgetId, on: bool) {
+pub(super) fn set_progress_marquee(shared: &Rc<Win32Content>, id: WidgetId, on: bool) {
     let hwnd = {
         let st = shared.state.borrow();
         match st.content.widgets.get(&id.0) {
@@ -1778,7 +1775,7 @@ pub(super) fn set_progress_marquee(shared: &Rc<Shared>, id: WidgetId, on: bool) 
 /// index is still in range, clamped to the last item otherwise, and falls
 /// back to the first item when there was no selection — all silently:
 /// CB_SETCURSEL raises no CBN_SELCHANGE, so the core never sees an echo.
-pub(super) fn apply_select_items(shared: &Shared, hwnd: HWND, items: &[String]) {
+pub(super) fn apply_select_items(shared: &Win32Content, hwnd: HWND, items: &[String]) {
     // SAFETY: hwnd is a live combobox; the added strings are copied by the
     // control during CB_ADDSTRING.
     unsafe {
@@ -1805,7 +1802,7 @@ pub(super) fn apply_select_items(shared: &Shared, hwnd: HWND, items: &[String]) 
 }
 
 /// Note what the combo box of `id` has chosen (`WidgetData::selection`).
-pub(super) fn note_selection(shared: &Shared, id: WidgetId) {
+pub(super) fn note_selection(shared: &Win32Content, id: WidgetId) {
     let mut state = shared.state.borrow_mut();
     if let Some(w) = state.content.widgets.get_mut(&id.0) {
         // SAFETY: plain query on a live combobox.
@@ -1817,7 +1814,7 @@ pub(super) fn note_selection(shared: &Shared, id: WidgetId) {
 /// current selection is kept when its index is still in range, clamped to
 /// the last item otherwise (the first when the list empties) — silently:
 /// BM_SETCHECK raises no BN_CLICKED, so the core never sees an echo.
-pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<String>) {
+pub(super) fn apply_radio_items(shared: &Rc<Win32Content>, id: WidgetId, items: Vec<String>) {
     let (group_hwnd, old_buttons, selected, enabled) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.content.widgets.get_mut(&id.0) else {
@@ -1909,7 +1906,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
 
 /// Give a widget's windows (radio rows and up-down included) the control
 /// themes of its window's appearance (`appearance.rs`).
-pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
+pub(super) fn theme_for_window(shared: &Win32Content, id: WidgetId) {
     let (hwnd, updown, dark) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -1935,7 +1932,7 @@ pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
 /// left-aligned and centred in its row; slack in a taller frame stays at
 /// the bottom. Row coordinates are relative to the group container, so
 /// scroll offsets never apply.
-pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn layout_radio_rows(shared: &Rc<Win32Content>, id: WidgetId) {
     let (buttons, frame, dpi, size, weight, family, figures) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -2023,7 +2020,7 @@ pub(super) fn check_radio_rows(buttons: &[HWND], selected: usize) {
 
 /// Re-derive a divider's etched type bit from its frame's orientation:
 /// width >= height is a horizontal rule, otherwise vertical (contract).
-pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_divider_style(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, horizontal) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -2053,7 +2050,7 @@ pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
 /// safety, same guard as the controlled-input rule). The text is the plain
 /// shortest decimal of the value (`format_number`), which parses back to it
 /// exactly.
-pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_number_display(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, value) = {
         let st = shared.state.borrow();
         match st.content.widgets.get(&id.0) {
@@ -2074,7 +2071,7 @@ pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
 /// The EDIT's modify flag gates the whole thing, so focus churn without an
 /// actual edit stays silent (programmatic rewrites clear the flag — a
 /// WM_SETTEXT resets it).
-pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn commit_number_edit(shared: &Rc<Win32Content>, id: WidgetId) {
     let hwnd = {
         let st = shared.state.borrow();
         match st.content.widgets.get(&id.0) {
@@ -2104,7 +2101,7 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
                 w.value
             };
             update_number_display(shared, id);
-            dispatch_event(shared, Event::ValueChanged { id, value });
+            shared.shell.deliver_now(Event::ValueChanged { id, value });
         }
         _ => update_number_display(shared, id), // revert, no event
     }
@@ -2115,7 +2112,7 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
 /// by `delta * step`, clamped to the range. A click that lands where the
 /// value already is (at a bound) emits nothing, matching the reference
 /// backend's `spin`.
-pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+pub(super) fn spin_number(shared: &Rc<Win32Content>, id: WidgetId, delta: i32) {
     let began = Began::now(shared);
     commit_number_edit(shared, id);
     // The app may have opened a dialog at that: what was typed is all.
@@ -2149,14 +2146,14 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
     };
     if let Some(value) = stepped {
         update_number_display(shared, id);
-        dispatch_event(shared, Event::ValueChanged { id, value });
+        shared.shell.deliver_now(Event::ValueChanged { id, value });
     }
 }
 
 /// `Prop::ScrollBars` after creation: a scroll view swaps its overlay bar
 /// for the classic one or back; a text area keeps what it was created
 /// with (an EDIT reads `WS_VSCROLL` once).
-fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBars) {
+fn set_scroll_bars(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, bars: ScrollBars) {
     let classic = bars.known() == ScrollBars::Classic;
     let (kind, was, indicator) = {
         let st = shared.state.borrow();
@@ -2220,7 +2217,7 @@ fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBa
     super::frames::update_scroll_metrics(shared, id);
 }
 
-pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn destroy_widget(shared: &Rc<Win32Content>, id: WidgetId) {
     remove_tooltip(shared, id);
     // A web view's controller closes before its host goes (`web_view.rs`).
     super::web_view::destroyed(shared, id);
@@ -2229,7 +2226,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::table::destroyed(shared, id);
     super::cell_grid::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
-    super::menus::widget_destroyed(shared, id);
+    shared.shell.gone(id);
     let (hwnd, image_bitmap, updown, brush, indicator) = {
         let mut st = shared.state.borrow_mut();
         st.content.modals.remove(&id.0);
@@ -2295,7 +2292,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
 
 /// Whether a programmatic `Text` waits: the input method is composing in the
 /// text input (`subclass.rs`), or the core has not heard yet how that ended.
-fn holds_text(shared: &Shared, id: WidgetId) -> bool {
+fn holds_text(shared: &Win32Content, id: WidgetId) -> bool {
     let st = shared.state.borrow();
     (st.content.widgets.get(&id.0)).is_some_and(|w| w.composing || w.end_queued)
 }
@@ -2319,7 +2316,7 @@ pub(super) fn set_style_bit(hwnd: HWND, bit: u32, on: bool) {
 
 /// Apply `CornerRadius`/`CornerRadii` to a surface: it repaints, and so
 /// does its parent when it casts a shadow (which follows the corners).
-fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
+fn set_radii(shared: &Rc<Win32Content>, id: WidgetId, radii: CornerRadii) {
     let mut st = shared.state.borrow_mut();
     let Some(w) = st.content.widgets.get_mut(&id.0) else {
         return;
@@ -2350,7 +2347,7 @@ fn outline_changed(surface: HWND) {
 /// up-down with it). Its children go with it, its state stays. Focus
 /// leaves a hidden widget through `focus::next_focus_event`, which reports
 /// the loss once the batch is done.
-pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
+pub(super) fn set_hidden(shared: &Rc<Win32Content>, id: WidgetId, hidden: bool) {
     let windows = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.content.widgets.get_mut(&id.0) else {
@@ -2384,7 +2381,7 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
 /// calendar's day that cannot be chosen, which the arrows still reach)
 /// keeps its window enabled to have the keyboard; it is reported
 /// unavailable all the same (`a11y::annotated_state`).
-fn enable_surface(shared: &Rc<Shared>, id: WidgetId) {
+fn enable_surface(shared: &Rc<Win32Content>, id: WidgetId) {
     let found = {
         let st = shared.state.borrow();
         st.content

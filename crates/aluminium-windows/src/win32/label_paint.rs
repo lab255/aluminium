@@ -31,8 +31,9 @@ use aluminium_core::protocol::{TextAlign, Truncation, WidgetId};
 
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
-use super::state::{Shared, WidgetData};
+use super::state::WidgetData;
 use super::text::get_window_text;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -281,8 +282,8 @@ fn ellipsize(rest: &str, fits: &dyn Fn(&str) -> bool) -> String {
 }
 
 /// Install the label subclass on a Label's STATIC. `dwrefdata` holds a raw
-/// `Rc<Shared>`, released on `WM_NCDESTROY`.
-pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId) {
+/// `Rc<Win32Content>`, released on `WM_NCDESTROY`.
+pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: WidgetId) {
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the procedure is 'static; `raw` stays valid until the
     // subclass releases it in WM_NCDESTROY.
@@ -312,7 +313,7 @@ unsafe extern "system" fn label_proc(
             // install time, then let the chain see WM_NCDESTROY.
             unsafe {
                 comctl.remove_window_subclass(hwnd, Some(label_proc), uidsubclass);
-                drop(Rc::from_raw(dwrefdata as *const Shared));
+                drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
             }
         });
@@ -321,7 +322,7 @@ unsafe extern "system" fn label_proc(
         // SAFETY: standard forwarding along the subclass chain.
         return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
     // released only on WM_NCDESTROY; bump the count so the Rc outlives
     // this message.
@@ -373,7 +374,7 @@ unsafe extern "system" fn label_proc(
 /// `WM_PAINT`, over `behind` (`None`: the one colour of the parent's
 /// brush), and return the lines drawn.
 fn paint(
-    shared: &Shared,
+    shared: &Win32Content,
     hwnd: HWND,
     layout: Layout,
     given: Option<HDC>,

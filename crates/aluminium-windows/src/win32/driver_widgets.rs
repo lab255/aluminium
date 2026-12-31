@@ -203,7 +203,7 @@ impl Win32TestDriver {
         unsafe {
             SendMessageW(hwnd, BM_CLICK, None, None);
         }
-        super::dispatch::pump(shared);
+        super::dispatch::pump(&shared.shell.shared);
     }
 
     /// A Surface's or Shape's opacity as the window presents it: the

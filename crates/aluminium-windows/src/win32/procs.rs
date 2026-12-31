@@ -147,13 +147,14 @@ pub(super) fn wake_loop(shared: &Shared) {
 // Window procedures
 // ---------------------------------------------------------------------------
 
-/// Recover the shared state stashed in a window's GWLP_USERDATA as an owned
+/// Recover what a window's GWLP_USERDATA holds, the shell's `Shared` or the
+/// content (`T`, as it was created with), as an owned
 /// `Rc` (strong count bumped), so it stays valid even if handling this very
 /// message destroys the window.
-pub(super) unsafe fn shared_from(hwnd: HWND) -> Option<Rc<Shared>> {
+pub(super) unsafe fn shared_from<T>(hwnd: HWND) -> Option<Rc<T>> {
     // SAFETY: caller guarantees hwnd belongs to one of our classes; the slot
-    // holds either null or a live `Rc<Shared>` raw pointer.
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
+    // holds either null or a live `Rc<T>` raw pointer.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const T;
     if ptr.is_null() {
         return None;
     }
@@ -165,15 +166,15 @@ pub(super) unsafe fn shared_from(hwnd: HWND) -> Option<Rc<Shared>> {
     }
 }
 
-/// Stash/release the `Rc<Shared>` carried in `CREATESTRUCTW.lpCreateParams`
+/// Stash/release the `Rc<T>` carried in `CREATESTRUCTW.lpCreateParams`
 /// on WM_NCCREATE / WM_NCDESTROY. Shared by both registered classes; the
 /// caller forwards the message to `DefWindowProcW` afterwards either way.
-pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
+pub(super) unsafe fn handle_lifecycle<T>(hwnd: HWND, msg: u32, lparam: LPARAM) {
     if msg == WM_NCCREATE {
         let cs = lparam.0 as *const CREATESTRUCTW;
         if !cs.is_null() {
             // SAFETY: for WM_NCCREATE, lparam points at this window's
-            // CREATESTRUCTW; lpCreateParams is the raw Rc<Shared> that
+            // CREATESTRUCTW; lpCreateParams is the raw Rc<T> that
             // create_window/create_widget passed to CreateWindowExW.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
@@ -183,7 +184,7 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
         // A heading surface may have handed UIA a provider.
         super::window::disconnect(hwnd);
         // SAFETY: take back the pointer stored at WM_NCCREATE (if any).
-        let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
+        let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const T;
         if !ptr.is_null() {
             // SAFETY: ptr came from Rc::into_raw; this releases the
             // window's strong reference.
@@ -194,7 +195,7 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
 
 /// A message handler for one of the registered classes. `None` falls
 /// through to `DefWindowProcW`.
-pub(super) type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
+pub(super) type Handler<T> = fn(&Rc<T>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 
 /// The body shared by every registered class: `Rc` bookkeeping on
 /// creation and destruction, then `handler`, then the default procedure,
@@ -204,31 +205,32 @@ pub(super) type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<L
 /// # Safety
 /// `hwnd` must belong to a class whose `GWLP_USERDATA` follows the
 /// `handle_lifecycle` protocol.
-pub(super) unsafe fn class_proc(
+pub(super) unsafe fn class_proc<T: AsRef<Shared>>(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    handler: Handler,
+    handler: Handler<T>,
 ) -> LRESULT {
     if msg == WM_NCCREATE || msg == WM_NCDESTROY {
         // No session to charge a panic to here: releasing the window's
-        // reference may drop the last `Rc<Shared>`.
+        // reference may drop the last `Rc<T>`.
         return guarded(None, || {
             // SAFETY: forwarded from the caller; then standard forwarding.
             unsafe {
-                handle_lifecycle(hwnd, msg, lparam);
+                handle_lifecycle::<T>(hwnd, msg, lparam);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         });
     }
     // SAFETY: forwarded from the caller.
-    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+    let Some(owner) = (unsafe { shared_from::<T>(hwnd) }) else {
         // SAFETY: standard forwarding.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
-    guarded(Some(&shared), || {
-        if panicked(&shared) {
+    let shared: &Shared = (*owner).as_ref();
+    guarded(Some(shared), || {
+        if panicked(shared) {
             // SAFETY: standard forwarding.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
@@ -244,7 +246,7 @@ pub(super) unsafe fn class_proc(
             Ok(_) => None,
             Err(_) => refuse_untold(hwnd, msg, wparam, lparam),
         };
-        match told.unwrap_or_else(|| handler(&shared, hwnd, msg, wparam, lparam)) {
+        match told.unwrap_or_else(|| handler(&owner, hwnd, msg, wparam, lparam)) {
             Some(result) => result,
             // SAFETY: standard forwarding.
             None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

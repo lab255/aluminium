@@ -1846,13 +1846,13 @@ unsafe extern "system" fn dialog_proc(
     if msg == WM_NCDESTROY {
         return super::procs::guarded(None, || {
             // SAFETY: releases the reference taken at WM_INITDIALOG.
-            unsafe { super::procs::handle_lifecycle(hwnd, msg, lparam) };
+            unsafe { super::procs::handle_lifecycle::<Shared>(hwnd, msg, lparam) };
             LRESULT(0)
         })
         .0;
     }
     // SAFETY: the slot holds null or a live Rc<Shared> (WM_INITDIALOG).
-    let Some(shared) = (unsafe { super::procs::shared_from(hwnd) }) else {
+    let Some(shared) = (unsafe { super::procs::shared_from::<Shared>(hwnd) }) else {
         return 0;
     };
     super::procs::guarded(Some(&shared), || {

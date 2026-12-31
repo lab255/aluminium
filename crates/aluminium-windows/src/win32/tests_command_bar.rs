@@ -559,7 +559,7 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
     let edit = driver.focus_search(W, search).expect("the search field");
     // Taken away.
     super::batch::apply_batch(
-        &driver.session().shared,
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetToolbar {
             window: W,
             toolbar: None,

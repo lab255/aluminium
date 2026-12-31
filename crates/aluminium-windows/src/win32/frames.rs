@@ -6,9 +6,8 @@ use std::rc::Rc;
 use aluminium_core::protocol::{NativeGeometry, NativeParent, Rect, Size, WidgetId, WidgetKind};
 
 use super::images::refresh_image;
-use super::state::Shared;
 use super::widgets::{fit_select_field, layout_radio_rows, update_divider_style};
-use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
+use super::{Win32Content, COMBO_LIST_PT, SCROLL_LINE_PT};
 use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, WPARAM};
@@ -20,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// The core's questions about native widgets ([`NativeGeometry`]).
-pub(super) struct Win32Geometry(pub(super) std::rc::Weak<Shared>);
+pub(super) struct Win32Geometry(pub(super) std::rc::Weak<Win32Content>);
 
 impl NativeGeometry for Win32Geometry {
     /// A scroll view's offset: Win32 scrolls only vertically, by
@@ -43,7 +42,7 @@ impl NativeGeometry for Win32Geometry {
 /// Record a widget's frame (logical points). The native window moves when
 /// the batch ends, in [`flush_frames`], together with every other frame the
 /// batch changed.
-pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
+pub(super) fn apply_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) {
     let mut st = shared.state.borrow_mut();
     let Some(w) = st.content.widgets.get_mut(&id.0) else {
         debug_assert!(false, "SetFrame for unknown widget {id}");
@@ -104,7 +103,7 @@ fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
 /// window, so a relayout repaints once instead of once per control, and
 /// then each moved widget gets its kind-specific follow-up (scroll metrics,
 /// image re-render, radio rows, divider orientation, up-down buddy).
-pub(super) fn flush_frames(shared: &Rc<Shared>) {
+pub(super) fn flush_frames(shared: &Rc<Win32Content>) {
     let ids = std::mem::take(&mut shared.state.borrow_mut().content.pending_frames);
     if ids.is_empty() {
         return;
@@ -266,7 +265,7 @@ fn defer_moves(group: &[&Move]) {
 }
 
 /// Kind-specific work after a widget's native window moved.
-fn after_move(shared: &Rc<Shared>, m: &Move) {
+fn after_move(shared: &Rc<Win32Content>, m: &Move) {
     let (id, hwnd, was) = (m.id, m.hwnd, m.was);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     {
@@ -341,7 +340,12 @@ fn after_move(shared: &Rc<Shared>, m: &Move) {
     }
 }
 
-pub(super) fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f32) {
+pub(super) fn apply_scroll_content(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    width: f32,
+    height: f32,
+) {
     {
         let mut st = shared.state.borrow_mut();
         let Some(sc) = st
@@ -363,7 +367,10 @@ pub(super) fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32
 // ---------------------------------------------------------------------------
 
 /// (offset px, line px, viewport px, max offset px) for a scroll widget.
-pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32, i32, i32, i32)> {
+pub(super) fn snapshot_scroll(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+) -> Option<(i32, i32, i32, i32)> {
     let st = shared.state.borrow();
     let w = st.content.widgets.get(&id.0)?;
     let sc = w.scroll.as_ref()?;
@@ -385,7 +392,7 @@ pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32,
 
 /// Publish a scroll widget's range/page/pos to its overlay scroll bar and re-clamp
 /// the offset when the content or viewport shrank.
-pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update_scroll_metrics(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
@@ -416,7 +423,7 @@ pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
 
 /// Scroll a `Scroll` widget to `target_px` (clamped), moving its children
 /// with `ScrollWindowEx` and updating the scroll bar position.
-pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
+pub(super) fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, target_px: i32) {
     let Some((old, _line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
@@ -472,11 +479,11 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
             SetScrollInfo(hwnd, SB_VERT, &si, true);
         }
     }
-    if !shared.dispatching.get() {
+    if !shared.shell.is_telling() {
         // The wheel or the bar, with no batch: the row step, before anything
         // paints what scrolled into view. Inside a batch, the pump runs it
         // once that is applied.
-        super::dispatch::pump(shared);
+        shared.shell.deliver_queued();
         super::behind::refresh(shared);
     }
     super::overlay_scroll::update(shared, id);
@@ -484,7 +491,7 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
 
 /// The window of scroll view `id` when it shows the classic bar
 /// (`ScrollBars::Classic`).
-fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
+fn classic_bar(shared: &Win32Content, id: WidgetId) -> Option<HWND> {
     let st = shared.state.borrow();
     st.content
         .widgets
@@ -497,7 +504,7 @@ fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
 /// view containing widget `id`, innermost first, by the least distance
 /// that brings its frame into view (vertically: Win32 scroll views scroll
 /// on one axis). Nothing for a widget in no scroll view or already in view.
-pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn scroll_to_visible(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some((mut top, mut bottom, mut parent)) = ({
         let st = shared.state.borrow();
         st.content

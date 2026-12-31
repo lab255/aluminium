@@ -71,7 +71,7 @@ impl Win32TestDriver {
                 let _ = SetFocus(Some(hwnd));
             }
         }
-        super::super::dispatch::pump(&self.session().shared.clone());
+        super::super::dispatch::pump(&self.session().shared.shell.shared.clone());
         self.pump(SETTLE);
         // SAFETY: plain query.
         if unsafe { GetFocus() } != hwnd {

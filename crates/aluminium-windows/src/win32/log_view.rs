@@ -40,8 +40,8 @@ use aluminium_core::protocol::WidgetId;
 
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
-use super::state::Shared;
 use super::util::{key, wide};
+use super::Win32Content;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -184,9 +184,9 @@ pub(super) fn style(wrap: bool) -> WINDOW_STYLE {
 
 /// A log view's `EDIT` was created: lift its text limit, track the user's
 /// scrolling, and start an empty line table.
-pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     prepare(shared, id, hwnd);
-    shared.appliance.logs.borrow_mut().map.insert(
+    shared.logs.borrow_mut().map.insert(
         id.0,
         LogData {
             hwnd,
@@ -205,7 +205,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 }
 
 /// Lift a new control's text limit and track the user's scrolling in it.
-fn prepare(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn prepare(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     // SAFETY: hwnd is a live EDIT; 0 lifts the limit (to the maximum).
     unsafe {
         SendMessageW(hwnd, EM_SETLIMITTEXT, Some(WPARAM(0)), Some(LPARAM(0)));
@@ -227,8 +227,8 @@ fn prepare(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 /// The creation's props are all applied: a log that holds text opens at
 /// its end if it follows the tail. (The core sends `Text` before
 /// `FollowTail`, so scrolling earlier would ignore `follow_tail(false)`.)
-pub(super) fn props_applied(shared: &Shared, id: WidgetId) {
-    let mut logs = shared.appliance.logs.borrow_mut();
+pub(super) fn props_applied(shared: &Win32Content, id: WidgetId) {
+    let mut logs = shared.logs.borrow_mut();
     if let Some(log) = logs.map.get_mut(&id.0) {
         log.building = false;
         if log.follow_tail && log.following {
@@ -238,14 +238,13 @@ pub(super) fn props_applied(shared: &Shared, id: WidgetId) {
 }
 
 /// The widget was destroyed.
-pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
-    shared.appliance.logs.borrow_mut().map.remove(&id.0);
+pub(super) fn destroyed(shared: &Win32Content, id: WidgetId) {
+    shared.logs.borrow_mut().map.remove(&id.0);
 }
 
 /// Whether `hwnd` is a log view's control.
-pub(super) fn is_log(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn is_log(shared: &Win32Content, hwnd: HWND) -> bool {
     shared
-        .appliance
         .logs
         .try_borrow()
         .is_ok_and(|logs| logs.map.values().any(|l| l.hwnd == hwnd))
@@ -263,8 +262,8 @@ fn mono_face() -> [u16; 32] {
 
 /// Give log view `id` its monospaced font at `size` points and `dpi`
 /// (the widget's `FontSize`, and its window's DPI).
-pub(super) fn apply_font(shared: &Shared, id: WidgetId, size: f32, dpi: u32) {
-    let mut logs = shared.appliance.logs.borrow_mut();
+pub(super) fn apply_font(shared: &Win32Content, id: WidgetId, size: f32, dpi: u32) {
+    let mut logs = shared.logs.borrow_mut();
     let Some(log) = logs.map.get_mut(&id.0) else {
         return;
     };
@@ -296,8 +295,8 @@ pub(super) fn apply_font(shared: &Shared, id: WidgetId, size: f32, dpi: u32) {
 // Props and appends
 // ---------------------------------------------------------------------------
 
-pub(super) fn set_max_lines(shared: &Shared, id: WidgetId, max: u32) {
-    let mut logs = shared.appliance.logs.borrow_mut();
+pub(super) fn set_max_lines(shared: &Win32Content, id: WidgetId, max: u32) {
+    let mut logs = shared.logs.borrow_mut();
     if let Some(log) = logs.map.get_mut(&id.0) {
         log.max_lines = max;
         let (drop, units) = excess(&log.lines, max);
@@ -311,8 +310,8 @@ pub(super) fn set_max_lines(shared: &Shared, id: WidgetId, max: u32) {
 /// props (see `wraps`). An `EDIT` cannot change its wrapping once it
 /// exists, so a different value later makes a new one where the old one is,
 /// which shows the same text at the same place.
-pub(super) fn set_wrap(shared: &Rc<Shared>, id: WidgetId, wrap: bool) {
-    let old = match shared.appliance.logs.borrow().map.get(&id.0) {
+pub(super) fn set_wrap(shared: &Rc<Win32Content>, id: WidgetId, wrap: bool) {
+    let old = match shared.logs.borrow().map.get(&id.0) {
         Some(log) if !log.building => log.hwnd,
         _ => return,
     };
@@ -342,7 +341,7 @@ pub(super) fn set_wrap(shared: &Rc<Shared>, id: WidgetId, wrap: bool) {
     }
     super::widgets::theme_for_window(shared, id);
     {
-        let mut logs = shared.appliance.logs.borrow_mut();
+        let mut logs = shared.logs.borrow_mut();
         let Some(log) = logs.map.get_mut(&id.0) else {
             return;
         };
@@ -365,7 +364,7 @@ pub(super) fn set_wrap(shared: &Rc<Shared>, id: WidgetId, wrap: bool) {
 
 /// A control like `old` (of style `was`) that wraps or not, directly below
 /// it in the z-order.
-fn replacement(shared: &Shared, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Option<HWND> {
+fn replacement(shared: &Win32Content, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Option<HWND> {
     let state = WS_VISIBLE | WS_DISABLED | WS_TABSTOP | WS_BORDER;
     let mut corners = [POINT::default(); 2];
     // SAFETY: plain calls on live windows of this thread; the buffers are
@@ -511,8 +510,8 @@ fn reveal_sideways(hwnd: HWND, at: usize) {
     }
 }
 
-pub(super) fn set_follow_tail(shared: &Shared, id: WidgetId, follow: bool) {
-    let mut logs = shared.appliance.logs.borrow_mut();
+pub(super) fn set_follow_tail(shared: &Win32Content, id: WidgetId, follow: bool) {
+    let mut logs = shared.logs.borrow_mut();
     if let Some(log) = logs.map.get_mut(&id.0) {
         log.follow_tail = follow;
         if follow && log.following && !log.building {
@@ -523,8 +522,8 @@ pub(super) fn set_follow_tail(shared: &Shared, id: WidgetId, follow: bool) {
 
 /// `Prop::Text`: replace everything (the text appended before the view
 /// was built, or a reset), then apply the cap.
-pub(super) fn set_text(shared: &Shared, id: WidgetId, text: &str) {
-    let mut logs = shared.appliance.logs.borrow_mut();
+pub(super) fn set_text(shared: &Win32Content, id: WidgetId, text: &str) {
+    let mut logs = shared.logs.borrow_mut();
     let Some(log) = logs.map.get_mut(&id.0) else {
         return;
     };
@@ -563,11 +562,11 @@ pub(super) fn set_text(shared: &Shared, id: WidgetId, text: &str) {
 }
 
 /// `AppendText`: insert `text` at the end, then apply the cap.
-pub(super) fn append(shared: &Shared, id: WidgetId, text: &str) {
+pub(super) fn append(shared: &Win32Content, id: WidgetId, text: &str) {
     if text.is_empty() {
         return;
     }
-    let mut logs = shared.appliance.logs.borrow_mut();
+    let mut logs = shared.logs.borrow_mut();
     let Some(log) = logs.map.get_mut(&id.0) else {
         return;
     };
@@ -679,8 +678,8 @@ fn at_end(hwnd: HWND) -> bool {
 
 /// The user scrolled (or may have): follow again exactly when the view
 /// is back at the end.
-fn user_scrolled(shared: &Shared, id: WidgetId) {
-    let Ok(mut logs) = shared.appliance.logs.try_borrow_mut() else {
+fn user_scrolled(shared: &Win32Content, id: WidgetId) {
+    let Ok(mut logs) = shared.logs.try_borrow_mut() else {
         return;
     };
     if let Some(log) = logs.map.get_mut(&id.0) {
@@ -734,7 +733,7 @@ unsafe extern "system" fn log_proc(
             unsafe {
                 comctl.remove_window_subclass(hwnd, Some(log_proc), uidsubclass);
                 if dwrefdata != 0 {
-                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                    drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 }
                 comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
             }
@@ -743,7 +742,7 @@ unsafe extern "system" fn log_proc(
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
     // released only on WM_NCDESTROY; bump the count for this message.
     let shared = unsafe {
-        let ptr = dwrefdata as *const Shared;
+        let ptr = dwrefdata as *const Win32Content;
         Rc::increment_strong_count(ptr);
         Rc::from_raw(ptr)
     };
@@ -756,7 +755,7 @@ unsafe extern "system" fn log_proc(
         }
         // What the backend scrolls itself it does with the logs borrowed.
         if msg == EM_LINESCROLL
-            && shared.appliance.logs.try_borrow().is_ok()
+            && shared.logs.try_borrow().is_ok()
             && !super::set_aside::in_reach(&shared, hwnd)
         {
             return LRESULT(0);
@@ -787,26 +786,26 @@ unsafe extern "system" fn log_proc(
 // ---------------------------------------------------------------------------
 
 /// The control's text, with the protocol's LF line breaks.
-pub(super) fn text(shared: &Shared, id: WidgetId) -> Option<String> {
-    let hwnd = shared.appliance.logs.borrow().map.get(&id.0)?.hwnd;
+pub(super) fn text(shared: &Win32Content, id: WidgetId) -> Option<String> {
+    let hwnd = shared.logs.borrow().map.get(&id.0)?.hwnd;
     Some(super::text::get_window_text(hwnd).replace("\r\n", "\n"))
 }
 
-pub(super) fn stats(shared: &Shared, id: WidgetId) -> Option<LogStats> {
-    Some(shared.appliance.logs.borrow().map.get(&id.0)?.stats)
+pub(super) fn stats(shared: &Win32Content, id: WidgetId) -> Option<LogStats> {
+    Some(shared.logs.borrow().map.get(&id.0)?.stats)
 }
 
-pub(super) fn hwnd(shared: &Shared, id: WidgetId) -> Option<HWND> {
-    Some(shared.appliance.logs.borrow().map.get(&id.0)?.hwnd)
+pub(super) fn hwnd(shared: &Win32Content, id: WidgetId) -> Option<HWND> {
+    Some(shared.logs.borrow().map.get(&id.0)?.hwnd)
 }
 
 /// Whether the control shows its last line, read from its scroll bar.
-pub(super) fn shows_end(shared: &Shared, id: WidgetId) -> Option<bool> {
+pub(super) fn shows_end(shared: &Win32Content, id: WidgetId) -> Option<bool> {
     hwnd(shared, id).map(at_end)
 }
 
 /// The text of the line at the top of the view.
-pub(super) fn top_line(shared: &Shared, id: WidgetId) -> Option<String> {
+pub(super) fn top_line(shared: &Win32Content, id: WidgetId) -> Option<String> {
     let hwnd = hwnd(shared, id)?;
     // SAFETY: plain EDIT queries on a live control.
     let first = unsafe { SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, None, None) }

@@ -30,9 +30,9 @@ use std::fmt::Write as _;
 use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
 
 use super::a11y::{HEADING_CONTROL_TYPE, SWITCH_CONTROL_TYPE};
-use super::state::Shared;
 use super::util::{key, ComGuard};
 use super::widget_focus::focus_owner;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -77,7 +77,7 @@ const PBS_MARQUEE: i32 = 0x0008;
 pub(super) type ValueOf<'a> = &'a dyn Fn(WidgetId) -> Option<f64>;
 
 /// Dump every open window of `shared` (see the module docs).
-pub(super) fn dump(shared: &Shared, value_of: ValueOf<'_>) -> windows::core::Result<String> {
+pub(super) fn dump(shared: &Win32Content, value_of: ValueOf<'_>) -> windows::core::Result<String> {
     // Declared first, so dropped after every interface below.
     let _com = ComGuard::init();
     // SAFETY: standard in-process activation of a system COM class.
@@ -149,7 +149,7 @@ pub(super) fn main_instruction(dialog: HWND) -> Result<String, String> {
 }
 
 struct Dumper<'a> {
-    shared: &'a Shared,
+    shared: &'a Win32Content,
     walker: IUIAutomationTreeWalker,
     value_of: ValueOf<'a>,
 }

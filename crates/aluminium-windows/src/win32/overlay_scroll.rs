@@ -28,8 +28,8 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Rgba, WidgetId, WidgetKind};
 
 use super::palette::{sys_color, Palette};
-use super::state::Shared;
 use super::util::colorref;
+use super::Win32Content;
 use crate::scroll_indicator;
 
 use windows::core::{w, PCWSTR};
@@ -143,7 +143,7 @@ pub(super) fn beside(ring: i32, dpi: u32) -> i32 {
 /// Where the thumb runs in target `id`, `size` pixels large: the track's top
 /// and length, and the gap beside the thumb, all inside the focus ring of a
 /// list it scrolls while that is round the list.
-fn track(shared: &Shared, id: WidgetId, kind: WidgetKind, s: f32, size: (i32, i32)) -> Along {
+fn track(shared: &Win32Content, id: WidgetId, kind: WidgetKind, s: f32, size: (i32, i32)) -> Along {
     let inset = (INSET * s).round() as i32;
     let ring = super::list_focus::ring_over(shared, id, size);
     let ends = track_ends(kind, s);
@@ -171,7 +171,7 @@ pub(super) fn dragged(extent: Extent, track: i32, min: i32, from: i32, dy: i32) 
     (to as i32).clamp(0, extent.range())
 }
 
-fn extent(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind, hwnd: HWND) -> Option<Extent> {
+fn extent(shared: &Rc<Win32Content>, id: WidgetId, kind: WidgetKind, hwnd: HWND) -> Option<Extent> {
     match kind {
         WidgetKind::Scroll => {
             let (offset, _line, viewport, max_off) = super::frames::snapshot_scroll(shared, id)?;
@@ -210,7 +210,7 @@ fn extent(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind, hwnd: HWND) -> Op
     }
 }
 
-fn scroll_to(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind, hwnd: HWND, to: i32) {
+fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, kind: WidgetKind, hwnd: HWND, to: i32) {
     match kind {
         WidgetKind::Scroll => super::frames::scroll_to(shared, id, to),
         WidgetKind::TextArea => {
@@ -254,7 +254,7 @@ pub(super) fn color(palette: Palette) -> Rgba {
 }
 
 /// Make the indicator for widget `id` (`target` its window).
-fn create(shared: &Rc<Shared>, id: WidgetId, target: HWND) -> Option<HWND> {
+fn create(shared: &Rc<Win32Content>, id: WidgetId, target: HWND) -> Option<HWND> {
     // SAFETY: a plain query.
     let parent = unsafe { GetParent(target) }.ok()?;
     let raw = Rc::into_raw(shared.clone());
@@ -291,7 +291,7 @@ fn create(shared: &Rc<Shared>, id: WidgetId, target: HWND) -> Option<HWND> {
 
 /// Place, size and show (or hide) widget `id`'s indicator, making it the
 /// first time its content overflows.
-pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn update(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some((target, kind, existing, dpi, classic)) = ({
         let st = shared.state.borrow();
         st.content.widgets.get(&id.0).map(|w| {
@@ -423,7 +423,7 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
 
 /// Every indicator placed again: after a batch, siblings and frames may
 /// have moved.
-pub(super) fn update_all(shared: &Rc<Shared>) {
+pub(super) fn update_all(shared: &Rc<Win32Content>) {
     let ids: Vec<WidgetId> = shared
         .state
         .borrow()
@@ -462,7 +462,7 @@ pub(super) fn scrolled_by(st: &super::state::State, hwnd: HWND) -> Option<Widget
 
 /// Whether scroll view `id` lies behind a modal surface, so its thumb takes
 /// no input. With the state borrowed that cannot be told: it takes none.
-pub(super) fn covered(shared: &Shared, id: WidgetId) -> bool {
+pub(super) fn covered(shared: &Win32Content, id: WidgetId) -> bool {
     let state = shared.state.try_borrow();
     state.map_or(true, |st| super::widget_keys::behind_modal(&st, id))
 }
@@ -479,7 +479,7 @@ pub(super) unsafe extern "system" fn indicator_proc(
 }
 
 fn indicator_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     _wparam: WPARAM,

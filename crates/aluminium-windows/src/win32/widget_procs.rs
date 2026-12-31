@@ -10,15 +10,12 @@ use aluminium_core::protocol::{
     CornerRadii, Event, Rgba, TextEdit, WidgetId, WidgetKind, WindowId,
 };
 
-use super::dispatch::dispatch_event;
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::kit::Kit;
 use super::palette::{dark_control_colorref, default_text, Palette, DARK_TEXT};
-use super::pointer;
 use super::procs::class_proc;
 use super::set_aside::may_change;
-use super::state::{Shared, State};
-use super::surface_acc;
+use super::state::State;
 use super::text::get_window_text;
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
@@ -28,7 +25,7 @@ use super::widgets::{
     update_trackbar_pos,
 };
 use super::window::{flip_back, focus_cues_shown, put_back_message};
-use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
+use super::{pointer, surface_acc, Win32Content, DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::to_px;
 
 use windows::core::{w, PCWSTR};
@@ -53,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Whether `hwnd` is the window of a widget with the `Heading` role.
-pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn is_heading(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
     st.content
         .widget_ids
@@ -132,7 +129,7 @@ pub(super) fn palette_at(st: &State, hwnd: HWND) -> Palette {
 /// radio group) with what is behind it and the shadows of what is on it, on
 /// `WM_ERASEBKGND` (the class brush would always be the window face).
 pub(super) fn erase_with_background(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
 ) -> Option<LRESULT> {
@@ -181,7 +178,7 @@ pub(super) fn erase_with_background(
 /// Paint into `hdc`, through a bitmap while windows are being printed for a
 /// snapshot (`behind.rs`): Direct2D ignores such a DC's origin.
 fn with_print_buffer(
-    shared: &Shared,
+    shared: &Win32Content,
     hdc: HDC,
     rect: &RECT,
     paint: impl FnOnce(HDC) -> bool,
@@ -198,7 +195,7 @@ fn with_print_buffer(
 /// `control_message` fallthrough a button, checkbox, select, slider or text
 /// input inside a Surface would never report anything.
 pub(super) fn handle_surface_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -248,7 +245,7 @@ pub(super) fn handle_surface_message(
             .get(&key(hwnd))
             .copied();
         if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
-            dispatch_event(shared, Event::Clicked { id });
+            shared.shell.deliver_now(Event::Clicked { id });
         }
         return Some(LRESULT(0));
     }
@@ -338,7 +335,7 @@ pub(super) fn handle_surface_message(
 /// old right and bottom border lines inside the grown area (and lose them
 /// at the new edges when shrinking). Invalidate the border strips at both
 /// the old and the new size.
-fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height: i32) {
+fn invalidate_border_strips(shared: &Rc<Win32Content>, hwnd: HWND, width: i32, height: i32) {
     let (old, border_px) = {
         let mut st = shared.state.borrow_mut();
         let Some(id) = st.content.widget_ids.get(&key(hwnd)).copied() else {
@@ -405,7 +402,7 @@ fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height:
 /// Paint a surface or a shape into `hdc`: what is behind it, then itself.
 /// A plain rectangle on one colour is filled with GDI; anything else is
 /// drawn with Direct2D, and as a rectangle with GDI if that fails.
-fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
+fn paint_surface(shared: &Rc<Win32Content>, hwnd: HWND, hdc: HDC, rect: &RECT) {
     use super::draw::SurfacePaint;
     use aluminium_core::protocol::{LineCap, LineJoin, LinearGradient, ShapePath};
     struct ShapeJob {
@@ -532,7 +529,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
 
 /// `control` reported a press or a choice that is refused ([`may_change`]): it
 /// shows what it showed before.
-fn refuse_change(shared: &Rc<Shared>, control: HWND, id: WidgetId, kind: WidgetKind) {
+fn refuse_change(shared: &Rc<Win32Content>, control: HWND, id: WidgetId, kind: WidgetKind) {
     // SAFETY: plain messages to a live control, neither of which raises a
     // notification.
     unsafe {
@@ -554,7 +551,7 @@ fn refuse_change(shared: &Rc<Shared>, control: HWND, id: WidgetId, kind: WidgetK
 /// internal to the group (never in `widget_ids`), so nothing here goes
 /// through `control_message`.
 pub(super) fn handle_group_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -580,7 +577,9 @@ pub(super) fn handle_group_message(
             // Owner-managed selection: reflect the pick explicitly, then
             // report it.
             check_radio_rows(&buttons, index);
-            dispatch_event(shared, Event::SelectionChanged { id, index });
+            shared
+                .shell
+                .deliver_now(Event::SelectionChanged { id, index });
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
@@ -611,7 +610,7 @@ pub(super) fn handle_group_message(
 /// Scroll-container messages. `None` falls through to `DefWindowProcW`
 /// (which also bubbles unhandled WM_MOUSEWHEEL up the parent chain).
 pub(super) fn handle_scroll_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -681,7 +680,7 @@ pub(super) fn handle_scroll_message(
 /// (top-level, scroll, surface) since controls notify their *immediate*
 /// parent, `parent`.
 pub(super) fn control_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     parent: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -718,7 +717,7 @@ pub(super) fn control_message(
             }
             match kind {
                 WidgetKind::Button if code == BN_CLICKED => {
-                    dispatch_event(shared, Event::Clicked { id });
+                    shared.shell.deliver_now(Event::Clicked { id });
                 }
                 WidgetKind::Checkbox | WidgetKind::Switch if code == BN_CLICKED => {
                     // BS_AUTOCHECKBOX already flipped the state; report it.
@@ -726,7 +725,9 @@ pub(super) fn control_message(
                     // SAFETY: control is live.
                     let checked = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
                         == BST_CHECKED.0 as isize;
-                    dispatch_event(shared, Event::Toggled { id, value: checked });
+                    shared
+                        .shell
+                        .deliver_now(Event::Toggled { id, value: checked });
                 }
                 WidgetKind::NumberInput if code == EN_KILLFOCUS => {
                     // Focus loss commits the typed value (Enter commits via
@@ -770,7 +771,7 @@ pub(super) fn control_message(
                     } else {
                         Event::TextChanged { id, text }
                     };
-                    dispatch_event(shared, event);
+                    shared.shell.deliver_now(event);
                 }
                 WidgetKind::Select if code == CBN_SELCHANGE => {
                     // Only real user picks land here: CB_SETCURSEL (all
@@ -780,7 +781,9 @@ pub(super) fn control_message(
                     if index >= 0 {
                         note_selection(shared, id);
                         let index = index as usize;
-                        dispatch_event(shared, Event::SelectionChanged { id, index });
+                        shared
+                            .shell
+                            .deliver_now(Event::SelectionChanged { id, index });
                     }
                 }
                 _ => {}
@@ -866,7 +869,7 @@ pub(super) fn control_message(
             if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.value = value;
             }
-            dispatch_event(shared, Event::ValueChanged { id, value });
+            shared.shell.deliver_now(Event::ValueChanged { id, value });
             Some(LRESULT(0))
         }
         // Labels, checkboxes, dividers and images ask for their text colour
@@ -966,7 +969,7 @@ pub(super) fn frameless(edit: HWND) -> bool {
 }
 
 /// Re-apply every widget frame + font of `window` at its current DPI.
-pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
+pub(super) fn refresh_window_widgets(shared: &Rc<Win32Content>, window: WindowId) {
     let ids: Vec<u64> = {
         let st = shared.state.borrow();
         st.content
@@ -1009,7 +1012,7 @@ pub(super) fn is_in_window_at((x, y): (i32, i32), hwnd: HWND) -> bool {
 /// candidates (an occluded window must not scroll invisibly), tried
 /// innermost-first so a pinned inner scroll defers to its enclosing one.
 pub(super) fn on_top_level_wheel(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
@@ -1120,7 +1123,7 @@ pub(super) fn wheel_scroll_lines() -> u32 {
 /// `was`) goes to the next step that way. The thumb is put on the step and
 /// `ValueChanged` is reported only when the value changed.
 fn stepped_slider(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     wparam: usize,
     (min, max): (f64, f64),
@@ -1156,7 +1159,7 @@ fn stepped_slider(
     // steps as the pointer moves.
     update_trackbar_pos(shared, id);
     if value != was {
-        dispatch_event(shared, Event::ValueChanged { id, value });
+        shared.shell.deliver_now(Event::ValueChanged { id, value });
     }
     LRESULT(0)
 }

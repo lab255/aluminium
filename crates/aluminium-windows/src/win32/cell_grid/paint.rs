@@ -35,9 +35,9 @@ use aluminium_core::protocol::{
 
 use super::super::draw::{self, Mark};
 use super::super::palette::{resolve, Palette};
-use super::super::state::Shared;
 use super::super::util::colorref;
 use super::{Before, Grid};
+use crate::win32::Win32Content;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{RECT, SIZE};
@@ -523,7 +523,7 @@ struct Frame {
 /// window's own DPI.
 #[cfg(test)]
 pub(super) fn rows_at(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
     dpi: u32,
 ) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
@@ -564,7 +564,7 @@ pub(super) fn rows_at(
 
 /// Paint grid `id` into `hdc` (its window's client area). `window` is a
 /// real `WM_PAINT`, whose frame is recorded for the driver.
-pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
+pub(super) fn paint(shared: &Win32Content, id: WidgetId, hdc: HDC, window: bool) {
     let dpi = super::dpi(shared, id);
     let Some(hwnd) = super::read(shared, id, |g| g.hwnd) else {
         return;
@@ -648,7 +648,7 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
 }
 
 /// Bring the rows' buffer up to date: size, fonts, dirty rows.
-fn draw_rows(shared: &Shared, g: &mut Grid, f: &Frame, colors: &Colors) {
+fn draw_rows(shared: &Win32Content, g: &mut Grid, f: &Frame, colors: &Colors) {
     let marked = g.ime.marked.is_some();
     let v = &g.grid.viewport;
     let (cols, rows) = (i32::from(v.size.0), i32::from(v.size.1));
@@ -712,7 +712,7 @@ enum BoxPx {
 /// One row, drawn at `row × height` in the buffer.
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
-    shared: &Shared,
+    shared: &Win32Content,
     dc: HDC,
     fonts: &mut Fonts,
     marked: bool,
@@ -1146,7 +1146,7 @@ fn draw_box(
 /// The arcs and diagonals of a row's box characters, with Direct2D, each
 /// clipped to its cell.
 fn draw_box_strokes(
-    shared: &Shared,
+    shared: &Win32Content,
     dc: HDC,
     width: i32,
     height: i32,

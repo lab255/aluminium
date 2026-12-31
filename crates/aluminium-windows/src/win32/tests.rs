@@ -2102,7 +2102,7 @@ pub(super) fn pump_until_joined<T>(
 
 thread_local! {
     /// The session a [`UiProbe`] looks at, for its work on the UI thread.
-    static PROBED: std::cell::RefCell<std::rc::Weak<super::state::Shared>> =
+    static PROBED: std::cell::RefCell<std::rc::Weak<super::content::Win32Content>> =
         const { std::cell::RefCell::new(std::rc::Weak::new()) };
 }
 
@@ -2125,7 +2125,7 @@ impl UiProbe {
     /// not deliver it.
     pub(super) fn ask<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&std::rc::Rc<super::state::Shared>) -> T + Send + 'static,
+        f: impl FnOnce(&std::rc::Rc<super::content::Win32Content>) -> T + Send + 'static,
     ) -> Option<T> {
         let (answer, answered) = std::sync::mpsc::channel();
         self.0
@@ -2141,7 +2141,7 @@ impl UiProbe {
     /// Ask until the answer is yes; whether it was within ten seconds.
     pub(super) fn wait(
         &self,
-        f: impl Fn(&std::rc::Rc<super::state::Shared>) -> bool + Clone + Send + 'static,
+        f: impl Fn(&std::rc::Rc<super::content::Win32Content>) -> bool + Clone + Send + 'static,
     ) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {

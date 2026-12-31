@@ -27,12 +27,13 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::state::{Shared, WidgetData};
+use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
+
+use super::state::WidgetData;
 use super::text::get_window_text;
 use super::util::key;
 use super::window::invoke_message;
-
-use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
+use super::Win32Content;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -51,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Whether surface `hwnd` answers with an object of its own: it can be
 /// pressed, or its props give it a state.
-pub(super) fn serves(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
     st.content
         .widget_ids
@@ -69,7 +70,7 @@ fn own_state(w: &WidgetData) -> u32 {
 /// it can be pressed. `None` for other object ids (and on failure), which
 /// the window procedure passes on.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -106,7 +107,7 @@ struct DrawnControl {
     inner: IAccessible,
     /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
     /// on.
-    session: super::ui_thread::SessionRef,
+    session: super::ui_thread::SessionRef<Win32Content>,
 }
 
 impl DrawnControl {
@@ -159,7 +160,7 @@ impl DrawnControl {
 }
 
 /// What a surface is called by if the app has not named it.
-fn text_inside(shared: &Shared, surface: HWND) -> String {
+fn text_inside(shared: &Win32Content, surface: HWND) -> String {
     let mut texts = Vec::new();
     collect_texts(shared, surface, &mut texts);
     texts.join(" ")
@@ -167,7 +168,7 @@ fn text_inside(shared: &Shared, surface: HWND) -> String {
 
 /// The text of the labels under `parent`, in sibling order, without what
 /// is hidden from the user or from assistive technology.
-fn collect_texts(shared: &Shared, parent: HWND, texts: &mut Vec<String>) {
+fn collect_texts(shared: &Win32Content, parent: HWND, texts: &mut Vec<String>) {
     // SAFETY: plain window-manager queries (here and below).
     let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
     while let Some(child) = next {
@@ -214,7 +215,7 @@ pub(super) struct NameChanges {
 
 impl NameChanges {
     /// `mutation` is about to be applied.
-    pub(super) fn before(&mut self, shared: &Shared, mutation: &Mutation) {
+    pub(super) fn before(&mut self, shared: &Win32Content, mutation: &Mutation) {
         // The widget whose text goes, comes or changes, or where it goes.
         let mut at = match mutation {
             Mutation::SetProp {
@@ -258,7 +259,7 @@ impl NameChanges {
     /// The batch is applied: tell of the names that are not what they were.
     /// UI Automation hears this event of the window as a change of its
     /// `Name`.
-    pub(super) fn raise(self, shared: &Shared) {
+    pub(super) fn raise(self, shared: &Win32Content) {
         for (id, before) in self.before {
             let hwnd = {
                 let st = shared.state.borrow();

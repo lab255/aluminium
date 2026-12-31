@@ -26,8 +26,9 @@ use aluminium_core::protocol::{CornerRadii, NativeParent, Rgba, WidgetId, Widget
 
 use super::draw::{inside as inset, radii_px, ChildShadow, Clip};
 use super::palette::{composite, resolve, Palette};
-use super::state::{Shared, State, WidgetData};
+use super::state::{State, WidgetData};
 use super::util::colorref;
+use super::Win32Content;
 use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -1128,7 +1129,7 @@ fn depth(st: &State, id: WidgetId) -> usize {
 /// Print what the lifted surfaces cover, for those that are new or out of
 /// date, and repaint them. Called after a batch's frames and z-order are
 /// applied.
-pub(super) fn refresh(shared: &Rc<Shared>) {
+pub(super) fn refresh(shared: &Rc<Win32Content>) {
     let todo = {
         let mut st = shared.state.borrow_mut();
         let mut wanted: Vec<(usize, usize, WidgetId)> = st
@@ -1190,12 +1191,12 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
 }
 
 /// Release every snapshot (the session is ending).
-pub(super) fn release_all(shared: &Shared) {
+pub(super) fn release_all(shared: &Win32Content) {
     shared.state.borrow_mut().content.snapshots = Snapshots::default();
 }
 
 /// Everything surface `id` covers, printed.
-fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
+fn print_below(shared: &Rc<Win32Content>, id: WidgetId) -> Option<Snapshot> {
     let (behind, origin, size, below, key, face) = {
         let st = shared.state.borrow();
         let w = st.content.widgets.get(&id.0)?;

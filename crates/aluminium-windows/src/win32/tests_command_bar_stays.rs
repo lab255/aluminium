@@ -105,7 +105,7 @@ fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
         if client {
             driver.core().apply_ops(&client_ops()).expect("the ops");
             let batch = driver.core().flush();
-            super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
+            super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
             driver.pump(SETTLE);
         }
         assert_eq!(names(&driver), FIELDS, "client: {client}");
@@ -195,7 +195,8 @@ fn the_next_character_after_show_sidebar_comes_goes_to_the_focused_field() {
             let apply = |driver: &mut Win32TestDriver, ops: &[Op]| {
                 driver.core().apply_ops(ops).expect("the ops");
                 let batch = driver.core().flush();
-                super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
+                super::batch::apply_batch(&driver.session().shared.shell.shared, batch)
+                    .expect("apply");
                 driver.pump(SETTLE);
             };
             let mut ops = client_ops();
@@ -281,7 +282,7 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
             window: W,
             toolbar: Some(toolbar),
         }];
-        super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let first = [button(901, "Back"), search("Find"), button(903, "Send")];

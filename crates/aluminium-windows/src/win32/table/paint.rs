@@ -20,10 +20,10 @@ use aluminium_core::theme::{
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
 use super::super::fonts::{make_font, Font};
 use super::super::palette::{resolve, Palette};
-use super::super::state::Shared;
 use super::super::util::colorref;
 use super::Table;
 use crate::scroll_indicator::{Bar, Extent, Track};
+use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -71,7 +71,7 @@ pub(in super::super) struct Look {
 }
 
 /// Make table `t`'s look for `dpi` from its theme (or keep it).
-pub(super) fn ensure_look(shared: &Shared, t: &mut Table, dpi: u32) {
+pub(super) fn ensure_look(shared: &Win32Content, t: &mut Table, dpi: u32) {
     if t.look.as_ref().is_some_and(|l| l.dpi == dpi) {
         return;
     }
@@ -98,7 +98,7 @@ pub(super) fn ensure_look(shared: &Shared, t: &mut Table, dpi: u32) {
 }
 
 fn look_from(
-    shared: &Shared,
+    shared: &Win32Content,
     theme: &ThemeSnapshot,
     dpi: u32,
     header: bool,
@@ -344,7 +344,7 @@ struct RowColors {
 // ---------------------------------------------------------------------------
 
 /// Paint the table window into `hdc`.
-pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
+pub(super) fn paint_table(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let Some(id) = super::table_of(shared, hwnd) else {
         return;
     };
@@ -520,7 +520,7 @@ pub(super) fn table_marks(
 // ---------------------------------------------------------------------------
 
 /// Paint the body window into `hdc`.
-pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
+pub(super) fn paint_body(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let Some(id) = super::table_of(shared, hwnd) else {
         return;
     };
@@ -601,7 +601,7 @@ pub(super) enum RingAt {
 }
 
 /// Table `id`'s ring. Its theme is read: not while tables are borrowed.
-fn ring(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
+fn ring(shared: &Win32Content, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
     let on = super::read(shared, id, |t| t.state.look.as_ref().map(|l| l.background)).flatten();
     let on = on.map_or(palette.face(), |c| {
         super::super::palette::composite(resolve(c, palette), palette.face())
@@ -703,7 +703,7 @@ fn host_strips(
 /// Keep what the body painted under its hosted cells for their own
 /// backgrounds (`behind.rs`), and repaint the hosts on a row whose fill
 /// changed (a hover, a selection).
-fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
+fn record_fills(shared: &Win32Content, t: &Table, palette: Palette) {
     use super::super::state::CellFills;
     let Some(look) = t.state.look.as_ref() else {
         return;

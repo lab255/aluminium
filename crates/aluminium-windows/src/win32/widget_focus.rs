@@ -4,8 +4,9 @@
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
-use super::state::{Shared, State, WidgetData};
+use super::state::{State, WidgetData};
 use super::util::key;
+use super::Win32Content;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, IsWindowEnabled};
@@ -76,7 +77,7 @@ pub(super) fn focus_window(w: &WidgetData) -> HWND {
 /// Whether a pointer button is held on widget `id` or on something it is
 /// in, from the press until its release, its cancellation or the loss of
 /// the capture: the capture says so, whichever message is being handled.
-pub(super) fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
+pub(super) fn pointer_holds(shared: &Win32Content, id: WidgetId) -> bool {
     let Some(hwnd) = shared
         .state
         .borrow()

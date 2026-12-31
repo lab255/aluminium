@@ -20,13 +20,12 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::ReturnKey;
 
-use super::dispatch::dispatch_event;
 use super::line::{Deliver, Offered};
 use super::modals::Began;
 use super::widget_focus::{can_take_focus, focus_owner};
 use super::widget_keys::{move_on, reach, root_matches, root_modal, topmost_modal};
 use super::window::{message_key, modifiers_now};
-use super::Shared;
+use super::Win32Content;
 use crate::logic::{focused_key, FocusedKey};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -38,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Whether the control with keyboard focus belongs to an input that is
 /// composing (between `WM_IME_STARTCOMPOSITION` and its end).
-pub(super) fn composing(shared: &Shared) -> bool {
+pub(super) fn composing(shared: &Win32Content) -> bool {
     let Ok(st) = shared.state.try_borrow() else {
         return false;
     };
@@ -51,7 +50,7 @@ pub(super) fn composing(shared: &Shared) -> bool {
 
 /// The key press `msg` in window `root`, as what has the focus there takes it.
 pub(super) fn offer(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     root: HWND,
     msg: &MSG,
     key: Key,
@@ -103,7 +102,9 @@ pub(super) fn offer(
     let before = Before::now(shared, root);
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
-            dispatch_event(shared, Event::KeyDown { id, key, modifiers });
+            shared
+                .shell
+                .deliver_now(Event::KeyDown { id, key, modifiers });
             if shared.core.key_consumed() {
                 super::cues::show(root);
             }
@@ -114,7 +115,7 @@ pub(super) fn offer(
             }
             // The KeyDown handler ran app code: activate only if the surface
             // still has focus and can take it.
-            let still = shared.reported_focus.get() == Some(id)
+            let still = shared.told_focus.get() == Some(id)
                 && shared.state.try_borrow().is_ok_and(|st| {
                     // A disabled role surface (`Prop::Enabled(false)`
                     // reaches only its themed state) does not press.
@@ -130,7 +131,7 @@ pub(super) fn offer(
             let presses = key == Key::Space
                 || (key == Key::Enter && shared.core.return_key() == ReturnKey::FocusedControl);
             if clickable && presses && modifiers.is_empty() && still {
-                dispatch_event(shared, Event::Clicked { id });
+                shared.shell.deliver_now(Event::Clicked { id });
                 return Offered::Used;
             }
             Offered::left(key, modifiers)
@@ -150,7 +151,7 @@ pub(super) fn offer(
                     && (before.modal.is_none() || role != Some(ButtonRole::Destructive))
             });
             if usable {
-                dispatch_event(shared, Event::Clicked { id });
+                shared.shell.deliver_now(Event::Clicked { id });
             }
             Offered::Used
         }
@@ -224,7 +225,7 @@ pub(super) fn offer(
 /// Whether `msg`, on its way to a control in window `root`, moves the focus
 /// instead: Tab, an arrow in a group, a mnemonic. `menu_has_it`: it is the key
 /// of the window's menu bar, not the dialog manager's.
-pub(super) fn walk(shared: &Shared, root: HWND, msg: &MSG, menu_has_it: bool) -> bool {
+pub(super) fn walk(shared: &Win32Content, root: HWND, msg: &MSG, menu_has_it: bool) -> bool {
     if selects_by_letter(shared, root, msg) {
         super::cues::show(root);
     }
@@ -237,7 +238,7 @@ pub(super) fn walk(shared: &Shared, root: HWND, msg: &MSG, menu_has_it: bool) ->
 }
 
 /// Whether `msg` is a character that selects in a drop-down: one nothing took.
-fn selects_by_letter(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+fn selects_by_letter(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
     let press = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
     if !press || !matches!(message_key(msg), Some(Key::Character(_))) {
         return false;
@@ -266,7 +267,7 @@ pub(super) struct Before {
 }
 
 impl Before {
-    fn now(shared: &Shared, root: HWND) -> Self {
+    fn now(shared: &Win32Content, root: HWND) -> Self {
         Before {
             modal: root_modal(shared, root),
             began: Began::now(shared),
@@ -274,7 +275,7 @@ impl Before {
     }
 
     /// Whether one was shown or closed since in window `root`, or both.
-    fn has_changed(self, shared: &Shared, root: HWND) -> bool {
+    fn has_changed(self, shared: &Win32Content, root: HWND) -> bool {
         root_modal(shared, root) != self.modal || !self.began.goes_on(shared, root)
     }
 }

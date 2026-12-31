@@ -17,18 +17,19 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRole, NativeParent, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{focused_row, FocusRow};
 
+use super::draw::Ring;
+use super::palette::{resolve, Palette};
+use super::state::{State, WidgetData};
+use super::util::key;
+use super::Win32Content;
+use crate::logic::{ring_px, to_px};
+
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetWindowRect, IsWindowVisible, GA_PARENT, GA_ROOT,
 };
-
-use super::draw::Ring;
-use super::palette::{resolve, Palette};
-use super::state::{Shared, State, WidgetData};
-use super::util::key;
-use crate::logic::{ring_px, to_px};
 
 /// Left, top, width and height.
 pub(super) type Px = (i32, i32, i32, i32);
@@ -55,7 +56,7 @@ enum At {
 
 /// The list and the row its focus visual is round, and what that keeps
 /// clear at the row's trailing edge.
-pub(super) fn row(shared: &Shared) -> Option<(WidgetId, WidgetId, i32)> {
+pub(super) fn row(shared: &Win32Content) -> Option<(WidgetId, WidgetId, i32)> {
     let ListFocus { list, at } = shared.list_focus.get()?;
     match at {
         At::Row { row, clear } => Some((list, row, clear)),
@@ -65,7 +66,7 @@ pub(super) fn row(shared: &Shared) -> Option<(WidgetId, WidgetId, i32)> {
 
 /// The strips of widget `id`'s window, left, top, width and height, that the
 /// focus visual of the list under it needs, or its table's.
-pub(super) fn strips_over(shared: &Shared, id: WidgetId) -> Vec<Px> {
+pub(super) fn strips_over(shared: &Win32Content, id: WidgetId) -> Vec<Px> {
     match shared.list_focus.get().map(|f| f.at) {
         Some(At::List {
             width,
@@ -93,7 +94,7 @@ pub(super) fn strips((x, y, w, h): Px, width: i32) -> Vec<Px> {
 /// Leave `strips` of table `id`'s body, in its pixels, to the ring of its
 /// focused row, instead of what they were: the cells hosted there give them
 /// up.
-pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
+pub(super) fn set_host_strips(shared: &Win32Content, id: WidgetId, strips: Vec<Px>) {
     let hosts: Vec<(u64, HWND)> = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
@@ -108,7 +109,7 @@ pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
 
 /// Have each of `windows` leave out what of `strips`, in its parent's pixels,
 /// it covers, instead of what it left out before.
-fn leave_strips(shared: &Shared, windows: Vec<(u64, HWND)>, strips: &[Px]) {
+fn leave_strips(shared: &Win32Content, windows: Vec<(u64, HWND)>, strips: &[Px]) {
     let hosts: Vec<(WidgetId, HWND, Vec<Px>)> = {
         windows
             .into_iter()
@@ -145,7 +146,7 @@ fn leave_strips(shared: &Shared, windows: Vec<(u64, HWND)>, strips: &[Px]) {
 
 /// How far in from the edges of scroll view `id`, `(w, h)` pixels, the focus
 /// visual of the list under it reaches: nothing without one.
-pub(super) fn ring_over(shared: &Shared, id: WidgetId, (w, h): (i32, i32)) -> RECT {
+pub(super) fn ring_over(shared: &Win32Content, id: WidgetId, (w, h): (i32, i32)) -> RECT {
     match shared.list_focus.get().map(|f| f.at) {
         Some(At::List {
             width,
@@ -162,14 +163,14 @@ pub(super) fn ring_over(shared: &Shared, id: WidgetId, (w, h): (i32, i32)) -> RE
 
 /// The selection, the focus, whether it shows, or what can be seen of a
 /// list may have changed: move the focus visual to where it goes now.
-pub(super) fn update(shared: &Rc<Shared>) {
+pub(super) fn update(shared: &Rc<Win32Content>) {
     // SAFETY: a plain query.
     set(shared, unsafe { GetFocus() });
 }
 
 /// As [`update`], with the focus on `focus`: during `WM_SETFOCUS` and
 /// `WM_KILLFOCUS`, whose windows it is passing between.
-pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
+pub(super) fn set(shared: &Rc<Win32Content>, focus: HWND) {
     super::ring_window::update(shared, focus);
     let list = focused_list(&shared.state.borrow(), focus);
     // The theme is read with nothing borrowed.
@@ -366,7 +367,13 @@ impl Ring {
     /// Fluent's own if the core has no theme for it.
     ///
     /// Not while the state is borrowed: a computed theme is the app's code.
-    pub(super) fn of(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32, on: Rgba) -> Self {
+    pub(super) fn of(
+        shared: &Win32Content,
+        id: WidgetId,
+        palette: Palette,
+        dpi: u32,
+        on: Rgba,
+    ) -> Self {
         let place = aluminium_core::theme::ThemePlace::Widget(id);
         let fluent = Ring::fluent(palette, dpi);
         let Some(theme) = shared.core.theme_at(place) else {

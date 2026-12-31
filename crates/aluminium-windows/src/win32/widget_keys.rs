@@ -11,9 +11,10 @@ use aluminium_core::theme::ReturnKey;
 
 use super::line::{InUse, KeyStep, Modal};
 use super::order::document_children;
-use super::state::{Shared, State};
+use super::state::State;
 use super::util::key;
 use super::window::modifiers_now;
+use super::Win32Content;
 use crate::logic::{equivalent_button, role_button, KeyButton};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// The topmost modal surface shown in the window whose HWND is `root`.
-pub(super) fn root_modal(shared: &Shared, root: HWND) -> Option<WidgetId> {
+pub(super) fn root_modal(shared: &Win32Content, root: HWND) -> Option<WidgetId> {
     let st = shared.state.try_borrow().ok()?;
     let window = st
         .shell
@@ -48,7 +49,7 @@ pub(super) fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
 /// What in `window` a key clicks at `step` (`keyboard.rs`), of what is in
 /// reach of its modal surfaces.
 pub(super) fn key_target(
-    shared: &Shared,
+    shared: &Win32Content,
     window: WindowId,
     key: Key,
     modifiers: Modifiers,
@@ -104,12 +105,17 @@ struct KeyTargets {
 /// The visible, enabled push buttons and role surfaces under `parent`, in
 /// document order (the native sibling order, which equals it), depth
 /// first. In a table, those in the rows in view.
-fn collect_key_targets(shared: &Shared, st: &State, parent: NativeParent, out: &mut KeyTargets) {
+fn collect_key_targets(
+    shared: &Win32Content,
+    st: &State,
+    parent: NativeParent,
+    out: &mut KeyTargets,
+) {
     collect_among(shared, st, document_children(st, parent), out);
 }
 
 /// [`collect_key_targets`] of `siblings` and what is in them.
-fn collect_among(shared: &Shared, st: &State, siblings: Vec<WidgetId>, out: &mut KeyTargets) {
+fn collect_among(shared: &Win32Content, st: &State, siblings: Vec<WidgetId>, out: &mut KeyTargets) {
     for id in siblings {
         let Some(w) = st.content.widgets.get(&id.0) else {
             continue;
@@ -269,13 +275,13 @@ pub(super) fn is_default(role: ButtonRole) -> bool {
 /// owns Return: where the focused control owns it, a focused push button,
 /// as dialogs do; otherwise, and when focus is on anything else, the
 /// `Default`-role buttons. Called when focus moves and when a role changes.
-pub(super) fn sync_default_emphasis(shared: &Shared) {
+pub(super) fn sync_default_emphasis(shared: &Win32Content) {
     let changes: Vec<(HWND, bool)> = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
         };
         let focused_button = shared
-            .reported_focus
+            .told_focus
             .get()
             .filter(|_| shared.core.return_key() == ReturnKey::FocusedControl)
             .and_then(|id| {
@@ -332,7 +338,7 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
 
 /// The window of the modal surface that covers `root`'s others, if one does:
 /// Tab goes round what is in it, and the command bar is not.
-pub(super) fn modal_scope(shared: &Shared, root: HWND) -> Option<HWND> {
+pub(super) fn modal_scope(shared: &Win32Content, root: HWND) -> Option<HWND> {
     let st = shared.state.try_borrow().ok()?;
     let window = *st.shell.window_ids.get(&key(root))?;
     let modal = topmost_modal(&st, window)?;
@@ -410,7 +416,12 @@ pub(super) fn stop_after(
 /// The next tab stop in `root` after `from`, or the one before it: what
 /// `GetNextDlgTabItem` is for a window without focusable surfaces or a modal
 /// one.
-pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool) -> Option<HWND> {
+pub(super) fn next_stop(
+    shared: &Win32Content,
+    root: HWND,
+    from: HWND,
+    backwards: bool,
+) -> Option<HWND> {
     let modal = modal_scope(shared, root);
     let order = tab_order(modal.unwrap_or(root), modal.is_some());
     stop_after(&order, Some(from), backwards)
@@ -421,7 +432,7 @@ pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool
 /// should: while the top-level window itself has it (no control focused), in a
 /// window with a focusable surface ([`tab_order`]), and behind a modal one,
 /// whose stops are the only ones. Returns whether the key was handled.
-pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+pub(super) fn tab(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
     }
@@ -452,7 +463,7 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
 
 /// Move the focus of the window `root` to its next tab stop, or to the one
 /// before. Returns whether there is one, or the only one has the focus.
-pub(super) fn move_on(shared: &Shared, root: HWND, backwards: bool) -> bool {
+pub(super) fn move_on(shared: &Win32Content, root: HWND, backwards: bool) -> bool {
     let modal = modal_scope(shared, root);
     let order = tab_order(modal.unwrap_or(root), modal.is_some());
     // SAFETY: plain query.

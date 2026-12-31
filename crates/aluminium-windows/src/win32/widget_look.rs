@@ -7,11 +7,10 @@ use std::rc::Rc;
 use aluminium_core::protocol::{SystemColor, WidgetKind, WindowId};
 
 use super::palette::{high_contrast, resolve, system_rgba, Palette};
-use super::state::Shared;
 use super::util::colorref;
+use super::Win32Content;
 
-use windows::core::BOOL;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
@@ -26,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Apply `palette` to window `window`: title bar, control themes, every
 /// widget's resolved colours, then repaint everything.
-pub(super) fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) {
+pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, palette: Palette) {
     let dark = BOOL::from(palette.is_dark());
     // SAFETY: hwnd is live; the value outlives the call. Builds before
     // Windows 10 20H1 used attribute 19 for the same switch.
@@ -117,7 +116,7 @@ pub(super) fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette
         );
     }
     super::behind::changed(&mut shared.state.borrow_mut(), None);
-    if !shared.dispatching.get() {
+    if !shared.shell.is_telling() {
         super::behind::refresh(shared);
         super::list_focus::update(shared);
     }

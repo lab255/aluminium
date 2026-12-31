@@ -56,7 +56,8 @@ use aluminium_core::protocol::{
 };
 
 use super::annotate::{clear, non_empty, services, set, set_str};
-use super::state::{A11yData, Shared, State};
+use super::state::{A11yData, State};
+use super::Win32Content;
 
 use windows::core::GUID;
 use windows::Win32::Foundation::HWND;
@@ -126,7 +127,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 }
 
 /// Apply a state prop ([`is_state_prop`]) to widget `id`.
-pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let selection = matches!(prop, Prop::Selected(_));
     let mut was = None;
     let mut options = false;
@@ -238,7 +239,7 @@ fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<Stri
 }
 
 /// Apply one accessibility prop to widget `id`.
-pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+pub(super) fn apply(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let prop_kind = if matches!(prop, Prop::AccessibilityHidden(_)) {
         PropKind::Hidden
     } else {
@@ -362,7 +363,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
 /// Re-annotate widget `id` from its stored props (also after `Clickable`,
 /// `Focusable` or `PointerEvents` changes, which decide a surface's
 /// implicit role and whether it is presentational).
-pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn refresh(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -504,7 +505,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
 /// themselves: the inner parts of a composite control (a radio group's
 /// rows), which UIA's control view would otherwise promote when their
 /// widget is hidden.
-fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
+fn set_internal_children_hidden(shared: &Rc<Win32Content>, hwnd: HWND, hidden: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD, GW_HWNDNEXT};
     let Some(services) = shared.kit.acc_props.borrow().clone() else {
         return;
@@ -580,7 +581,7 @@ pub(super) fn content_names(kind: WidgetKind, a: &A11yData, clickable: bool) -> 
 
 /// Keep `hwnd`, a window that only draws, out of UI Automation's control and
 /// content views.
-pub(super) fn hide(shared: &Shared, hwnd: HWND) {
+pub(super) fn hide(shared: &Win32Content, hwnd: HWND) {
     let Some(services) = services(&shared.kit) else {
         return;
     };
@@ -593,7 +594,12 @@ pub(super) fn hide(shared: &Shared, hwnd: HWND) {
 }
 
 /// Have `server` asked for `prop` of `hwnd`, if the service can be had.
-pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &IAccPropServer) {
+pub(super) fn serve_property(
+    shared: &Win32Content,
+    hwnd: HWND,
+    prop: GUID,
+    server: &IAccPropServer,
+) {
     if let Some(services) = services(&shared.kit) {
         let object = OBJID_CLIENT.0 as u32;
         // SAFETY: hwnd is a live window of this thread; the service holds a
@@ -606,14 +612,14 @@ pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &I
 }
 
 /// Drop annotation `prop` of `hwnd`.
-pub(super) fn clear_property(shared: &Shared, hwnd: HWND, prop: GUID) {
+pub(super) fn clear_property(shared: &Win32Content, hwnd: HWND, prop: GUID) {
     if let Some(services) = shared.kit.acc_props.borrow().as_ref() {
         clear(services, hwnd, prop);
     }
 }
 
 /// Drop every annotation of a widget's window before it is destroyed.
-pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
+pub(super) fn forget(shared: &Rc<Win32Content>, hwnd: HWND) {
     let Some(services) = shared.kit.acc_props.borrow().clone() else {
         return;
     };

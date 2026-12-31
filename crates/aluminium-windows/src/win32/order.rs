@@ -47,8 +47,9 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{NativeParent, Rect, WidgetId};
 
-use super::state::{Shared, State};
+use super::state::State;
 use super::util::key;
+use super::Win32Content;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
@@ -65,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 ///
 /// A backdrop goes to the bottom instead, and a widget placed last (or
 /// before a backdrop) goes directly above its siblings' backdrops.
-pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>) {
+pub(super) fn place(shared: &Rc<Win32Content>, id: WidgetId, before: Option<WidgetId>) {
     record_order(&mut shared.state.borrow_mut(), id, before);
     let (hwnd, satellite, anchor, backdrop, backdrops) = {
         let st = shared.state.borrow();
@@ -179,7 +180,7 @@ pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
 /// Lift overlapping siblings above the earlier ones they overlap (see the
 /// module docs). Called after a batch's frames are applied, for the parents
 /// whose children changed (`touch`).
-pub(super) fn stack_overlaps(shared: &Shared) {
+pub(super) fn stack_overlaps(shared: &Win32Content) {
     let parents: Vec<NativeParent> = {
         let mut st = shared.state.borrow_mut();
         let dirty = std::mem::take(&mut st.content.restack);
@@ -225,7 +226,7 @@ fn overlapping(frames: &[Option<Rect>]) -> Vec<usize> {
     out
 }
 
-fn stack_parent(shared: &Shared, parent: NativeParent) {
+fn stack_parent(shared: &Win32Content, parent: NativeParent) {
     shared.state.borrow_mut().content.stack_passes += 1;
     let (doc, lifted, cuts) = {
         let st = shared.state.borrow();
@@ -389,7 +390,7 @@ pub(super) fn over(st: &State, id: WidgetId, within: NativeParent) -> Vec<Px> {
 
 /// Give widget `id` a window region without `cut` (rectangles in its own
 /// window's pixels), or none when `cut` is empty, if that changed.
-fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
+fn set_cut(shared: &Win32Content, id: WidgetId, cut: Vec<Px>) {
     let hwnd = {
         let mut st = shared.state.borrow_mut();
         let same = match st.content.cuts.get(&id.0) {
@@ -416,7 +417,7 @@ fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
 /// to siblings over it (`cuts`), its list's focus visual (`list_focus.rs`)
 /// and what the curves it lies in cut (`clipping.rs`). A window that is not
 /// the widget's own has the last alone.
-pub(super) fn apply_region(shared: &Shared, id: WidgetId, hwnd: HWND) {
+pub(super) fn apply_region(shared: &Win32Content, id: WidgetId, hwnd: HWND) {
     let mut cut = Vec::new();
     {
         let st = shared.state.borrow();
@@ -504,7 +505,7 @@ pub(super) fn forget_backdrop(st: &mut State, parent: NativeParent, id: WidgetId
 
 /// Restack widget `id` after its `Backdrop` prop changed: to the bottom as
 /// a backdrop, else last among its siblings (directly above any backdrops).
-pub(super) fn restack(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn restack(shared: &Rc<Win32Content>, id: WidgetId) {
     place(shared, id, None);
 }
 

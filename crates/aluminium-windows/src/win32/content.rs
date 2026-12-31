@@ -3,10 +3,10 @@
 //! where the shell's calls come in ([`Content`]); each goes on to the module
 //! that does it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeParent, WidgetId, WidgetKind, WindowId,
@@ -14,12 +14,12 @@ use aluminium_core::protocol::{
 use aluminium_core::{AluError, PlatformMetrics};
 
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::images::CachedImage;
 use super::line::{
     Began, Bounds, Content, Edit, Enter, Focused, InUse, KeyStep, Lent, Measuring, Modal, Offered,
     Place, Shell, Strips, Turn,
 };
 use super::metrics::Win32Metrics;
-use super::state::Shared;
 use super::surface_acc::NameChanges;
 use super::text::Win32Measurer;
 use super::util::{key, loword_l, signed_x, signed_y};
@@ -28,13 +28,14 @@ use super::widget_procs::{group_proc, scroll_proc, surface_proc};
 use super::widgets::{apply_prop, create_widget, destroy_widget};
 use super::window::register_class;
 use super::{
-    offer, overlay_scroll, ring_window, set_aside, transactions, widget_keys, widget_procs,
+    offer, overlay_scroll, ring_window, set_aside, transactions, widget_keys, widget_procs, Shared,
     ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS,
 };
 use crate::logic;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
+use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_ERASEBKGND, WM_KEYDOWN,
@@ -43,10 +44,71 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The widgets of a session.
 pub(super) struct Win32Content {
-    shell: Shell,
+    /// Itself, for what keeps it with a window it makes.
+    me: Weak<Win32Content>,
+    pub(super) shell: Shell,
     /// The DPI each window's content was last placed at.
     placed: RefCell<HashMap<u32, u32>>,
     batch: RefCell<Batch>,
+    /// The widget that has the focus as the core was told last.
+    pub(super) told_focus: Cell<Option<WidgetId>>,
+    /// The widgets, and the windows of theirs, that a curve cut when they last
+    /// painted (`clipping.rs`).
+    pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
+    /// Windows are being printed into a snapshot (`behind.rs`).
+    pub(super) printing: Cell<bool>,
+    /// WIC factory for `Image` decoding, created on first use (COM is
+    /// initialized then too — nothing else here needs it).
+    pub(super) wic: RefCell<Option<IWICImagingFactory>>,
+    /// Decoded images by path, shared by every `Image` showing that file
+    /// and reused when a frame changes size (`images.rs`).
+    pub(super) images: RefCell<HashMap<String, CachedImage>>,
+    /// The batch's transaction and the running animations.
+    pub(super) transactions: RefCell<super::transactions::Transactions>,
+    /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
+    pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// Those that were shown as the last batch ended (`set_aside.rs`).
+    pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
+    /// The widget whose press the app did not hear of, as a dialog came over
+    /// it first: nor does it hear that the press is taken away.
+    pub(super) unheard_press: Cell<Option<WidgetId>>,
+    /// The window with the focus that `set_aside::keep_in_reach` found in
+    /// order, until the next batch.
+    pub(super) focus_seen: Cell<Option<isize>>,
+    /// Where the focused list shows its focus visual (`list_focus.rs`).
+    pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
+    /// The window of a checkbox's, switch's or radio button's focus ring, while
+    /// one shows.
+    pub(super) ring_window: RefCell<Option<super::ring_window::Shown>>,
+    /// The strips of hosted cells' windows that the ring of their row needs
+    /// (`list_focus::set_host_strips`), by widget.
+    pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
+    /// What the curves they lie in cut from the windows of the editors
+    /// (`clipping::cut_editors`), by widget and window.
+    pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
+    /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
+    pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
+    /// The tables (`table/`).
+    pub(super) tables: RefCell<super::table::Tables>,
+    /// The cell grids (`cell_grid/`).
+    pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
+    /// The web views (`web_view.rs`).
+    pub(super) web: RefCell<super::web_view::WebViews>,
+    /// The log views (`log_view.rs`).
+    pub(super) logs: RefCell<super::log_view::Logs>,
+}
+
+impl std::ops::Deref for Win32Content {
+    type Target = Shared;
+    fn deref(&self) -> &Shared {
+        &self.shell.shared
+    }
+}
+
+impl AsRef<Shared> for Win32Content {
+    fn as_ref(&self) -> &Shared {
+        self
+    }
 }
 
 /// What is remembered while a batch is applied.
@@ -60,9 +122,14 @@ struct Batch {
 }
 
 impl Win32Content {
+    /// The content of a session that starts ([`run`](super::run)).
+    pub(super) fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring)?)
+    }
+
     /// The content of a session that starts: its window classes, and what the
     /// core measures and places with.
-    pub(super) fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+    pub(super) fn make(shell: Shell, measuring: Measuring) -> Result<Rc<Self>, AluError> {
         let shared = shell.shared.clone();
         register_widget_classes(shared.kit.hinstance)?;
         let core = &shared.core;
@@ -76,18 +143,39 @@ impl Win32Content {
             kit.body_size.set(metrics.body_font().size);
             core.set_metrics(metrics);
         }
-        // Where a scroll view shows its content, for the core's popover
-        // and scroll-to-visible placement (`frames::Win32Geometry`).
-        core.set_native_geometry(super::frames::Win32Geometry(Rc::downgrade(&shared)));
-        Ok(Rc::new(Win32Content {
+        let content = Rc::new_cyclic(|me| Win32Content {
+            me: me.clone(),
             shell,
             placed: Default::default(),
             batch: Default::default(),
-        }))
+            told_focus: Cell::new(None),
+            cut: Default::default(),
+            printing: Default::default(),
+            wic: Default::default(),
+            images: Default::default(),
+            transactions: Default::default(),
+            set_aside: Default::default(),
+            modals_shown: Default::default(),
+            unheard_press: Default::default(),
+            focus_seen: Default::default(),
+            list_focus: Default::default(),
+            ring_window: Default::default(),
+            host_strips: Default::default(),
+            curves: Default::default(),
+            last_ring: Default::default(),
+            tables: Default::default(),
+            cell_grids: Default::default(),
+            web: Default::default(),
+            logs: Default::default(),
+        });
+        // Where a scroll view shows its content, for the core's popover
+        // and scroll-to-visible placement (`frames::Win32Geometry`).
+        core.set_native_geometry(super::frames::Win32Geometry(content.me.clone()));
+        Ok(content)
     }
 
-    fn shared(&self) -> &Rc<Shared> {
-        &self.shell.shared
+    fn me(&self) -> Rc<Win32Content> {
+        self.me.upgrade().expect("called through an `Rc`")
     }
 
     /// Window `window` is one whose content the batch changes.
@@ -97,12 +185,12 @@ impl Win32Content {
     }
 
     fn window_now(&self, id: WidgetId) -> Option<WindowId> {
-        let st = self.shared().state.borrow();
+        let st = self.state.borrow();
         st.content.widgets.get(&id.0).map(|w| w.window)
     }
 
     fn root(&self, window: WindowId) -> Option<HWND> {
-        let st = self.shared().state.try_borrow().ok()?;
+        let st = self.state.try_borrow().ok()?;
         st.shell.windows.get(&window.0).map(|w| w.hwnd)
     }
 }
@@ -128,7 +216,7 @@ impl Content for Win32Content {
         if !logic::takes_scale(last, place.dpi) {
             return;
         }
-        let shared = self.shared();
+        let shared = &self.me();
         if let Some(old) = last {
             let mut st = shared.state.borrow_mut();
             for w in st
@@ -146,35 +234,35 @@ impl Content for Win32Content {
     }
 
     fn refit(&self, window: WindowId) {
-        widget_procs::refresh_window_widgets(self.shared(), window);
+        widget_procs::refresh_window_widgets(&self.me(), window);
     }
 
     fn appearance(&self, window: WindowId) {
         let look = {
-            let st = self.shared().state.borrow();
+            let st = self.state.borrow();
             st.shell.windows.get(&window.0).map(|w| (w.hwnd, w.palette))
         };
         if let Some((hwnd, palette)) = look {
-            super::widget_look::restyle(self.shared(), window, hwnd, palette);
+            super::widget_look::restyle(&self.me(), window, hwnd, palette);
         }
     }
 
     fn active(&self, window: WindowId, active: bool) {
         if let Some(hwnd) = self.root(window).filter(|_| !active) {
-            super::pointer::window_deactivated(self.shared(), hwnd);
+            super::pointer::window_deactivated(&self.me(), hwnd);
         }
     }
 
     /// Web views in the window learn their new screen position.
     fn moved(&self, window: WindowId) {
         if let Some(hwnd) = self.root(window) {
-            super::web_view::moved(self.shared(), hwnd);
+            super::web_view::moved(&self.me(), hwnd);
         }
     }
 
     fn close(&self, window: WindowId) {
         self.placed.borrow_mut().remove(&window.0);
-        let mut st = self.shared().state.borrow_mut();
+        let mut st = self.state.borrow_mut();
         st.content.tooltips.remove(&window.0);
         let parent = NativeParent::Window(window);
         st.content.top_order.remove(&parent);
@@ -185,7 +273,7 @@ impl Content for Win32Content {
     /// images the core never destroyed (a vetoed close, a panicking cleanup):
     /// COM, released before COM goes.
     fn stop(&self) {
-        let shared = self.shared();
+        let shared = &self.me();
         super::web_view::release_all(shared);
         super::behind::release_all(shared);
         shared.images.borrow_mut().clear();
@@ -195,7 +283,7 @@ impl Content for Win32Content {
     /// The GDI objects that widgets own which the core did not destroy.
     fn end(&self) {
         let owned: Vec<HGDIOBJ> = {
-            let mut st = self.shared().state.borrow_mut();
+            let mut st = self.state.borrow_mut();
             let widgets = st.content.widgets.values_mut();
             widgets
                 .flat_map(|w| {
@@ -224,7 +312,7 @@ impl Content for Win32Content {
     }
 
     fn apply(&self, mutation: Mutation) -> Result<(), AluError> {
-        let shared = self.shared();
+        let shared = &self.me();
         if !shared.state.borrow_mut().content.skipped.admit(&mutation) {
             return Ok(());
         }
@@ -245,7 +333,7 @@ impl Content for Win32Content {
     }
 
     fn end_batch(&self) -> Result<Vec<WindowId>, AluError> {
-        let shared = self.shared();
+        let shared = &self.me();
         flush_frames(shared);
         super::order::stack_overlaps(shared);
         // Once everything else is in place: what overlays cover, and what
@@ -268,42 +356,42 @@ impl Content for Win32Content {
     }
 
     fn before_focus(&self) {
-        set_aside::dialog_came(self.shared());
-        self.shared().focus_seen.set(None);
+        set_aside::dialog_came(&self.me());
+        self.focus_seen.set(None);
     }
 
     fn batch_told(&self) {
         let names = std::mem::take(&mut self.batch.borrow_mut().names);
-        names.raise(self.shared());
+        names.raise(&self.me());
     }
 
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
-        telling(self.shared(), began, event)
+        telling(&self.me(), began, event)
     }
 
     fn idle(&self, turn: &Turn) -> Vec<Event> {
         // The tables' rounds.
-        super::table::row_step(self.shared(), turn);
+        super::table::row_step(&self.me(), turn);
         // What the cell grids owe the core after the batches that asked:
         // snapshot requests and pastes.
-        super::cell_grid::take_requests(self.shared())
+        super::cell_grid::take_requests(&self.me())
     }
 
     fn tick(&self) {
-        transactions::tick(self.shared());
+        transactions::tick(&self.me());
     }
 
     fn composing(&self, _window: WindowId, msg: &MSG) -> bool {
         if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
-            super::cell_grid::key_seen(self.shared(), msg.hwnd);
+            super::cell_grid::key_seen(&self.me(), msg.hwnd);
         }
-        offer::composing(self.shared())
+        offer::composing(&self.me())
     }
 
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
         match (window.and_then(|w| self.root(w)), key) {
             (Some(root), Some((key, modifiers))) => {
-                offer::offer(self.shared(), root, msg, key, modifiers)
+                offer::offer(&self.me(), root, msg, key, modifiers)
             }
             _ => Offered::Pass {
                 walk: window.is_some(),
@@ -318,41 +406,41 @@ impl Content for Win32Content {
         modifiers: Modifiers,
         step: KeyStep,
     ) -> Result<Option<WidgetId>, InUse> {
-        widget_keys::key_target(self.shared(), window, key, modifiers, step)
+        widget_keys::key_target(&self.me(), window, key, modifiers, step)
     }
 
     fn walk(&self, window: WindowId, msg: &MSG, menu_has_it: bool) -> bool {
         let root = self.root(window);
-        root.is_some_and(|root| offer::walk(self.shared(), root, msg, menu_has_it))
+        root.is_some_and(|root| offer::walk(&self.me(), root, msg, menu_has_it))
     }
 
     fn keep_in_reach(&self) {
-        set_aside::keep_in_reach(self.shared());
+        set_aside::keep_in_reach(&self.me());
     }
 
     fn holds(&self, window: WindowId) -> bool {
-        set_aside::holds(self.shared(), window)
+        set_aside::holds(&self.me(), window)
     }
 
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
-        let st = self.shared().state.try_borrow().map_err(|_| InUse)?;
+        let st = self.state.try_borrow().map_err(|_| InUse)?;
         // SAFETY: a plain query.
         let focus = unsafe { GetFocus() };
         let root = st.shell.windows.get(&window.0).map(|w| w.hwnd);
         Ok(match root == Some(focus) {
             // None, or one behind a dialog, which keeps it for the core.
-            true => set_aside::focused(self.shared(), &st, focus),
+            true => set_aside::focused(&self.me(), &st, focus),
             false => focus_owner(&st, focus),
         })
     }
 
     fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse> {
-        let st = self.shared().state.try_borrow().map_err(|_| InUse)?;
+        let st = self.state.try_borrow().map_err(|_| InUse)?;
         Ok(can_take_focus(&st, widget))
     }
 
     fn focus(&self, widget: WidgetId) -> Focused {
-        let shared = self.shared();
+        let shared = &self.me();
         let hwnd = {
             let st = shared.state.borrow();
             st.content.widgets.get(&widget.0).map(focus_window)
@@ -381,7 +469,7 @@ impl Content for Win32Content {
         let Some(root) = self.root(window) else {
             return false;
         };
-        let next = widget_keys::next_stop(self.shared(), root, from, at == Enter::Last);
+        let next = widget_keys::next_stop(&self.me(), root, from, at == Enter::Last);
         if let Some(next) = next {
             // SAFETY: a live window of this thread.
             let _ = unsafe { SetFocus(Some(next)) };
@@ -390,7 +478,8 @@ impl Content for Win32Content {
     }
 
     fn focus_told(&self, widget: WidgetId, gained: bool, by_pointer: bool) {
-        let shared = self.shared();
+        self.told_focus.set(gained.then_some(widget));
+        let shared = &self.me();
         // The default emphasis follows a focused push button.
         widget_keys::sync_default_emphasis(shared);
         // R5-W1: focus that comes to a widget any way but a pointer press
@@ -403,7 +492,7 @@ impl Content for Win32Content {
     }
 
     fn lend(&self) -> Option<Lent> {
-        let st = self.shared().state.try_borrow().ok()?;
+        let st = self.state.try_borrow().ok()?;
         // SAFETY: a plain query.
         let widget = focus_owner(&st, unsafe { GetFocus() })?;
         let w = st.content.widgets.get(&widget.0)?;
@@ -414,14 +503,14 @@ impl Content for Win32Content {
     }
 
     fn still_lent(&self, page: &Lent) -> bool {
-        self.shared().state.try_borrow().is_ok_and(|st| {
+        self.state.try_borrow().is_ok_and(|st| {
             let widget = st.content.widgets.get(&page.widget.0);
             widget.is_some_and(|w| w.hwnd == page.hwnd)
         })
     }
 
     fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {
-        let st = self.shared().state.try_borrow().map_err(|_| InUse)?;
+        let st = self.state.try_borrow().map_err(|_| InUse)?;
         Ok(st.content.widgets.get(&widget.0).map(|w| w.window))
     }
 
@@ -431,12 +520,12 @@ impl Content for Win32Content {
     }
 
     fn modal(&self, window: WindowId) -> Result<Modal, InUse> {
-        let st = self.shared().state.try_borrow().map_err(|_| InUse)?;
+        let st = self.state.try_borrow().map_err(|_| InUse)?;
         Ok(widget_keys::modal(&st, window))
     }
 
     fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse> {
-        let st = self.shared().state.try_borrow().map_err(|_| InUse)?;
+        let st = self.state.try_borrow().map_err(|_| InUse)?;
         let Some(w) = st.content.widgets.get(&widget.0) else {
             return Ok(None);
         };
@@ -461,7 +550,7 @@ impl Content for Win32Content {
             let focus = GetFocus();
             let ours = !focus.0.is_null() && {
                 let root = GetAncestor(focus, GA_ROOT);
-                self.shared().state.try_borrow().is_ok_and(|st| {
+                self.state.try_borrow().is_ok_and(|st| {
                     let owner = focus_owner(&st, focus);
                     st.shell.window_ids.contains_key(&key(root))
                         && !owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
@@ -480,7 +569,7 @@ impl Content for Win32Content {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        let shared = self.shared();
+        let shared = &self.me();
         match msg {
             // The cursor of the widget under the pointer, passed up by the
             // default procedure of each window from it to here.
@@ -551,7 +640,7 @@ fn changes(mutation: &Mutation) -> Option<WidgetId> {
     }
 }
 
-fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
+fn apply_one(shared: &Rc<Win32Content>, mutation: Mutation) -> Result<(), AluError> {
     match mutation {
         Mutation::Create {
             id,
@@ -621,7 +710,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
 }
 
 /// `mutation` may change what an overlay covers (`behind.rs`).
-fn note_change(shared: &Shared, mutation: &Mutation) {
+fn note_change(shared: &Win32Content, mutation: &Mutation) {
     use NativeParent as P;
     let mut st = shared.state.borrow_mut();
     match mutation {
@@ -649,7 +738,7 @@ fn note_change(shared: &Shared, mutation: &Mutation) {
 ///
 /// Nor is anything told of what a dialog has come over in the meantime
 /// (`set_aside.rs`).
-fn telling(shared: &Rc<Shared>, began: Began, event: Event) -> Option<Event> {
+fn telling(shared: &Rc<Win32Content>, began: Began, event: Event) -> Option<Event> {
     if set_aside::too_late(shared, began, &event) {
         return None;
     }

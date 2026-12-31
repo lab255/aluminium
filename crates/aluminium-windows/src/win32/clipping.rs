@@ -24,8 +24,9 @@ use aluminium_core::protocol::{NativeParent, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
-use super::state::{Shared, State};
+use super::state::State;
 use super::util::key;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -59,7 +60,7 @@ fn applies(kind: WidgetKind) -> bool {
 
 /// Things may have moved, or outlines changed: give the windows of the
 /// editors the regions that the curves they lie in leave them.
-pub(super) fn cut_editors(shared: &Shared) {
+pub(super) fn cut_editors(shared: &Win32Content) {
     let changed: Vec<(WidgetId, HWND)> = {
         let st = shared.state.borrow();
         let mut curves = shared.curves.borrow_mut();
@@ -91,8 +92,8 @@ pub(super) fn cut_editors(shared: &Shared) {
 }
 
 /// Install the subclass on a window of widget `id`'s, after every other that
-/// paints. `dwrefdata` holds a raw `Rc<Shared>`, released on `WM_NCDESTROY`.
-pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, kind: WidgetKind) {
+/// paints. `dwrefdata` holds a raw `Rc<Win32Content>`, released on `WM_NCDESTROY`.
+pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: WidgetId, kind: WidgetKind) {
     if !applies(kind) {
         return;
     }
@@ -136,7 +137,7 @@ unsafe extern "system" fn clip_proc(
     {
         return forward();
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
     if chooses(msg, wparam) {
         // SAFETY: as below.
         let shared = unsafe {
@@ -278,7 +279,7 @@ fn frame(hwnd: HWND) -> (RECT, RECT) {
 /// `WM_NCPAINT` of a window that is cut and has a frame (a progress bar):
 /// Windows draws all of it, and what is beyond the outline is covered again.
 fn cut_frame(
-    shared: &Shared,
+    shared: &Win32Content,
     hwnd: HWND,
     behind: &super::behind::Behind,
     frame: RECT,
@@ -318,7 +319,7 @@ fn repaint(hwnd: HWND, part: Option<&RECT>) {
 
 /// Windows moved what is in scroll view `id` by `dy` pixels: paint again what
 /// came to a curve that cuts the view, and what left it.
-pub(super) fn scrolled(shared: &Shared, id: WidgetId, dy: i32) {
+pub(super) fn scrolled(shared: &Win32Content, id: WidgetId, dy: i32) {
     let (hwnd, bands) = {
         let st = shared.state.borrow();
         let Some(w) = st.content.widgets.get(&id.0) else {
@@ -341,7 +342,7 @@ pub(super) fn scrolled(shared: &Shared, id: WidgetId, dy: i32) {
 
 /// Widget `id` moved or changed its size, by `resized` its outline too: paint
 /// again what a curve cut before or cuts now, of it and in it.
-pub(super) fn moved(shared: &Shared, id: WidgetId, resized: bool) {
+pub(super) fn moved(shared: &Win32Content, id: WidgetId, resized: bool) {
     let stale: Vec<HWND> = {
         let st = shared.state.borrow();
         let cut = shared.cut.borrow();

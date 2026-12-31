@@ -5,10 +5,9 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, WidgetId};
 
-use super::dispatch::dispatch_event;
 use super::util::{signed_x, signed_y};
 use super::widget_focus::focus_owner;
-use super::{Shared, State};
+use super::{State, Win32Content};
 use crate::logic::to_pt;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -53,7 +52,7 @@ fn context_target(st: &State, mut id: Option<WidgetId>) -> Option<WidgetId> {
 /// asked on). Reports `ContextMenuRequested` for the widget it belongs to
 /// and consumes the message; `None` lets it go on to the parent.
 pub(super) fn on_context_request(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
@@ -92,18 +91,14 @@ pub(super) fn on_context_request(
     // Behind an alert (or any modal) the app hears nothing: its menu's
     // builder does not run, however the menu was asked for (the pointer,
     // Shift+F10, the Menu key, a message posted straight to the widget).
-    if super::command_bar::blocked(shared, window) {
+    if shared.shell.blocked(window) {
         return Some(LRESULT(0));
     }
-    shared.menus.borrow_mut().by_keyboard = keyboard;
-    dispatch_event(
-        shared,
-        Event::ContextMenuRequested {
-            id,
-            x: to_pt(point.x, dpi),
-            y: to_pt(point.y, dpi),
-        },
-    );
-    shared.menus.borrow_mut().by_keyboard = false;
+    let event = Event::ContextMenuRequested {
+        id,
+        x: to_pt(point.x, dpi),
+        y: to_pt(point.y, dpi),
+    };
+    shared.shell.menu_asked(event, keyboard);
     Some(LRESULT(0))
 }

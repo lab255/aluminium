@@ -18,10 +18,10 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 
 use super::a11y::effectively_hidden;
-use super::state::{Shared, State};
+use super::state::State;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::util::key;
-use super::util::text_variant as text;
+use super::util::{key, text_variant as text};
+use super::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BOOL};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -55,7 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW};
 #[derive(Clone, Copy)]
 struct Group {
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
 }
 
 /// What the group reports, read from its widget on the UI thread.
@@ -108,7 +108,7 @@ fn gone() -> windows::core::Error {
 }
 
 /// Read choice `hwnd` of `shared` (on the UI thread).
-fn read_choice(shared: &Shared, hwnd: HWND) -> Option<Choice> {
+fn read_choice(shared: &Win32Content, hwnd: HWND) -> Option<Choice> {
     let st = shared.state.try_borrow().ok()?;
     let id = *st.content.widget_ids.get(&key(hwnd))?;
     if !is_choice(&st, id) {
@@ -150,7 +150,7 @@ impl Group {
     /// Run `work` on the choice as it is now, on the UI thread.
     fn with<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Rc<Shared>, HWND, Choice) -> T + Send + 'static,
+        work: impl FnOnce(&Rc<Win32Content>, HWND, Choice) -> T + Send + 'static,
     ) -> Result<T> {
         let hwnd = self.hwnd;
         on_ui(self.session, self.hwnd(), move |shared| {
@@ -518,7 +518,7 @@ fn screen_rect(hwnd: HWND) -> RECT {
     rect
 }
 
-fn group(shared: &Rc<Shared>, hwnd: HWND) -> Option<Group> {
+fn group(shared: &Rc<Win32Content>, hwnd: HWND) -> Option<Group> {
     let st = shared.state.borrow();
     let id = *st.content.widget_ids.get(&key(hwnd))?;
     is_choice(&st, id).then(|| Group {
@@ -530,7 +530,7 @@ fn group(shared: &Rc<Shared>, hwnd: HWND) -> Option<Group> {
 /// Answer `WM_GETOBJECT` for a themed choice's window: its provider for
 /// UIA's root-object request, `None` for another object or window.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -545,7 +545,7 @@ pub(super) fn get_object(
 
 /// Widget `id`'s selection changed: tell whoever listens which option is
 /// selected now.
-pub(super) fn selection_changed(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn selection_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     // SAFETY: plain query.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
@@ -571,7 +571,7 @@ pub(super) fn selection_changed(shared: &Rc<Shared>, id: WidgetId) {
 
 /// Widget `id`'s options changed: the option elements a client holds are
 /// no longer available, and the group's children are new.
-pub(super) fn options_changed(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn options_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     // SAFETY: plain query.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;

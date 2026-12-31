@@ -24,10 +24,9 @@
 //! none, and neither does a borderless native editor.
 
 use aluminium_core::protocol::Rgba;
-use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETRECTNP};
 
 use super::palette::{sys_color, Palette};
-use super::state::Shared;
+use super::Win32Content;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -36,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
     FillRgn, GetSysColorBrush, GetWindowDC, RedrawWindow, ReleaseDC, COLOR_WINDOW, HBRUSH,
     RDW_FRAME, RDW_INVALIDATE, RDW_NOCHILDREN,
 };
-use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
+use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETRECTNP, STATE_SYSTEM_INVISIBLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, GetPropW, GetScrollBarInfo, GetWindowLongPtrW, GetWindowRect,
@@ -250,7 +249,7 @@ pub(super) fn redraw(edit: HWND) {
 
 /// `WM_NCPAINT` for an editor with a drawn frame: what is behind it at the
 /// corners, the field's fill, then the strokes.
-pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
+pub(super) fn nc_paint(shared: &Win32Content, edit: HWND) {
     let (behind, palette) = {
         let st = shared.state.borrow();
         (

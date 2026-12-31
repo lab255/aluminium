@@ -11,6 +11,14 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{CornerRadii, Rgba};
+
+use super::comctl::comctl32;
+use super::draw::{color, point, rounded_path, with_target};
+use super::palette::{sys_color, Palette};
+use super::procs::guarded;
+use super::widget_procs::{color_behind, palette_at};
+use super::Win32Content;
+
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -29,13 +37,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
     WM_PRINTCLIENT, WM_TIMER,
 };
-
-use super::comctl::comctl32;
-use super::draw::{color, point, rounded_path, with_target};
-use super::palette::{sys_color, Palette};
-use super::procs::guarded;
-use super::state::Shared;
-use super::widget_procs::{color_behind, palette_at};
 
 /// The window property holding which half the pointer is over (1 up, 2
 /// down, absent neither).
@@ -142,7 +143,7 @@ fn part_under_pointer(hwnd: HWND) -> Option<Part> {
     }
 }
 
-fn look(shared: &Shared, hwnd: HWND) -> SpinLook {
+fn look(shared: &Win32Content, hwnd: HWND) -> SpinLook {
     let st = shared.state.borrow();
     let dpi = st
         .content
@@ -163,7 +164,7 @@ fn look(shared: &Shared, hwnd: HWND) -> SpinLook {
 }
 
 /// Paint the two buttons into `hdc`, whose client area is `rect`.
-pub(super) fn paint_spin(shared: &Shared, hdc: HDC, rect: &RECT, look: &SpinLook) -> bool {
+pub(super) fn paint_spin(shared: &Win32Content, hdc: HDC, rect: &RECT, look: &SpinLook) -> bool {
     with_target(shared, hdc, rect, |factory, target| {
         let s = look.dpi as f32 / 96.0;
         let (w, h) = (
@@ -230,7 +231,7 @@ pub(super) fn paint_spin(shared: &Shared, hdc: HDC, rect: &RECT, look: &SpinLook
     })
 }
 
-fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
+fn paint(shared: &Win32Content, hwnd: HWND, hdc: HDC) -> bool {
     let look = look(shared, hwnd);
     let mut rect = RECT::default();
     // SAFETY: plain query on a live window.
@@ -240,7 +241,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
 
 /// Install the subclass on the up-down `hwnd`. False if it could not be
 /// (the up-down keeps its own look).
-pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: u64) -> bool {
+pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: u64) -> bool {
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the procedure is 'static; `raw` stays valid until the
     // subclass releases it in WM_NCDESTROY.
@@ -254,7 +255,7 @@ pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: u64) -> bool {
     installed
 }
 
-/// The subclass procedure (`dwrefdata`: a raw `Rc<Shared>`, released on
+/// The subclass procedure (`dwrefdata`: a raw `Rc<Win32Content>`, released on
 /// `WM_NCDESTROY`).
 unsafe extern "system" fn spin_proc(
     hwnd: HWND,
@@ -272,7 +273,7 @@ unsafe extern "system" fn spin_proc(
             unsafe {
                 comctl.remove_window_subclass(hwnd, Some(spin_proc), uidsubclass);
                 if dwrefdata != 0 {
-                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                    drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 }
                 comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
             }
@@ -282,7 +283,7 @@ unsafe extern "system" fn spin_proc(
         // SAFETY: standard forwarding along the subclass chain.
         return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
     // released only on WM_NCDESTROY; the count is bumped so the Rc
     // survives anything this message does.

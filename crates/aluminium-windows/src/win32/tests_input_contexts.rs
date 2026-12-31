@@ -223,7 +223,7 @@ fn check(app: App, more: &[&str]) {
         id: log,
         prop: Prop::Wrap(false),
     };
-    super::batch::apply_batch(&driver.session().shared, vec![set]).expect("apply");
+    super::batch::apply_batch(&driver.session().shared.shell.shared, vec![set]).expect("apply");
     let new = driver.hwnd(log);
     assert_ne!(new, old, "the log's control is the old one");
     // SAFETY: a plain query.

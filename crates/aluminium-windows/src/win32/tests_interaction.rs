@@ -840,7 +840,7 @@ fn a_disabled_focused_surface_does_not_press_on_return() {
     driver.perform(surface, NativeAction::Focus);
     driver.pump(SETTLE);
     super::batch::apply_batch(
-        &driver.session().shared,
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id: surface,
             prop: Prop::Enabled(false),
@@ -2065,7 +2065,7 @@ fn a_cleared_test_identifier_leaves_ui_automation() {
     let shared = &driver.session().shared;
     let clear = |value: &str| {
         super::batch::apply_batch(
-            shared,
+            &shared.shell.shared,
             vec![Mutation::SetProp {
                 id: label,
                 prop: Prop::AccessibilityIdentifier(value.into()),
@@ -2929,20 +2929,20 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
     let before = passes();
     // A batch that changes nothing at the top level.
     super::batch::apply_batch(
-        shared,
+        &shared.shell.shared,
         vec![Mutation::SetProp {
             id: label,
             prop: Prop::Text("Changed".into()),
         }],
     )
     .expect("apply");
-    super::batch::apply_batch(shared, vec![]).expect("apply");
+    super::batch::apply_batch(&shared.shell.shared, vec![]).expect("apply");
     assert_eq!(passes(), before, "an unrelated batch restacked");
     // Moving a top-level widget does.
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let frame = driver.snapshot(surface).unwrap().frame;
     super::batch::apply_batch(
-        shared,
+        &shared.shell.shared,
         vec![Mutation::SetFrame {
             id: surface,
             frame: aluminium_core::protocol::Rect {
@@ -2989,7 +2989,8 @@ fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
     let save = nth(&driver, WidgetKind::Surface, 0);
     let ok = nth(&driver, WidgetKind::Surface, 1);
     let shared = driver.session().shared.clone();
-    let apply = |mutations| super::batch::apply_batch(&shared, mutations).expect("apply");
+    let apply =
+        |mutations| super::batch::apply_batch(&shared.shell.shared, mutations).expect("apply");
     // The core sends a themed button's shortcut and role so.
     apply(vec![
         Mutation::SetProp {
@@ -3185,7 +3186,7 @@ fn field_chrome_that_gains_behaviour_becomes_an_element() {
     let chrome = field_chrome(&driver);
     let set = |prop: Prop| {
         super::batch::apply_batch(
-            &driver.session().shared,
+            &driver.session().shared.shell.shared,
             vec![Mutation::SetProp { id: chrome, prop }],
         )
         .expect("apply");
@@ -3334,7 +3335,7 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
     assert_eq!(*hits.borrow(), ["inner"], "an enabled inner surface");
     hits.borrow_mut().clear();
     super::batch::apply_batch(
-        &driver.session().shared,
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id: inner,
             prop: Prop::Enabled(false),
@@ -3384,7 +3385,7 @@ fn overlapping_siblings_keep_document_order_and_the_later_takes_the_click() {
     let fa = driver.snapshot(a).unwrap().frame;
     let fc = driver.snapshot(c).unwrap().frame;
     super::batch::apply_batch(
-        &driver.session().shared,
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetFrame {
             id: c,
             frame: Rect {
@@ -3504,7 +3505,7 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     let shared = driver.session().shared.clone();
     // A in the middle, C at its left, neither overlapping.
     super::batch::apply_batch(
-        &shared,
+        &shared.shell.shared,
         vec![
             Mutation::SetFrame {
                 id: a,
@@ -3520,7 +3521,7 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     driver.pump(SETTLE);
     // C travels to A's right over four seconds, through A.
     super::batch::apply_batch(
-        &shared,
+        &shared.shell.shared,
         vec![
             Mutation::Transaction {
                 duration_ms: 4000,

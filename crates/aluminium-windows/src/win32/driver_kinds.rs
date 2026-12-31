@@ -22,6 +22,7 @@ use aluminium_core::protocol::{PointerButton, StatusItemId, WidgetId, WindowId};
 use super::driver::Win32TestDriver;
 use super::log_view::LogStats;
 use super::state::Shared;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -54,7 +55,7 @@ pub struct StatusItemReadback {
 }
 
 impl Win32TestDriver {
-    fn shared(&self) -> &Rc<Shared> {
+    fn shared(&self) -> &Rc<Win32Content> {
         &self.session().shared
     }
 
@@ -441,7 +442,7 @@ impl Win32TestDriver {
         &mut self,
         batch: Vec<aluminium_core::protocol::Mutation>,
     ) -> Result<(), String> {
-        super::batch::apply_batch(self.shared(), batch).map_err(|e| format!("{e:?}"))
+        super::batch::apply_batch(&self.shared().shell.shared, batch).map_err(|e| format!("{e:?}"))
     }
 
     // ---- log views ---------------------------------------------------------

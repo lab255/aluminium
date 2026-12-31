@@ -11,17 +11,17 @@
 //! keyboard-cue state (`WM_QUERYUISTATE`), as Fluent shows it for
 //! keyboard focus only.
 
+use super::button::drawn_proc;
+use super::draw::{paint_toggle, ToggleLook};
+use super::widget_procs::{color_behind, palette_at};
+use super::Win32Content;
+
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, SendMessageW, BM_GETSTATE, WM_QUERYUISTATE,
 };
-
-use super::button::drawn_proc;
-use super::draw::{paint_toggle, ToggleLook};
-use super::state::Shared;
-use super::widget_procs::{color_behind, palette_at};
 
 const BST_CHECKED: usize = 0x1;
 const BST_PUSHED: usize = 0x4;
@@ -30,7 +30,7 @@ const BST_HOT: usize = 0x200;
 const UISF_HIDEFOCUS: usize = 0x1;
 
 /// What the switch `hwnd` shows now.
-fn look(shared: &Shared, hwnd: HWND) -> ToggleLook {
+fn look(shared: &Win32Content, hwnd: HWND) -> ToggleLook {
     // SAFETY: plain queries on a live button of this thread.
     let (state, ui, enabled) = unsafe {
         (
@@ -62,7 +62,7 @@ fn look(shared: &Shared, hwnd: HWND) -> ToggleLook {
 }
 
 /// Paint the switch into `hdc` (its client area).
-fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
+fn paint(shared: &Win32Content, hwnd: HWND, hdc: HDC) -> bool {
     let look = look(shared, hwnd);
     let mut rect = RECT::default();
     // SAFETY: plain query on a live window.

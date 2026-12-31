@@ -8,13 +8,14 @@
 //! the label in the window's text colour where the button puts it. Light
 //! and high-contrast windows leave the button to itself.
 
+use aluminium_core::protocol::Rgba;
+
 use super::palette::{composite, default_text};
-use super::state::Shared;
 use super::text::get_window_text;
 use super::util::colorref;
 use super::widget_procs::{color_behind, palette_at};
+use super::Win32Content;
 
-use aluminium_core::protocol::Rgba;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -43,7 +44,7 @@ const DISABLED_ALPHA: u8 = 92;
 
 /// Answer a row's `WM_NOTIFY` to its group `group`: `None` leaves the row
 /// to draw itself.
-pub(super) fn notify(shared: &Shared, group: HWND, lparam: LPARAM) -> Option<LRESULT> {
+pub(super) fn notify(shared: &Win32Content, group: HWND, lparam: LPARAM) -> Option<LRESULT> {
     let header = lparam.0 as *const NMHDR;
     if header.is_null() {
         return None;

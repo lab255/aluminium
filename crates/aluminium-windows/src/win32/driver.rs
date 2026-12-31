@@ -33,7 +33,9 @@ use super::menus::ArmedMenu;
 use super::state::Shared;
 use super::text::get_window_text;
 use super::util::key;
-use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
+use super::{
+    absorb_panic, process_message, Content, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS,
+};
 use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
@@ -61,6 +63,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// consider the loop idle.
 const IDLE: Duration = Duration::from_millis(25);
 
+/// A session with the content that it was started with, and by way of that all
+/// of it.
+pub(super) struct Driven {
+    pub(super) shared: Rc<Win32Content>,
+    /// Ends the session when the driver goes.
+    _session: Session,
+}
+
 /// Drives the Win32 backend for tests.
 ///
 /// It runs the real backend (visual styles, window classes, the message
@@ -73,7 +83,7 @@ const IDLE: Duration = Duration::from_millis(25);
 /// Like the backend itself it is single-threaded: create, use and drop it
 /// on one thread.
 pub struct Win32TestDriver {
-    pub(super) session: Session,
+    pub(super) session: Driven,
     /// Each composing input's text before its composition began, for
     /// [`Win32TestDriver::cancel_composition`].
     pub(super) composition_base: HashMap<WidgetId, String>,
@@ -130,7 +140,17 @@ impl Win32TestDriver {
             false => Measuring::Given,
         };
         // Stubs the clipboard and URLs before the initial batch (WS-5E).
-        let session = Session::start(core, Win32Content::start, measuring, true, true)?;
+        let mut content = None;
+        let start = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
+            let made = Win32Content::make(shell, measuring)?;
+            content = Some(made.clone());
+            Ok(made)
+        };
+        let session = Session::start(core, start, measuring, true, true)?;
+        let session = Driven {
+            shared: content.expect("the session made its content"),
+            _session: session,
+        };
         // A file dialog nobody armed an answer for is cancelled (through
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
@@ -143,7 +163,7 @@ impl Win32TestDriver {
         // Pages report what they receive (`page_messages`). Web views get
         // their page API once WebView2's controller is ready, through the
         // message loop, which has not run yet.
-        session.shared.appliance.web.borrow_mut().log_received = true;
+        session.shared.web.borrow_mut().log_received = true;
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -203,13 +223,13 @@ impl Win32TestDriver {
     pub fn take_error(&mut self) -> Option<AluError> {
         // A panic raised by an action sent straight to a control (outside
         // the pump) is still waiting in the panic slot.
-        absorb_panic(&self.session.shared);
+        absorb_panic(&self.session.shared.shell.shared);
         self.session.shared.error.borrow_mut().take()
     }
 
     /// Whether the backend has stopped (the core quit, or an error).
     pub fn is_stopped(&self) -> bool {
-        absorb_panic(&self.session.shared);
+        absorb_panic(&self.session.shared.shell.shared);
         self.session.shared.quit.get()
     }
 
@@ -407,7 +427,7 @@ impl Win32TestDriver {
         st.content.widgets.get(&id.0).map(|w| w.window)
     }
 
-    pub(super) fn session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Driven {
         &self.session
     }
 
@@ -1169,7 +1189,7 @@ impl BackendTestDriver for Win32TestDriver {
                 // SetFocus) arrives in a message, after which the loop
                 // reports it. Moved directly, with nothing queued, it would
                 // wait for whatever message came next: report it now.
-                super::dispatch::pump(&self.session.shared);
+                super::dispatch::pump(&self.session.shared.shell.shared);
             }
             (other, _) => aluminium_core::unhandled!("win32 driver", "NativeAction", &other),
         }

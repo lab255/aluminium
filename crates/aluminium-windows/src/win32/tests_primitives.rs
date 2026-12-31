@@ -1739,7 +1739,7 @@ fn gradients_have_the_contracts_pixels() {
     // Reported, not clicked: a click would activate the window.
     let id = nth(&driver, WidgetKind::Button, 0);
     let shared = driver.session().shared.clone();
-    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
+    super::dispatch::dispatch_event(&shared.shell.shared, Event::Clicked { id });
     driver.pump(SETTLE);
     let shot = driver.capture(W).expect("a capture");
     gradients::check(&shot, true).unwrap_or_else(|e| panic!("after:\n{e}"));

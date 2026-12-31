@@ -14,7 +14,6 @@ use aluminium_core::protocol::{
 use aluminium_core::{AluError, UiCore};
 
 use super::dialogs::PendingDialog;
-use super::images::CachedImage;
 use super::line::Content;
 use super::palette::Palette;
 use crate::logic::WheelAccumulator;
@@ -22,7 +21,6 @@ use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
-use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 
 // ---------------------------------------------------------------------------
 // Controller state
@@ -448,11 +446,6 @@ impl Drop for State {
 pub(super) struct Shared {
     pub(super) core: UiCore,
     pub(super) state: RefCell<State>,
-    /// The widgets, and the windows of theirs, that a curve cut when they last
-    /// painted (`clipping.rs`).
-    pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
-    /// Windows are being printed into a snapshot (`behind.rs`).
-    pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
@@ -476,14 +469,6 @@ pub(super) struct Shared {
     pub(super) panic: RefCell<Option<String>>,
     /// First fatal error hit inside the message loop; returned by `run`.
     pub(super) error: RefCell<Option<AluError>>,
-    /// WIC factory for `Image` decoding, created on first use (COM is
-    /// initialized then too — nothing else here needs it).
-    pub(super) wic: RefCell<Option<IWICImagingFactory>>,
-    /// Decoded images by path, shared by every `Image` showing that file
-    /// and reused when a frame changes size (`images.rs`).
-    pub(super) images: RefCell<HashMap<String, CachedImage>>,
-    /// The batch's transaction and the running animations.
-    pub(super) transactions: RefCell<super::transactions::Transactions>,
     /// When `Some`, every event delivered to the core is recorded here (the
     /// test driver reads it).
     pub(super) event_log: RefCell<Option<Vec<Event>>>,
@@ -495,31 +480,8 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
-    /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
-    pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
     /// The modal surfaces that came.
     pub(super) came: super::modals::Came,
-    /// Those that were shown as the last batch ended (`set_aside.rs`).
-    pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
-    /// The widget whose press the app did not hear of, as a dialog came over
-    /// it first: nor does it hear that the press is taken away.
-    pub(super) unheard_press: Cell<Option<WidgetId>>,
-    /// The window with the focus that `set_aside::keep_in_reach` found in
-    /// order, until the next batch.
-    pub(super) focus_seen: Cell<Option<isize>>,
-    /// Where the focused list shows its focus visual (`list_focus.rs`).
-    pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
-    /// The window of a checkbox's, switch's or radio button's focus ring, while
-    /// one shows.
-    pub(super) ring_window: RefCell<Option<super::ring_window::Shown>>,
-    /// The strips of hosted cells' windows that the ring of their row needs
-    /// (`list_focus::set_host_strips`), by widget.
-    pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
-    /// What the curves they lie in cut from the windows of the editors
-    /// (`clipping::cut_editors`), by widget and window.
-    pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
-    /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
-    pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
@@ -558,16 +520,11 @@ pub(super) struct Shared {
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,
     pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
-    /// The Appliance kinds: web views, log views, tray icons and the app
-    /// services (`appliance.rs`).
+    /// The Appliance services: tray icons and the app's (`appliance.rs`).
     pub(super) appliance: super::appliance::Appliance,
-    /// The tables (`table/`).
-    pub(super) tables: RefCell<super::table::Tables>,
-    /// The cell grids (`cell_grid/`).
-    pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
-    /// What the windows and the widgets both use. Dropped last.
     /// See [`Shared::content`].
     pub(super) content: RefCell<Option<Rc<dyn Content>>>,
+    /// What the windows and the widgets both use. Dropped last.
     pub(super) kit: Rc<super::kit::Kit>,
 }
 
@@ -577,6 +534,12 @@ impl Shared {
     pub(super) fn content(&self) -> Rc<dyn Content> {
         let content = self.content.borrow().clone();
         content.expect("the content is there as long as there are windows")
+    }
+}
+
+impl AsRef<Shared> for Shared {
+    fn as_ref(&self) -> &Shared {
+        self
     }
 }
 

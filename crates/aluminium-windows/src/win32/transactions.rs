@@ -35,8 +35,9 @@ use aluminium_core::protocol::{
 
 use super::frames::{apply_frame, flush_frames};
 use super::palette::{resolve, Palette};
-use super::state::{Shared, State, WidgetData};
+use super::state::{State, WidgetData};
 use super::widgets::apply_prop;
+use super::Win32Content;
 use crate::logic::{curve_progress, lerp, lerp_u8};
 
 /// What can animate on a widget.
@@ -77,7 +78,7 @@ struct Animation {
     curve: AnimationCurve,
 }
 
-/// The session's transaction state (`Shared::transactions`).
+/// The session's transaction state (`Win32Content::transactions`).
 #[derive(Default)]
 pub(super) struct Transactions {
     /// The current batch's transaction: duration and curve.
@@ -90,18 +91,18 @@ pub(super) struct Transactions {
 
 /// `Mutation::Transaction`: what follows in the batch animates (a
 /// duration of 0: applies at once).
-pub(super) fn begin(shared: &Shared, duration_ms: u32, curve: AnimationCurve) {
+pub(super) fn begin(shared: &Win32Content, duration_ms: u32, curve: AnimationCurve) {
     shared.transactions.borrow_mut().current =
         (duration_ms > 0).then(|| (Duration::from_millis(u64::from(duration_ms)), curve));
 }
 
 /// `Mutation::Create`: the widget appears as created, unanimated.
-pub(super) fn created(shared: &Shared, id: WidgetId) {
+pub(super) fn created(shared: &Win32Content, id: WidgetId) {
     shared.transactions.borrow_mut().created.insert(id.0);
 }
 
 /// `Mutation::Destroy`: the widget's animations go with it.
-pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
+pub(super) fn destroyed(shared: &Win32Content, id: WidgetId) {
     shared
         .transactions
         .borrow_mut()
@@ -111,7 +112,7 @@ pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
 
 /// The batch is done: the next one starts without a transaction. Starts
 /// the clock if anything animates.
-pub(super) fn end_batch(shared: &Shared) {
+pub(super) fn end_batch(shared: &Win32Content) {
     let start = {
         let mut t = shared.transactions.borrow_mut();
         t.current = None;
@@ -121,7 +122,7 @@ pub(super) fn end_batch(shared: &Shared) {
         start
     };
     if start {
-        super::lifecycle::animation_clock(shared, true);
+        shared.shell.clock(true);
     }
 }
 
@@ -297,7 +298,7 @@ fn progress(a: &Animation, now: Instant) -> f32 {
 
 /// A widget that existed, framed, before this batch, and the current
 /// transaction, if `id` may animate now.
-fn may_animate(shared: &Shared, id: WidgetId) -> Option<(Duration, AnimationCurve)> {
+fn may_animate(shared: &Win32Content, id: WidgetId) -> Option<(Duration, AnimationCurve)> {
     let t = shared.transactions.borrow();
     let current = t.current?;
     (!t.created.contains(&id.0)).then_some(current)
@@ -306,7 +307,7 @@ fn may_animate(shared: &Shared, id: WidgetId) -> Option<(Duration, AnimationCurv
 /// `SetFrame`: animate it when a transaction applies, else stop any frame
 /// animation and apply it at once (the caller then calls `apply_frame`).
 /// Returns whether it was handled.
-pub(super) fn set_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) -> bool {
+pub(super) fn set_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) -> bool {
     let current = may_animate(shared, id);
     let framed = shared
         .state
@@ -353,7 +354,7 @@ pub(super) fn set_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) -> bool 
 /// `SetProp`: animate an animatable prop when a transaction applies.
 /// Returns whether it was handled; otherwise the caller applies it (and a
 /// running animation of its channel has stopped).
-pub(super) fn set_prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
+pub(super) fn set_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: &Prop) -> bool {
     let Some(channel) = channel_of(prop) else {
         return false;
     };
@@ -398,7 +399,7 @@ pub(super) fn set_prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
 
 /// Stop `channel`'s animation of `id` where it is (the caller applies the
 /// new value).
-fn stop(shared: &Shared, id: WidgetId, channel: Channel) {
+fn stop(shared: &Win32Content, id: WidgetId, channel: Channel) {
     let removed = shared
         .transactions
         .borrow_mut()
@@ -412,8 +413,8 @@ fn stop(shared: &Shared, id: WidgetId, channel: Channel) {
 }
 
 /// The animation timer fired: show every animation's next step.
-pub(super) fn tick(shared: &Rc<Shared>) {
-    if shared.dispatching.get() {
+pub(super) fn tick(shared: &Rc<Win32Content>) {
+    if shared.shell.is_telling() {
         return;
     }
     let now = Instant::now();
@@ -488,13 +489,13 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         stop
     };
     if stop_timer {
-        super::lifecycle::animation_clock(shared, false);
+        shared.shell.clock(false);
     }
 }
 
 /// The ground widget `id`'s frame animation covers: the union of where
 /// it starts and where it ends, `None` when its frame is not animating.
-pub(super) fn frame_sweep(shared: &Shared, id: WidgetId) -> Option<Rect> {
+pub(super) fn frame_sweep(shared: &Win32Content, id: WidgetId) -> Option<Rect> {
     let t = shared.transactions.try_borrow().ok()?;
     let a = t.animations.get(&(id.0, Channel::Frame))?;
     let (Value::Frame(from), Value::Frame(to)) = (a.from, a.to) else {
@@ -513,7 +514,7 @@ pub(super) fn frame_sweep(shared: &Shared, id: WidgetId) -> Option<Rect> {
 
 /// For tests: the channels still animating, and whether the timer runs.
 #[cfg(test)]
-pub(super) fn animating(shared: &Shared) -> (usize, bool) {
+pub(super) fn animating(shared: &Win32Content) -> (usize, bool) {
     let t = shared.transactions.borrow();
     (t.animations.len(), t.timer)
 }

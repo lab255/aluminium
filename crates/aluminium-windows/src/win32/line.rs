@@ -415,6 +415,12 @@ impl Shell {
         Hold::enter(&self.shared)
     }
 
+    /// While the guard is there the focus moves as by a press of the pointer,
+    /// for [`Content::focus_told`].
+    pub(super) fn by_pointer(&self) -> super::focus::PointerPress<'_> {
+        super::focus::PointerPress::enter(&self.shared, true)
+    }
+
     /// The core, to ask it. Events go by [`Shell::emit`] and the others.
     pub fn core(&self) -> &UiCore {
         &self.shared.core

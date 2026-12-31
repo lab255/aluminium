@@ -20,6 +20,14 @@ use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, CornerRadii, Rgba, Size, SystemColor, WidgetId, WidgetKind,
 };
 
+use super::comctl::comctl32;
+use super::draw::{paint_button, ButtonPaint};
+use super::palette::{composite, sys_color, system_rgba, Palette};
+use super::procs::guarded;
+use super::text::get_window_text;
+use super::window::focus_cues_shown;
+use super::Win32Content;
+
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, InvalidateRect, RedrawWindow, COLOR_BTNFACE, COLOR_BTNTEXT,
@@ -37,14 +45,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETREDRAW, WM_SETTEXT,
     WM_THEMECHANGED, WM_UPDATEUISTATE, WS_VISIBLE,
 };
-
-use super::comctl::comctl32;
-use super::draw::{paint_button, ButtonPaint};
-use super::palette::{composite, sys_color, system_rgba, Palette};
-use super::procs::guarded;
-use super::state::Shared;
-use super::text::get_window_text;
-use super::window::focus_cues_shown;
 
 const BST_PUSHED: usize = 0x4;
 const BST_FOCUS: usize = 0x8;
@@ -252,7 +252,7 @@ fn contrast_look(style: ButtonStyle, pointer: Pointer) -> Look {
 }
 
 /// Paint the button into `hdc` (its client area).
-fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
+fn paint(shared: &Win32Content, hwnd: HWND, hdc: HDC) -> bool {
     // SAFETY: plain queries on a live button of this thread.
     let (state, enabled, font) = unsafe {
         (
@@ -336,7 +336,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
 
 /// Repaint push button `id` (nothing, for another kind): its style or role
 /// changed, which the control knows nothing of.
-pub(super) fn redraw(shared: &Shared, id: WidgetId) {
+pub(super) fn redraw(shared: &Win32Content, id: WidgetId) {
     let st = shared.state.borrow();
     if let Some(w) = st
         .content
@@ -373,7 +373,7 @@ pub(super) fn installed(hwnd: HWND, id: WidgetId) -> bool {
 /// Install `procedure`, a [`drawn_proc`], on the live button `hwnd`. The
 /// button keeps comctl32's look if it cannot be.
 pub(super) fn install(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     uidsubclass: usize,
     procedure: SUBCLASSPROC,
@@ -443,7 +443,7 @@ pub(super) unsafe fn drawn_proc(
     uidsubclass: usize,
     dwrefdata: usize,
     me: SUBCLASSPROC,
-    paint: fn(&Shared, HWND, HDC) -> bool,
+    paint: fn(&Win32Content, HWND, HDC) -> bool,
 ) -> LRESULT {
     let comctl = comctl32();
     // SAFETY: standard forwarding along the subclass chain.
@@ -455,7 +455,7 @@ pub(super) unsafe fn drawn_proc(
             unsafe {
                 comctl.remove_window_subclass(hwnd, me, uidsubclass);
                 if dwrefdata != 0 {
-                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                    drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 }
             }
             forward()
@@ -464,7 +464,7 @@ pub(super) unsafe fn drawn_proc(
     if dwrefdata == 0 {
         return forward();
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
     // released only on WM_NCDESTROY; the count is bumped so the Rc
     // survives anything this message does.

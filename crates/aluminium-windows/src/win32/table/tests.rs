@@ -69,7 +69,7 @@ pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
 
 /// Scroll table `id` to `to` points, as the wheel does.
 pub(in super::super) fn scroll_to(
-    shared: &std::rc::Rc<super::super::state::Shared>,
+    shared: &std::rc::Rc<super::super::content::Win32Content>,
     id: WidgetId,
     to: f64,
 ) {
@@ -584,7 +584,7 @@ fn a_row_is_activated_at_the_release_on_it() {
     rows.update(|rows| rows.retain(|r| *r != 5));
     let batch = driver.core().flush();
     driver.apply_mutations(batch).unwrap();
-    super::super::dispatch::pump(&driver.session().shared);
+    super::super::dispatch::pump(&driver.session().shared.shell.shared);
     driver.pump(SETTLE);
     send(&mut driver, five, WM_LBUTTONUP);
     assert_eq!(*activated.borrow(), [3], "the row that came was activated");
@@ -707,7 +707,7 @@ fn a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row() {
         there.set(on);
         let batch = driver.core().flush();
         driver.apply_mutations(batch).unwrap();
-        super::super::dispatch::pump(&driver.session().shared);
+        super::super::dispatch::pump(&driver.session().shared.shell.shared);
         driver.pump(SETTLE);
     };
     for round in 0..2 {

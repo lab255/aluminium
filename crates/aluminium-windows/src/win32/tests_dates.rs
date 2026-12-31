@@ -797,7 +797,7 @@ fn behind_an_alert_a_range_refuses_an_assistive_client() {
     // Reported, not clicked: a click would activate the window.
     let id = super::tests::nth(&client.driver, WidgetKind::Button, 0);
     let shared = client.driver.session().shared.clone();
-    super::dispatch::dispatch_event(&shared, Event::Clicked { id });
+    super::dispatch::dispatch_event(&shared.shell.shared, Event::Clicked { id });
     client.driver.pump(SETTLE);
     let popup = super::tests_drawn_alerts::drawn(&client.driver).expect("the alert");
     assert!(!client.set(level, 0.75), "the slider refuses");

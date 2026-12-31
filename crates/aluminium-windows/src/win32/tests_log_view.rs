@@ -374,7 +374,7 @@ fn wrapping_can_change_after_creation() {
     append(&mut driver, &action, &log, numbered(0, 60) + &long_line());
     let set = |driver: &Win32TestDriver, prop: Prop| {
         super::batch::apply_batch(
-            &driver.session().shared,
+            &driver.session().shared.shell.shared,
             vec![Mutation::SetProp { id, prop }],
         )
         .expect("apply");
@@ -585,7 +585,7 @@ fn changing_wrapping_keeps_the_reader_part_way_through_a_long_line() {
     );
     let set = |driver: &Win32TestDriver, prop: Prop| {
         super::batch::apply_batch(
-            &driver.session().shared,
+            &driver.session().shared.shell.shared,
             vec![Mutation::SetProp { id, prop }],
         )
         .expect("apply");

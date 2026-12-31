@@ -15,8 +15,8 @@ use aluminium_core::protocol::{
     ButtonRole, Event, Key, Modifiers, Mutation, PointerPhase, WidgetId, WidgetKind, WindowId,
 };
 
+use super::content::Win32Content;
 use super::driver_front::bring_to_front;
-use super::state::Shared;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
 use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
@@ -46,7 +46,7 @@ fn told_of(id: WidgetId, mut events: Vec<Event>) -> Vec<PointerPhase> {
 }
 
 /// The middle of the scroll indicator of grid `id`, whose window is `hwnd`.
-fn on_thumb(shared: &Shared, id: WidgetId, hwnd: HWND) -> (i32, i32) {
+fn on_thumb(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> (i32, i32) {
     let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(shared, id));
     let thumb = super::cell_grid::read(shared, id, |g| g.bar.thumb(g.extent(), &track));
     let thumb = thumb.flatten().expect("a scroll indicator");
@@ -301,7 +301,7 @@ fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
         ] {
             super::dispatch::push(&shared, event);
         }
-        super::dispatch::pump(&shared);
+        super::dispatch::pump(&shared.shell.shared);
         on.driver.run_for(Duration::from_millis(50));
         assert_eq!(closed.get(), 1, "the slider told its value");
         assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");

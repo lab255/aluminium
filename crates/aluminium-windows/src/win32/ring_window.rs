@@ -27,8 +27,9 @@ use super::behind::Behind;
 use super::draw::{Mark, Ring};
 use super::list_focus::Px;
 use super::palette::Palette;
-use super::state::{Shared, State, WidgetData};
+use super::state::{State, WidgetData};
 use super::util::key;
+use super::Win32Content;
 use crate::logic::ring_cover;
 
 use windows::core::{w, PCWSTR};
@@ -80,7 +81,7 @@ pub(super) fn has(w: &WidgetData) -> bool {
 /// The focus is on `focus`, or something about the control that has it
 /// changed: show the ring where it goes now, or not at all. Nothing of the
 /// state may be borrowed.
-pub(super) fn update(shared: &Rc<Shared>, focus: HWND) {
+pub(super) fn update(shared: &Rc<Win32Content>, focus: HWND) {
     let now = match control(shared, focus) {
         None => None,
         Some(of) => match look(shared, &of) {
@@ -145,7 +146,7 @@ struct Control {
 struct Busy;
 
 /// The control in `focus`, if its ring shows in this window.
-fn control(shared: &Shared, focus: HWND) -> Option<Control> {
+fn control(shared: &Win32Content, focus: HWND) -> Option<Control> {
     let st = shared.state.try_borrow().ok()?;
     let id = *st.content.widget_ids.get(&key(focus))?;
     let w = st.content.widgets.get(&id.0).filter(|w| has(w))?;
@@ -162,7 +163,7 @@ fn control(shared: &Shared, focus: HWND) -> Option<Control> {
 }
 
 /// The ring of `of`. `None`: nothing of it is in view.
-fn look(shared: &Shared, of: &Control) -> Result<Option<Look>, Busy> {
+fn look(shared: &Win32Content, of: &Control) -> Result<Option<Look>, Busy> {
     let id = of.id;
     // The core answers with nothing borrowed.
     let theme = shared.core.theme_at(ThemePlace::Widget(id)).ok_or(Busy)?;
@@ -225,7 +226,7 @@ fn host(st: &State, id: WidgetId, clip: NativeParent) -> Option<HWND> {
 }
 
 /// The ring's window in `host`.
-fn create(shared: &Rc<Shared>, host: HWND) -> Option<HWND> {
+fn create(shared: &Rc<Win32Content>, host: HWND) -> Option<HWND> {
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: a child of a live window; `raw` is released by the window's
     // WM_NCDESTROY (`procs::handle_lifecycle`), or below if creation fails.
@@ -293,7 +294,7 @@ pub(super) unsafe extern "system" fn ring_proc(
 }
 
 fn message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -328,7 +329,7 @@ fn message(
     }
 }
 
-fn paint(shared: &Shared, hdc: HDC) {
+fn paint(shared: &Win32Content, hdc: HDC) {
     let shown = shared.ring_window.borrow();
     let Some(Shown { look, .. }) = shown.as_ref() else {
         return;
