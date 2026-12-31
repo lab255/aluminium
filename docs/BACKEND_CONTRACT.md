@@ -688,21 +688,38 @@ consumes it ends dispatch. "Plain" means no modifiers.
    press a focused button or submit a field beneath the dialog), and the
    key goes on to the dialog's roles. That is meant for every way the platform
    has to a focused control: its Edit menu, an input method. (AppKit and
-   UIKit give those to the first responder, so there a control behind a
-   dialog is none until the dialog closes. It keeps the focus for the core;
-   on macOS it has its selection back where nothing in the dialog took the
-   focus. On iPadOS a web page behind a dialog can still take the keyboard
-   back if WebKit itself makes it first responder. GTK and Win32 let no key
-   and no menu item through, but an input method, its emoji panel included,
-   still writes there.) Undo and Redo, whoever sends them, change nothing
-   behind the dialog, and their menu items are disabled where the dialog has
-   nothing to undo. After it closes, what could be undone in a text area
-   still can be. (On macOS each text area and each web page has an undo
-   history of its own, not the window's; a single-line field's ends when it
-   loses the focus.) A change an Undo makes to a text is reported as an edit,
-   focused or not. A text the app sets has no earlier edits to undo. Where nothing in the dialog has the focus, what the user
-   types goes on macOS to the dialog's first text field, after what is there,
-   and Tab to its first control; without a field the key does nothing.
+   UIKit give those to the first responder and GTK to the focus widget, so
+   there a control behind a dialog is none until the dialog closes; on GTK an
+   emoji chooser or a context menu it has open closes, and what it was
+   composing is cancelled. It keeps the focus for the core; on macOS and GTK
+   it has its selection back where nothing in the dialog took the focus. On
+   iPadOS a web page behind a dialog can still take the keyboard back if
+   WebKit itself makes it first responder. Win32 lets no key and no menu item
+   through, but an input method, the emoji panel included, still writes
+   there, and a web page that had the focus keeps the keyboard.)
+   What had the focus as the dialog opened is what has it again: a click on
+   another control behind it changes nothing in that, the app's own request
+   for the focus does. A control behind the dialog also refuses what comes
+   without the focus: a value or an action from assistive technology, or a
+   paste the clipboard answers once the dialog is up. The app's own changes
+   go through, and a number typed before the dialog came is taken. (On
+   Win32 assistive technology still writes there.)
+   The toolbar is behind the dialog too, GTK's primary menu included:
+   nothing in it takes a click, a key or an assistive tool's press, on any
+   platform, whatever `enabled` the app gives its items meanwhile. macOS and
+   GTK show it disabled for as long, as under a dialog of their own. The
+   window's own buttons (close, minimise, zoom) and its title bar work, and
+   so do the app's menu and its shortcuts.
+   Undo and Redo, whoever sends them, change nothing behind the dialog, and
+   their menu items are disabled where the dialog has nothing to undo. After it
+   closes, what could be undone in a text area still can be. (On macOS each
+   text area and each web page has an undo history of its own, not the
+   window's; a single-line field's ends when it loses the focus.) A change an
+   Undo makes to a text is reported as an edit, focused or not. A text the app
+   sets has no earlier edits to undo. Where nothing in the dialog has the
+   focus, what the user types goes on macOS to the dialog's first text field,
+   after what is there, and Tab to its first control; without a field the key
+   does nothing.
    One key has one owner: if a handler
    run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
    closes a modal surface, dispatch of that key ends there, so it neither
@@ -746,7 +763,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      order first. What the app focuses in the same batch wins.
      What the app asks for behind an open dialog, or as it opens it, does
      not take the focus from the dialog, but has it when that closes; so
-     too a toolbar's search field. The last request counts.
+     too a toolbar's search field. The last request counts, whether or not
+     the dialog ever had the focus, and waits for every dialog over what it
+     is for. If that cannot take the focus by then, what had it does. In a
+     window the user has left, nothing is asked for.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
@@ -855,6 +875,31 @@ is applied: the core has no other way to know that the composition is over,
 and holds the app's writes until then. The input shows the text it reports. A
 `Text` later in the same batch is held like one during the composition. An
 input that is destroyed reports nothing.
+
+**Only widgets that take text have an input method**: the text inputs, and a
+cell grid and a web view, which look after their own. In every other widget,
+and in the window itself, a key is a key: Space presses the button, whatever
+input method is on, and no composition can begin there and lose its text when
+the focus moves. That includes lists, tables, a read-only log and a drawn
+`Select`: typing in a list or a table selects by the key pressed, not by
+composed text. (On Windows a native `Select` has one, since its combo box
+finds its items by the text typed, and a password field has none, as Windows
+itself has it.)
+
+Windows gives every window but its own push buttons an input context, so
+whatever makes a window of the Win32 backend that can have the focus calls
+`input_method::keep_out` where it makes it, unless that is `create_widget`,
+which does so itself.
+
+**A composition is over when its input loses the focus**, whether or not the
+input method says so to that input: some tell the end to whatever has the
+focus next. The end is reported once, and before the focus is. A number
+input, which commits when it loses the focus, commits then once, with the
+text the composition left. The app hears of all this when the focus change is
+done, not in the middle of it: its handler may move the focus itself. A `Text`
+that arrives before the core has heard the end is held like one during the
+composition, and a `Value` that arrives before it has heard a committed number
+is dropped: the user's number is the later one.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
@@ -3302,7 +3347,11 @@ A click ends with the release, and only there does it activate a row: on the
 row that was pressed, if that one is still there under the same id. A release
 on another row, or on none, activates nothing; back on the row that was
 pressed it is a click, as with a button. The selection may come before the
-release: AppKit selects at the press, the others at the release.
+release: AppKit selects at the press, the others at the release. A list the
+core composes of surfaces keeps the same rule by itself, from the row's
+`Down` and `Up` ([Pointer events](#pointer-events)): it selects at the press,
+and activates at the `Up` whose place is on the row, in view and not on a
+control in it. After a `Cancel` there is no `Up`, and so no click.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates

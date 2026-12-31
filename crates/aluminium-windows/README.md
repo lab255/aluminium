@@ -73,4 +73,6 @@ The backend sets per-monitor-v2 DPI awareness at startup as well, so the
 `Win32TestDriver` runs the real backend and implements the core's
 `BackendTestDriver` (`pump`, `snapshot`, `perform`), reading state back from
 the native controls. The native tests in `src/win32/tests.rs` use it; they
-run with `cargo test -p aluminium-windows` on Windows.
+run with `cargo test -p aluminium-windows` on Windows. Those that compose with
+an input method run in CI, or with `ALUMINIUM_TEST_COMPOSITION=1`: Windows then
+keeps the place of its composition window in the user's registry.

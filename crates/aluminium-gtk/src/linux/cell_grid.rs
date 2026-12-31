@@ -2527,6 +2527,8 @@ fn paste(shared: &Rc<Shared>, view: &CellView) {
     }
     let clipboard = view.clipboard();
     let weak = view.downgrade();
+    // Asked for behind a dialog it is the app's own: the user has no way to.
+    let ours = super::refuse::widget_refused(shared, id);
     clipboard.read_text_async(gtk4::gio::Cancellable::NONE, move |result| {
         let text = result
             .ok()
@@ -2534,6 +2536,10 @@ fn paste(shared: &Rc<Shared>, view: &CellView) {
             .map(|t| t.to_string())
             .unwrap_or_default();
         if let Some(view) = weak.upgrade() {
+            // It is owed an answer, also when a dialog came first.
+            let late = |s: Rc<Shared>| super::refuse::widget_refused(&s, id);
+            let refused = !ours && view.shared().is_some_and(late);
+            let text = if refused { String::new() } else { text };
             view.send(Event::CellPaste { id, text });
         }
     });

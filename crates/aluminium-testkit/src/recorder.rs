@@ -1725,8 +1725,9 @@ impl RecordingTarget {
             Input::ClickToolbarItem { window, title, .. } => {
                 self.open_window(*window)?;
                 let (item, kind, enabled) = self.toolbar_item(*window, title)?;
-                // A disabled item is greyed out: clicking does nothing.
-                if enabled {
+                // A disabled item is greyed out, and so is every item behind
+                // a modal surface: clicking does nothing.
+                if enabled && self.topmost_modal(*window).is_none() {
                     if kind != ToolbarItemKind::Button {
                         return Err(format!("toolbar item {title:?} is not a button"));
                     }
@@ -1752,7 +1753,7 @@ impl RecordingTarget {
                             .iter()
                             .find(|i| crate::headless::is_search(i, title))
                     })
-                    .filter(|i| i.enabled)
+                    .filter(|i| i.enabled && self.topmost_modal(*window).is_none())
                     .map(|i| i.id)
                     .ok_or_else(|| {
                         format!(

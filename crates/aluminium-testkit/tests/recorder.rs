@@ -5,7 +5,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::runtime::FocusHandle;
 use aluminium_core::view::{Toolbar, ToolbarItem};
 use aluminium_core::WindowId;
-use aluminium_testkit::RecordingTarget;
+use aluminium_testkit::{HeadlessTarget, Input, RecordingTarget, ScenarioTarget};
 
 /// Review of #57 batch 2: an app whose search field starts with text (and
 /// is focused) used to panic the recorder ("no model for
@@ -65,6 +65,35 @@ fn the_recorder_gives_a_disabled_toolbar_search_no_focus() {
         let search = mirror.focused_toolbar_item.contains_key(&WindowId(1));
         assert_eq!(search, enabled);
         assert_eq!(mirror.focused.is_none(), enabled);
+    }
+}
+
+/// Neither target types in a toolbar search field behind a modal surface.
+#[test]
+fn a_toolbar_search_behind_a_dialog_takes_no_text() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let window = WindowId(1);
+    let typed = Input::TypeInToolbarSearch {
+        window,
+        title: "Search".into(),
+        text: "abc".into(),
+        item: None,
+    };
+    for modal in [false, true] {
+        let app = || {
+            let content = move || {
+                if modal {
+                    show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
+                }
+                Text::new("Content").into()
+            };
+            let toolbar = || Toolbar::new().item(ToolbarItem::search("Search"));
+            App::new().window(Window::new("Notes", content).toolbar(toolbar))
+        };
+        let recorded = RecordingTarget::new(app()).input(&typed);
+        assert_eq!(recorded.is_err(), modal, "{recorded:?}");
+        let headless = HeadlessTarget::new(app()).input(&typed);
+        assert_eq!(headless.is_err(), modal, "{headless:?}");
     }
 }
 

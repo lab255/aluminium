@@ -180,6 +180,27 @@ pub(crate) struct Node {
     pub slot_owner: Option<NodeId>,
 }
 
+/// Whether a press on the widget of `node` is its own, and not of what is
+/// beneath ("Pointer events" in `docs/BACKEND_CONTRACT.md`).
+fn takes_pointer(node: &Node) -> bool {
+    match node.kind {
+        ElementKind::Surface | ElementKind::Shape => node.applied_props.iter().any(|p| match p {
+            Prop::PointerEvents(mask) => !mask.is_empty(),
+            Prop::Clickable(clickable) => *clickable,
+            _ => false,
+        }),
+        ElementKind::Column
+        | ElementKind::Row
+        | ElementKind::Spacer
+        | ElementKind::Label
+        | ElementKind::Image
+        | ElementKind::ProgressBar
+        | ElementKind::Divider
+        | ElementKind::Scroll => false,
+        _ => true,
+    }
+}
+
 impl Node {
     /// The style the node was given, without a client's outer layout.
     fn given_style(&self) -> &Style {
@@ -925,12 +946,17 @@ impl Tree {
         else {
             return false;
         };
-        let misses = |view: crate::protocol::Rect| {
+        self.any_view_around(start, |view| {
             rect.x >= view.x + view.width
                 || rect.x + rect.width <= view.x
                 || rect.y >= view.y + view.height
                 || rect.y + rect.height <= view.y
-        };
+        })
+    }
+
+    /// Whether the visible region of a scroll view or table that `start` is
+    /// in is one that `misses`.
+    fn any_view_around(&self, start: LKey, misses: impl Fn(crate::protocol::Rect) -> bool) -> bool {
         let mut key = self.around(start);
         while let Some(k) = key {
             let Some(node) = self.nodes.get(k) else {
@@ -954,6 +980,43 @@ impl Tree {
             key = self.around(k);
         }
         false
+    }
+
+    /// Whether the point `at` in the frame of the live widget `widget` is on
+    /// it: inside, in view, and not on something in it that takes the pointer
+    /// itself.
+    pub(crate) fn is_under(&self, widget: WidgetId, at: (f32, f32)) -> bool {
+        let (Some(rect), Some(&start)) =
+            (self.window_rect(widget), self.widget_lookup.get(&widget))
+        else {
+            return false;
+        };
+        let (x, y) = (rect.x + at.0, rect.y + at.1);
+        let has = |r: crate::protocol::Rect| {
+            (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+        };
+        has(rect)
+            && !self.any_view_around(start, |view| !has(view))
+            && !self.takes_pointer_within(start, &has)
+    }
+
+    /// Whether something in `key` that a press would go to, and not to
+    /// `key`, is where `has` says.
+    fn takes_pointer_within(
+        &self,
+        key: LKey,
+        has: &impl Fn(crate::protocol::Rect) -> bool,
+    ) -> bool {
+        self.nodes[key].children.iter().any(|&child| {
+            let node = &self.nodes[child];
+            if node.hidden {
+                return false;
+            }
+            let here = node.widget.and_then(|w| self.window_rect(w)).map(has);
+            // What a widget holds is clipped to it, or drawn inside it.
+            here != Some(false)
+                && (here.is_some() && takes_pointer(node) || self.takes_pointer_within(child, has))
+        })
     }
 
     /// Whether no window is open but status items' popovers: the app's

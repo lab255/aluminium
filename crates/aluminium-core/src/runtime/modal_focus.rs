@@ -65,11 +65,19 @@ pub(crate) struct ReturnTo {
     order: Vec<WidgetId>,
     /// The place in `order` of what had it.
     at: usize,
-    /// What the app asked for since, behind the overlay: that comes first.
+    /// What the app asked for since, behind the overlay: that comes first,
+    /// whether or not the overlay ever had the focus.
     asked: Cell<Option<FocusTarget>>,
     /// The modal overlay it was opened from, and where that one returns
     /// the focus to: for when both are closed at once.
     outer: Option<(NodeId, Rc<ReturnTo>)>,
+}
+
+/// A modal overlay that closed in this batch.
+pub(crate) struct Returning {
+    to: Rc<ReturnTo>,
+    /// It had the focus, or nothing did.
+    held: bool,
 }
 
 impl ReturnTo {
@@ -78,8 +86,8 @@ impl ReturnTo {
     pub fn now(inner: &CoreInner, window: WindowId) -> Rc<ReturnTo> {
         // Shown by what closed another in this batch: in its place.
         let returning = &inner.presentation.chrome.returning;
-        if let Some(to) = returning.iter().rev().find(|to| to.window == window) {
-            return to.clone();
+        if let Some(r) = returning.iter().rev().find(|r| r.to.window == window) {
+            return r.to.clone();
         }
         let modal = topmost(inner, window);
         let (mut order, mut at) = (Vec::new(), 0);
@@ -103,18 +111,11 @@ impl ReturnTo {
         })
     }
 
-    /// What to focus now.
-    fn resolve(&self, inner: &CoreInner) -> Option<FocusTarget> {
+    /// What had the focus, or stands for it now.
+    fn resolve(&self, inner: &CoreInner) -> Option<WidgetId> {
         let usable = |id: &WidgetId| {
             inner.window_of_widget(*id) == Some(self.window) && can_hold(inner, *id)
         };
-        let asked = self.asked.get().filter(|target| match target {
-            FocusTarget::Widget(id) => usable(id),
-            item => reachable(inner, *item),
-        });
-        if asked.is_some() {
-            return asked;
-        }
         let (before, from) = self.order.split_at(self.at);
         // The opener, then outwards from it, what follows it first.
         let mut before = before.iter().rev();
@@ -131,7 +132,7 @@ impl ReturnTo {
             }
         });
         if let Some(id) = nearest {
-            return Some(FocusTarget::Widget(*id));
+            return Some(*id);
         }
         if let Some((host, to)) = &self.outer {
             if !shown(inner, *host) {
@@ -144,8 +145,7 @@ impl ReturnTo {
         // All of it was built again: what is in the opener's place.
         let mut now = Vec::new();
         inside(inner, self.window, topmost(inner, self.window), &mut now);
-        let id = now.get(self.at.min(now.len().saturating_sub(1)))?;
-        Some(FocusTarget::Widget(*id))
+        now.get(self.at.min(now.len().saturating_sub(1))).copied()
     }
 }
 
@@ -455,13 +455,20 @@ pub(crate) fn focus_is_in_modal() -> bool {
     core.and_then(in_modal).unwrap_or(false)
 }
 
-/// Ask for the focus the dialogs closed in this batch had taken, unless
-/// something else was asked for since.
+/// Ask for what the app wanted behind the dialogs closed in this batch, and
+/// for the focus they had taken, unless something else was asked for since.
 fn give_back(inner: &mut CoreInner) {
     let returning = std::mem::take(&mut inner.presentation.chrome.returning);
     let mut done: Vec<WindowId> = Vec::new();
+    for Returning { to, .. } in returning.iter().rev() {
+        if !done.contains(&to.window) {
+            done.push(to.window);
+            give_asked(inner, to.window, &returning);
+        }
+    }
+    done.clear();
     // The last closed knows where those it was opened from return to.
-    for to in returning.into_iter().rev() {
+    for Returning { to, .. } in returning.iter().rev().filter(|r| r.held) {
         let window = to.window;
         if done.contains(&window) {
             continue;
@@ -470,19 +477,51 @@ fn give_back(inner: &mut CoreInner) {
         // A dialog shown since has the focus; it has `to` for later.
         let followed = topmost(inner, window)
             .and_then(|r| r.returns.as_ref())
-            .is_some_and(|returns| Rc::ptr_eq(returns, &to));
+            .is_some_and(|returns| Rc::ptr_eq(returns, to));
         if taken(inner) || followed {
             continue;
         }
-        match to.resolve(inner) {
-            // A component's own, as it would ask itself: the tree has no
-            // window for it.
-            Some(FocusTarget::Widget(id)) if !inner.tree.knows(id) => {
-                inner.tree.mutations.push(Mutation::Focus { id });
-            }
-            Some(target) => inner.tree.ask_focus(target),
-            None => {}
+        if let Some(id) = to.resolve(inner) {
+            ask(inner, FocusTarget::Widget(id));
         }
+    }
+}
+
+/// Ask for what the app wanted in `window` behind those of `closed`, whatever
+/// has the focus there: what is behind a dialog can keep it for the core.
+fn give_asked(inner: &mut CoreInner, window: WindowId, closed: &[Returning]) {
+    let ours = closed.iter().rev().filter(|r| r.to.window == window);
+    let wanted = ours.filter_map(|r| r.to.asked.get());
+    // Not what was in one of them.
+    let mut wanted = wanted.filter(|target| window_of(inner, *target) == Some(window));
+    if topmost(inner, window).is_some() {
+        // Another is open: it is for when that closes.
+        if let Some(target) = wanted.next() {
+            ask_behind(inner, window, target);
+        }
+        return;
+    }
+    let target = wanted.find(|target| reachable(inner, *target));
+    // In a window the user left, it would bring that to the front.
+    let left = match inner.tree.focused {
+        Some(id) => inner.window_of_widget(id) != Some(window),
+        None => inner.tree.focus_left,
+    };
+    if let Some(target) = target.filter(|_| !left && !asked(inner)) {
+        ask(inner, target);
+    }
+}
+
+/// Ask for the focus for `target`, unless it has it.
+fn ask(inner: &mut CoreInner, target: FocusTarget) {
+    match target {
+        FocusTarget::Widget(id) if inner.tree.focused == Some(id) => {}
+        // A component's own, as it would ask itself: the tree has no window
+        // for it.
+        FocusTarget::Widget(id) if !inner.tree.knows(id) => {
+            inner.tree.mutations.push(Mutation::Focus { id });
+        }
+        target => inner.tree.ask_focus(target),
     }
 }
 
@@ -493,12 +532,18 @@ pub(super) fn or_else(core: &Rc<RefCell<CoreInner>>, refocus: Rc<dyn Fn()>) {
     }
 }
 
-/// `mount`'s overlay closed with the focus in it, or on nothing.
-pub(super) fn closed(core: &Rc<RefCell<CoreInner>>, returns: &Rc<ReturnTo>) {
+/// A modal overlay closed; it `held` the focus, or nothing did.
+pub(super) fn closed(core: &Rc<RefCell<CoreInner>>, returns: &Rc<ReturnTo>, held: bool) {
     if let Ok(mut inner) = core.try_borrow_mut() {
         // In a window the user left, that would bring it to the front.
-        if !inner.tree.focus_left {
-            inner.presentation.chrome.returning.push(returns.clone());
+        let held = held && !inner.tree.focus_left;
+        if held || returns.asked.get().is_some() {
+            let to = returns.clone();
+            inner
+                .presentation
+                .chrome
+                .returning
+                .push(Returning { to, held });
         }
     }
 }

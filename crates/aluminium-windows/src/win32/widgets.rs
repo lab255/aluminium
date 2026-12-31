@@ -300,6 +300,7 @@ pub(super) fn create_widget(
             )));
         }
     };
+    super::input_method::widget_created(kind, hwnd);
     if frameless {
         super::procs::set_frameless(hwnd);
     }
@@ -402,6 +403,8 @@ pub(super) fn create_widget(
                 held_text: None,
                 ime_result: false,
                 ime_ending: false,
+                end_queued: false,
+                value_queued: false,
             },
         );
         st.widget_ids.insert(key(hwnd), id);
@@ -668,8 +671,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // The marked-text guard: a programmatic Text never lands while
             // the input method is composing. It is held (the latest
             // replaces an earlier one) and discarded when the composition
-            // ends, which reports `discarded_text` (`subclass.rs`).
-            K::TextInput | K::SecureInput | K::TextArea if is_composing(shared, id) => {
+            // ends, which reports `discarded_text` (`subclass.rs`). So is one
+            // that comes before the core has heard of that end.
+            K::TextInput | K::SecureInput | K::TextArea if holds_text(shared, id) => {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.held_text = Some(text);
                 }
@@ -727,6 +731,17 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     update_progress_pos(shared, id);
                 }
             } else if kind == K::NumberInput {
+                // The user has committed a number the core has not heard yet:
+                // it wins, as a committed composition does.
+                let queued = shared
+                    .state
+                    .borrow()
+                    .widgets
+                    .get(&id.0)
+                    .is_some_and(|w| w.value_queued);
+                if queued {
+                    return;
+                }
                 // Clamped to the range on application (reference behavior);
                 // the display write is EN_CHANGE-suppressed, so nothing
                 // echoes.
@@ -1840,6 +1855,8 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
         let Ok(button) = created else {
             continue; // a missing row degrades the group but breaks nothing
         };
+        // The row has the focus, not the group.
+        super::input_method::keep_out(button);
         super::clipping::install(shared, button, id, WidgetKind::RadioGroup);
         // SAFETY: button is live; EnableWindow raises no core-visible
         // events.
@@ -2055,6 +2072,7 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
                 };
                 // Exactly the reference commit: clamped, never quantized.
                 w.value = commit_number(value, w.min, w.max);
+                w.value_queued = true;
                 w.value
             };
             update_number_display(shared, id);
@@ -2234,14 +2252,11 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Whether a text input's input method is composing (`subclass.rs`).
-fn is_composing(shared: &Shared, id: WidgetId) -> bool {
-    shared
-        .state
-        .borrow()
-        .widgets
-        .get(&id.0)
-        .is_some_and(|w| w.composing)
+/// Whether a programmatic `Text` waits: the input method is composing in the
+/// text input (`subclass.rs`), or the core has not heard yet how that ended.
+fn holds_text(shared: &Shared, id: WidgetId) -> bool {
+    let st = shared.state.borrow();
+    (st.widgets.get(&id.0)).is_some_and(|w| w.composing || w.end_queued)
 }
 
 /// Set or clear one `GWL_STYLE` bit on a live window.
