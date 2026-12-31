@@ -3,6 +3,8 @@
 import { keep, onReload, run, signal, ui } from 'aluminium';
 
 const version = 'one';
+/** Longer than a version may take to load: a timer is to be there when it comes. */
+const LONG = 1000;
 const log: string[] = ((globalThis as { log?: string[] }).log ??= []);
 console.warn = (text: string) => log.push(text.replace(/:\d+\)/, ')'));
 const shown = signal('');
@@ -23,7 +25,7 @@ run({ title: 'Claims' }, () => {
   return ui.VStack(
     {},
     ui.Text({ text: shown }),
-    ui.Button({ label: 'Start', onInvoke: () => { shown.set('pending'); shared.timer = setTimeout(() => shown.set(`the timer of ${version}`), 40); } }),
+    ui.Button({ label: 'Start', onInvoke: () => { shown.set('pending'); shared.timer = setTimeout(() => shown.set(`the timer of ${version}`), LONG); } }),
     ui.Button({ label: 'Stop', onInvoke: () => clearTimeout(shared.timer) }),
     ui.Button({ label: 'Beats', onInvoke: () => { shown.set(shared.beats > 0 ? 'it beats' : 'it is still'); shared.beats = 0; } }),
     ui.Button({ label: 'Wait', onInvoke: () => { void new Promise<void>((resolve) => shared.later.push(resolve)).then(() => {
