@@ -1688,6 +1688,24 @@ fn buttons(ui: &HeadlessUi) -> Vec<WidgetId> {
     ids
 }
 
+/// What `process.exit()` does to a session on Bun: the thread ends with the
+/// window still open, and nothing has unmounted the table. The reactive
+/// runtime's destructor then drops the hosted cells. A panic there aborts
+/// the process, so this test fails by ending the whole run.
+#[test]
+fn a_thread_may_end_with_hosted_cells_on_screen() {
+    let button = std::thread::spawn(|| {
+        let items = signal(vms(5));
+        let ui = run(macos(), 480.0, 400.0, move || hosted_table(items).into());
+        let button = ui.find_by_text("Stop 2");
+        std::mem::forget(ui);
+        button
+    })
+    .join()
+    .expect("the thread ends quietly");
+    assert!(button.is_some(), "a row on screen has its button");
+}
+
 #[test]
 fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
     let items = signal(vms(5));

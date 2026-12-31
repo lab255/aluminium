@@ -577,8 +577,13 @@ impl CellRoot {
 
 impl Drop for CellRoot {
     fn drop(&mut self) {
+        // A thread that ends with its window open drops the runtime, and
+        // with it the list that holds this cell: the scope is going anyway,
+        // and a panic in a thread-local's destructor aborts the process.
         if let Some(scope) = self.scope.take() {
-            dispose_scope(scope);
+            if crate::reactive::runtime_available() {
+                dispose_scope(scope);
+            }
         }
         let Some(core) = self.core.upgrade() else {
             return;
