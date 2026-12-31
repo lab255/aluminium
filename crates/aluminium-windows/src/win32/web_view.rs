@@ -83,8 +83,6 @@
 //!   out of the page continues to the window's next or previous tab stop.
 
 use std::collections::HashMap;
-
-use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -93,6 +91,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::protocol::{
     Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
 };
+use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 
 use super::dispatch::dispatch_event;
 use super::procs::{guarded, panicked};
@@ -632,7 +631,7 @@ fn ensure_environment(shared: &Rc<Shared>) {
         arm(host, DEADLINE_TIMER, until);
     }
     // WebView2 needs a single-threaded apartment on this thread.
-    super::util::session_com(shared);
+    super::util::session_com(&shared.kit);
     let weak = Rc::downgrade(shared);
     let handler =
         CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {

@@ -8,14 +8,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use windows::Win32::Foundation::HINSTANCE;
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH};
-
 use super::palette;
 use super::util::{colorref, wide};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH};
+use windows::Win32::UI::Accessibility::IAccPropServices;
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, SetWindowTextW};
 
@@ -42,6 +41,9 @@ pub(super) struct Kit {
     pub(super) fonts: RefCell<super::fonts::FontCache>,
     /// Direct2D, created on first use (`draw.rs`).
     pub(super) d2d: RefCell<Option<super::draw::D2d>>,
+    /// The accessibility annotation service, created on first use
+    /// (`annotate.rs`).
+    pub(super) acc_props: RefCell<Option<IAccPropServices>>,
     /// COM, initialized for the session's long-lived interfaces (`wic`,
     /// `acc_props`) on first use and uninitialized after they are released
     /// when the session ends.
@@ -69,6 +71,7 @@ impl Kit {
             dark_control_brush: brush(palette::DARK_CONTROL),
             fonts: Default::default(),
             d2d: RefCell::new(None),
+            acc_props: RefCell::new(None),
             com: RefCell::new(None),
         }
     }

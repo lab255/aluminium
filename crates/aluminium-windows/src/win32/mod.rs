@@ -50,6 +50,7 @@
 
 mod a11y;
 mod alerts;
+mod annotate;
 mod appearance;
 mod appliance;
 mod batch;
@@ -235,17 +236,17 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Capabilities, Event, WindowId};
 use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
-use metrics::Win32Metrics;
 
 use crate::skipped::SkippedWidgets;
+
 use batch::apply_batch;
 use comctl::VisualStyles;
 use dispatch::{pump, Dispatching};
+use metrics::Win32Metrics;
 use procs::{take_panic, window_proc};
 use state::{Shared, State};
 use text::{ui_font_face, Win32Measurer};
 use widget_procs::{group_proc, scroll_proc, surface_proc};
-
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
@@ -438,7 +439,6 @@ impl Session {
             curves: Default::default(),
             last_ring: Cell::new(None),
             pointer_press: Cell::new(false),
-            acc_props: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
@@ -628,7 +628,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
     // destroyed included: a vetoed close, a panicking cleanup), then the
     // COM initialization they were created under.
     shared.images.borrow_mut().clear();
-    shared.acc_props.borrow_mut().take();
+    shared.kit.acc_props.borrow_mut().take();
     shared.wic.borrow_mut().take();
     shared.kit.com.borrow_mut().take();
     let (owned, hwnds) = {

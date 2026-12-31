@@ -55,19 +55,17 @@ use aluminium_core::protocol::{
     AccessibilityRole, NativeParent, Prop, WidgetId, WidgetKind, WindowId,
 };
 
+use super::annotate::{clear, non_empty, services, set, set_str};
 use super::state::{A11yData, Shared, State};
-use super::util::session_com;
 
-use windows::core::{GUID, PCWSTR};
+use windows::core::GUID;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServer, IAccPropServices,
-    IsContentElement_Property_GUID, IsControlElement_Property_GUID,
-    IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID, LocalizedControlType_Property_GUID,
-    Polite, ANNO_THIS, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE,
-    PROPID_ACC_VALUE,
+    AutomationId_Property_GUID, IAccPropServer, IsContentElement_Property_GUID,
+    IsControlElement_Property_GUID, IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID,
+    LocalizedControlType_Property_GUID, Polite, ANNO_THIS, PROPID_ACC_HELP, PROPID_ACC_NAME,
+    PROPID_ACC_ROLE, PROPID_ACC_STATE, PROPID_ACC_VALUE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
 
@@ -105,20 +103,6 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
             20
         }
     }
-}
-
-/// The annotation service, created on first use.
-fn services(shared: &Shared) -> Option<IAccPropServices> {
-    if let Some(s) = shared.acc_props.borrow().as_ref() {
-        return Some(s.clone());
-    }
-    session_com(shared);
-    // SAFETY: standard in-process activation of a system COM class.
-    let created: windows::core::Result<IAccPropServices> =
-        unsafe { CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) };
-    let services = created.ok()?;
-    *shared.acc_props.borrow_mut() = Some(services.clone());
-    Some(services)
 }
 
 /// Whether `prop` is a state this module annotates: `AccessibilitySelected`
@@ -412,7 +396,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         set_internal_children_hidden(shared, hwnd, false);
         return;
     }
-    let Some(services) = services(shared) else {
+    let Some(services) = services(&shared.kit) else {
         return;
     };
     let name = if !a.label.is_empty() {
@@ -522,7 +506,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
 /// widget is hidden.
 fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD, GW_HWNDNEXT};
-    let Some(services) = shared.acc_props.borrow().clone() else {
+    let Some(services) = shared.kit.acc_props.borrow().clone() else {
         return;
     };
     // SAFETY: plain window-manager queries on live windows of this thread.
@@ -594,42 +578,10 @@ pub(super) fn content_names(kind: WidgetKind, a: &A11yData, clickable: bool) -> 
         )
 }
 
-/// Give a window that is not a widget (the command bar's search field) an
-/// accessible name.
-pub(super) fn name_window(shared: &Shared, hwnd: HWND, name: &str) {
-    if let Some(services) = services(shared) {
-        set_str(&services, hwnd, PROPID_ACC_NAME, non_empty(name));
-    }
-}
-
-fn non_empty(s: &str) -> Option<&str> {
-    (!s.is_empty()).then_some(s)
-}
-
-fn set_str(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: Option<&str>) {
-    match value {
-        Some(value) => {
-            let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: hwnd is a live window of this thread; the string
-            // outlives the call (the service copies it).
-            unsafe {
-                let _ = services.SetHwndPropStr(
-                    hwnd,
-                    OBJID_CLIENT.0 as u32,
-                    CHILDID_SELF,
-                    prop,
-                    PCWSTR(wide.as_ptr()),
-                );
-            }
-        }
-        None => clear(services, hwnd, prop),
-    }
-}
-
 /// Keep `hwnd`, a window that only draws, out of UI Automation's control and
 /// content views.
 pub(super) fn hide(shared: &Shared, hwnd: HWND) {
-    let Some(services) = services(shared) else {
+    let Some(services) = services(&shared.kit) else {
         return;
     };
     for prop in [
@@ -640,24 +592,9 @@ pub(super) fn hide(shared: &Shared, hwnd: HWND) {
     }
 }
 
-fn set(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: VARIANT) {
-    // SAFETY: hwnd is a live window of this thread; the variant outlives
-    // the call.
-    unsafe {
-        let _ = services.SetHwndProp(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, prop, &value);
-    }
-}
-
-fn clear(services: &IAccPropServices, hwnd: HWND, prop: GUID) {
-    // SAFETY: hwnd is a live window of this thread.
-    unsafe {
-        let _ = services.ClearHwndProps(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, &[prop]);
-    }
-}
-
 /// Have `server` asked for `prop` of `hwnd`, if the service can be had.
 pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &IAccPropServer) {
-    if let Some(services) = services(shared) {
+    if let Some(services) = services(&shared.kit) {
         let object = OBJID_CLIENT.0 as u32;
         // SAFETY: hwnd is a live window of this thread; the service holds a
         // reference of its own to the server.
@@ -670,14 +607,14 @@ pub(super) fn serve_property(shared: &Shared, hwnd: HWND, prop: GUID, server: &I
 
 /// Drop annotation `prop` of `hwnd`.
 pub(super) fn clear_property(shared: &Shared, hwnd: HWND, prop: GUID) {
-    if let Some(services) = shared.acc_props.borrow().as_ref() {
+    if let Some(services) = shared.kit.acc_props.borrow().as_ref() {
         clear(services, hwnd, prop);
     }
 }
 
 /// Drop every annotation of a widget's window before it is destroyed.
 pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
-    let Some(services) = shared.acc_props.borrow().clone() else {
+    let Some(services) = shared.kit.acc_props.borrow().clone() else {
         return;
     };
     // SAFETY: hwnd is still live (called before DestroyWindow).

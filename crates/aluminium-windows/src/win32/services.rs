@@ -192,7 +192,7 @@ pub(super) fn open_url(shared: &Shared, url: String) {
         return;
     }
     // The shell's handlers may be COM objects.
-    super::util::session_com(shared);
+    super::util::session_com(&shared.kit);
     let url_w = wide(&url);
     // SAFETY: strings outlive the call; no owner window (the browser is
     // its own app).

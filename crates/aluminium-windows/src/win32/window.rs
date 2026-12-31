@@ -8,15 +8,19 @@ use super::util::hiword_w;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Accessibility::UiaReturnRawElementProvider;
-use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, UDN_DELTAPOS};
+use windows::Win32::UI::Controls::{
+    BST_CHECKED, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLL, EM_SETSEL, EM_UNDO, NMHDR, UDN_DELTAPOS,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowLongW, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
     SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK,
-    CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, WM_CAPTURECHANGED, WM_COMMAND,
-    WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL,
-    WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST, WM_NCHITTEST, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_VSCROLL, WS_CHILD, WS_VISIBLE,
+    CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS,
+    WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL, WS_CHILD,
+    WS_VISIBLE,
 };
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
@@ -261,4 +265,29 @@ pub(super) fn disconnect(hwnd: HWND) {
     unsafe {
         UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
     }
+}
+
+/// Whether an `EDIT`'s text changes, or may, with `msg`.
+pub(super) fn writes(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_SETTEXT
+            | EM_REPLACESEL
+            | WM_CHAR
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | EM_UNDO
+    )
+}
+
+/// Whether an `EDIT` shows or selects something else with `msg`, though its
+/// text stays.
+pub(super) fn moves_view(msg: u32) -> bool {
+    matches!(
+        msg,
+        EM_SETSEL | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | EM_SCROLL | EM_LINESCROLL
+    )
 }

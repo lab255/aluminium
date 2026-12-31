@@ -13,17 +13,15 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{AluError, UiCore};
 
+use super::dialogs::PendingDialog;
+use super::images::CachedImage;
+use super::palette::Palette;
+use crate::logic::WheelAccumulator;
 use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
-use windows::Win32::UI::Accessibility::IAccPropServices;
-
-use super::dialogs::PendingDialog;
-use super::images::CachedImage;
-use super::palette::Palette;
-use crate::logic::WheelAccumulator;
 
 // ---------------------------------------------------------------------------
 // Controller state
@@ -522,9 +520,6 @@ pub(super) struct Shared {
     /// A pointer press is being delivered (`widget_focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
-    /// The accessibility annotation service, created on first use
-    /// (`a11y.rs`).
-    pub(super) acc_props: RefCell<Option<IAccPropServices>>,
     /// The system appearance the test driver stands in for the setting
     /// (`appearance.rs`); `None` reads the system's.
     pub(super) system_override: Cell<Option<Appearance>>,

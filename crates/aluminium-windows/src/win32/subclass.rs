@@ -33,7 +33,7 @@ use super::state::Shared;
 use super::text::get_window_text;
 use super::util::key;
 use super::widgets::commit_number_edit;
-use super::window::usable;
+use super::window::{moves_view, usable, writes};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -52,36 +52,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
     HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
-    WM_GETDLGCODE, WM_GETFONT, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE,
-    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
+    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
-
-/// Whether an `EDIT`'s text changes, or may, with `msg`.
-fn writes(msg: u32) -> bool {
-    matches!(
-        msg,
-        WM_KEYDOWN
-            | WM_SETTEXT
-            | EM_REPLACESEL
-            | WM_CHAR
-            | WM_PASTE
-            | WM_CUT
-            | WM_CLEAR
-            | WM_UNDO
-            | EM_UNDO
-    )
-}
-
-/// Whether an `EDIT` shows or selects something else with `msg`, though its
-/// text stays.
-fn moves_view(msg: u32) -> bool {
-    matches!(
-        msg,
-        EM_SETSEL | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | EM_SCROLL | EM_LINESCROLL
-    )
-}
 
 /// Whether text field `hwnd` does nothing at `msg`, which is not the backend's
 /// own: it takes no edit now, or a dialog is over it, and what the user has

@@ -97,7 +97,7 @@ pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
     if let Some(factory) = shared.wic.borrow().as_ref() {
         return Some(factory.clone());
     }
-    session_com(shared);
+    session_com(&shared.kit);
     // SAFETY: standard in-process WIC factory activation.
     let created: windows::core::Result<IWICImagingFactory> =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
