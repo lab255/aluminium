@@ -564,7 +564,7 @@ fn a_cell_grid_takes_nothing() {
     });
     assert_eq!(heard.take(), ["x"]);
     let select = move |driver: &mut Win32TestDriver| {
-        let covered = !driver.session().shared.state.borrow().modals.is_empty();
+        let covered = !driver.session().shared.state.borrow().content.modals.is_empty();
         let text: IUIAutomationTextPattern = pattern(&element(hwnd, None), UIA_TextPatternId);
         // SAFETY: plain calls on live objects.
         let done = unsafe { text.DocumentRange().unwrap().Select() };
