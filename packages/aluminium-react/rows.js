@@ -240,6 +240,7 @@ export function Table(props) {
   const views = new Map();
   // One that nobody gave is the table's own, so that it stays when the app gives a first one.
   if (given.defaultSort === undefined) given.defaultSort = null;
+  if (given.defaultLayout === undefined) given.defaultLayout = [];
   for (const name of ['sort', 'defaultSort']) {
     const value = props[name];
     if (value === undefined || value === null || (name === 'sort' && isSignal(value))) continue;

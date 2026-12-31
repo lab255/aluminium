@@ -242,9 +242,9 @@ test('a header sorts with a `sortBy` or an `onSort`, unless its column says othe
 // The columns' order and widths.
 
 /** The user leaves the columns as `columns`. */
-const layOut = async (s, columns) => {
+const layOut = async (s, ...layouts) => {
   const { SetCompositeProp } = (await s.app('since', 0)).flat().find((op) => op.SetCompositeProp?.name === 'columns');
-  await s.app('layOut', SetCompositeProp.id, columns);
+  await s.app('layOut', SetCompositeProp.id, ...layouts);
 };
 const lay = (...columns) => JSON.stringify({ List: columns.map(([id, width]) => ({ Record: [['key', { Text: id }], ['width', { Number: width }]] })) });
 
@@ -278,6 +278,41 @@ test('a layout that the app says is what is shown; a first one is the user\'s fr
   await layOut(own, user);
   assert.deepEqual(await own.app('placed'), user);
   await sound(own);
+});
+
+test('a layout that comes later: a first one changes nothing, one that the app says is shown', async () => {
+  const saved = [{ id: 'n', width: 50 }, { id: 'name', width: 0 }];
+  const s = await at();
+  assert.deepEqual(table(s).columns, ['Name', 'N', 'Count']);
+  const batches = await sent(s, () => s.app('set', { defaultLayout: saved }));
+  assert.deepEqual([written(batches, 'layout'), table(s).columns], [[], ['Name', 'N', 'Count']]);
+  assert.deepEqual(await s.app('reported'), []);
+  await s.app('set', { layout: saved });
+  assert.deepEqual(table(s).columns, ['N', 'Name', 'Count']);
+  await sound(s);
+});
+
+test('changes that come before the app\'s first answer: the last of them stays', async () => {
+  const wide = (width) => [{ id: 'name', width }, { id: 'n', width: 50 }, { id: 'count', width: 0 }];
+  const s = await at({ onColumnsChange: 'takes' });
+  const batches = await sent(s, () => layOut(s, wide(80), wide(90), wide(100)));
+  assert.equal((await did(s)).length, 3);
+  // The user's own is not written; if anything is, it is the last.
+  assert.deepEqual(written(batches, 'layout').filter((v) => v !== lay(['name', 100], ['n', 50], ['count', 0])), []);
+  await s.app('again');
+  assert.deepEqual(table(s).columns, ['Name', 'N', 'Count']);
+  await sound(s);
+});
+
+test('two columns with one `cell` change places: the view goes with its own', async () => {
+  const s = await at({ columns: ['same', 'second'] });
+  const inColumn = () => widgets(s).filter((w) => /: \d+$/.test(w.text ?? '')).map((w) => w.parent?.match?.(/column: \w+\(\d+\)/)?.[0]);
+  const before = inColumn();
+  await s.app('set', { columns: ['second', 'same'] });
+  await timer(s);
+  assert.deepEqual([before.length, new Set(before).size, inColumn().length, new Set(inColumn()).size], [4, 1, 4, 1]);
+  assert.notEqual(inColumn()[0], before[0]);
+  await sound(s);
 });
 
 // ---------------------------------------------------------------------------

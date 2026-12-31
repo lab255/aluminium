@@ -373,6 +373,8 @@ export function Downloads({ downloads }: { downloads: readonly Download[] }) {
   tells `onSort`, and the table shows the arrow.
 * **`layout`** is the columns' order and widths. To keep the user's, save what
   `onColumnsChange` says and give it back as `defaultLayout` at the next start.
+  As with every first value, one that comes after the table is there counts for
+  nothing: render the table when it is loaded, or say it as `layout`.
 * **A column's `id` is its name.** Columns may come, go and change places: what is
   in the cells of one that stays keeps its state.
 * **`columns` may be written in place**, as functions may. Defined outside the
