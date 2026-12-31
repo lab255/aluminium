@@ -1,0 +1,18 @@
+[
+  { "name": "a new version is shown alone, and the content of the one before is told that it goes", "do": [
+    {"check": "text", "is": "one, after: none"},
+    {"apply": {"edit": {"app.ts": [["'one'", "'two'"]]}}, "is": {"outcome": "applied"}},
+    {"check": "text", "is": "two, after: none"},
+    {"check": "noText", "is": "one, after: none"},
+    {"check": "titles", "is": ["Outside — dev"]},
+    {"apply": {"edit": {"app.ts": [["'one'", "'three'"]]}}, "is": {"outcome": "applied"}},
+    {"check": "text", "is": "three, after: one"},
+    {"check": "noText", "is": "two, after: none"}] },
+  { "name": "a view of our own takes its place, and it takes that one's", "do": [
+    {"apply": {"edit": {"app.ts": [["() => content()", "() => Text('ours')"]]}}, "is": {"outcome": "applied"}},
+    {"check": "text", "is": "ours"},
+    {"check": "noText", "is": "three, after: one"},
+    {"apply": {"edit": {"app.ts": [["'one'", "'four'"]]}}, "is": {"outcome": "applied"}},
+    {"check": "text", "is": "four, after: one, two, three"},
+    {"check": "noText", "is": "ours"}] }
+]

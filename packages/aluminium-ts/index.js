@@ -3983,6 +3983,8 @@ export const __renderer = Object.freeze({
   beforeFlush,
   /** The name of the breakpoint of a window that is `width` wide. */
   breakpoint: breakpointOf,
+  /** Whether the app runs in dev mode. */
+  inDevMode: () => dev !== null,
   report,
 });
 

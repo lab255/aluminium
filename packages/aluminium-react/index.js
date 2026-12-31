@@ -45,6 +45,8 @@ function inWindow(element, win) {
 
 /** Declare a window that shows `element`, at the top level of a module. */
 export function run(options, element) {
+  // A new version would start with new state, and one that throws as it renders would empty the window.
+  if (seam.inDevMode()) throw new Error("dev mode does not reload React apps yet: start this one without 'dev'");
   const { updates, ...others } = options ?? {};
   if (updates !== undefined && updates !== 'sync' && updates !== 'react') {
     throw new TypeError(`run(): invalid updates ${JSON.stringify(updates)}: expected 'sync' or 'react'`);
