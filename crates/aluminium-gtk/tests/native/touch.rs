@@ -71,8 +71,8 @@ pub const CASES: &[Case] = &[
         a_slider_that_goes_is_not_dragged,
     ),
     (
-        "touch_a_press_of_two_ends_for_each",
-        a_press_of_two_ends_for_each,
+        "touch_a_press_of_two_is_the_inner_ones",
+        a_press_of_two_is_the_inner_ones,
     ),
     (
         "touch_an_ended_finger_leaves_anothers_menu",
@@ -1780,10 +1780,10 @@ fn ends_once(d: &mut GtkTestDriver, by: By, kind: Kind, end: End, at_once: bool)
 }
 
 /// The mouse presses a surface that is only clicked, in one that reports
-/// presses: each has the press, and gives back its own. Whatever ends it for
-/// the outer one tells that of the end at once, not of the release. The inner
-/// one alone going leaves the outer's press as it is.
-fn a_press_of_two_ends_for_each() {
+/// presses: the inner one alone has the press, and it is clicked if nothing
+/// ends that for it. The outer one hears of none of it, whatever becomes of
+/// either, and of the next press beside the inner one as ever.
+fn a_press_of_two_is_the_inner_ones() {
     let ends = [
         None,
         Some(End::Disabled),
@@ -1837,10 +1837,14 @@ fn press_of_two(end: Option<End>, on_inner: bool, at_once: bool) {
     d.pointer_move(inner, 40.0, 20.0).unwrap();
     d.pump(SETTLE);
     d.clear_events();
+    // The other buttons click nothing, and are nobody's here.
+    d.pointer_button(3, true).unwrap();
+    d.pointer_button(3, false).unwrap();
     d.pointer_button(1, true).unwrap();
     d.pump(SETTLE);
-    assert_eq!(told(&d, outer), ["Down"], "{case}");
-    assert_eq!(d.still_pressed(), ["press", "press", "down"], "{case}");
+    let nothing: &[&str] = &[];
+    assert_eq!(told(&d, outer), nothing, "{case}");
+    assert_eq!(d.still_pressed(), ["press", "down"], "{case}");
     let id = if on_inner { inner } else { outer };
     let set = |on: bool| {
         let prop = match end {
@@ -1862,30 +1866,28 @@ fn press_of_two(end: Option<End>, on_inner: bool, at_once: bool) {
         _ => d.apply_mutations(vec![set(false)]),
     }
     d.pump(SETTLE);
-    let ends: &[&str] = match end {
-        None | Some(End::Removed | End::NoClicks) => &["Down"],
-        _ if on_inner => &["Down"],
-        _ => &["Down", "Cancel"],
-    };
-    assert_eq!(told(&d, outer), ends, "{case}, before the release");
     d.pointer_button(1, false).unwrap();
     d.pump(SETTLE);
-    let (whole, clicks): (&[&str], &[&str]) = match end {
-        None => (&["Down", "Up"], &["click"]),
-        // (Either is clicked there, where it has not lost that.)
-        Some(End::NoClicks) if on_inner => (&["Down", "Up", "click"], &[]),
-        Some(End::NoClicks) => (&["Down", "Up"], &["click"]),
-        _ if on_inner => (&["Down", "Up"], &[]),
-        _ => (ends, &[]),
+    let clicks: &[&str] = match end {
+        None | Some(End::NoEvents) => &["click"],
+        Some(End::NoClicks) if !on_inner => &["click"],
+        _ => &[],
     };
-    assert_eq!(told(&d, outer), whole, "{case}");
+    assert_eq!(told(&d, outer), nothing, "{case}");
     assert_eq!(told(&d, inner), clicks, "{case}");
     assert_eq!(d.still_pressed(), [""; 0], "{case}");
-    d.pointer_move(other, 40.0, 20.0).unwrap();
-    d.pointer_button(1, true).unwrap();
-    d.pointer_button(1, false).unwrap();
-    d.pump(SETTLE);
-    assert_eq!(told(&d, other), ["Down", "Up"], "{case}: the next");
+    let mut next = vec![other];
+    if end.is_none() {
+        next.push(outer);
+    }
+    for id in next {
+        let y = if id == outer { 50.0 } else { 20.0 };
+        d.pointer_move(id, 40.0, y).unwrap();
+        d.pointer_button(1, true).unwrap();
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(told(&d, id), ["Down", "Up"], "{case}: the next");
+    }
 }
 
 /// A finger whose press is over opens no menu, for as long as it is down. A
