@@ -8,7 +8,9 @@
 //! where it offers a selection, or is selected. What is not offered is
 //! refused as a native list refuses it: adding to a selection of one is
 //! `UIA_E_INVALIDOPERATION`, and what is disabled or behind a dialog is
-//! `UIA_E_ELEMENTNOTENABLED`. Selecting leaves the focus where it is.
+//! `UIA_E_ELEMENTNOTENABLED`. Selecting leaves the focus where it
+//! is; a client that gives the row the focus first gives it to the list
+//! (`list_focus.rs`).
 //!
 //! An action comes by a message of the surface's window, as Invoke does
 //! everywhere, and is checked again when it arrives (`asked.rs`): its list may
@@ -77,7 +79,8 @@ struct Read {
     actions: AccessibilityActions,
     clickable: bool,
     enabled: bool,
-    /// The user may act on it now (`set_aside::may_change`).
+    /// The user may act on it now (`set_aside::may_change`): it is enabled,
+    /// too, as the window of a disabled surface that is served is disabled.
     reachable: bool,
     selected: bool,
     focusable: bool,
@@ -152,7 +155,7 @@ impl Read {
 
     /// `Err`: the user may not act on it now.
     fn may_act(&self) -> Result<()> {
-        if self.enabled && self.reachable {
+        if self.reachable {
             Ok(())
         } else {
             Err(refused(UIA_E_ELEMENTNOTENABLED))

@@ -36,7 +36,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, NMUPDOWN, UDN_DELTAPOS};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetPropW, GetScrollInfo, GetWindowRect,
     SendMessageW, SetPropW, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED,
@@ -252,7 +252,14 @@ pub(super) fn handle_surface_message(
                     };
                     super::list_focus::set(shared, focus);
                 }
-                WM_SETFOCUS => super::list_focus::set(shared, hwnd),
+                WM_SETFOCUS => match super::list_focus::list_of(shared, hwnd) {
+                    // SAFETY: a live window of this thread; nothing is
+                    // borrowed.
+                    Some(list) => unsafe {
+                        let _ = SetFocus(Some(list));
+                    },
+                    None => super::list_focus::set(shared, hwnd),
+                },
                 // SAFETY: a plain query.
                 _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
                 _ => {}

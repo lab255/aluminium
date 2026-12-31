@@ -134,11 +134,14 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
     }
     let offered = {
         let st = shared.state.borrow();
-        st.content.widgets.get(&id.0).is_some_and(|w| match what {
-            What::Action(action) => w.a11y.actions.offers(action) && w.a11y.themed.enabled,
-            What::Click => w.clickable,
-            What::Value(_) => true,
-        })
+        // (A disabled cell keeps its window enabled, for the keys.)
+        let w = st.content.widgets.get(&id.0);
+        w.filter(|w| w.a11y.themed.enabled)
+            .is_some_and(|w| match what {
+                What::Action(action) => w.a11y.actions.offers(action),
+                What::Click => w.clickable,
+                What::Value(_) => true,
+            })
     };
     if !offered {
         return;

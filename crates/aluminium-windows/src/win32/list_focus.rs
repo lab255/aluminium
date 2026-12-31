@@ -11,6 +11,11 @@
 //! its scroll bar stays inside.
 //!
 //! When it shows at all is `cues.rs`'s.
+//!
+//! A row can still be given the native focus from outside: a UI Automation
+//! client does so before it selects or presses one, unless it has set
+//! `AutoSetFocus` off. As a row cannot have the focus it would be lost, so
+//! the row hands it to its list ([`list_of`]), where a native list has it.
 
 use std::rc::Rc;
 
@@ -271,6 +276,20 @@ fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<Lis
         }
     });
     Some(ListFocus { list, at })
+}
+
+/// The window of the list that has the focus for `hwnd`, one of its rows.
+pub(super) fn list_of(shared: &Win32Content, hwnd: HWND) -> Option<HWND> {
+    let st = shared.state.try_borrow().ok()?;
+    let id = st.content.widget_ids.get(&key(hwnd))?;
+    let row = st.content.widgets.get(&id.0)?;
+    if row.focusable || row.a11y.role != Some(AccessibilityRole::ListItem) {
+        return None;
+    }
+    let list = super::a11y::ancestors(&st, row.parent)
+        .filter_map(|id| st.content.widgets.get(&id.0))
+        .find(|w| w.a11y.role == Some(AccessibilityRole::List))?;
+    list.focusable.then_some(list.hwnd)
 }
 
 /// The rows of `list`, in document order within what holds them.

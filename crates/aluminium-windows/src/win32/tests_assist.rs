@@ -73,6 +73,26 @@ fn refusal(result: Result<()>) -> Option<u32> {
     result.err().map(|e| e.code().0 as u32)
 }
 
+/// The element of `hwnd` for a client that does not have UI Automation give
+/// what it acts on the focus first, as it does by itself.
+fn quietly(hwnd: HWND) -> IUIAutomationElement {
+    // SAFETY: COM on this thread, which the driver initialized; plain calls on
+    // live objects.
+    unsafe {
+        let automation: IUIAutomation2 =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        automation.SetAutoSetFocus(false).expect("it is off");
+        automation.ElementFromHandle(hwnd).expect("its element")
+    }
+}
+
+/// The list has the focus, and nothing else.
+fn list_is_focused(driver: &Win32TestDriver) -> bool {
+    let st = driver.session().shared.state.borrow();
+    let role = |id: WidgetId| st.content.widgets[&id.0].a11y.role;
+    driver.focused().and_then(role) == Some(AccessibilityRole::List)
+}
+
 /// Selecting leaves the keyboard focus where it is, as in a native table; a
 /// press selects, activates and takes the focus, as a click does.
 #[test]
@@ -88,7 +108,7 @@ fn a_row_is_selected_and_pressed() {
     driver.perform(field, NativeAction::Focus);
     driver.pump(SETTLE);
     assert_eq!(driver.focused(), Some(field));
-    let two = of(&driver, "Row 2");
+    let two = quietly(window_of(&driver, "Row 2"));
     // SAFETY: plain calls on live objects (here and below).
     unsafe {
         assert_eq!(two.CurrentControlType(), Ok(UIA_ListItemControlTypeId));
@@ -105,7 +125,7 @@ fn a_row_is_selected_and_pressed() {
     assert_eq!(driver.focused(), Some(field), "the focus stays");
     assert_eq!(ACTIVATED.take(), [[0; 0]; 0]);
     // A selection of one: nothing is added to it, and it is not emptied.
-    let one = of(&driver, "Row 1");
+    let one = quietly(window_of(&driver, "Row 1"));
     let other = item(&one).expect("the pattern");
     let invalid = Some(UIA_E_INVALIDOPERATION);
     unsafe {
@@ -120,12 +140,43 @@ fn a_row_is_selected_and_pressed() {
     driver.pump(SETTLE);
     assert_eq!(selected.get_untracked(), Some(1));
     assert_eq!(ACTIVATED.take(), [[1]]);
-    let focused = driver.focused().expect("something has the focus");
-    let role = {
-        let st = driver.session().shared.state.borrow();
-        st.content.widgets[&focused.0].a11y.role
-    };
-    assert_eq!(role, Some(AccessibilityRole::List), "the list has it");
+    assert!(list_is_focused(&driver), "{:?}", driver.focused());
+}
+
+/// A client that has not turned it off gives a row the focus before it acts
+/// on it. The list has it then, as a native one, and not nobody.
+#[test]
+fn a_row_given_the_focus_hands_it_to_its_list() {
+    let _serial = serial();
+    for (what, then) in [("select", Some(2)), ("focus", None)] {
+        let selected = signal(None);
+        let mut driver = boot(move || {
+            let list = rows(move |list| list.selection(selected));
+            let field = TextInput::new().a11y_label("Field");
+            Column::new().child(field).child(list).into()
+        });
+        let field = nth(&driver, WidgetKind::TextInput, 0);
+        driver.perform(field, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(field), "{what}");
+        let row = of(&driver, "Row 2");
+        // SAFETY: plain calls on live objects.
+        let done = unsafe {
+            match what {
+                "select" => item(&row).expect("the pattern").Select(),
+                _ => row.SetFocus(),
+            }
+        };
+        done.expect("it is taken");
+        driver.pump(SETTLE);
+        assert_eq!(selected.get_untracked(), then, "{what}");
+        assert!(list_is_focused(&driver), "{what}: {:?}", driver.focused());
+        // The keys are the list's.
+        let home = driver.key_press(W, Key::Home, Modifiers::NONE);
+        home.expect("a key");
+        driver.pump(SETTLE);
+        assert_eq!(selected.get_untracked(), Some(1), "{what}");
+    }
 }
 
 #[test]
@@ -156,13 +207,23 @@ fn rows_are_added_and_removed() {
     }
 }
 
+/// Whether a row can be pressed, and whether selecting it does anything. (One
+/// that offers nothing keeps the system's proxy, which has the pattern for
+/// every list item and selects nothing by it.)
 #[test]
 fn a_row_offers_what_its_list_does() {
     let _serial = serial();
     let offered = |list: fn(List<u32, u32>) -> List<u32, u32>, row: &str| {
-        let driver = boot(move || rows(list));
-        let row = of(&driver, row);
-        (invoke(&row).is_some(), item(&row).is_some())
+        let mut driver = boot(move || rows(list));
+        let row = quietly(window_of(&driver, row));
+        driver.take_events();
+        // SAFETY: a plain call on a live object. What the proxy answers is
+        // its own.
+        let _ = item(&row).map(|its| unsafe { its.Select() });
+        driver.pump(SETTLE);
+        let events = driver.take_events();
+        let asked = |e: &Event| matches!(e, Event::AccessibilityAction { .. });
+        (invoke(&row).is_some(), events.iter().any(asked))
     };
     let one = |list: List<u32, u32>| list.selection(signal(None));
     let both = |list: List<u32, u32>| activates(list.selection(signal(None)));
@@ -217,6 +278,7 @@ fn what_is_offered_follows() {
         (Actions::NONE, false, Event::Clicked { id }),
         (Actions::PRESS, false, pressed.clone()),
         (Actions::PRESS | Actions::SELECT, true, pressed),
+        (Actions::SELECT, true, Event::Clicked { id }),
         (Actions::NONE, false, Event::Clicked { id }),
     ] {
         offer(&mut driver, actions);
@@ -368,6 +430,25 @@ fn another_role_is_pressed() {
             [Event::AccessibilityAction { id, action }],
             "{role:?}"
         );
+    }
+}
+
+/// A disabled cell keeps its window enabled, for the keys, and is not pressed
+/// for all that.
+#[test]
+fn a_disabled_cell_is_not_pressed() {
+    let _serial = serial();
+    let press = What::Action(Action::Press);
+    for (actions, what) in [(Actions::PRESS, press), (Actions::NONE, What::Click)] {
+        let mut driver = own(Some(AccessibilityRole::Cell), true, actions);
+        let id = nth(&driver, WidgetKind::Surface, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        for on in [false, true] {
+            set(&mut driver, id, Prop::Enabled(on));
+            came(&mut driver);
+            asked(&driver, hwnd, what);
+            assert_eq!(!came(&mut driver).is_empty(), on, "{actions:?}, on: {on}");
+        }
     }
 }
 

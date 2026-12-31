@@ -3162,7 +3162,9 @@ selected is the app's next `AccessibilitySelected`. It needs the
   once. Where the surface is clickable too, an offered press is the action
   and not `Clicked`; where it is not offered, a press is `Clicked` as before.
 * **Selecting leaves the keyboard focus where it is**, as the native table of
-  each system does. In UI Automation, `SetFocus` is a call of its own.
+  each system does. In UI Automation, `SetFocus` is a call of its own, which
+  the client's side makes before each action unless its `AutoSetFocus` is off.
+  A row of a list that is given the focus so hands it to the list.
 * **While the pointer holds a press in the window, a press does nothing:** the
   first input has it, as with two pointers. The core knows of the presses that
   are reported to it. Selecting still works.
@@ -3193,7 +3195,9 @@ selected is the app's next `AccessibilitySelected`. It needs the
   serve, it is `UIA_E_ELEMENTNOTAVAILABLE`. A
   changed `AccessibilitySelected` raises the `SelectionItem` events. This holds
   for the roles `Group`, `Button` and `ListItem`, and none; another role keeps
-  its control's own patterns, and its press is the MSAA default action.
+  its control's own patterns, and its press is the MSAA default action. A row
+  that offers nothing keeps the system's proxy, which has `SelectionItem` for
+  every list item: it tells whether the row is selected, and selects nothing.
 * **GTK:** the actions `surface.press`, `surface.select`,
   `surface.add-to-selection` and `surface.remove-from-selection` of AT-SPI's
   Action interface, enabled while offered. GTK lets no widget of ours have the

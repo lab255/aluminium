@@ -306,7 +306,10 @@ enum PropKind {
 
 /// The container widgets (Surface and Scroll contents) above `parent`,
 /// nearest first.
-fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = WidgetId> + 'a {
+pub(super) fn ancestors<'a>(
+    st: &'a State,
+    parent: NativeParent,
+) -> impl Iterator<Item = WidgetId> + 'a {
     let mut next = parent;
     std::iter::from_fn(move || match next {
         NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => {
