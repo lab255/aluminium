@@ -54,18 +54,18 @@ pub struct NumberInput {
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
     let me: Rc<OnceCell<Weak<NumberInput>>> = Rc::default();
-    let its = |then: fn(&NumberInput)| {
-        let me = me.clone();
-        move || {
-            if let Some(kind) = me.get().and_then(Weak::upgrade) {
-                then(&kind);
-            }
+    let (first, then) = (me.clone(), me.clone());
+    // What another program sets counts, and not what is typed or composed.
+    let before = move || {
+        if let Some(kind) = first.get().and_then(Weak::upgrade) {
+            kind.leave_draft();
         }
     };
-    // What another program sets counts, and not what is typed or composed. The
-    // same value is no change for the control, which leaves the text then.
-    let before = its(|me| me.composing.set(false));
-    let after = its(|me| _ = me.show_value());
+    let after = move |value| {
+        if let Some(kind) = then.get().and_then(Weak::upgrade) {
+            kind.given(value);
+        }
+    };
     let steps = me.clone();
     let step = move || {
         let kind = steps.get().and_then(Weak::upgrade);
@@ -149,14 +149,13 @@ impl Control for NumberInput {
     fn told(&self, event: &Event) {
         if let Event::ValueChanged { value, .. } = event {
             self.queued.set(self.queued.get().saturating_sub(1));
-            self.core.set(*value);
+            self.go_on_from(*value);
         }
     }
 
     fn stepped(&self, by: f64, held: Option<Prop>) -> Option<Event> {
         if let Some(Prop::Value(value)) = held {
-            self.core.set(value);
-            self.keep_in_range();
+            self.go_on_from(value);
         }
         let (was, (min, max)) = (self.core.get(), bounds(self.range.get()));
         let value = step_number(was, self.finite_step(), by as i32, min, max);
@@ -296,12 +295,15 @@ impl NumberInput {
             // written over. It is the value at once: nobody confirms it.
             move || {
                 if let Some(me) = before.upgrade() {
-                    me.composing.set(false);
+                    me.leave_draft();
                 }
             },
             move || {
                 if let Some(me) = after.upgrade() {
-                    me.commit();
+                    // Also a text that is the value already, or no number.
+                    if !me.commit() {
+                        let _ = me.show_value();
+                    }
                 }
             },
         )?;
@@ -358,6 +360,29 @@ impl NumberInput {
         for value in [&*self.known, &self.core] {
             value.set(clamp_range(value.get(), min, max));
         }
+    }
+
+    /// The core has `value`. The range may have changed since the user gave it,
+    /// and a step starts inside that.
+    fn go_on_from(&self, value: f64) {
+        let (min, max) = bounds(self.range.get());
+        self.core.set(clamp_range(value, min, max));
+    }
+
+    /// Another program sets the value: neither what is being composed counts
+    /// any more, nor what the core wrote during that.
+    fn leave_draft(&self) {
+        self.composing.set(false);
+        self.held.set(false);
+    }
+
+    /// Another program has set `value`, if it could. The control says nothing
+    /// of one that it has already, and the core may have written another since.
+    fn given(&self, value: Option<f64>) {
+        if let Some(value) = value {
+            self.changed(value);
+        }
+        let _ = self.show_value();
     }
 
     fn started(&self) {

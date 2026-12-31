@@ -569,9 +569,9 @@ impl Shell {
         self.shared.untold.borrow().owed(id).cloned()
     }
 
-    /// The core hears `event` now, a value that was not in the queue as one.
-    pub fn told_now(&self, event: &Event) {
-        self.shared.untold.borrow_mut().told(event);
+    /// The core hears `event` now, a step that was not in the queue as a value.
+    pub fn stepped(&self, event: &Event) {
+        self.shared.untold.borrow_mut().stepped(event);
     }
 
     /// Whether a modal surface came to `window` since `began`, gone again or

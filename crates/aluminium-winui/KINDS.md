@@ -17,8 +17,8 @@ contexts off it (`ITfDocumentMgr::Pop`), at these moments:
   was a context is not taken.
 
 An input method may have seen a key before the last two. Only the field with the
-keyboard is looked after, and only a document of its window (or one that names no
-window): another window of the thread keeps its contexts. If a context is there after
+keyboard is looked after, and only a document of its window (one that names that
+window, or one in it, or none): another window of the thread keeps its contexts. If a context is there after
 `Pop`, or Windows does not answer, the field takes no typed text from then on and says
 so by name on stderr; what another program sets counts still. Accents, dead keys,
 AltGr, characters outside the basic plane and Ctrl+V work without a context.
@@ -467,13 +467,16 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   `AccessibilityAdjusted` with the number of steps, which nobody else hears of: as
   its turn comes `Control::stepped` makes a value of it, from the one the core has
   then. If the app's answer was held back for a later value of the user's, it goes
-  on from that answer (`UntoldValues::owed`). If a dialog came in between, or the
+  on from that answer (`UntoldValues::owed`). It starts inside the range of its turn,
+  also if the value was told as it was given before a new range came. If a dialog came in between, or the
   field is hidden or disabled by then, there is no step. UI Automation is told the
   app's step and ten times that.
 - **What was typed is told before the focus** (`Control::leaving`): the control's own
   look at its text comes later than ours, and finds nothing to do.
 - **A value of another program's** counts at once, also in the text part and while an
-  input method composes there; the draft does not then.
+  input method composes there; the draft does not then, nor what the app wrote during
+  it before that. It is told unless the core takes the field to have it already: the
+  control itself says nothing of a number that it still has.
 - **What the app writes during a composition** shows after it, if the composition
   changed nothing; otherwise what it left counts as typed.
 - Numbers are read and written by a formatter of ours, as plain decimals in every

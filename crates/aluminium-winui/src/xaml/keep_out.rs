@@ -27,7 +27,7 @@ use super::local::{contain, OneThread};
 pub(crate) trait Secret {
     /// Whether it has the keyboard, and not only its window's focus.
     fn has_focus(&self) -> bool;
-    /// Whether `hwnd` is in the window it is in.
+    /// Whether `hwnd` is the window it is in, or in that.
     fn is_inside(&self, hwnd: HWND) -> bool;
     /// One could not be kept out of it: take no typed text from now on.
     fn refuse(&self, why: &str);
@@ -289,11 +289,16 @@ impl IThreadSink_Impl for Moved_Impl {
 
 #[cfg(test)]
 mod tests {
-    use windows::core::Error;
+    use windows::core::{w, Error};
     use windows::Win32::Foundation::{E_FAIL, HWND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_STYLE, WS_CHILD, WS_POPUP,
+    };
 
     use super::{is_of, there, Secret};
+    use crate::content::windows::is_or_has;
 
+    /// A field in this window, which asks as the content does.
     struct In(HWND);
 
     impl Secret for In {
@@ -301,17 +306,51 @@ mod tests {
             true
         }
         fn is_inside(&self, hwnd: HWND) -> bool {
-            hwnd == self.0
+            is_or_has(self.0, hwnd)
         }
         fn refuse(&self, _: &str) {}
     }
 
     #[test]
     fn another_windows_document_is_not_the_fields() {
-        let [own, other] = [1, 2].map(|n| HWND(n as *mut _));
-        assert!(is_of(&In(own), Some(own)));
-        assert!(!is_of(&In(own), Some(other)));
-        assert!(is_of(&In(own), None));
+        let window = |style: WINDOW_STYLE, parent: Option<HWND>| {
+            // SAFETY: a window of a class of Windows' own, which is not shown.
+            let made = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    None,
+                    style,
+                    0,
+                    0,
+                    9,
+                    9,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            made.expect("a window")
+        };
+        let [own, other] = [(); 2].map(|()| window(WS_POPUP, None));
+        let island = window(WS_CHILD, Some(own));
+        let its = window(WS_CHILD, Some(island));
+        let theirs = window(WS_CHILD, Some(other));
+        for (hwnd, want) in [
+            (Some(own), true),
+            (Some(island), true),
+            (Some(its), true),
+            (Some(other), false),
+            (Some(theirs), false),
+            (None, true),
+        ] {
+            assert_eq!(is_of(&In(own), hwnd), want, "{hwnd:?}");
+        }
+        for window in [own, other] {
+            // SAFETY: made above, by this thread.
+            unsafe { DestroyWindow(window) }.expect("it goes");
+        }
     }
 
     #[test]

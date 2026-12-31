@@ -190,6 +190,7 @@ fn create(
     let placed = content.me.clone();
     let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
+    let keyboard = content.me.clone();
     // Another one may have its number later.
     let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
     let own = made.clone();
@@ -226,8 +227,14 @@ fn create(
             let content = inside.upgrade();
             content.is_some_and(|content| {
                 let window = content.window(window);
-                window.is_some_and(|window| window.has(hwnd))
-                    && content.shell.strip_window(hwnd).is_none()
+                window.is_some_and(|window| window.has_text_of(&content.shell, hwnd))
+            })
+        })
+        .when_keyboard(move || {
+            let content = keyboard.upgrade();
+            content.is_some_and(|content| {
+                let window = content.window(window);
+                window.is_some_and(|window| window.has_keyboard(&content.shell))
             })
         })
         .when_let_go(move |args| {

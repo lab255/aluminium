@@ -189,11 +189,17 @@ impl Window {
         Ok((at.x, at.y))
     }
 
-    /// Whether `hwnd` is in this window: a number from earlier may be another
-    /// window's by now, or nobody's.
+    /// Whether `hwnd` is in this window, and not the window itself: a number
+    /// from earlier may be another window's by now, or nobody's.
     pub(super) fn has(&self, hwnd: HWND) -> bool {
         // SAFETY: a plain query.
         unsafe { IsChild(self.hwnd, hwnd) }.as_bool()
+    }
+
+    /// Whether the text of a document that names `hwnd` is this window's: it
+    /// may name the window itself.
+    pub(super) fn has_text_of(&self, shell: &Shell, hwnd: HWND) -> bool {
+        is_or_has(self.hwnd, hwnd) && shell.strip_window(hwnd).is_none()
     }
 
     /// What the pointer holds ends: XAML goes on with a drag, or a press,
@@ -265,6 +271,12 @@ impl Window {
             false => Inside::Else,
         }
     }
+}
+
+/// Whether `hwnd` is `window` or in it.
+pub(crate) fn is_or_has(window: HWND, hwnd: HWND) -> bool {
+    // SAFETY: a plain query.
+    hwnd == window || unsafe { IsChild(window, hwnd) }.as_bool()
 }
 
 pub(super) fn is_shift_down() -> bool {

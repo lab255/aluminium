@@ -47,29 +47,32 @@ thread_local! {
     static KEPT: RefCell<Vec<(String, windows::core::IUnknown)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// `text` for the log: nothing of what a password field has or gets.
-pub(super) fn masked(text: &str) -> String {
-    let one = |text: &str| {
-        if text.starts_with("focus ") {
-            return text.into();
-        }
-        let at = ["secret", "loud"].iter().find_map(|field| {
-            let at = text.find(field)? + field.len();
-            text[at..].starts_with([' ', ':']).then_some(at + 1)
-        });
-        match at {
-            Some(at) => format!("{}<{}>", &text[..at], text[at..].encode_utf16().count()),
-            None => text.into(),
-        }
-    };
-    text.split('|').map(one).collect::<Vec<_>>().join("|")
+/// What the app has said of passwords, and what the log says for it.
+static SECRETS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// `said` for the log: of a password only whose it is, and how long.
+fn shown_as(said: &str) -> String {
+    let secrets = SECRETS.lock().unwrap();
+    let secret = secrets.iter().find(|(secret, _)| secret == said);
+    secret.map_or(said, |(_, log)| log).into()
 }
 
-/// What an app hears of a password: for the driver to compare, and not for the
-/// log.
-pub(super) fn say_secret(what: String) {
-    println!("APP {}", masked(&what));
-    SAID.lock().unwrap().push(what);
+/// An order for the log: nothing of what is set.
+fn named(order: &str) -> String {
+    match order.split_once(':') {
+        Some((of, what)) => format!("{of}:<{}>", what.encode_utf16().count()),
+        None => order.into(),
+    }
+}
+
+/// What an app hears of the password of `field`: for the driver to compare, and
+/// not for the log.
+pub(super) fn say_secret(field: &str, text: &str) {
+    let log = format!("{field} <{}>", text.encode_utf16().count());
+    let said = format!("{field} {text}");
+    println!("APP {log}");
+    SECRETS.lock().unwrap().push((said.clone(), log));
+    SAID.lock().unwrap().push(said);
 }
 
 fn ask() {
@@ -99,7 +102,7 @@ fn view() -> View {
             _ => ("", with),
         };
         if !other.is_empty() {
-            println!("DID {}: {:?}", masked(other), act(other));
+            println!("DID {}: {:?}", named(other), act(other));
         }
         let (id, to) = own.split_once(':').expect("a value");
         match id {
@@ -123,7 +126,7 @@ fn view() -> View {
                 .placeholder("Password")
                 .text(move || secret.get())
                 .on_input(move |text| {
-                    say_secret(format!("secret {text}"));
+                    say_secret("secret", &text);
                     secret.set(text);
                 })
                 .on_submit(|| say("submitted"))
@@ -137,7 +140,7 @@ fn view() -> View {
                 .control_style(native)
                 .text(move || loud.get())
                 .on_input(move |text| {
-                    say_secret(format!("loud {text}"));
+                    say_secret("loud", &text);
                     loud.set(text.to_uppercase());
                 })
                 .test_id("loud"),
@@ -228,6 +231,13 @@ fn act(what: &str) -> windows::core::Result<()> {
             say("opened");
             return Ok(());
         }
+        // One whose text is in the window itself, and not in the island there.
+        Some(("host", _)) => {
+            let host = window("Content").expect("the window");
+            SERVICE.with_borrow(|service| service.as_ref().unwrap().push_of(host))?;
+            say("opened");
+            return Ok(());
+        }
         Some(("push", _)) => {
             return SERVICE.with_borrow(|service| service.as_ref().unwrap().push_again());
         }
@@ -277,7 +287,7 @@ fn act(what: &str) -> windows::core::Result<()> {
             let service = Service::start()?;
             let done = service.compose_steps(&text, true, &|_| {
                 if let Some(then) = during {
-                    println!("DURING {}: {:?}", masked(then), act(then));
+                    println!("DURING {}: {:?}", named(then), act(then));
                 }
                 true
             });
@@ -350,7 +360,7 @@ unsafe extern "system" fn turn(_: HWND, _: u32, _: usize, _: u32) {
     };
     for what in all.split('|') {
         let done = act(what);
-        println!("DID {}: {done:?}", masked(what));
+        println!("DID {}: {done:?}", named(what));
     }
 }
 
@@ -358,7 +368,7 @@ impl Driver {
     fn acts(&self, all: &str) {
         *ORDER.lock().unwrap() = Some(all.into());
         let taken = wait(|| ORDER.lock().unwrap().is_none());
-        assert!(taken, "{} was not taken", masked(all));
+        assert!(taken, "{} was not taken", named(all));
         self.settle();
     }
 
@@ -367,16 +377,16 @@ impl Driver {
         self.settle();
         let mut said = self.since(at);
         said.retain(|line| !line.starts_with("focus"));
-        let saw: Vec<_> = said.iter().map(|line| masked(line)).collect();
-        check(&masked(what), said == lines, saw);
+        let saw: Vec<_> = said.iter().map(|line| shown_as(line)).collect();
+        check(what, said == lines, saw);
     }
 
     /// The same with the focus's own lines, in their order.
     fn hears_all(&self, what: &str, at: usize, lines: &[&str]) {
         self.settle();
         let said = self.since(at);
-        let saw: Vec<_> = said.iter().map(|line| masked(line)).collect();
-        check(&masked(what), said == lines, saw);
+        let saw: Vec<_> = said.iter().map(|line| shown_as(line)).collect();
+        check(what, said == lines, saw);
     }
 
     fn types(&self, text: &str) {
@@ -482,7 +492,7 @@ pub fn secure() {
         ] {
             let at = d.mark();
             d.acts(all);
-            d.hears(all, at, lines);
+            d.hears(&named(all), at, lines);
         }
         // A write that crosses an edit waits for it: the edit counts.
         d.acts("cross secret:mine|secret:theirs");
@@ -563,6 +573,29 @@ pub fn secure() {
         let at = d.mark();
         desk::type_unit(low);
         d.hears("and the other half", at, &["secret 😀"]);
+
+        // One that names the window around the field is the field's too.
+        d.go_to("plain");
+        d.go_to("secret");
+        let at = d.mark();
+        d.acts("host now");
+        d.acts("context now");
+        let what = "a context of the window's own";
+        d.hears(what, at, &["opened", "context none"]);
+
+        // The log has nothing of a password, whatever that looks like.
+        let odd = "a|loud b";
+        d.acts(&format!("app secret:{odd}"));
+        d.key(VK_END);
+        let at = d.mark();
+        d.types("!");
+        d.hears("an odd password", at, &[&format!("secret {odd}!")]);
+        let log = [
+            shown_as(&format!("secret {odd}!")),
+            named(&format!("app secret:{odd}")),
+        ];
+        let good = log == ["secret <9>", "app secret:<8>"];
+        check("the log has its length", good, log);
 
         // An app that changes each letter.
         d.go_to("loud");
@@ -724,6 +757,42 @@ pub fn number() {
             d.hears(&what, at, lines);
             d.shows_number(&what, want);
         }
+        // The app and another program write during one composition, in both
+        // orders: what comes last is the value. The user has 5 before it, and
+        // the control still has that as the other program sets it.
+        for (orders, lines, want) in [
+            (["app number:9", "number:5"], &["number 5"] as &[&str], 5.0),
+            (["app number:9", "number-text:5"], &["number 5"], 5.0),
+            (["app number:9", "number:4"], &["number 4"], 4.0),
+            (["app number:9", "number-text:4"], &["number 4"], 4.0),
+            // The value the app has: nothing new.
+            (["app number:9", "number:9"], &[], 9.0),
+            (["app number:9", "number-text:9"], &[], 9.0),
+            (["number:5", "app number:9"], &[], 9.0),
+            (["number-text:5", "app number:9"], &[], 9.0),
+            (["number:4", "app number:9"], &["number 4"], 9.0),
+            (["number-text:4", "app number:9"], &["number 4"], 9.0),
+        ] {
+            for text in ["7", "5"] {
+                let what = format!("draft {text}, {}, {}", orders[0], orders[1]);
+                d.acts("app number:5");
+                d.go_to("number");
+                d.key_with(VK_A, VK_CONTROL);
+                d.settle();
+                let at = d.mark();
+                d.acts(&format!("begin {text}"));
+                for order in orders {
+                    d.acts(order);
+                }
+                d.hears(&what, at, lines);
+                d.shows_number(&what, want);
+                // The control may have ended it by itself.
+                d.acts("end now");
+                d.key(VK_TAB);
+                d.hears(&format!("{what}: nothing is left"), at, lines);
+                d.shows_number(&format!("{what}: it stays"), want);
+            }
+        }
         d.acts("app number:6");
 
         d.invoke("Off");
@@ -884,7 +953,7 @@ pub fn asked() {
         let at = d.mark();
         for what in ["secret:x", "watched:7", "watched-text:8", "watched-up:"] {
             d.acts(what);
-            d.hears(&format!("{what}, behind the alert"), at, &[]);
+            d.hears(&format!("{}, behind the alert", named(what)), at, &[]);
         }
         let now = d.value("watched");
         check("the number stays", now == 5.0, now);
@@ -895,6 +964,7 @@ pub fn asked() {
             let at = d.mark();
             d.acts(&format!("Ask|{what}"));
             d.until("the alert is there", || window("Sure?").is_some());
+            let what = named(what);
             d.hears(&format!("{what}, late"), at, &[]);
             let now = d.value("watched");
             check(&format!("{what}, late: the number"), now == 5.0, now);
@@ -931,7 +1001,7 @@ fn kept_view() -> View {
                     .control_style(ControlStyle::Native)
                     .text(move || secret.get())
                     .on_input(move |text| {
-                        say_secret(format!("secret {text}"));
+                        say_secret("secret", &text);
                         secret.set(text);
                     })
                     .hidden(move || is("hidden"))
@@ -1032,7 +1102,7 @@ fn pair(name: &'static str) -> View {
                 .control_style(ControlStyle::Native)
                 .text(move || secret.get())
                 .on_input(move |text| {
-                    say_secret(format!("{name}-secret {text}"));
+                    say_secret(&format!("{name}-secret"), &text);
                     secret.set(text);
                 })
                 .test_id(format!("{name}-secret")),
@@ -1077,7 +1147,7 @@ pub fn windows() {
             context(id, "context none");
             let at = a.mark();
             a.types(letter);
-            a.hears(&format!("{id} {letter}"), at, &[&format!("{id} {want}")]);
+            a.hears(&format!("what {id} has"), at, &[&format!("{id} {want}")]);
         };
         types("a-secret", "1", "1");
         // The first window goes on having its focus in the password field.

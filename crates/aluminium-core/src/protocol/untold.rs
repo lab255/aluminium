@@ -143,8 +143,8 @@ impl UntoldValues {
     }
 
     /// The core hears `event`, which was never queued as a value: a step that
-    /// is one only now.
-    pub fn told(&mut self, event: &Event) {
+    /// is one only now, made from what the core has ([`owed`](Self::owed)).
+    pub fn stepped(&mut self, event: &Event) {
         let Some((id, value)) = event.user_value() else {
             return;
         };
@@ -249,11 +249,11 @@ mod tests {
         let mut untold = queue(&[40.0, 7.0]);
         assert_eq!(untold.owed(ID), None);
         assert_eq!(untold.taken(&value(40.0), true), None);
-        untold.told(&value(41.0));
+        untold.stepped(&value(41.0));
         assert_eq!(untold.owed(ID), None);
         assert!(untold.holds_back(&write(20.0)));
         assert_eq!(untold.owed(ID), Some(&Prop::Value(20.0)));
-        untold.told(&value(21.0));
+        untold.stepped(&value(21.0));
         assert_eq!(untold.owed(ID), Some(&Prop::Value(21.0)));
         assert_eq!(untold.taken(&value(7.0), false), Some(write(21.0)));
         assert_eq!(untold.owed(ID), None);

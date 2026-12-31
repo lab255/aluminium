@@ -25,7 +25,7 @@ mod drawn;
 mod pointer;
 mod ring;
 mod widgets;
-mod windows;
+pub(crate) mod windows;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -459,7 +459,7 @@ impl Content for WinUiContent {
                 }
                 let held = self.shell.held_back(id);
                 let step = widget.control.stepped(value, held)?;
-                self.shell.told_now(&step);
+                self.shell.stepped(&step);
                 return Some(step);
             }
         }

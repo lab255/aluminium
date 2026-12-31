@@ -63,6 +63,33 @@ pub fn number() -> Result<(), Box<dyn std::error::Error>> {
     }
     let said = told.take();
     good &= check("none of it is told", said.is_empty(), said);
+
+    // 40, 70, a step down and 7 wait in the queue, and the app answers the 40
+    // with a range up to 20. It hears each as the user gave it, and the step
+    // from inside the range.
+    control.set(range(100.0))?;
+    control.set(Prop::Value(5.0))?;
+    wait(100);
+    let number = element.cast::<INumberBox>()?;
+    let value = |value: f64| Event::ValueChanged { id, value };
+    for to in [40.0, 70.0, 7.0] {
+        number.SetValue(to)?;
+    }
+    let said = told.take();
+    let want = [40.0, 70.0, 7.0].map(value);
+    good &= check("three values are told", said == want, &said);
+    let [first, second, last] = want;
+    control.told(&first);
+    control.set(range(20.0))?;
+    control.told(&second);
+    let step = control.stepped(-1.0, None);
+    let is_it = step == Some(value(19.0));
+    good &= check("a step in the new range", is_it, step);
+    control.told(&last);
+    let step = control.stepped(1.0, None);
+    good &= check("and after the last value", step == Some(value(8.0)), step);
+    let said = told.take();
+    good &= check("no more is told", said.is_empty(), said);
     match good {
         true => Ok(()),
         false => Err("something is wrong".into()),

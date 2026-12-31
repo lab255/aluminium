@@ -46,8 +46,8 @@ struct Asked {
     usable: Usable,
     /// Another program is about to set the value.
     before: Rc<dyn Fn()>,
-    /// It has set it, or could not.
-    after: Rc<dyn Fn()>,
+    /// It has set it, or could not. Of a number: what it has set.
+    after: Rc<dyn Fn(Option<f64>)>,
     /// What another program is told of a number's steps.
     step: Rc<dyn Fn() -> f64>,
 }
@@ -57,7 +57,7 @@ impl From<Usable> for Asked {
         Self {
             usable,
             before: Rc::new(|| ()),
-            after: Rc::new(|| ()),
+            after: Rc::new(|_| ()),
             step: Rc::new(|| 0.0),
         }
     }
@@ -153,18 +153,19 @@ pub(crate) fn password_box(
 ) -> Result<PasswordBox> {
     stood_in(Asked {
         before: Rc::new(before),
-        after: Rc::new(after),
+        after: Rc::new(move |_| after()),
         ..usable.into()
     })
 }
 
-/// The same for a number box, and `after` is called after it. `step` is what is
-/// told of its steps, for the control knows of none. Its parts are for
-/// [`stand_in_parts`].
+/// The same for a number box, and `after` is called after it, with the number if
+/// it could be set: the control says nothing of one that it has already. `step`
+/// is what is told of its steps, for the control knows of none. Its parts are
+/// for [`stand_in_parts`].
 pub(crate) fn number_box(
     usable: Usable,
     before: impl Fn() + 'static,
-    after: impl Fn() + 'static,
+    after: impl Fn(Option<f64>) + 'static,
     step: impl Fn() -> f64 + 'static,
 ) -> Result<NumberBox> {
     stood_in(Asked {
@@ -195,7 +196,7 @@ pub(crate) fn stand_in_parts(
 ) -> Result<()> {
     let asked = Asked {
         before: Rc::new(before),
-        after: Rc::new(after),
+        after: Rc::new(move |_| after()),
         ..usable.into()
     };
     each_time(control, move |_| {
@@ -492,7 +493,7 @@ impl IRangeValueProvider_Impl for Passing_Impl {
     fn SetValue(&self, value: f64) -> Result<()> {
         let own = self.allowed::<IRangeValueProvider>()?;
         let done = own.SetValue(value);
-        (self.asked.get().after)();
+        (self.asked.get().after)(done.is_ok().then_some(value));
         done
     }
 }
@@ -532,7 +533,7 @@ impl IValueProvider_Impl for Asking_Impl {
                 .cast::<IPasswordBox>()
                 .and_then(|field| field.SetPassword(&value)),
         };
-        (asked.after)();
+        (asked.after)(None);
         done
     }
 }

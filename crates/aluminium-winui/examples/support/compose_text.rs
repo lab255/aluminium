@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use aluminium_winui::xaml::local::OneThread;
 use windows::core::{IUnknown as IUnknown062, Interface, BOOL, HRESULT};
-use windows::Win32::Foundation::{E_FAIL, RECT};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::Ime::ImmGetContext;
@@ -45,6 +45,34 @@ interface_decl! {
 }
 
 interface_decl! {
+    unsafe trait IOwner(IOwner_Vtbl, IOwner_Impl): IUnknown
+        = 0xaa80e80c_2021_11d2_93e0_0060b067b86e
+    {
+        unsafe fn GetACPFromPoint(
+            &self,
+            point: *const core::ffi::c_void,
+            flags: u32,
+            at: *mut i32
+        ) -> windows_core::HRESULT;
+        unsafe fn GetTextExt(
+            &self,
+            start: i32,
+            end: i32,
+            rect: *mut core::ffi::c_void,
+            clipped: *mut i32
+        ) -> windows_core::HRESULT;
+        unsafe fn GetScreenExt(&self, rect: *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetStatus(&self, status: *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetWnd(&self, hwnd: *mut *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetAttribute(
+            &self,
+            what: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void
+        ) -> windows_core::HRESULT;
+    }
+}
+
+interface_decl! {
     unsafe trait IFocus(IFocus_Vtbl, IFocus_Impl): IUnknown
         = 0xaa80e80e_2021_11d2_93e0_0060b067b86e
     {
@@ -57,6 +85,51 @@ interface_decl! {
         ) -> windows_core::HRESULT;
         unsafe fn OnPushContext(&self, context: *mut core::ffi::c_void) -> windows_core::HRESULT;
         unsafe fn OnPopContext(&self, context: *mut core::ffi::c_void) -> windows_core::HRESULT;
+    }
+}
+
+/// Says that the text of a context is in this window, and no more.
+struct Owner(usize);
+
+implement_decl! {
+    impl Owner as Owner_Impl: [IOwner]
+}
+
+impl IOwner_Impl for Owner_Impl {
+    unsafe fn GetACPFromPoint(
+        &self,
+        _: *const core::ffi::c_void,
+        _: u32,
+        _: *mut i32,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetTextExt(
+        &self,
+        _: i32,
+        _: i32,
+        _: *mut core::ffi::c_void,
+        _: *mut i32,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetScreenExt(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetStatus(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetWnd(&self, hwnd: *mut *mut core::ffi::c_void) -> windows_core::HRESULT {
+        // SAFETY: the caller's own place for it.
+        unsafe { *hwnd = self.0 as *mut _ };
+        windows_core::HRESULT(0)
+    }
+    unsafe fn GetAttribute(
+        &self,
+        _: *const core::ffi::c_void,
+        _: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
     }
 }
 
@@ -494,12 +567,31 @@ impl Service {
 
     /// A context more, in the document with the text focus.
     pub fn push_now(&self) -> windows::core::Result<()> {
-        // SAFETY: plain calls on live objects; the out-values are valid.
+        self.push(None)
+    }
+
+    /// The same with one whose text is in `hwnd`, as its view says.
+    pub fn push_of(&self, hwnd: HWND) -> windows::core::Result<()> {
+        self.push(Some(hwnd))
+    }
+
+    fn push(&self, hwnd: Option<HWND>) -> windows::core::Result<()> {
+        // SAFETY: plain calls on live objects; the out-values are valid, and
+        // the context keeps its owner.
         unsafe {
             let document = self.manager.GetFocus()?;
             let (mut new, mut cookie) = (None, 0);
             document.CreateContext(self.client, 0, None, &mut new, &mut cookie)?;
-            document.Push(new.as_ref().ok_or(E_FAIL)?)
+            let context = new.ok_or(E_FAIL)?;
+            if let Some(hwnd) = hwnd {
+                let owner: IUnknown062 = passed(IOwner::from(Owner(hwnd.0 as usize)));
+                let source: ITfSource = context.cast()?;
+                source.AdviseSink(&ITfContextOwner::IID, &owner)?;
+                if context.GetActiveView()?.GetWnd()? != hwnd {
+                    return Err(E_FAIL.into());
+                }
+            }
+            document.Push(&context)
         }
     }
 

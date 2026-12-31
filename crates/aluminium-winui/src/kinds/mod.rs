@@ -68,7 +68,6 @@ mod windows_only {
     use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId, WidgetKind};
     use aluminium_windows::line::Edit;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     use windows_core::EventRevoker;
 
     use super::pointer::Pointer;
@@ -93,6 +92,7 @@ mod windows_only {
         usable: Usable,
         there: Usable,
         inside: Inside,
+        keyboard: Usable,
         in_front: InFront,
         on_screen: OnScreen,
         press_held: Usable,
@@ -154,6 +154,7 @@ mod windows_only {
                 usable: Rc::new(usable),
                 there: Rc::new(|| true),
                 inside: Rc::new(|_| true),
+                keyboard: Rc::new(|| true),
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
                 press_held: Rc::new(|| false),
@@ -182,8 +183,8 @@ mod windows_only {
             Rc::new(move || usable() && there())
         }
 
-        /// `inside`: whether a window is in that of the widget, and not in a
-        /// strip of the shell's there.
+        /// `inside`: whether a window is that of the widget or in it, and not in
+        /// a strip of the shell's there.
         pub fn when_inside(mut self, inside: impl Fn(HWND) -> bool + 'static) -> Self {
             self.inside = Rc::new(inside);
             self
@@ -193,11 +194,16 @@ mod windows_only {
             (self.inside)(hwnd)
         }
 
-        /// Whether the widget's window has the keyboard: XAML keeps a focus for
-        /// each window, also while another one has it.
+        /// `keyboard`: whether what XAML shows in the widget's window has the
+        /// keyboard: XAML keeps a focus for each window, also while another one
+        /// has it.
+        pub fn when_keyboard(mut self, keyboard: impl Fn() -> bool + 'static) -> Self {
+            self.keyboard = Rc::new(keyboard);
+            self
+        }
+
         pub(super) fn has_keyboard(&self) -> bool {
-            // SAFETY: a plain query.
-            self.is_inside(unsafe { GetFocus() })
+            (self.keyboard)()
         }
 
         /// `in_front`: whether an event of the pointer over the widget is the
