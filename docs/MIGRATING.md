@@ -2,6 +2,13 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Rows of a `RowStore` that read a signal
+
+In TypeScript, when a list or table is made anew round the same `RowStore` with
+the same `row`, `cell` and `disabled` functions, these run again for the rows in
+which they read a signal, as they did for an array. Before, those rows stopped
+following it.
+
 ## The npm packages have new names
 
 None of them was ever on npm, so this concerns only projects that use a

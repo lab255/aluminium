@@ -1189,14 +1189,19 @@ impl AluColorWell {
             true => NSEventType::LeftMouseDown,
             false => NSEventType::LeftMouseUp,
         };
-        // Of no window, so that no control of the panel follows the pointer
-        // itself.
+        // The press is of no window, so that no control of the panel follows
+        // the pointer itself. (It does not come from the queue: AppKit's menu
+        // bar takes such a press there for its own.)
+        let window = match down {
+            true => 0,
+            false => NSColorPanel::sharedColorPanel(self.mtm()).windowNumber(),
+        };
         let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind,
             objc2_foundation::NSPoint::ZERO,
             objc2_app_kit::NSEventModifierFlags::empty(),
             0.0,
-            0,
+            window,
             None,
             0,
             1,

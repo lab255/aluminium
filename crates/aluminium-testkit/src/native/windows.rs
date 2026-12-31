@@ -279,13 +279,15 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver {
+    let mut native = NativeDriver {
         driver,
         pinned: true,
         held: None,
         pinned_cues: HashSet::new(),
         menu_watch: None,
-    })
+    };
+    native.keep_on_screen();
+    Ok(native)
 }
 
 /// `app` with `ControlStyle::Auto` pinned to `Native` over its own theme
@@ -325,13 +327,15 @@ fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String>
     driver.hold_timers(hold_timers);
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver {
+    let mut native = NativeDriver {
         driver,
         pinned: false,
         held: None,
         pinned_cues: HashSet::new(),
         menu_watch: None,
-    })
+    };
+    native.keep_on_screen();
+    Ok(native)
 }
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
@@ -397,6 +401,17 @@ fn cues_shown(hwnd: HWND) -> bool {
 }
 
 impl NativeDriver {
+    /// Move every window that lies partly outside the work area back into
+    /// it. Windows opens each window a little lower than the one before, so
+    /// on a small screen a scenario's window reached under the taskbar or
+    /// not depending on what had run before, and a click there went to the
+    /// taskbar.
+    fn keep_on_screen(&mut self) {
+        for window in self.driver.windows() {
+            self.driver.keep_in_work_area(window);
+        }
+    }
+
     /// Give each window that has come since the last call its first keyboard
     /// cues, for a steadied capture. Windows takes them from the last input the
     /// *desktop* had, so whether an alert's button was ringed depended on what
@@ -501,6 +516,7 @@ impl NativeDriver {
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
+        self.keep_on_screen();
         self.pin_cues();
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
@@ -518,6 +534,7 @@ impl BackendTestDriver for NativeDriver {
             set_cues(window, shown);
         }
         self.driver.perform(id, action);
+        self.keep_on_screen();
         self.pin_cues();
     }
     fn clipboard_text(&self) -> Result<Option<String>, String> {
@@ -1211,6 +1228,90 @@ mod tests {
             .unwrap();
         native.pump(Duration::from_millis(50));
         assert!(shown(&mut native, b), "a real Tab after a click");
+    }
+
+    /// A window that Windows opened partly under the taskbar, or one that a
+    /// scenario makes larger, is in the work area before the next input, so
+    /// a click near its bottom edge reaches it.
+    #[test]
+    fn a_scenarios_window_is_kept_clear_of_the_taskbar() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE,
+            SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        };
+        let _desktop = desktop_pointer();
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let p = pressed.clone();
+        let app = App::new().window(
+            Window::new("Low", move || {
+                let p = p.clone();
+                Surface::new()
+                    .width(300.0)
+                    .height(200.0)
+                    .on_pointer_events(PointerMask::PRESS, move |_| p.set(p.get() + 1))
+                    .into()
+            })
+            .size(300.0, 200.0),
+        );
+        let mut native = launch_production(app).expect("start the Win32 backend");
+        let window = WindowId(1);
+        let hwnd = native.hwnd(window).expect("a window");
+        let mut work = RECT::default();
+        // SAFETY: `work` is valid for the write.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut work as *mut RECT as *mut _),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .unwrap();
+        let rect = |hwnd| {
+            let mut rect = RECT::default();
+            // SAFETY: a plain query on a live window.
+            unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+            rect
+        };
+        // Its lower half below the work area, as the cascade can put it.
+        // SAFETY: a move of a live window of this thread.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                work.left + 40,
+                work.bottom - 100,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .unwrap();
+        assert!(rect(hwnd).bottom > work.bottom);
+        native.pump(Duration::from_millis(50));
+        // The invisible resize border may reach past the edge.
+        let border = 16;
+        let now = rect(hwnd);
+        assert!(
+            now.bottom <= work.bottom + border && now.top >= work.top,
+            "the window {now:?} is not in the work area {work:?}"
+        );
+        assert_eq!(now.left, work.left + 40, "moved up only");
+        native
+            .driver
+            .unified_input(&Input::PointerDown {
+                window,
+                x: 150.0,
+                y: 190.0,
+                press: PointerPress::new(PointerButton::Primary),
+            })
+            .expect("the point is the window's own");
+        native.pump(Duration::from_millis(100));
+        assert_eq!(pressed.get(), 1);
+        // One that is where it should be stays there.
+        let before = rect(hwnd);
+        native.pump(Duration::from_millis(50));
+        assert_eq!(rect(hwnd), before);
     }
 
     /// The scenario adapter forwards `PointerCancel`'s window: cancelling

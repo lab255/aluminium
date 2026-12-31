@@ -1,0 +1,31 @@
+[
+  { "name": "rows follow their signals after the list was made anew, text and accessory", "do": [
+    {"cmd": "click", "label": "Next word"},
+    {"check": "text", "is": "hi! Ada"},
+    {"cmd": "click", "label": "Make it anew"},
+    {"check": "text", "is": "hi! Ada"},
+    {"cmd": "click", "label": "Next word"},
+    {"check": "text", "is": "hi!! Ada"},
+    {"check": "text", "is": "hi!! Cy"},
+    {"check": "count", "of": "hi!! to Bea", "is": 1},
+    {"check": "count", "of": "hi! to Bea", "is": 0},
+    {"cmd": "click", "label": "hi!! to Bea"},
+    {"check": "text", "is": "said hi!! to Bea"}
+  ] },
+  { "name": "only the rows that read a signal are made again", "do": [
+    {"cmd": "click", "label": "Calls"},
+    {"cmd": "click", "label": "Make it anew"},
+    {"cmd": "click", "label": "Calls"},
+    {"check": "text", "is": "said 6 calls"}
+  ] },
+  { "name": "so too where the store is edited in the same turn", "do": [
+    {"cmd": "click", "label": "Make it anew and edit"},
+    {"cmd": "click", "label": "Next word"},
+    {"check": "count", "of": "hi!!! Ada", "is": 0},
+    {"check": "text", "is": "hi!!! Bea"},
+    {"check": "text", "is": "hi!!! Cy"},
+    {"check": "text", "is": "hi!!! Dan"},
+    {"check": "count", "of": "hi!!! to Dan", "is": 1},
+    {"check": "count", "of": "hi!! to Cy", "is": 0}
+  ] }
+]

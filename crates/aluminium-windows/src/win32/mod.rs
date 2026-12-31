@@ -26,6 +26,8 @@
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
+//! * `outside` and `outside_text` — what other programs set in a control that
+//!   tells nobody.
 //! * `set_aside` — what is behind a modal surface: its focus, and what may
 //!   change it.
 //! * `pointer` — click, hover and focus on surfaces, pointer events with
@@ -107,6 +109,8 @@ mod modals;
 mod notices;
 mod offer;
 mod order;
+mod outside;
+mod outside_text;
 mod overlay_scroll;
 mod palette;
 mod placeholder;
@@ -191,6 +195,8 @@ mod tests_menus;
 mod tests_midway;
 #[cfg(test)]
 mod tests_midway_more;
+#[cfg(test)]
+mod tests_outside;
 #[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]

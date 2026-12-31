@@ -534,7 +534,7 @@ fn refuse_change(shared: &Rc<Win32Content>, control: HWND, id: WidgetId, kind: W
     // notification.
     unsafe {
         match kind {
-            WidgetKind::Checkbox | WidgetKind::Switch => flip_back(control),
+            WidgetKind::Checkbox | WidgetKind::Switch => flip_back(&shared.kit, control),
             WidgetKind::Slider => update_trackbar_pos(shared, id),
             WidgetKind::Select => {
                 let state = shared.state.borrow();
@@ -576,7 +576,7 @@ pub(super) fn handle_group_message(
             };
             // Owner-managed selection: reflect the pick explicitly, then
             // report it.
-            check_radio_rows(&buttons, index);
+            check_radio_rows(shared, &buttons, index);
             shared
                 .shell
                 .deliver_now(Event::SelectionChanged { id, index });
@@ -778,7 +778,13 @@ pub(super) fn control_message(
                     // programmatic selection paths) raises no CBN_SELCHANGE.
                     // SAFETY: control is a live combobox.
                     let index = unsafe { SendMessageW(control, CB_GETCURSEL, None, None) }.0;
-                    if index >= 0 {
+                    // Told already, when what set it told of it too
+                    // (`outside.rs`).
+                    let was = {
+                        let st = shared.state.borrow();
+                        st.content.widgets.get(&id.0).map(|w| w.selection)
+                    };
+                    if index >= 0 && was != Some(index) {
                         note_selection(shared, id);
                         let index = index as usize;
                         shared
@@ -862,6 +868,12 @@ pub(super) fn control_message(
                     value,
                     step,
                 ));
+            }
+            // Where it was: TB_ENDTRACK follows every change, and what sets
+            // the position from outside may tell of it itself (`outside.rs`).
+            let ticks = |value| super::widgets::slider_tick(value, min, max);
+            if ticks(value) == ticks(was) {
+                return Some(LRESULT(0));
             }
             // The stored value must track the drag: a later Range re-send
             // recomputes the tick from it, and the SetProp(Value) echo only

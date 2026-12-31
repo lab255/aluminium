@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use aluminium_core::protocol::{Key, Modifiers};
 use aluminium_core::AluError;
 
+use super::kit::Kit;
 use super::util::hiword_w;
 use crate::logic::key_from_vk;
 
@@ -131,6 +132,7 @@ pub(super) fn is_pointer_press(message: u32) -> bool {
 /// what it showed. `Some(None)`: the default procedure has it; `None`: it is
 /// no such message.
 pub(super) fn refuse_untold(
+    kit: &Kit,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -163,7 +165,7 @@ pub(super) fn refuse_untold(
                 match (msg, hiword_w(wparam)) {
                     // Itself read at once: it flipped before it reported.
                     (WM_COMMAND, BN_CLICKED) if kind == BS_AUTOCHECKBOX as u32 => {
-                        flip_back(control)
+                        flip_back(kit, control)
                     }
                     (WM_COMMAND, CBN_SELCHANGE) | (WM_HSCROLL, _) => {
                         let control = WPARAM(lparam.0 as usize);
@@ -186,16 +188,16 @@ pub(super) fn refuse_untold(
 }
 
 /// Check box `control` flipped itself before it reported a press that is
-/// refused.
+/// refused. As the app's own write: `outside.rs` would refuse it too.
 ///
 /// # Safety
 /// `control` must be a live check box of this thread.
-pub(super) unsafe fn flip_back(control: HWND) {
-    // SAFETY: plain messages, neither of which raises a notification.
+pub(super) unsafe fn flip_back(kit: &Kit, control: HWND) {
+    // SAFETY: a plain message.
     unsafe {
         let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
         let other = usize::from(checked != BST_CHECKED.0 as usize);
-        SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
+        kit.set_silently(control, BM_SETCHECK, other, 0);
     }
 }
 
