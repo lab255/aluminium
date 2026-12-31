@@ -460,3 +460,170 @@ fn the_platforms_signals_are_there_before_the_first_batch() {
     core.init();
     assert!(before == signals(&core), "the same ones");
 }
+
+/// A client's size of a grid wins over its filling, and it fills again when the
+/// size goes: along the column or the row that the grid is in, whatever the node
+/// between them.
+#[test]
+fn a_clients_grid_fills_only_where_it_has_no_size() {
+    for row in [false, true] {
+        let mut ui = client(&in_a_line(row, vec![create(1, "CellGrid")]));
+        let size = |ui: &HeadlessUi| {
+            let frame = ui.widget(ui.only(WidgetKind::CellGrid)).frame;
+            if row {
+                (frame.width, frame.height)
+            } else {
+                (frame.height, frame.width)
+            }
+        };
+        // Along the line, and across it.
+        let (filled, across) = size(&ui);
+        assert!(filled > 150.0, "{filled}");
+        let along = |points: f32, grow: f32| {
+            let mut style = Style::default();
+            let field = match row {
+                true => &mut style.width,
+                false => &mut style.height,
+            };
+            *field = Dim::Px(points);
+            style.flex_grow = grow;
+            style
+        };
+        for (style, expected) in [
+            (along(120.0, 0.0), 120.0),
+            (Style::default(), filled),
+            (along(130.0, 0.0), 130.0),
+            (along(120.0, 1.0), filled),
+        ] {
+            ui.core().apply_ops(&[restyle(1, &style)]).unwrap();
+            ui.flush();
+            assert_eq!(size(&ui), (expected, across), "in a row: {row}, {style:?}");
+        }
+    }
+}
+
+/// What a client says of any view that fills its space: a grow factor wins, 0
+/// too, then a size, and taken back the view fills again. A size across the line
+/// has no say in it.
+#[test]
+fn a_clients_grow_factor_wins_over_its_size_and_the_size_over_filling() {
+    let composite = |name: &str| {
+        let spec = registry().iter().find(|s| s.name == name).unwrap();
+        filled(spec)
+    };
+    let mut scroll = vec![primitive(1, NodeKind::Scroll)];
+    scroll.extend(label(10, "a line"));
+    scroll.push(insert(1, 10));
+    let mut views = vec![("Scroll", scroll)];
+    for name in [
+        "List",
+        "Table",
+        "WebView",
+        "LogView",
+        "SplitView",
+        "NavigationSplit",
+        "CellGrid",
+    ] {
+        views.push((name, composite(name)));
+    }
+    for (name, node) in views {
+        for row in [false, true] {
+            let mut ui = client(&in_a_line(row, node.clone()));
+            // Said nothing, without a `SetStyle` too.
+            let filled = length_of(&ui, row);
+            assert!(filled > 200.0, "{name} in a row {row}: {filled}");
+            let said = |along: Option<f32>, across: Option<f32>, grow: Option<f32>| {
+                let dim = |size: Option<f32>| size.map_or(Dim::Auto, Dim::Px);
+                let (width, height) = if row {
+                    (along, across)
+                } else {
+                    (across, along)
+                };
+                let mut style = Style {
+                    width: dim(width),
+                    height: dim(height),
+                    ..Style::default()
+                };
+                style.say_grow(grow);
+                style
+            };
+            let nothing = said(None, None, None);
+            let mut now = |style: &Style| {
+                ui.core().apply_ops(&[restyle(1, style)]).unwrap();
+                ui.flush();
+                length_of(&ui, row)
+            };
+            for (style, expected) in [
+                (said(Some(120.0), None, None), 120.0),
+                (nothing.clone(), filled),
+                (said(Some(120.0), None, Some(1.0)), filled),
+                (said(Some(120.0), None, Some(0.0)), 120.0),
+                (nothing.clone(), filled),
+                (said(None, Some(90.0), None), filled),
+            ] {
+                assert_eq!(now(&style), expected, "{name} in a row {row}: {style:?}");
+            }
+            let its_own = now(&said(None, None, Some(0.0)));
+            assert!(its_own < filled, "{name} in a row {row}: {its_own}");
+            assert_eq!(now(&nothing), filled, "{name} in a row {row}, taken back");
+        }
+    }
+}
+
+/// A client's scroll view fills with a margin of the theme too, which is laid out
+/// again when the theme changes.
+#[test]
+fn a_clients_scroll_view_with_a_tokens_margin_fills() {
+    let mut style = Style::default();
+    style.set_margin(crate::theme::Length::from(Space::Group).into());
+    let mut node = vec![primitive(1, NodeKind::Scroll)];
+    node.extend(label(10, "a line"));
+    node.push(insert(1, 10));
+    let mut ui = client(&in_a_line(false, node));
+    let filled = length_of(&ui, false);
+    ui.core().apply_ops(&[restyle(1, &style)]).unwrap();
+    ui.flush();
+    // The margin is within what it takes.
+    assert_eq!(length_of(&ui, false), filled);
+    let theme = app_theme(kit_spec());
+    ui.core().apply_ops(&[theme]).unwrap();
+    ui.flush();
+    assert!(length_of(&ui, false) > 200.0);
+}
+
+/// The TypeScript package has the root of a window fill it, whatever height it
+/// says, and so has to know which kinds fill by default: its list is what the
+/// core does. That each then fills as the root is in `fills.test.mjs`.
+#[test]
+fn the_typescript_package_knows_every_kind_that_fills() {
+    let of = |spec: &CompositeSpec, edit: fn(&mut Style)| {
+        let mut style = Style::default();
+        edit(&mut style);
+        let ui = styled_line(false, &ThemeSpec::System, filled(spec), Some(&style));
+        length_of(&ui, false)
+    };
+    let mut fill: Vec<&str> = (registry().iter())
+        .filter(|spec| spec.outer_layout)
+        .filter(|spec| {
+            let unsaid = of(spec, |_| {});
+            // One that always grows does so with a height too.
+            unsaid > of(spec, |s| s.say_grow(Some(0.0)))
+                && of(spec, |s| s.height = Dim::Px(120.0)) < unsaid
+        })
+        .map(|spec| spec.name)
+        .collect();
+    fill.sort_unstable();
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/aluminium-ts/index.js"
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let list = source.split_once("const FILLING = {").unwrap().1;
+    let list = list.split_once("};").unwrap().0;
+    let mut known: Vec<&str> = (list.split(']'))
+        .filter_map(|entry| Some(entry.split_once(':')?.0.trim_matches([' ', ','])))
+        .collect();
+    known.sort_unstable();
+    assert_eq!(known, fill, "FILLING in packages/aluminium-ts/index.js");
+}

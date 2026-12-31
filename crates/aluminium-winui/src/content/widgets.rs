@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, Key, Modifiers, Mutation, NativeParent, Prop, Rect, Shortcut, WidgetId, WidgetKind,
-    WindowId,
+    ButtonRole, Event, Key, Modifiers, Mutation, NativeParent, Prop, Rect, Shortcut, WidgetId,
+    WidgetKind, WindowId,
 };
 use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
 use windows::Win32::Foundation::{POINT, RECT};
@@ -27,7 +27,7 @@ use crate::xaml::{boxed, Result};
 pub(super) struct Widget {
     // Before the element they listen to.
     _events: Vec<EventRevoker>,
-    /// Until it is loaded, for a focus that waits for that.
+    /// Until it is loaded, for what waits for that.
     loaded: RefCell<Option<EventRevoker>>,
     pub(super) kind: WidgetKind,
     pub(super) window: WindowId,
@@ -49,14 +49,22 @@ impl Widget {
             .element
             .cast::<IUIElement>()?
             .Focus(FocusState::Programmatic)?;
+        Ok(match moved || self.is_loaded(shell)? {
+            true => Focused::Moved,
+            false => Focused::NotNow,
+        })
+    }
+
+    /// Whether XAML has it loaded; if not, there is a turn when it has.
+    fn is_loaded(&self, shell: &Shell) -> Result<bool> {
         let element = self.element.cast::<IFrameworkElement>()?;
-        if moved || element.IsLoaded()? {
-            return Ok(Focused::Moved);
+        if element.IsLoaded()? {
+            return Ok(true);
         }
         let turn = shell.clone();
         let loaded = element.Loaded(handler!(move || turn.later()))?;
         self.loaded.replace(Some(loaded));
-        Ok(Focused::NotNow)
+        Ok(false)
     }
 }
 
@@ -82,6 +90,21 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             Some(widget) => reorder(content, id, &widget, before),
             None => Ok(()),
         },
+        Mutation::SetScrollContentSize { id, width, height } => {
+            let widget = changed(content, id);
+            match widget
+                .as_ref()
+                .and_then(|widget| widget.control.as_scroll())
+            {
+                Some(scroll) => scroll.set_content_size(width, height),
+                None => Ok(()),
+            }
+        }
+        // With the frames that the whole batch gives.
+        Mutation::ScrollToVisible { id } => {
+            content.batch.borrow_mut().show.push(id);
+            Ok(())
+        }
         Mutation::Destroy { id } => destroy(content, id),
         other => {
             let text = format!("{other:?}");
@@ -112,7 +135,21 @@ fn changed(content: &WinUiContent, id: WidgetId) -> Option<Rc<Widget>> {
 fn children(content: &WinUiContent, parent: NativeParent) -> Result<Option<UIElementCollection>> {
     match parent {
         NativeParent::Window(id) => content.window(id).map(|w| w.children()).transpose(),
+        NativeParent::SurfaceContent(id) | NativeParent::ScrollContent(id) => {
+            match content.widget(id) {
+                Some(widget) => widget.control.children(),
+                None => Ok(None),
+            }
+        }
         _ => Ok(None),
+    }
+}
+
+/// The window `parent` is or is in.
+fn window_of(content: &WinUiContent, parent: NativeParent) -> Option<WindowId> {
+    match parent {
+        NativeParent::Window(id) => Some(id),
+        _ => Some(content.widget(parent.container()?)?.window),
     }
 }
 
@@ -124,19 +161,12 @@ fn create(
     props: Vec<Prop>,
     before: Option<WidgetId>,
 ) -> Result<()> {
-    let (NativeParent::Window(window), Some(list)) = (parent, children(content, parent)?) else {
+    let (Some(window), Some(list)) = (window_of(content, parent), children(content, parent)?)
+    else {
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
-    let shell = content.shell.clone();
-    let me = content.me.clone();
-    let tell = Tell::with(
-        move |event| shell.emit(event),
-        move || {
-            let window = me.upgrade().and_then(|content| content.window(window));
-            window.is_some_and(|window| window.is_usable())
-        },
-    );
+    let tell = tongue(content, window);
     let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
@@ -159,6 +189,9 @@ fn create(
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().insert(key, id);
     content.widgets.borrow_mut().insert(id.0, widget.clone());
+    if takes_text(kind) {
+        content.texts.borrow_mut().push(id);
+    }
     touch(content, window);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
@@ -179,6 +212,34 @@ fn create(
     }
 }
 
+/// How a control tells.
+fn tongue(content: &WinUiContent, window: WindowId) -> Tell {
+    let (me, shell) = (content.me.clone(), content.shell.clone());
+    let event = move |event| shell.emit(event);
+    Tell::with(event, move || {
+        let window = me.upgrade().and_then(|content| content.window(window));
+        window.is_some_and(|window| window.is_usable())
+    })
+}
+
+/// The widget that `event` says the user did something with.
+pub(super) fn used(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::TextEdited(edit) => Some(edit.id),
+        Event::Clicked { id }
+        | Event::Submitted { id }
+        | Event::Toggled { id, .. }
+        | Event::SelectionChanged { id, .. }
+        | Event::ValueChanged { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// Whether the user can type into a `kind`.
+fn takes_text(kind: WidgetKind) -> bool {
+    kind == WidgetKind::TextInput
+}
+
 fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
     let object = || widget.element.cast::<DependencyObject>();
     match prop {
@@ -192,7 +253,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::Hidden(hidden) => {
             widget.hidden.set(hidden);
             if hidden {
-                widget.control.cancel(true);
+                cancel(content, widget);
             }
             let shown = match hidden {
                 true => Visibility::Collapsed,
@@ -237,6 +298,16 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Nobody can use `widget` any more, nor what is in it.
+fn cancel(content: &WinUiContent, widget: &Widget) {
+    widget.control.cancel(true);
+    for (_, inside) in content.widgets_in(widget.window) {
+        if around(content, &inside).any(|around| std::ptr::eq(&*around, widget)) {
+            inside.control.cancel(true);
+        }
+    }
 }
 
 fn set_frame(widget: &Widget, frame: Rect) -> Result<()> {
@@ -288,6 +359,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     widget.control.cancel(true);
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
+    content.texts.borrow_mut().retain(|text| *text != id);
     let at = {
         let mut order = content.order.borrow_mut();
         let siblings = order.entry(widget.parent).or_default();
@@ -295,11 +367,72 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
         at.map(|at| siblings.remove(at));
         at
     };
+    // Its children went before it.
+    for inside in [
+        NativeParent::SurfaceContent(id),
+        NativeParent::ScrollContent(id),
+    ] {
+        content.order.borrow_mut().remove(&inside);
+    }
     content.shell.gone(id);
     match (at, children(content, widget.parent)?) {
         (Some(at), Some(list)) => list.RemoveAt(at as u32),
         _ => Ok(()),
     }
+}
+
+/// The widgets that `widget` is in, from the inside out.
+fn around<'c>(content: &'c WinUiContent, widget: &Widget) -> impl Iterator<Item = Rc<Widget>> + 'c {
+    let up = move |parent: NativeParent| parent.container().and_then(|id| content.widget(id));
+    std::iter::successors(up(widget.parent), move |around| up(around.parent))
+}
+
+/// Whether nothing hides `widget`, not what it is in either.
+fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
+    !widget.hidden.get() && !around(content, widget).any(|around| around.hidden.get())
+}
+
+/// The app asks to see a widget.
+pub(super) struct Wish {
+    pub(super) id: WidgetId,
+    /// The scroll views that a later wish has moved: they stay as they are.
+    pub(super) moved: Vec<WidgetId>,
+}
+
+/// Scroll what the widget of `wish` is in so far that it is in view. Returns the
+/// scroll views; `None`: not yet, one that is not loaded has no size, and there
+/// is a turn when it is.
+pub(super) fn show(content: &WinUiContent, wish: &Wish) -> Result<Option<Vec<WidgetId>>> {
+    let Some(widget) = content.widget(wish.id) else {
+        return Ok(Some(Vec::new()));
+    };
+    let up = std::iter::successors(widget.parent.container(), |id| {
+        content.widget(*id)?.parent.container()
+    });
+    let up: Vec<_> = up
+        .filter_map(|id| Some((id, content.widget(id)?)))
+        .collect();
+    let mut scrolls = Vec::new();
+    for (id, around) in &up {
+        if around.control.as_scroll().is_none() || wish.moved.contains(id) {
+            continue;
+        }
+        if !around.is_loaded(&content.shell)? {
+            return Ok(None);
+        }
+        scrolls.push(*id);
+    }
+    let mut frame = widget.frame.get();
+    for (id, around) in &up {
+        if let Some(scroll) = around.control.as_scroll() {
+            frame.y -= match scrolls.contains(id) {
+                true => scroll.show(frame.y, frame.height)?,
+                false => scroll.offset()?,
+            };
+        }
+        frame.y += around.frame.get().y;
+    }
+    Ok(Some(scrolls))
 }
 
 /// Whether widget `id` can have the focus: there, shown, enabled, and of a
@@ -308,9 +441,9 @@ pub(super) fn can_focus(content: &WinUiContent, id: WidgetId) -> bool {
     content.widget(id).is_some_and(|widget| {
         let takes = !matches!(
             widget.kind,
-            WidgetKind::Label | WidgetKind::Image | WidgetKind::ProgressBar
+            WidgetKind::Label | WidgetKind::Image | WidgetKind::ProgressBar | WidgetKind::Scroll
         );
-        takes && widget.enabled.get() && !widget.hidden.get()
+        takes && widget.enabled.get() && is_shown(content, &widget)
     })
 }
 
@@ -333,19 +466,27 @@ pub(super) fn owns_return(kind: WidgetKind, key: Key, modifiers: Modifiers) -> b
 
 /// The buttons of `window` that a key can click, in document order.
 pub(super) fn key_buttons(content: &WinUiContent, window: WindowId) -> Vec<KeyButton> {
+    let mut found = Vec::new();
+    buttons_in(content, NativeParent::Window(window), &mut found);
+    found
+}
+
+fn buttons_in(content: &WinUiContent, parent: NativeParent, found: &mut Vec<KeyButton>) {
     let order = content.order.borrow();
-    let widgets = content.widgets.borrow();
-    let ids = order.get(&NativeParent::Window(window));
-    ids.into_iter()
-        .flatten()
-        .filter_map(|id| Some((*id, widgets.get(&id.0)?)))
-        .filter(|(_, w)| w.kind == WidgetKind::Button && w.enabled.get() && !w.hidden.get())
-        .map(|(id, w)| KeyButton {
-            id,
-            equivalent: w.equivalent.get(),
-            role: w.role.get(),
-        })
-        .collect()
+    for id in order.get(&parent).into_iter().flatten() {
+        let Some(widget) = content.widget(*id).filter(|w| !w.hidden.get()) else {
+            continue;
+        };
+        if widget.kind == WidgetKind::Button && widget.enabled.get() {
+            found.push(KeyButton {
+                id: *id,
+                equivalent: widget.equivalent.get(),
+                role: widget.role.get(),
+            });
+        }
+        buttons_in(content, NativeParent::SurfaceContent(*id), found);
+        buttons_in(content, NativeParent::ScrollContent(*id), found);
+    }
 }
 
 /// Where widget `id` is on the screen, by the frames the core gave.
@@ -353,7 +494,13 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
     let widget = content.widget(id)?;
     let window = content.window(widget.window)?;
     let place = window.placed.get()?;
-    let frame = widget.frame.get();
+    let mut frame = widget.frame.get();
+    for around in around(content, &widget) {
+        let at = around.frame.get();
+        let scrolled = around.control.as_scroll().map(|scroll| scroll.offset());
+        frame.x += at.x;
+        frame.y += at.y - scrolled.and_then(Result::ok).unwrap_or(0.0);
+    }
     let mut origin = POINT {
         x: place.rect.left,
         y: place.rect.top,
@@ -371,6 +518,6 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
             right: origin.x + pixels(frame.x + frame.width),
             bottom: origin.y + pixels(frame.y + frame.height),
         },
-        shows: !widget.hidden.get(),
+        shows: is_shown(content, &widget),
     })
 }

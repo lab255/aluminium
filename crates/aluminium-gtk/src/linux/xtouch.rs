@@ -20,6 +20,8 @@ pub enum TouchStep {
 }
 
 const GENERIC_EVENT: c_int = 35;
+/// `XITouchEmulatingPointer`.
+const EMULATING_POINTER: c_int = 1 << 17;
 /// The server's core pointer, and its XTEST device: what a touch comes from.
 const MASTER_POINTER: c_int = 2;
 const XTEST_POINTER: c_int = 4;
@@ -85,12 +87,13 @@ type QueryExtension =
 type PutBackEvent = unsafe extern "C" fn(*mut c_void, *mut Cookie) -> c_int;
 
 /// Put `step` of finger `finger` at `(x, y)` of `surface`, in points, before
-/// GDK. `None` off X11.
+/// GDK; `alone`: no other is down. `None` off X11.
 pub(super) fn send(
     surface: &gtk4::gdk::Surface,
     finger: i32,
     step: TouchStep,
     (x, y): (f64, f64),
+    alone: bool,
 ) -> Option<()> {
     use gtk4::glib::translate::ToGlibPtr;
     let window = xtest::xid(surface)?;
@@ -144,7 +147,7 @@ pub(super) fn send(
             root_y: y * scale,
             event_x: x * scale,
             event_y: y * scale,
-            flags: 0,
+            flags: if alone { EMULATING_POINTER } else { 0 },
             buttons: Buttons {
                 len: 4,
                 mask: masks,

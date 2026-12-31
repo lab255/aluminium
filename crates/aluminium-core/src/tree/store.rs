@@ -8,7 +8,7 @@ use crate::protocol::{
     FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
     Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
-use crate::style::Style;
+use crate::style::{Fills, Style};
 use crate::view::ElementKind;
 use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
@@ -241,12 +241,14 @@ pub(crate) fn outer_field(style: &Style) -> Option<&'static str> {
         min_height,
         max_width,
         max_height,
-        flex_grow,
         flex_shrink,
         flex_basis,
         margin,
         align_self
     );
+    if style.grow_said().is_some() {
+        return Some("flex_grow");
+    }
     let token = style.tokens.as_ref().is_some_and(|t| t.margin.is_some());
     token.then_some("margin")
 }
@@ -278,12 +280,14 @@ pub(crate) fn outer_layout(own: &mut Style, client: &Style) {
         min_height,
         max_width,
         max_height,
-        flex_grow,
         flex_shrink,
         flex_basis,
         margin,
         align_self
     );
+    if let Some(grow) = client.grow_said() {
+        own.say_grow(Some(grow));
+    }
 }
 
 /// The prop of `kind`'s variant in `props`.
@@ -1411,6 +1415,7 @@ impl Tree {
             self.refresh_layout_style(child);
             self.refresh_transparent_host(parent);
         }
+        self.refresh_filling(child);
         if self.nodes[parent].kind == ElementKind::Scroll {
             self.refresh_layout_style(child);
         }
@@ -2157,9 +2162,40 @@ impl Tree {
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut style, &node.style, parent_is_row);
         }
+        if node.style.fills != Fills::No {
+            layout::fill_rest(&mut style, &node.style, self.lies_in_a_row(key));
+        }
         // Visibility is not part of the style: keep a hidden node hidden.
         style.display = display_for(node.hidden, &node.style);
         style
+    }
+
+    /// Whether what lays `key` out puts its children side by side. The
+    /// transparent hosts around it have no say in that.
+    fn lies_in_a_row(&self, key: LKey) -> bool {
+        let mut parent = self.nodes[key].parent;
+        while let Some(host) = parent.filter(|p| self.hosts_transparently(*p)) {
+            parent = self.nodes[host].parent;
+        }
+        parent.is_some_and(|p| {
+            matches!(
+                self.nodes[p].kind,
+                ElementKind::Row | ElementKind::SplitView
+            )
+        })
+    }
+
+    /// `key` came to a parent: a view that fills it does so along that
+    /// parent's axis, also from inside transparent hosts.
+    fn refresh_filling(&mut self, key: LKey) {
+        let mut shown = key;
+        while self.hosts_transparently(shown) {
+            shown = self.nodes[shown].children[0];
+        }
+        if self.nodes[shown].style.fills != Fills::No {
+            self.refresh_layout_style(shown);
+            self.refresh_transparent_parent(shown);
+        }
     }
 
     /// `own` with layout transparency applied: a transparent host takes its

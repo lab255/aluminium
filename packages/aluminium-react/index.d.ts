@@ -5,8 +5,8 @@ import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Th
 export * from './ui.js';
 export { List, Table } from './rows.js';
 export type { ListProps, TableColumn, TableProps } from './rows.js';
-export { Image, Shape, TextArea } from './views.js';
-export type { ImageProps, ShapeProps, TextAreaProps } from './views.js';
+export { Box, Image, Scroll, Shape, Spacer, TextArea } from './views.js';
+export type { BoxProps, ImageProps, ScrollProps, ShapeProps, SpacerProps, TextAreaProps } from './views.js';
 export type { Leaf, Parent, ReactProps, TextOf } from './types.js';
 export {
   announce,
@@ -86,12 +86,14 @@ export function ThemeScope(props: { theme: Theme | ReadonlySignal<Theme>; childr
  */
 export function createPortal(children: ReactNode, place: Handle | { in: Handle; slot: string }, key?: Key | null): ReactPortal;
 
-/** Props of {@link Dialog}. `title`, `actions` and `dismissal` are those it opens with. */
+/** Props of {@link Dialog}. `title`, `actions`, `dismissal` and `toolbar` are those it opens with. */
 export interface DialogProps {
   title: string;
   /** The buttons below the content. Without any the content closes it. */
   actions?: readonly AlertButton[];
   dismissal?: DialogOptions['dismissal'];
+  /** What the window's toolbar does meanwhile. With `'active'` its buttons and menus work. Default: `'blocked'`. */
+  toolbar?: DialogOptions['toolbar'];
   /**
    * The user closed it, with the button `action`, or without one (`null`).
    * Take the `<Dialog>` away then. It is not called when the app did so.

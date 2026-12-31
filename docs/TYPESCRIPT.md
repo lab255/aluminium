@@ -220,6 +220,12 @@ each handler must listen for its event, in the ops the package really sends. Eac
 rather than a silently ignored call. `Spacer()` and `FixedSpacer(n)` have no
 methods at all. Bare strings anywhere a child is expected become `Text`.
 
+`Scroll` and `TextArea` take `scrollBars`: `'auto'`, `'overlay'` or
+`'classic'`. Only Windows can draw both of the last two. On macOS and GNOME
+the user's system setting decides, and the bars are the same whichever you
+give. A line in the log there, "unhandled Prop `ScrollBars` ignored", says
+that and is no fault.
+
 Two rules that trip up newcomers:
 
 * **Dynamic props are closures, not values**: `Text(() => …)`,

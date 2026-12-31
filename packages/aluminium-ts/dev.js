@@ -49,7 +49,7 @@ const MARKS = new RegExp(MARK, 'g');
 /** What a mark starts with, to look for it without a regular expression. */
 const MARK_STARTS = ['#g', '?alu-gen=', '.alu-g'];
 /** A frame's place, with the mark in it: name, path before and after it, line, column. */
-const FRAME = /^\s*at (?:(.*?) \(|async )?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]s)?:(\d+)(?::(\d+))?\)?$/;
+const FRAME = /^\s*at (?:(.*?) \(|async )?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]sx?)?:(\d+)(?::(\d+))?\)?$/;
 
 /** A version may be loaded more than once: its mark says how often, before the version. */
 const LOADS = 1_000_000_000;

@@ -2,6 +2,9 @@
 import { computed, createScope, Dyn, effect, keep, onReload, run, showAlert, signal, ui, useWindow } from 'aluminium';
 import type { WindowHandle } from 'aluminium';
 
+/** Longer than a version may take to load: these are to be there when it comes. */
+const LONG = 1000;
+
 const version = 'one';
 interface Shared {
   log: string[];
@@ -19,7 +22,7 @@ const count = keep('count', () => signal(0));
 /** Something with a timer of its own, which `dispose` stops. */
 const resource = (key: string) =>
   keep(key, () => {
-    const r = { timer: setTimeout(() => log.push(`${key} of ${version} fired`), 30) };
+    const r = { timer: setTimeout(() => log.push(`${key} of ${version} fired`), LONG) };
     return r;
   }, { dispose: (r) => { log.push(`${version} disposes`); clearTimeout(r.timer); } });
 const later = () => new Promise<void>((resolve) => shared.later.push(resolve));
@@ -55,7 +58,7 @@ run({ title: 'Rights' }, () => {
   return ui.VStack(
     {},
     ui.Text({ text: shown }),
-    ui.Button({ label: 'Start', onInvoke: () => { shared.timer = setTimeout(() => log.push(`the timer of ${version}`), 30); } }),
+    ui.Button({ label: 'Start', onInvoke: () => { shared.timer = setTimeout(() => log.push(`the timer of ${version}`), LONG); } }),
     ui.Button({ label: 'Go on', onInvoke: () => shared.later.splice(0).forEach((f) => f()) }),
     ui.Button({ label: 'Give', onInvoke: give }),
     ui.Button({ label: 'Use', onInvoke: use }),

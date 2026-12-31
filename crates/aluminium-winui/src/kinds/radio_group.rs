@@ -29,6 +29,8 @@ pub struct RadioGroup {
     /// The choice both sides know. With no items it is 0, and the control
     /// shows none.
     known: Cell<usize>,
+    /// The one the core has heard of, or has set.
+    told: Cell<usize>,
     /// The rows change: a choice XAML makes meanwhile is nobody's.
     filling: Cell<bool>,
 }
@@ -43,6 +45,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<RadioGroup>> {
         rows: RefCell::default(),
         font: Cell::new(None),
         known: Cell::new(0),
+        told: Cell::new(0),
         filling: Cell::new(false),
     });
     let me = Rc::downgrade(&kind);
@@ -71,8 +74,9 @@ impl Control for RadioGroup {
                 if *self.items.borrow() == items {
                     return Ok(None);
                 }
-                self.known
-                    .set(super::in_range(self.known.get(), items.len()));
+                for choice in [&self.known, &self.told] {
+                    choice.set(super::in_range(choice.get(), items.len()));
+                }
                 self.items.replace(items.clone());
                 self.filling.set(true);
                 let filled = self.refill(&items);
@@ -80,8 +84,9 @@ impl Control for RadioGroup {
                 filled?;
             }
             Prop::Selected(index) => {
-                self.known
-                    .set(super::in_range(index, self.items.borrow().len()));
+                let index = super::in_range(index, self.items.borrow().len());
+                self.known.set(index);
+                self.told.set(index);
                 self.show()?;
             }
             Prop::FontSize(size) => {
@@ -103,6 +108,17 @@ impl Control for RadioGroup {
             selected: usize::try_from(self.group.cast::<IRadioButtons>()?.SelectedIndex()?).ok(),
             ..Read::default()
         })
+    }
+
+    fn told(&self, event: &Event) {
+        if let Event::SelectionChanged { index, .. } = event {
+            self.told.set(*index);
+        }
+    }
+
+    fn put_back(&self) -> Result<()> {
+        self.known.set(self.told.get());
+        self.show()
     }
 }
 

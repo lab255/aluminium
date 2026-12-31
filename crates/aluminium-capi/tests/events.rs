@@ -69,5 +69,22 @@ fn native_paths_are_tagged_on_the_wire() {
     ])
     .unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "1b030001610102 61ff02026180b003".replace(' ', ""));
+    assert_eq!(hex, "1c030001610102 61ff02026180b003".replace(' ', ""));
+}
+
+/// A client that writes JSON says nothing of the grow factor by leaving it out,
+/// or with `null`; 0 is said.
+#[test]
+fn a_grow_factor_left_out_of_the_json_is_not_0() {
+    use aluminium_core::Style;
+    use serde_json::{json, Value};
+    let unsaid = serde_json::to_value(Style::default()).unwrap();
+    assert_eq!(unsaid["flex_grow"], Value::Null);
+    let mut style = unsaid.clone();
+    style.as_object_mut().unwrap().remove("flex_grow");
+    let there: Style = serde_json::from_value(style.clone()).unwrap();
+    assert_eq!(serde_json::to_value(there).unwrap(), unsaid);
+    style["flex_grow"] = json!(0.0);
+    let there: Style = serde_json::from_value(style.clone()).unwrap();
+    assert_eq!(serde_json::to_value(there).unwrap(), style);
 }

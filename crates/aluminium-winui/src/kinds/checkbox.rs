@@ -16,6 +16,8 @@ pub struct Checkbox {
     check: CheckBox,
     /// The value both sides know.
     known: Cell<bool>,
+    /// The one the core has heard of, or has set.
+    told: Cell<bool>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Checkbox>> {
@@ -27,6 +29,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Checkbox>> {
         id,
         check,
         known: Cell::new(false),
+        told: Cell::new(false),
     });
     let mut events = Vec::new();
     // Not `Click`, which a toggle by UI Automation does not raise.
@@ -59,10 +62,8 @@ impl Control for Checkbox {
                 .SetContent(&boxed(&text))?,
             Prop::FontSize(size) => self.check.cast::<IControl>()?.SetFontSize(size.into())?,
             Prop::Checked(on) => {
-                // Known before XAML says it back, from inside the setter.
-                if self.known.replace(on) != on {
-                    self.check.cast::<IToggleButton>()?.SetIsChecked(Some(on))?;
-                }
+                self.told.set(on);
+                self.show(on)?;
             }
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
@@ -84,9 +85,27 @@ impl Control for Checkbox {
             ..Read::default()
         })
     }
+
+    fn told(&self, event: &Event) {
+        if let Event::Toggled { value, .. } = event {
+            self.told.set(*value);
+        }
+    }
+
+    fn put_back(&self) -> Result<()> {
+        self.show(self.told.get())
+    }
 }
 
 impl Checkbox {
+    fn show(&self, on: bool) -> Result<()> {
+        // Known before XAML says it back, from inside the setter.
+        if self.known.replace(on) != on {
+            self.check.cast::<IToggleButton>()?.SetIsChecked(Some(on))?;
+        }
+        Ok(())
+    }
+
     /// The control says it is `value` now.
     fn report(&self, value: bool) -> Option<Event> {
         (self.known.replace(value) != value).then_some(Event::Toggled { id: self.id, value })

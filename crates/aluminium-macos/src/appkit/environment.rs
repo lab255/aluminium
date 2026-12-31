@@ -189,7 +189,8 @@ impl Shared {
     }
 
     pub(super) fn set_scroller_style(self: &Rc<Self>, style: NSScrollerStyle) {
-        let scroll = super::metrics::scroll_metrics(self.state.borrow().mtm, style);
+        let mtm = self.state.borrow().mtm;
+        let scroll = super::metrics::scroll_metrics(mtm, style);
         if self.core.metrics().scroll_metrics() == scroll {
             return;
         }
@@ -199,7 +200,7 @@ impl Shared {
             self.core.set_metrics(metrics);
         } else {
             self.core
-                .set_metrics(super::metrics::ConformanceMetrics(scroll));
+                .set_metrics(super::metrics::ConformanceMetrics::new(mtm, scroll));
         }
         self.apply(self.core.flush());
     }

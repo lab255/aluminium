@@ -32,7 +32,7 @@
     { "check": "same", "as": "before" },
     { "check": "text", "is": "two 2" }] },
   { "name": "a kept grid says its size once more, to the new code", "do": [
-    { "check": "text", "is": "now 70 by 7" }] },
+    { "check": "text", "is": "now 70 by 5" }] },
   { "name": "the new handlers run", "do": [
     { "cmd": "click", "label": "Add" },
     { "check": "text", "is": "two 12" },

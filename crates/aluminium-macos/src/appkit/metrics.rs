@@ -210,19 +210,7 @@ impl MacMetrics {
                     height(&bar).or(default.default_height),
                 )
             }
-            WidgetKind::Switch => {
-                let switch = NSSwitch::new(mtm);
-                super::button::set_switch_size(&switch, control_size);
-                let fit = switch.fittingSize();
-                if fit.width > 0.0 && fit.height > 0.0 {
-                    default.with_default_size(
-                        Some((fit.width as f32).ceil()),
-                        Some((fit.height as f32).ceil()),
-                    )
-                } else {
-                    default
-                }
-            }
+            WidgetKind::Switch => switch_metrics(mtm, size),
             WidgetKind::ColorWell => {
                 let well = NSColorWell::new(mtm);
                 well.setControlSize(control_size);
@@ -248,14 +236,51 @@ fn ns_control_size(size: ControlSize) -> NSControlSize {
     }
 }
 
+/// A switch's size on the running system: 54×24 on macOS 26, 42×25 on
+/// macOS 15. AppKit draws an `NSSwitch` at this size whatever its frame is.
+fn switch_metrics(mtm: MainThreadMarker, size: ControlSize) -> ControlMetrics {
+    let default = DefaultMetrics.control_metrics(WidgetKind::Switch, size);
+    let switch = NSSwitch::new(mtm);
+    super::button::set_switch_size(&switch, ns_control_size(size));
+    let fit = switch.fittingSize();
+    match fit.width > 0.0 && fit.height > 0.0 {
+        true => default.with_default_size(
+            Some((fit.width as f32).ceil()),
+            Some((fit.height as f32).ceil()),
+        ),
+        false => default,
+    }
+}
+
 /// Conformance uses the reference's control sizes and clock, but AppKit
-/// still takes a real gutter out of a scroll view. The reference shares
-/// these metrics with the native core.
-pub(super) struct ConformanceMetrics(pub(super) ScrollMetrics);
+/// still takes a real gutter out of a scroll view and draws a switch at the
+/// one size the running system has. The reference shares these metrics with
+/// the native core.
+#[derive(Clone)]
+pub(super) struct ConformanceMetrics {
+    pub(super) scroll: ScrollMetrics,
+    /// Small, Regular and Large.
+    switches: [ControlMetrics; 3],
+}
+
+impl ConformanceMetrics {
+    pub(super) fn new(mtm: MainThreadMarker, scroll: ScrollMetrics) -> Self {
+        Self {
+            scroll,
+            switches: [ControlSize::Small, ControlSize::Regular, ControlSize::Large]
+                .map(|size| switch_metrics(mtm, size)),
+        }
+    }
+}
 
 impl PlatformMetrics for ConformanceMetrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
-        DefaultMetrics.control_metrics(kind, size)
+        match (kind, size) {
+            (WidgetKind::Switch, ControlSize::Small) => self.switches[0],
+            (WidgetKind::Switch, ControlSize::Regular) => self.switches[1],
+            (WidgetKind::Switch, ControlSize::Large) => self.switches[2],
+            _ => DefaultMetrics.control_metrics(kind, size),
+        }
     }
 
     fn body_font(&self) -> TextStyle {
@@ -271,7 +296,7 @@ impl PlatformMetrics for ConformanceMetrics {
     }
 
     fn scroll_metrics(&self) -> ScrollMetrics {
-        self.0
+        self.scroll
     }
 
     /// A table's scroll bars are overlays whatever the user's are.
