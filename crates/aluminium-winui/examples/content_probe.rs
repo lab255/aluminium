@@ -522,7 +522,7 @@ mod probe {
         let ui = || {
             Column::new()
                 .child(plain("one"))
-                .child(TextInput::new().control_style(ControlStyle::Native))
+                .child(TextArea::new())
                 .into()
         };
         let window = Window::new("Refused", ui);
@@ -530,7 +530,7 @@ mod probe {
             .window(window)
             .run_with(WinUiBackend::new().in_shell())
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("TextInput"));
+        let named = matches!(&done, Err(error) if error.contains("TextArea"));
         check("what is not there is named", named, done);
     }
 
