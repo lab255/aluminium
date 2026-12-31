@@ -564,6 +564,20 @@ impl Page {
         panic!("clicking #{element} had no effect");
     }
 
+    /// The web view's top-left corner in its window. A snapshot's frame will
+    /// not do: it is relative to the native parent, such as a dialog's panel.
+    fn origin(&self) -> (f32, f32) {
+        let view = self.driver.view(self.id).expect("view");
+        let content = view.window().expect("window").contentView();
+        let content = content.expect("content view");
+        let rect = view.convertRect_toView(view.bounds(), Some(&content));
+        let top = match content.isFlipped() {
+            true => rect.origin.y,
+            false => content.bounds().size.height - rect.origin.y - rect.size.height,
+        };
+        (rect.origin.x as f32, top as f32)
+    }
+
     /// Click element `#element` with real mouse events at its centre.
     fn click(&mut self, element: &str) {
         bring_to_front(&mut self.driver, self.window);
@@ -572,9 +586,9 @@ impl Page {
              return (r.left + r.width / 2) + ',' + (r.top + r.height / 2); }})()"
         ));
         let (x, y) = rect.split_once(',').expect("x,y");
-        let frame = self.driver.snapshot(self.id).expect("snapshot").frame;
-        let x = frame.x + x.parse::<f32>().expect("x");
-        let y = frame.y + y.parse::<f32>().expect("y");
+        let (left, top) = self.origin();
+        let x = left + x.parse::<f32>().expect("x");
+        let y = top + y.parse::<f32>().expect("y");
         let (driver, window) = (&mut self.driver, self.window);
         driver.pointer_move(window, x, y).expect("hover");
         driver.run_for(Duration::from_millis(50));
