@@ -172,6 +172,8 @@ for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/supp
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
 plan "push, WinUI preview"           "winui=true winui_content=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs
+CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true $ALL true true true" push "" "" ""
+CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"
 plan "draft, the preview's notes"    "$LINUX false false false" pull_request true "" crates/aluminium-winui/README.md
 plan "draft, the rest of Win32"      "$LINUX false false false" pull_request true "" crates/aluminium-windows/src/win32/app.rs
 plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
@@ -246,6 +248,14 @@ check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
   || fail "check has no more time on main than on a pull request"
 if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
+# A push plans for everything since main's last green run, and for all of it
+# when that is not known. That needs the history.
+plan_job=$(awk '/^  plan:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+for line in 'if ! CHANGED=$(.github/scripts/ci-changed.sh); then CHANGED_UNKNOWN=true; fi' \
+  "fetch-depth: \${{ github.event_name == 'push' && '0' || '2' }}" \
+  'export EVENT DRAFT LABELS CHANGED CHANGED_UNKNOWN PLATFORMS CAPTURES_ONLY'; do
+  grep -qF -- "$line" <<<"$plan_job" || fail "the plan job has no: $line"
+done
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
   fail "the workflow filters on a label event"
