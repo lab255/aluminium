@@ -207,7 +207,8 @@ export class DevApp {
   }
 }
 
-export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks', 'names', 'outside'];
+// Node needs a compiler for `.tsx`: test/jsx.test.mjs of the React package has it.
+export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks', 'names', 'outside', ...(typeof Bun === 'undefined' ? [] : ['tsx'])];
 
 /** Play test/dev/<name>.json. */
 export async function playDevSession(host, name) {

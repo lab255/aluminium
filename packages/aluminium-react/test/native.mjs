@@ -7,7 +7,6 @@
 // `alu-node run` runs it, in the backend's own loop.
 //
 //   cargo build -p aluminium-node --features native-driver --target-dir <dir>
-//   npm run build:examples
 //   ALUMINIUM_NATIVE_DRIVER=<its library> node test/native.mjs
 //
 // It opens windows, so it needs a display. ALUMINIUM_NODE_ADDON, or the staged
@@ -24,7 +23,7 @@ import { hasTestDriver } from '../../scripts/stage.mjs';
 const DEADLINE = 60_000;
 const examples = {
   'signals example': fileURLToPath(new URL('../../../examples/temperature.ts', import.meta.url)),
-  'React example': fileURLToPath(new URL('../dist/temperature.js', import.meta.url)),
+  'React example': fileURLToPath(new URL('../examples/temperature.tsx', import.meta.url)),
 };
 const cli = fileURLToPath(new URL('../../aluminium-node/bin/alu-node.js', import.meta.url));
 
