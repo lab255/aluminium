@@ -1132,7 +1132,7 @@ fn press(
         return;
     }
     {
-        let _press = super::focus::PointerPress::enter(shared, true);
+        let _press = super::widget_focus::PointerPress::enter(shared, true);
         // SAFETY: a live window of this thread.
         unsafe {
             let _ = SetFocus(Some(hwnd));

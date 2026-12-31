@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, SendMessageW, GA_ROOT, MSG, WM_CHANGEUISTATE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
 };
 
-use super::focus::is_pointer_press;
 use super::procs::focus_cues_shown;
+use super::widget_focus::is_pointer_press;
 
 const UIS_SET: usize = 1;
 const UIS_CLEAR: usize = 2;

@@ -64,10 +64,10 @@ use aluminium_core::protocol::{
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
 use super::drawn_menu::{self, End};
 use super::driver::MenuPick;
-use super::focus::focus_owner;
 use super::lifecycle::quit_explicitly;
 use super::state::{Shared, State};
 use super::util::{key, signed_x, signed_y, wide};
+use super::widget_focus::focus_owner;
 use crate::drawn_menu_logic::Anchor;
 use crate::logic::to_pt;
 use crate::menu_logic::{self, CommandIds};
@@ -735,7 +735,7 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
             let ours = !focus.0.is_null() && {
                 let root = GetAncestor(focus, GA_ROOT);
                 shared.state.try_borrow().is_ok_and(|st| {
-                    let owner = super::focus::focus_owner(&st, focus);
+                    let owner = super::widget_focus::focus_owner(&st, focus);
                     st.shell.window_ids.contains_key(&key(root))
                         && !owner.is_some_and(|id| super::keyboard::behind_modal(&st, id))
                 })

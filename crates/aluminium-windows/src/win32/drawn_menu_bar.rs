@@ -1701,7 +1701,7 @@ fn borrow_page(shared: &Shared, window: WindowId, root: HWND) {
     let page = shared.state.try_borrow().ok().and_then(|st| {
         // SAFETY: a plain query.
         let focus = unsafe { GetFocus() };
-        let id = super::focus::focus_owner(&st, focus)?;
+        let id = super::widget_focus::focus_owner(&st, focus)?;
         let w = st.content.widgets.get(&id.0)?;
         (w.kind == WidgetKind::WebView).then_some(w.hwnd)
     });
@@ -1831,7 +1831,7 @@ pub(super) fn filter(shared: &Rc<Shared>, msg: &MSG) -> bool {
             return true;
         }
     }
-    let press = super::focus::is_pointer_press(msg.message);
+    let press = super::widget_focus::is_pointer_press(msg.message);
     if !of_keyboard && !press {
         return false;
     }

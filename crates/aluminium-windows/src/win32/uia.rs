@@ -30,9 +30,9 @@ use std::fmt::Write as _;
 use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
 
 use super::a11y::{HEADING_CONTROL_TYPE, SWITCH_CONTROL_TYPE};
-use super::focus::focus_owner;
 use super::state::Shared;
 use super::util::{key, ComGuard};
+use super::widget_focus::focus_owner;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};

@@ -30,10 +30,10 @@ use aluminium_core::protocol::{
 };
 
 use super::dispatch::dispatch_event;
-use super::focus::{can_take_focus, focus_owner};
 use super::order::document_children;
 use super::state::{Shared, State};
 use super::util::key;
+use super::widget_focus::{can_take_focus, focus_owner};
 use crate::logic::{
     equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
 };

@@ -536,7 +536,7 @@ fn page_focus(shared: &Shared, owner: HWND) -> Option<Borrowed> {
     let mut st = shared.state.try_borrow_mut().ok()?;
     // SAFETY: a plain query.
     let focus = unsafe { GetFocus() };
-    let view = super::focus::focus_owner(&st, focus)?;
+    let view = super::widget_focus::focus_owner(&st, focus)?;
     let w = st.content.widgets.get(&view.0)?;
     if w.kind != WidgetKind::WebView {
         return None;
@@ -1071,7 +1071,7 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
     // Not a report that comes late, of the focus the menu borrowed.
     let in_page = shared.state.try_borrow().is_ok_and(|st| {
         // SAFETY: a plain query.
-        let focus = super::focus::focus_owner(&st, unsafe { GetFocus() });
+        let focus = super::widget_focus::focus_owner(&st, unsafe { GetFocus() });
         let widget = focus.and_then(|id| st.content.widgets.get(&id.0));
         widget.is_some_and(|w| w.kind == WidgetKind::WebView)
     });
@@ -1698,7 +1698,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
                 super::drawn_menu_bar::switch(shared, window, to, false, held);
                 return true;
             }
-            (Some(to), m) if super::focus::is_pointer_press(m) => {
+            (Some(to), m) if super::widget_focus::is_pointer_press(m) => {
                 if to == slot {
                     close(shared, End::Dismissed);
                 } else {
@@ -1726,7 +1726,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
             true
         }
         WM_MOUSEHWHEEL => true,
-        m if super::focus::is_pointer_press(m) => {
+        m if super::widget_focus::is_pointer_press(m) => {
             let Some((level, spot)) = hit else {
                 close(shared, End::Dismissed);
                 // The press goes on to what is there, but for the button

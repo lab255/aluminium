@@ -514,7 +514,7 @@ pub(super) struct Shared {
     pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
     /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
     pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
-    /// A pointer press is being delivered (`focus::PointerPress`): the
+    /// A pointer press is being delivered (`widget_focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
     /// The accessibility annotation service, created on first use
