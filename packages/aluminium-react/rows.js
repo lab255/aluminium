@@ -10,7 +10,15 @@ import { signal, __renderer as seam } from 'aluminium';
 import { host, ThemeContext } from './host.js';
 import { CELLS, Container, containerView, handled, portalInto } from './renderer.js';
 
-/** The cells of one list that are on screen. */
+/** The cells of one list that are on screen.
+ *
+ *  The core releases a cell when its row leaves the screen, but also when it makes
+ *  the row anew: then it asks for the same cell again. It does not say which it is.
+ *  So a cell is one of two things: held, with a view, or released, without. The
+ *  components of a released one stay until the core has had all that it was sent by
+ *  then (`goes` is the number of that answer). If it has not asked again, they go
+ *  (`answered`). While React hides the list no answer counts: it is asked anew when
+ *  the list is shown. A cell whose row is no longer in the data goes at once. */
 class Cells {
   constructor() {
     this.shown = new Map(); // by the id that the core asked with
@@ -18,9 +26,8 @@ class Cells {
     this.version = 0;
     this.listeners = new Set();
     this.count = 0;
-    this.hidden = false; // with the list, by Suspense or Activity
-    this.keeps = false; // see `hide`
-    this.ask = null;
+    this.visible = false; // not before React has shown it, nor while that hides it
+    this.ask = null; // for an answer once the core has had what is queued now: its number
     this.subscribe = (listener) => {
       this.listeners.add(listener);
       return () => this.listeners.delete(listener);
@@ -31,11 +38,10 @@ class Cells {
    *  the row's text changed, and before it releases what the row had: that is made
    *  anew then, of the same components. */
   show(entry, id) {
-    this.asks();
     let cell = this.shown.get(id);
     if (cell === undefined) {
       // `filled`: React has put in what it shows. `attach`: what waits for that.
-      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new Container(), view: null, filled: false, attach: null };
+      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new Container(), view: null, goes: 0, filled: false, attach: null };
       this.shown.set(id, cell);
       this.render(cell);
       this.changed();
@@ -43,9 +49,7 @@ class Cells {
     const view = containerView(cell.container, () => {
       if (cell.view !== view || this.shown.get(id) !== cell) return;
       cell.view = null;
-      if (this.keeps) return this.asks();
-      this.shown.delete(id);
-      this.changed();
+      if (this.visible) cell.goes = this.ask();
     });
     return (cell.view = view);
   }
@@ -62,25 +66,18 @@ class Cells {
       cell.attach = null;
     }
   }
-  /** The core releases the cells of a list that is hidden, and asks for them when
-   *  it is shown again. Their components stay for that, as React has it for all
-   *  that it hides. The core does both at once for all that are on screen, however
-   *  long after: with the first, `ask` is called, to have `answered` after the last. */
-  hide(hidden, ask) {
-    if (hidden === this.hidden) return;
-    this.hidden = hidden;
-    this.keeps = true;
-    this.ask = hidden ? null : ask;
+  /** React shows the list, or Suspense or Activity hides it. */
+  see(visible) {
+    this.visible = visible;
+    if (!visible) return;
+    // What was released goes with an answer that is still to come.
+    for (const cell of this.shown.values()) if (cell.view === null) cell.goes = this.ask();
   }
-  asks() {
-    this.ask?.();
-    this.ask = null;
-  }
-  answered() {
-    if (this.hidden || !this.keeps) return;
-    this.keeps = false;
+  /** The answer `number` is there. */
+  answered(number) {
+    if (!this.visible) return;
     let changed = false;
-    for (const [id, cell] of this.shown) if (cell.view === null) changed = this.shown.delete(id);
+    for (const [id, cell] of this.shown) if (cell.view === null && cell.goes <= number) changed = this.shown.delete(id);
     if (changed) this.changed();
   }
   render(cell) {
@@ -93,8 +90,9 @@ class Cells {
     }
   }
   /** The rows changed, or the functions did: with those every row is made again. */
-  settled({ accessory }, isRow) {
+  settled({ accessory }, isRow, ask) {
     this.accessory = accessory;
+    this.ask = ask;
     let changed = false;
     for (const [id, cell] of this.shown) {
       const there = isRow(cell.entry, id);
@@ -118,11 +116,20 @@ class Cells {
 
 const CellViews = memo(function CellViews({ cells }) {
   useSyncExternalStore(cells.subscribe, cells.now);
-  const shown = [...cells.shown.values()];
+  // React ends this effect too when it hides the list, and runs it again after.
+  useLayoutEffect(() => {
+    cells.see(true);
+    return () => cells.see(false);
+  }, [cells]);
+  return createElement(Portals, { cells, shown: [...cells.shown.values()] });
+});
+/** On its own: where a component renders children from a store, React 19.3 loses
+ *  some that it hid while another one waited (not where they are its props). */
+function Portals({ cells, shown }) {
   useLayoutEffect(() => cells.filled(shown));
   // A row that waits for its data has an empty cell: the others stay, and so does the list.
   return shown.map((cell) => portalInto(createElement(Suspense, null, cell.element), cell.container, cell.key));
-});
+}
 
 const isSignal = (value) => typeof value?.get === 'function' && typeof value.set === 'function';
 const defaultOf = (name) => `default${name[0].toUpperCase()}${name.slice(1)}`;

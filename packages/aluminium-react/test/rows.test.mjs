@@ -19,7 +19,8 @@ const shows = (s, text) => {
   const hidden = (w) => w !== undefined && (w.hidden || Object.values(w.parent).some((id) => hidden(all.get(id))));
   return [...all.values()].some((w) => w.text === text && !hidden(w));
 };
-/** The timer with which a list hears that the core has asked for all that it wants. */
+/** The timer with which a list hears that the core has asked for all that it wants:
+ *  what is in the rows that left the screen goes then. */
 const timer = (s) => s.act({ cmd: 'timers', ms: 1 });
 const table = (s) => s.command({ cmd: 'table' });
 const select = (s, index, modifiers) => s.act({ cmd: 'row', index, do: 'click', ...(modifiers && { modifiers }) });
@@ -99,6 +100,7 @@ test('a component in a row keeps its state while the row is on screen: sorted, e
     assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else: the core asks for the view again');
     await s.app('set', { row: 'other' });
     assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0']);
+    await timer(s);
     assert.deepEqual((await did(s, true)).filter((l) => !l.startsWith('render')), [], 'no effect ended');
     await s.act(click('+2'));
     assert.deepEqual(cells(s), ['X: 3', 'n1: 0', 'n3: 0', 'n4: 0'], 'its button is the new one');
@@ -126,6 +128,7 @@ test('what a component in a row keeps goes when the row scrolls away, and its ef
   assert.ok(cells(s).includes('n2: 1'));
   await did(s);
   await s.act({ cmd: 'scrollRows', top: 100 });
+  await timer(s);
   assert.ok((await did(s, true)).includes('out 2'));
   assert.ok(cells(s).length < 60 && cells(s).includes('n101: 0'), cells(s).join());
   await s.act({ cmd: 'scrollRows', top: 0 });
@@ -426,6 +429,7 @@ test('what is in the rows keeps its state while a Suspense around the list hides
     if (buildRows === 'all') continue;
     // Only for that: afterwards what scrolls away goes, as before.
     await s.act({ cmd: 'scrollRows', top: 100 });
+    await timer(s);
     assert.ok((await did(s, true)).includes('out 2'));
     await s.act({ cmd: 'scrollRows', top: 0 });
     assert.ok(cells(s).includes('n2: 0'), cells(s).join());
@@ -454,6 +458,64 @@ test('rows that are elsewhere when a Suspense around the list shows it again are
   await timer(s);
   assert.ok((await did(s, true)).includes('out 2'));
   assert.equal((await s.app('held')).cells, cells(s).length);
+  await sound(s);
+});
+
+test('what is released while the list is hidden is looked at when it is shown: rows that are back keep their state', async () => {
+  const s = await rows({ buildRows: 'visible', items: some(200) });
+  await s.act(click('+2'));
+  const scroll = async (top) => {
+    await s.act({ cmd: 'scrollRows', top });
+    await timer(s);
+  };
+  await s.app('set', { hides: true });
+  await scroll(100);
+  await scroll(0);
+  await s.app('set', { hides: false });
+  await timer(s);
+  assert.ok(cells(s).includes('n2: 1'), cells(s).join());
+  // And those that are not back go.
+  await s.app('set', { hides: true });
+  await scroll(100);
+  await s.app('set', { hides: false });
+  await timer(s);
+  assert.ok(cells(s).includes('n101: 0') && !cells(s).includes('n2: 1'), cells(s).join());
+  const log = await did(s, true);
+  assert.equal(log.filter((l) => l.startsWith('in ')).length - log.filter((l) => l.startsWith('out ')).length, cells(s).length, 'effects');
+  assert.equal((await s.app('held')).cells, cells(s).length);
+  await sound(s);
+});
+
+test('an answer from before the core released a cell says nothing of it', async () => {
+  const s = await rows({ items: some(200) });
+  await s.act({ cmd: 'scrollRows', top: 100 });
+  await did(s);
+  // What was at the top was asked about. The app hears of the answer after the rows
+  // from 100 on are released as well.
+  await queued(s, [{ cmd: 'scrollRows', top: 0 }, () => s.settle(), { cmd: 'timers', ms: 1 }], { asOne: false });
+  assert.ok(!(await did(s, true)).includes('out 101'));
+  await timer(s);
+  assert.ok((await did(s, true)).includes('out 101'));
+  assert.equal((await s.app('held')).cells, cells(s).length);
+  await sound(s);
+});
+
+test('all that is in the rows comes back when one went before, and two hide the list in turn', async () => {
+  const s = await rows({ buildRows: 'visible', beside: false });
+  await s.act(click('+2'));
+  await s.app('set', { items: some(3) });
+  await timer(s);
+  await s.app('set', { beside: true });
+  await s.app('set', { hides: true });
+  await s.app('set', { beside: false });
+  await s.app('set', { hides: false });
+  await timer(s);
+  await until(s, () => cells(s).length === 3, 'the three');
+  assert.deepEqual(cells(s), ['n1: 0', 'n2: 1', 'n3: 0']);
+  const log = await did(s, true);
+  for (const id of [1, 2, 3]) assert.equal(log.filter((l) => l === `in ${id}`).length - log.filter((l) => l === `out ${id}`).length, 1, log.join());
+  await s.app('unmount');
+  assert.equal((await did(s, true)).filter((l) => l.startsWith('out ')).length, 3);
   await sound(s);
 });
 
@@ -545,10 +607,10 @@ test('4: nothing is held after 10,000 rows have scrolled by, nor when the list g
   // The same thousand ten times over: a step takes the core longer for each row that it has measured.
   for (let step = 0; step < 500; step++) {
     s.command({ cmd: 'scrollRows', top: (step * 22) % 990 });
-    await s.settle();
+    await timer(s);
   }
   s.command({ cmd: 'scrollRows', top: 0 });
-  await s.settle();
+  await timer(s);
   assert.deepEqual(await s.app('held'), start);
   assert.equal((await s.app('audit')).here, nodes);
   // Each row was asked for its accessory once for its record, and each time that it came on screen.

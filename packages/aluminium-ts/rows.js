@@ -371,6 +371,10 @@ class Rows {
     /** Whether the timer that ends this runs, and whether to start it again then. */
     this.waiting = false;
     this.asked = false;
+    this.timer = null; // the op that starts it
+    this.answers = 0; // how many there were
+    this.closed = false;
+    this.asks = () => this.ask();
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
     /** Whether some of what changed here was not sent. */
@@ -442,7 +446,7 @@ class Rows {
 
   /** Have who renders the cells look which are still a row's, and what these show. */
   tellHost() {
-    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id));
+    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id), this.asks);
   }
 
   /** The items could not be shown. The rows stay as they are, unless those are
@@ -732,20 +736,25 @@ class Rows {
 
   /** The core has had the timer that `late` asked for, and so all before it. */
   answered() {
+    this.how.cells?.host.answered(++this.answers);
     this.waiting = this.asked;
     if (this.asked) return void ((this.asked = false), this.startTimer());
     this.left = null;
-    this.how.cells?.host.answered();
   }
 
-  /** Have `answered` run once the core has had what is queued now. */
+  /** Have `answered` run once the core has had what is queued now, and say which
+   *  answer that is. A timer that is not sent yet will do. Once the list is gone
+   *  there is none. */
   ask() {
-    if (this.waiting) this.asked = true;
-    else this.startTimer();
+    if (this.closed) return this.answers;
+    if (!this.waiting) this.startTimer();
+    else if (!I.isApart(this.timer)) this.asked = true;
     this.waiting = true;
+    return this.answers + (this.asked ? 2 : 1);
   }
   startTimer() {
-    I.emitApart({ StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } });
+    this.timer = { StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } };
+    I.emitApart(this.timer);
   }
 
   /** The user did `event` in the list. A double click on a row that is gone is
@@ -882,6 +891,7 @@ class Rows {
   }
 
   close() {
+    this.closed = true;
     this.reader?.close();
     this.reader = null;
     this.scope?.dispose();
