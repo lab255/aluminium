@@ -41,6 +41,7 @@ export const SplitView = host('SplitView');
 export const Pane = host('Pane');
 export const WebView = host('WebView');
 export const LogView = host('LogView');
+export const CellGrid = host('CellGrid');
 export const Icon = host('Icon');
 export const Surface = host('Surface');
 export const Text = host('Text');

@@ -1,9 +1,9 @@
 // What the types take and what they refuse. Each `@ts-expect-error` has to be one.
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Shape, Sidebar, signal, Slider,
+  Button, CellGrid, cellStyle, cellWidth, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Shape, Sidebar, signal, Slider,
   StatusBar, Table, Tabs, Text, TextArea, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
-  type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
+  type CellGridHandle, type CellInput, type CellSize, type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
 } from '@able.online/aluminium-react';
 
 const count = signal(0);
@@ -45,6 +45,29 @@ export function Takes({ children }: { children?: ReactNode }) {
       <LogView ref={(handle) => handle?.append('line')} />
       <WebView url="app://index.html" ref={(handle) => handle?.reload()} />
     </Page>
+  );
+}
+
+const prompt = cellStyle({ foreground: 'green', bold: true });
+export function Grids() {
+  const grid = useRef<CellGridHandle>(null);
+  grid.current?.update((frame) => frame.clearAll().put(0, 0, '$', prompt).cursor({ row: 0, column: cellWidth('$') }));
+  grid.current?.requestFrame((frame) => frame.scroll(0, 24, 1).title('make'));
+  const rows: number = grid.current ? 1 : 0;
+  return (
+    <VStack>
+      <CellGrid ref={grid} label="Terminal" grow={1} autoFocus onInput={(input: CellInput) => void (input.type === 'text' && input.text)} />
+      <CellGrid columns={80} rows={24 + rows} mode="readOnly" contextMenu={false} onResize={({ columns }: CellSize) => void columns} onClear={() => {}} />
+      <CellGrid contextMenu={[{ title: 'Mine', onInvoke() {} }]} history={0} palette={[]} />
+      {/* @ts-expect-error: it has no children */}
+      <CellGrid>text</CellGrid>
+      {/* @ts-expect-error: what it shows is written through its ref */}
+      <CellGrid text="a" />
+      {/* @ts-expect-error: a handle is React's ref */}
+      <CellGrid handle={grid.current} />
+      {/* @ts-expect-error: the handle of a grid is not a list's */}
+      <CellGrid ref={(handle: RowsHandle<number> | null) => void handle} />
+    </VStack>
   );
 }
 

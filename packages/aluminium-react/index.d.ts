@@ -13,6 +13,7 @@ export {
   batch,
   capabilities,
   cellStyle,
+  cellWidth,
   computed,
   designKit,
   invokeCommand,
@@ -25,7 +26,7 @@ export {
   signal,
 } from '@able.online/aluminium';
 export type {
-  AlertButton, AlertOptions, ColumnWidth, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, TableSort, Theme, ToastOptions,
+  AlertButton, AlertOptions, CellCursor, CellFrame, CellGridHandle, CellInput, CellLine, CellSize, CellStyle, CellStyleOptions, ColumnWidth, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, TableSort, Theme, ToastOptions,
   WindowHandle,
 } from '@able.online/aluminium';
 

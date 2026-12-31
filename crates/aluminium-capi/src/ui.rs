@@ -362,9 +362,8 @@ pub fn ui_types() -> String {
     out
 }
 
-/// The kinds whose component in `@able.online/aluminium-react` is written by hand
-/// (`List`, `Table`), or that it has none for yet.
-const NOT_IN_REACT: [&str; 3] = ["List", "Table", "CellGrid"];
+/// The kinds whose component in `@able.online/aluminium-react` is written by hand.
+const NOT_IN_REACT: [&str; 2] = ["List", "Table"];
 
 fn in_react() -> impl Iterator<Item = &'static CompositeSpec> {
     registry()
