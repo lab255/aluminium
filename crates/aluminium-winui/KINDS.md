@@ -300,7 +300,26 @@ input: `kinds_probe first`, `second` and `third`.
   focus goes, the group gives it to its first row; ours lets the group's layout run and then focuses the
   chosen row.
 
-## 5. For docs/WINUI.md: restrictions of the preview
+## 5. `TextInput` and `Scroll`
+
+Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
+`behind`, and by `kinds_probe text`.
+
+- **XAML tells of an edit late** (`TextChanged` comes in a later turn). So before
+  the content tells anything else, or writes a text, the field is asked for its
+  text and the edit is told first. The same text told late is dropped.
+- **A write that crosses an edit is not applied.** The edit says so in its turn
+  (`discarded_text`), and the core writes again.
+- **`TextCompositionEnded` does not say how it ended.** That a composition was cancelled is told by its last draft, which is empty,
+  or by the text of the next turn, which is the one from before.
+- **The field's value** is given to UI Automation by our own peer, which refuses a
+  write while a dialog blocks the window.
+- Without its box (`Borderless`) the field keeps the width of its border, so that
+  the text stays in its place, and its colours are transparent.
+- `ScrollViewer` puts content that is smaller than the view in its middle; ours is
+  at the top left.
+
+## 6. For docs/WINUI.md: restrictions of the preview
 
 - A surface with round corners and a background costs about 0.4 MB while it is
   on screen, a shadow 0.5 to 0.75 MB more; square surfaces cost next to nothing.

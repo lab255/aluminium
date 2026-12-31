@@ -10,13 +10,14 @@
 //!
 //! The place is `EventsSource`: XAML gives other programs that peer wherever
 //! it has the control's own (`GetAPEventsSource`), which is how its lists
-//! stand in for the rows. Two things do not go through it:
+//! stand in for the rows. Three things do not go through it:
 //!
 //! - **Neighbours.** XAML finds them by looking for the very peer it asks
 //!   among the children of the peer above, where the control's own is. So ours
 //!   lets that one answer, and the window's widgets are in a panel that has a
 //!   peer ([`root`]): without one above, XAML looks in another way, which the
 //!   control's own peer has no part in.
+//! - **The value of a text field**, which our peer has itself ([`Asking`]).
 //! - **The rows of a drop-down.** The control's own peer makes theirs. So a
 //!   `ComboBox` derives from XAML's and makes a peer of ours itself. All
 //!   controls would do as well, but nothing can derive from `ToggleSwitch`.
@@ -25,7 +26,7 @@
 use std::rc::Rc;
 
 use windows_collections::{IIterable, IVector, IVectorView};
-use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HSTRING};
+use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, HSTRING};
 
 use super::compose::{composed, Base, WithBase};
 use super::local::{on_thread, OneThread};
@@ -72,7 +73,9 @@ own! {
     Button: ButtonAutomationPeer,
     CheckBox: CheckBoxAutomationPeer,
     RadioButton: RadioButtonAutomationPeer,
+    ScrollViewer: ScrollViewerAutomationPeer,
     Slider: SliderAutomationPeer,
+    TextBox: TextBoxAutomationPeer,
     ToggleSwitch: ToggleSwitchAutomationPeer,
 }
 
@@ -279,9 +282,53 @@ impl IItemsControlAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 }
 
+implement_decl! {
+    impl Asking as Asking_Impl: [IValueProvider]
+}
+
+/// The value of a text field for assistive technology, refused while the field
+/// cannot be used, as the other actions are.
+struct Asking {
+    field: OneThread<ITextBox>,
+    usable: OneThread<Usable>,
+}
+
+impl IValueProvider_Impl for Asking_Impl {
+    fn IsReadOnly(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn Value(&self) -> Result<HSTRING> {
+        self.field.get().Text().map(Into::into)
+    }
+
+    fn SetValue(&self, value: &HSTRING) -> Result<()> {
+        /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
+        const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
+        let field = self.field.get();
+        if !(self.usable.get())() || !field.cast::<IControl>()?.IsEnabled()? {
+            return Err(NOT_ENABLED.into());
+        }
+        field.SetText(&value.to_string_lossy())
+    }
+}
+
 impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn GetPatternCore(&self, patternInterface: PatternInterface) -> Result<IInspectable> {
-        self.base()?.GetPatternCore(patternInterface)
+        // SAFETY: called from the object's own methods only.
+        let field = match patternInterface {
+            PatternInterface::Value => unsafe { self.base.get::<TextBoxAutomationPeer>() }.ok(),
+            _ => None,
+        };
+        let Some(field) = field else {
+            return self.base()?.GetPatternCore(patternInterface);
+        };
+        let owner = field.cast::<IFrameworkElementAutomationPeer>()?.Owner()?;
+        let asking = IValueProvider::from(Asking {
+            field: OneThread::new(owner.cast()?),
+            usable: OneThread::new(self.usable.get().clone()),
+        });
+        asking.cast()
     }
 
     fn GetAutomationControlTypeCore(&self) -> Result<AutomationControlType> {

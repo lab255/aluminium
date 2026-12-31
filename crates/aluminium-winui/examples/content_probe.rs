@@ -11,6 +11,10 @@ fn main() {}
 mod desk;
 
 #[cfg(target_os = "windows")]
+#[path = "support/compose_text.rs"]
+mod compose_text;
+
+#[cfg(target_os = "windows")]
 fn main() {
     probe::main();
 }
@@ -21,6 +25,8 @@ mod probe {
     mod ends_cases;
     mod kinds_cases;
     mod review_cases;
+    mod scroll_cases;
+    mod text_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -90,6 +96,10 @@ mod probe {
             "rows-keys" => kinds_cases::rows_change_by_keys(),
             "rows-stay" => kinds_cases::rows_stay(),
             "close-open" => kinds_cases::close_open(),
+            "scroll" => scroll_cases::scroll(),
+            "scroll-start" => scroll_cases::at_start(),
+            "text" => text_cases::text(),
+            "text-compose" => text_cases::composed(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),

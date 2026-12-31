@@ -11534,9 +11534,25 @@ windows_core::imp::define_winrt_interface!(
     IFrameworkElementAutomationPeer_Vtbl,
     0x7dab4f24_605c_51cb_87db_3eed1b9fb37b
 );
+impl IFrameworkElementAutomationPeer {
+    pub fn Owner(&self) -> windows_core::Result<UIElement> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Owner)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
 #[repr(C)]
 pub struct IFrameworkElementAutomationPeer_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+    pub Owner: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IFrameworkElementAutomationPeerFactory,
@@ -15646,6 +15662,31 @@ pub struct IScrollViewer_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IScrollViewerAutomationPeer,
+    IScrollViewerAutomationPeer_Vtbl,
+    0x25394bad_6ca2_5e04_95fa_95412c1f80ac
+);
+#[repr(C)]
+pub struct IScrollViewerAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IScrollViewerAutomationPeerFactory,
+    IScrollViewerAutomationPeerFactory_Vtbl,
+    0x3f1578f9_60ec_5f7c_8d11_10c535a75a12
+);
+#[repr(C)]
+pub struct IScrollViewerAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstanceWithOwner: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IScrollViewerViewChangedEventArgs,
     IScrollViewerViewChangedEventArgs_Vtbl,
     0xbf7bb85b_1d46_5004_a370_ecb626630588
@@ -17108,6 +17149,28 @@ impl ITextBox {
             .ok()
         }
     }
+    pub fn SelectedText(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).SelectedText)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn SetSelectedText(&self, value: &str) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSelectedText)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        }
+    }
     pub fn SelectionLength(&self) -> windows_core::Result<i32> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -17399,6 +17462,41 @@ impl ITextBox {
             ))
         }
     }
+    pub fn SelectionChanging<F>(
+        &self,
+        handler: F,
+    ) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<TextBox>, windows_core::Ref<TextBoxSelectionChangingEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<TextBox, TextBoxSelectionChangingEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<TextBox, TextBoxSelectionChangingEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<TextBox, TextBoxSelectionChangingEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).SelectionChanging)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemoveSelectionChanging,
+            ))
+        }
+    }
     pub fn Select(&self, start: i32, length: i32) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).Select)(
@@ -17456,8 +17554,14 @@ pub struct ITextBox_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    SelectedText: usize,
-    SetSelectedText: usize,
+    pub SelectedText: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetSelectedText: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub SelectionLength:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
     pub SetSelectionLength:
@@ -17570,8 +17674,13 @@ pub struct ITextBox_Vtbl {
     RemoveCuttingToClipboard: usize,
     BeforeTextChanging: usize,
     RemoveBeforeTextChanging: usize,
-    SelectionChanging: usize,
-    RemoveSelectionChanging: usize,
+    pub SelectionChanging: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemoveSelectionChanging:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     pub Select:
         unsafe extern "system" fn(*mut core::ffi::c_void, i32, i32) -> windows_core::HRESULT,
     pub SelectAll: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
@@ -17587,6 +17696,31 @@ pub struct ITextBox_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    ITextBoxAutomationPeer,
+    ITextBoxAutomationPeer_Vtbl,
+    0x9e26139a_0618_56fa_9916_8d5edf564735
+);
+#[repr(C)]
+pub struct ITextBoxAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ITextBoxAutomationPeerFactory,
+    ITextBoxAutomationPeerFactory_Vtbl,
+    0x1e84ac8f_9974_5be1_b6ea_84f309c8b2b8
+);
+#[repr(C)]
+pub struct ITextBoxAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstanceWithOwner: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     ITextBoxFactory,
     ITextBoxFactory_Vtbl,
     0xe1d8b82e_bc60_5d27_b646_5ca4c4a69432
@@ -17600,6 +17734,41 @@ pub struct ITextBoxFactory_Vtbl {
         *mut *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITextBoxSelectionChangingEventArgs,
+    ITextBoxSelectionChangingEventArgs_Vtbl,
+    0x6dce20db_894e_5ff6_825b_f9891af79516
+);
+impl ITextBoxSelectionChangingEventArgs {
+    pub fn Cancel(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Cancel)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetCancel(&self, value: bool) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetCancel)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+pub struct ITextBoxSelectionChangingEventArgs_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    SelectionStart: usize,
+    SelectionLength: usize,
+    pub Cancel:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub SetCancel: unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     ITextChangedEventArgs,
@@ -19811,6 +19980,134 @@ pub struct IUriRuntimeClassFactory_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IValueProvider,
+    IValueProvider_Vtbl,
+    0x984f11cf_4611_588e_b52e_b96a12322c71,
+    b"Microsoft.UI.Xaml.Automation.Provider.IValueProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IValueProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IValueProvider {
+    pub fn IsReadOnly(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsReadOnly)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Value(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Value)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn SetValue(&self, value: &str) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetValue)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        }
+    }
+}
+impl windows_core::RuntimeName for IValueProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IValueProvider";
+}
+pub trait IValueProvider_Impl: windows_core::IUnknownImpl {
+    fn IsReadOnly(&self) -> windows_core::Result<bool>;
+    fn Value(&self) -> windows_core::Result<windows_core::HSTRING>;
+    fn SetValue(&self, value: &windows_core::HSTRING) -> windows_core::Result<()>;
+}
+impl IValueProvider_Vtbl {
+    pub const fn new<Identity: IValueProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn IsReadOnly<Identity: IValueProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IValueProvider_Impl::IsReadOnly(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn Value<Identity: IValueProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IValueProvider_Impl::Value(this) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn SetValue<Identity: IValueProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IValueProvider_Impl::SetValue(this, &*(&raw const value).cast()).into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            IsReadOnly: IsReadOnly::<Identity, OFFSET>,
+            Value: Value::<Identity, OFFSET>,
+            SetValue: SetValue::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IValueProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IValueProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub IsReadOnly:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub Value: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
@@ -23603,6 +23900,77 @@ unsafe impl Send for ScrollViewer {}
 unsafe impl Sync for ScrollViewer {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScrollViewerAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    ScrollViewerAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    ScrollViewerAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl ScrollViewerAutomationPeer {
+    pub fn CreateInstanceWithOwner_compose<P0, T>(
+        owner: P0,
+        compose: T,
+    ) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<ScrollViewer>,
+        T: windows_core::Compose,
+    {
+        Self::IScrollViewerAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstanceWithOwner)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn IScrollViewerAutomationPeerFactory<
+        R,
+        F: FnOnce(&IScrollViewerAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            ScrollViewerAutomationPeer,
+            IScrollViewerAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for ScrollViewerAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IScrollViewerAutomationPeer>();
+}
+unsafe impl windows_core::Interface for ScrollViewerAutomationPeer {
+    type Vtable = <IScrollViewerAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IScrollViewerAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for ScrollViewerAutomationPeer {
+    type Target = IScrollViewerAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for ScrollViewerAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer";
+}
+unsafe impl Send for ScrollViewerAutomationPeer {}
+unsafe impl Sync for ScrollViewerAutomationPeer {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScrollViewerViewChangedEventArgs(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     ScrollViewerViewChangedEventArgs,
@@ -24815,6 +25183,106 @@ impl windows_core::RuntimeName for TextBox {
 }
 unsafe impl Send for TextBox {}
 unsafe impl Sync for TextBox {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextBoxAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    TextBoxAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    TextBoxAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl TextBoxAutomationPeer {
+    pub fn CreateInstanceWithOwner_compose<P0, T>(
+        owner: P0,
+        compose: T,
+    ) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<TextBox>,
+        T: windows_core::Compose,
+    {
+        Self::ITextBoxAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstanceWithOwner)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn ITextBoxAutomationPeerFactory<
+        R,
+        F: FnOnce(&ITextBoxAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            TextBoxAutomationPeer,
+            ITextBoxAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for TextBoxAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ITextBoxAutomationPeer>();
+}
+unsafe impl windows_core::Interface for TextBoxAutomationPeer {
+    type Vtable = <ITextBoxAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ITextBoxAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for TextBoxAutomationPeer {
+    type Target = ITextBoxAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for TextBoxAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer";
+}
+unsafe impl Send for TextBoxAutomationPeer {}
+unsafe impl Sync for TextBoxAutomationPeer {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextBoxSelectionChangingEventArgs(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    TextBoxSelectionChangingEventArgs,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for TextBoxSelectionChangingEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ITextBoxSelectionChangingEventArgs>();
+}
+unsafe impl windows_core::Interface for TextBoxSelectionChangingEventArgs {
+    type Vtable = <ITextBoxSelectionChangingEventArgs as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID =
+        <ITextBoxSelectionChangingEventArgs as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for TextBoxSelectionChangingEventArgs {
+    type Target = ITextBoxSelectionChangingEventArgs;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for TextBoxSelectionChangingEventArgs {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.TextBoxSelectionChangingEventArgs";
+}
+unsafe impl Send for TextBoxSelectionChangingEventArgs {}
+unsafe impl Sync for TextBoxSelectionChangingEventArgs {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextChangedEventArgs(windows_core::IUnknown);
