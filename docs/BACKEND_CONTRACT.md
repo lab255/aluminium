@@ -293,7 +293,9 @@ rounds what is reported, so the app's value is always on a step, but the
 thumb may rest between two until the next `Value`.
 
 **NumberInput rules:** an arrow click (up/down) changes the value by `Step`,
-clamps it to the range, and emits `ValueChanged`. Typed edits commit on
+clamps it to the range, and emits `ValueChanged`. A number that is typed and
+not committed yet is committed first, with a `ValueChanged` of its own, and
+the click then steps from the value the app leaves there. Typed edits commit on
 **Enter or focus loss**: parse the text; if it parses, clamp to the range
 and emit `ValueChanged`; if it does not parse, revert the display to the
 last committed value and emit **nothing**. Programmatic `Value`/`Range`/
