@@ -830,6 +830,90 @@ fn dragging_selects_unless_the_program_takes_the_mouse() {
     assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
 }
 
+/// A program that hears a press and no release stays in its drag, so it hears
+/// one, once, however the press ends, at the last cell it was told of where the
+/// pointer is taken away. Nothing ends for it that it has not heard begin.
+#[test]
+fn a_reported_press_is_released_however_it_ends() {
+    use CellPointerAction::{Move, Press, Release};
+    let button = PointerButton::Primary;
+    let held = Some(button);
+    let whole = |last| {
+        vec![
+            (Press(button), 0, 1),
+            (Move { held }, 1, 3),
+            (Release(button), 1, last),
+        ]
+    };
+    let mode = signal(CellMouse::Report);
+    let mut g = G::new(move |grid| grid.mouse(mode));
+    let told = |g: &G| -> Vec<_> {
+        let of = |i| match i {
+            CellInput::Pointer(p) => Some((p.action, p.row, p.column)),
+            _ => None,
+        };
+        g.inputs().into_iter().filter_map(of).collect()
+    };
+    for (how, shift, last) in [
+        ("up", Modifiers::NONE, 5),
+        ("cancel", Modifiers::NONE, 3),
+        ("up", Modifiers::SHIFT, 5),
+        ("off, up", Modifiers::NONE, 5),
+        ("off, cancel", Modifiers::NONE, 3),
+    ] {
+        mode.set(CellMouse::Report);
+        g.settle();
+        g.inputs();
+        let (x, y) = g.at(0, 1);
+        g.ui.pointer_down(W, x, y, button);
+        let (x, y) = g.at(1, 3);
+        g.ui.pointer_move(W, x, y);
+        if how.starts_with("off") {
+            mode.set(CellMouse::Select);
+            g.settle();
+        }
+        let id = g.id();
+        let (frame, (x, y)) = (g.ui.absolute_frame(id), g.at(1, 5));
+        if how.ends_with("cancel") {
+            g.ui.pointer_cancel();
+        } else {
+            // With Shift held by the time of the release.
+            let up = PointerEvent::new(id, PointerPhase::Up, x - frame.x, y - frame.y);
+            g.ui.deliver(Event::Pointer(up.button(held).modifiers(shift)));
+        }
+        assert_eq!(told(&g), whole(last), "{how}, {shift:?}");
+        assert_eq!(g.handle.selected_text(), None, "{how}");
+        // Once: what ends nothing says nothing.
+        g.ui.pointer_cancel();
+        assert_eq!(told(&g), [], "{how}: again");
+    }
+    // A drag that selects, by the mode or with Shift, is none of the program's,
+    // whatever the mode is as it ends.
+    for by_shift in [false, true] {
+        for cancelled in [false, true] {
+            mode.set(match by_shift {
+                true => CellMouse::Report,
+                false => CellMouse::Select,
+            });
+            g.settle();
+            g.inputs();
+            let (x, y) = g.at(0, 1);
+            let shift = match by_shift {
+                true => Modifiers::SHIFT,
+                false => Modifiers::NONE,
+            };
+            g.ui.pointer_down_with(W, x, y, button, shift, 1);
+            mode.set(CellMouse::Report);
+            g.settle();
+            match cancelled {
+                true => g.ui.pointer_cancel(),
+                false => g.ui.pointer_up(W, x, y, button),
+            }
+            assert_eq!(told(&g), [], "shift: {by_shift}, cancelled: {cancelled}");
+        }
+    }
+}
+
 #[test]
 fn double_and_triple_clicks_and_alt_drag_select_words_lines_and_blocks() {
     let mut g = G::new(|grid| grid);
