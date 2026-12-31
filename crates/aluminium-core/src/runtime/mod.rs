@@ -674,6 +674,13 @@ impl UiCore {
         self.inner.borrow().tree.document_order()
     }
 
+    /// The native parent of widget `id`, also of one hosted in a table's
+    /// cell, which [`document_order`](Self::document_order) leaves out. For
+    /// test drivers.
+    pub fn native_parent(&self, id: WidgetId) -> Option<NativeParent> {
+        self.inner.borrow().tree.native_parent(id)
+    }
+
     /// Declare what the backend supports. Call before [`UiCore::init`].
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {

@@ -7,7 +7,8 @@ import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;
-const kinds = schema.composites.filter((c) => c.name in kit);
+// A list is of data: rows.test.mjs.
+const kinds = schema.composites.filter((c) => c.name in kit && c.name !== 'List');
 const camel = (name) => (/^[A-Z]+$/.test(name) ? name.toLowerCase() : name[0].toLowerCase() + name.slice(1));
 
 const DATES = { DatePicker: ['2026-01-02', '2026-03-04'], TimePicker: ['10:20', '11:30'], DateTimePicker: ['2026-01-02T10:20', '2026-03-04T11:30'] };
@@ -16,6 +17,9 @@ const SPECIAL = {
   'ColorPicker value': ['#112233', '#445566'],
   'Tabs tabs': [[{ key: 'a', title: 'A' }, { key: 'b', title: 'B', icon: 'star' }], [{ key: 'a', title: 'A' }]],
   'Tabs selected': ['a', 'b'],
+  'Sidebar items': [[{ key: 'a', title: 'A' }, { key: 'b', title: 'B', icon: 'star', section: 'S', badge: '2' }], [{ key: 'b', title: 'B' }]],
+  'Sidebar footer': [[{ key: 'f', title: 'F' }], [{ key: 'g', title: 'G' }]],
+  'Sidebar selected': ['a', 'b'],
   'Icon icon': ['star', 'heart'],
   'Grid columns': [['1fr', '2fr'], ['1fr']],
 };
@@ -127,7 +131,7 @@ offer({
     const kind = kinds.find((k) => k.name === name);
     const own = kind.props.some((p) => p.name === 'a11yLabel');
     const hasLabel = own || kind.clientProps.includes('AccessibilityLabel');
-    const beside = hasLabel ? { name: 'a11yLabel', pair: ['one', 'two'] } : cases.find((c) => c.pair.length === 2 && !c.twoWay && !c.layout && !(c.name in need));
+    const beside = hasLabel ? { name: 'a11yLabel', pair: ['one', 'two'] } : cases.find((c) => c.pair.length === 2 && !c.twoWay && !c.layout && !(c.name in need) && c.name !== 'footer'); // that goes in a record
     flushSync(() => show(element(name, { ...need, ...given, [beside.name]: beside.pair[second ? 1 : 0] })));
     return hasLabel && !own ? '"AccessibilityLabel"' : `"name":"${beside.name}"`;
   },

@@ -87,6 +87,17 @@ impl Kit {
         self.suppress.set(self.suppress.get() - 1);
     }
 
+    /// Set the state of control `hwnd` for the app, which may while the user may
+    /// not, and does not hear of it (`outside.rs`).
+    pub(super) fn set_silently(&self, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
+        self.suppress.set(self.suppress.get() + 1);
+        // SAFETY: a plain message to a live control.
+        unsafe {
+            SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
+        }
+        self.suppress.set(self.suppress.get() - 1);
+    }
+
     /// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
     pub(super) fn select_text(&self, hwnd: HWND, start: usize, end: usize) {
         self.suppress.set(self.suppress.get() + 1);
