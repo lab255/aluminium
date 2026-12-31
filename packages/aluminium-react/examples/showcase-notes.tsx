@@ -9,8 +9,7 @@
 // (Zustand, Jotai and other such libraries do as well.)
 //
 // On Bun:   bun ../aluminium-bun/bin/alu-bun.js run examples/showcase-notes.tsx
-// On Node:  npm run build:examples
-//           node ../aluminium-node/bin/alu-node.js run dist/showcase-notes.js
+// On Node:  node ../aluminium-node/bin/alu-node.js run examples/showcase-notes.tsx
 // Without a window: the same, with --headless.
 
 import { StrictMode, useEffect, useRef, useState, type RefObject } from 'react';
