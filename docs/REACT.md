@@ -107,6 +107,35 @@ run({
 }, <Add />);
 ```
 
+So **`commands`, `toolbar` and `theme` take a signal, not React state**: no
+component renders them. Where they depend on a component's state, let that write
+a signal in an effect, and have the option read it:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { Page, run, showToast, signal, TextInput } from '@aluminium/react';
+
+/** What the commands know of the note. */
+const draft = signal('');
+
+function Note() {
+  const [text, setText] = useState('');
+  useEffect(() => draft.set(text), [text]);
+  return <Page><TextInput a11yLabel="Note" text={text} onInput={setText} /></Page>;
+}
+
+const send = () => showToast(`Sent: ${draft.peek()}`);
+run({
+  title: 'Note',
+  commands: () => ({
+    groups: [{ group: { title: 'Note' }, items: [{ id: 'note.send', title: 'Send', enabled: draft.get() !== '', onInvoke: send }] }],
+  }),
+}, <Note />);
+```
+
+If only the options and one component use it, keep it in the signal alone, as in
+the first example.
+
 One option is React's own. `updates` says when a state change that no handler
 made (a timer, an answer from a server) is rendered:
 
@@ -328,6 +357,57 @@ keyboard in a list with `buildRows="visible"`. So give a field in a row its
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
 `defaultSelected` and `onSelect` are as with other inputs.
 
+### Boxes, scroll views and spacers
+
+`<Surface>` is the themed one (a card, a group, a toolbar), and `<Box>` the bare
+one that you draw yourself. A box stacks what is in it, and has no look but what
+you give it:
+
+```tsx
+import { useState } from 'react';
+import { Box, HStack, Scroll, Spacer, Text, VStack } from '@aluminium/react';
+
+export function Tag({ name, onRemove }: { name: string; onRemove: () => void }) {
+  const [over, setOver] = useState(false);
+  return (
+    <Box
+      a11yRole="button" a11yLabel={`Remove ${name}`} cursor="pointingHand"
+      padding={[10, 4]} cornerRadius={12} background={over ? { system: 'accent' } : '#88888833'}
+      onHover={setOver} onInvoke={onRemove}
+      onKeyDown={({ key }) => key === 'Backspace' && onRemove()}
+    >
+      <Text>{name}</Text>
+    </Box>
+  );
+}
+
+export function Tags({ names, remove }: { names: string[]; remove: (name: string) => void }) {
+  return (
+    <Scroll>
+      <VStack>
+        {names.map((name) => <HStack key={name}><Tag name={name} onRemove={() => remove(name)} /><Spacer /></HStack>)}
+      </VStack>
+    </Scroll>
+  );
+}
+```
+
+* **`<Box>`** is the builder `Surface()` of the signals API.
+  * Its layout: `padding`, `gap`, `align` and `justify`, in points.
+  * Its look: `background`, `borderColor` with `borderWidth`, `cornerRadius` (a
+    number, or `{ topLeft, … }`), `shadow`, `opacity` and `material`.
+  * What it tells of: `onInvoke` (a click, or Space), `onPointer` with
+    `pointerEvents`, `onHover`, `onKeyDown` and `onFocus`. With `onInvoke` or
+    `onKeyDown` it takes the keyboard, unless `focusable={false}`.
+  * For assistive technology: `a11yRole`, and for a control with a value
+    `a11yRange` and `onAdjust`. Give a box the role and the `onInvoke` that it
+    needs from the start: on Linux what it is said to be cannot change later.
+    When the role is taken away again, the box and what is in it are made anew.
+* **`<Scroll>`** shows one view and scrolls it up and down. It takes the space
+  there is, unless it has a `height` or `grow={false}`. `scrollBars` is `'auto'`,
+  `'overlay'` or `'classic'`. A whole window that scrolls is a `<Page>`.
+* **`<Spacer>`** is the space that is left in a stack, or `size` points of it.
+
 ### Text areas, images and shapes
 
 In the signals API these are builders, `TextArea()`, `Image()` and `Shape()`.
@@ -353,6 +433,8 @@ export function Post() {
 
 They take the size, margin, `grow`, `hidden`, `tooltip`, `testId` and the
 accessibility props that other components do, and `cursor` and `contextMenu`.
+To hear of the pointer over one of them, or to give an image the keyboard, put it
+in a `<Box>`. A text area keeps the keys typed in it to itself.
 
 * **`<TextArea>`** is an input as [above](#inputs): `text` and `onInput`, or
   `defaultText`. It also has `fontSize`, `fontFamily`, `figures`, `borderless`,

@@ -12,6 +12,9 @@ export { List } from './rows.js';
 export const TextArea = host('TextArea');
 export const Image = host('Image');
 export const Shape = host('Shape');
+export const Box = host('Box');
+export const Scroll = host('Scroll');
+export const Spacer = host('Spacer');
 export { flushSync } from './renderer.js';
 export {
   announce,
