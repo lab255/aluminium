@@ -168,7 +168,7 @@ done
 plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
 for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
-  .github/scripts/{,test-}run-winui-content.sh; do
+  .github/scripts/{{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
 plan "push, WinUI preview"           "winui=true winui_content=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs

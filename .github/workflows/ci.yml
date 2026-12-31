@@ -1315,6 +1315,9 @@ jobs:
       - name: Minimise the runner's own windows
         shell: pwsh
         run: .github/scripts/minimise-runner-windows.ps1
+      - name: Let the programs come to the front
+        shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1
       - name: Run the cases
         shell: bash
         env:
