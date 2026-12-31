@@ -1,0 +1,499 @@
+//! The widgets as WinUI controls, in the windows of `aluminium-windows`: its
+//! shell has the loop, the queue, the windows and all around their content
+//! (bars, menus, alerts, the tray), and calls this through its line
+//! ([`Content`]).
+//!
+//! * `windows`: one island for each window, and where the focus is in it.
+//! * `widgets`: the widgets and their order; what every kind has.
+//! * The kinds themselves are `crate::kinds`, a file each.
+//!
+//! **When what runs.** XAML calls handlers of ours from inside its own code.
+//! A handler only queues ([`Shell::emit`], [`Shell::later`]), and the shell
+//! tells nothing while one runs ([`Shell::hold`], taken in [`start`] for all
+//! of them). And XAML raises events from inside its setters, as Windows sends
+//! messages from inside `SetFocus`: so no `RefCell` of this module is borrowed
+//! while either is called.
+//!
+//! **What it cannot do** ends the session, by name, with all that a batch has
+//! of it in one error.
+//!
+//! [`start`]: WinUiContent::start
+
+mod widgets;
+mod windows;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+
+use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
+use ::windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
+use aluminium_core::protocol::{
+    Capabilities, Event, Key, Modifiers, Mutation, NativeParent, WidgetId, WidgetKind, WindowId,
+};
+use aluminium_core::{AluError, UiCore};
+use aluminium_windows::line::{
+    equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
+    Focused, FocusedKey, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Shell,
+    Strips, Turn,
+};
+
+use crate::xaml::host::{pre_translate, Runtime};
+use crate::xaml::local::{around, take_panic};
+use crate::xaml::text::{Measurer, Metrics};
+use widgets::Widget;
+use windows::{Inside, Window};
+
+/// Run `core` with WinUI's controls in the windows.
+pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
+    aluminium_windows::run_with(core, WinUiContent::start)
+}
+
+fn error(what: impl std::fmt::Display) -> AluError {
+    AluError::Backend(format!("aluminium-winui: {what}"))
+}
+
+struct WinUiContent {
+    me: Weak<WinUiContent>,
+    // In the order they end: the widgets, their windows, WinUI.
+    widgets: RefCell<HashMap<u64, Rc<Widget>>>,
+    /// The widget each element is, by the element's address.
+    elements: RefCell<HashMap<usize, WidgetId>>,
+    /// The children of each parent in document order, as XAML has them.
+    order: RefCell<HashMap<NativeParent, Vec<WidgetId>>>,
+    windows: RefCell<HashMap<u32, Rc<Window>>>,
+    batch: RefCell<Batch>,
+    shell: Shell,
+    /// What the core measures with, when it is ours.
+    measurer: Measurer,
+    _runtime: Rc<Runtime>,
+}
+
+/// What is remembered while a batch is applied.
+#[derive(Default)]
+struct Batch {
+    touched: HashSet<u32>,
+    /// What it asks for that this backend has not got.
+    missing: Vec<String>,
+    /// The widget that had the focus as it began, and its window.
+    focused: Option<(WidgetId, WindowId)>,
+}
+
+/// Lives while a handler of ours runs in XAML's code.
+struct InHandler {
+    shell: Shell,
+    _hold: Hold,
+}
+
+impl Drop for InHandler {
+    fn drop(&mut self) {
+        if let Some(panic) = take_panic() {
+            self.shell
+                .fail(error(format_args!("a handler panicked: {panic}")));
+        }
+    }
+}
+
+impl WinUiContent {
+    fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+        // All that can fail comes before the core hears of anything.
+        let runtime = crate::xaml::app::prepare()?;
+        let measurer = Measurer::new().map_err(error)?;
+        let held = shell.clone();
+        around(Some(Rc::new(move || {
+            Box::new(InHandler {
+                _hold: held.hold(),
+                shell: held.clone(),
+            })
+        })));
+        if measuring == Measuring::Platform {
+            shell.core().set_measurer(measurer.clone());
+            shell.core().set_metrics(Metrics);
+        }
+        Ok(Rc::new_cyclic(|me| WinUiContent {
+            me: me.clone(),
+            widgets: Default::default(),
+            elements: Default::default(),
+            order: Default::default(),
+            windows: Default::default(),
+            batch: Default::default(),
+            shell,
+            measurer,
+            _runtime: runtime,
+        }))
+    }
+
+    fn window(&self, id: WindowId) -> Option<Rc<Window>> {
+        self.windows.borrow().get(&id.0).cloned()
+    }
+
+    fn widget(&self, id: WidgetId) -> Option<Rc<Widget>> {
+        self.widgets.borrow().get(&id.0).cloned()
+    }
+
+    /// Where the keyboard is in `window`, which has it.
+    fn focus_in(&self, window: WindowId) -> Inside {
+        let Some(window) = self.window(window) else {
+            return Inside::Nothing;
+        };
+        let inside = window.focus(&self.shell, |element| {
+            self.elements.borrow().get(&element).copied()
+        });
+        // XAML has a list that is open beside the tree, not under its control.
+        match inside {
+            Inside::Else => self.open_in(window.id).map_or(inside, Inside::Open),
+            inside => inside,
+        }
+    }
+
+    /// The widgets of `window`, to call them with nothing borrowed.
+    fn widgets_in(&self, window: WindowId) -> Vec<(WidgetId, Rc<Widget>)> {
+        let widgets = self.widgets.borrow();
+        let all = widgets.iter().filter(|(_, w)| w.window == window);
+        all.map(|(id, w)| (WidgetId(*id), w.clone())).collect()
+    }
+
+    fn is_label(&self, id: WidgetId) -> bool {
+        self.widget(id).is_some_and(|w| w.kind == WidgetKind::Label)
+    }
+
+    fn open_in(&self, window: WindowId) -> Option<WidgetId> {
+        let all = self.widgets_in(window).into_iter();
+        let mut open = all.filter(|(_, widget)| widget.control.is_open());
+        open.next().map(|(id, _)| id)
+    }
+
+    /// The batch may have taken the control with the focus away. XAML has no
+    /// focus on nothing: it gives it to a neighbour, which nobody asked for.
+    /// So the window has it then, where Tab starts over.
+    fn park_focus(&self, window: WindowId) {
+        let Some(window) = self.window(window) else {
+            return;
+        };
+        if window.has_keyboard(&self.shell) {
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = SetFocus(Some(window.hwnd));
+            }
+        }
+    }
+}
+
+impl Content for WinUiContent {
+    fn capabilities(&self, offered: Capabilities) -> Capabilities {
+        let mut c = offered;
+        c.sibling_order = true;
+        c.hidden = true;
+        c.accessibility = true;
+        c.focus = true;
+        c.key_equivalents = true;
+        c.button_roles = true;
+        c.button_styles = true;
+        c.tooltips = true;
+        c.text_truncation = true;
+        c.selectable_text = true;
+        c.font_weights = true;
+        c.slider_step = true;
+        c
+    }
+
+    fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {
+        let window = Window::open(id, parent, &self.me).map_err(error)?;
+        self.windows.borrow_mut().insert(id.0, Rc::new(window));
+        Ok(())
+    }
+
+    fn place(&self, window: WindowId, place: Place) {
+        if let Some(window) = self.window(window) {
+            self.report(window.place(place));
+        }
+    }
+
+    /// XAML follows the scale of the window it is in by itself.
+    fn refit(&self, _window: WindowId) {}
+
+    fn appearance(&self, id: WindowId) {
+        let dark = self.shell.view(id).map(|view| view.is_dark());
+        if let (Some(window), Some(dark)) = (self.window(id), dark) {
+            self.report(window.set_dark(dark));
+        }
+    }
+
+    fn active(&self, id: WindowId, active: bool) {
+        let Some(window) = self.window(id).filter(|_| !active) else {
+            return;
+        };
+        // First, so that the control itself has the focus to come back to.
+        for (_, widget) in self.widgets_in(id) {
+            widget.control.cancel(false);
+        }
+        let had = window.has_keyboard(&self.shell).then(|| {
+            let widget = match self.focus_in(id) {
+                Inside::Widget(widget) | Inside::Open(widget) => Some(widget),
+                _ => None,
+            };
+            // SAFETY: a plain query.
+            (unsafe { GetFocus() }, widget)
+        });
+        window.left.set(had);
+    }
+
+    fn moved(&self, _window: WindowId) {}
+
+    fn close(&self, window: WindowId) {
+        self.order
+            .borrow_mut()
+            .remove(&NativeParent::Window(window));
+        let window = self.windows.borrow_mut().remove(&window.0);
+        drop(window); // with nothing borrowed
+    }
+
+    /// All of XAML's but the runtime: an island goes before the window it is
+    /// in.
+    fn stop(&self) {
+        let widgets = self.widgets.take();
+        self.elements.take();
+        self.order.take();
+        drop(widgets);
+        drop(self.windows.take());
+        // The core may outlive WinUI, and views keep its measurer.
+        self.measurer.end();
+        around(None);
+    }
+
+    fn end(&self) {}
+
+    fn begin_batch(&self) {
+        let focused = self.windows.borrow().keys().copied().collect::<Vec<_>>();
+        let focused =
+            focused
+                .into_iter()
+                .map(WindowId)
+                .find_map(|window| match self.focus_in(window) {
+                    Inside::Widget(id) | Inside::Open(id) => Some((id, window)),
+                    _ => None,
+                });
+        *self.batch.borrow_mut() = Batch {
+            focused,
+            ..Default::default()
+        };
+    }
+
+    fn apply(&self, mutation: Mutation) -> Result<(), AluError> {
+        widgets::apply(self, mutation).map_err(error)
+    }
+
+    fn end_batch(&self) -> Result<Vec<WindowId>, AluError> {
+        let Batch {
+            touched,
+            mut missing,
+            focused,
+        } = self.batch.take();
+        if !missing.is_empty() {
+            missing.sort();
+            missing.dedup();
+            return Err(error(format_args!(
+                "not supported yet: {}",
+                missing.join("; ")
+            )));
+        }
+        if let Some((id, window)) = focused {
+            if !widgets::can_hold_focus(self, id) {
+                self.park_focus(window);
+            }
+        }
+        self.shell.strips_on_top(Strips::Bars);
+        self.shell.strips_on_top(Strips::Captions);
+        Ok(touched.into_iter().map(WindowId).collect())
+    }
+
+    fn before_focus(&self) {}
+
+    fn batch_told(&self) {}
+
+    fn telling(&self, _began: Began, event: Event) -> Option<Event> {
+        Some(event)
+    }
+
+    fn idle(&self, _turn: &Turn) -> Vec<Event> {
+        Vec::new()
+    }
+
+    fn tick(&self) {}
+
+    fn composing(&self, _window: WindowId, _msg: &MSG) -> bool {
+        false
+    }
+
+    /// Who takes a key is decided before XAML has it, by the contract's table:
+    /// the same one as for the controls of Windows. XAML gets a key when it is
+    /// the control's, or when no step of the window took it
+    /// ([`walk`](Content::walk)).
+    fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        let (Some(window), Some((key, modifiers))) = (window, key) else {
+            return match pre_translate(msg) {
+                true => Offered::Used,
+                false => Offered::Pass { walk: false },
+            };
+        };
+        match self.focus_in(window) {
+            // A drop-down that is open: its keys, Escape among them.
+            Inside::Open(_) | Inside::Else => Offered::Pass { walk: true },
+            Inside::Nothing => Offered::left(key, modifiers),
+            Inside::Widget(id) => {
+                let Some(widget) = self.widget(id) else {
+                    return Offered::left(key, modifiers);
+                };
+                if widgets::owns_return(widget.kind, key, modifiers) {
+                    return Offered::Pass { walk: true };
+                }
+                match focused_key(widget.kind, key, modifiers) {
+                    FocusedKey::Consumed => Offered::Pass { walk: true },
+                    FocusedKey::ThenContinue => Offered::NotTaken(Deliver::Before),
+                    FocusedKey::Continue => Offered::left(key, modifiers),
+                }
+            }
+        }
+    }
+
+    fn declined(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
+        false
+    }
+
+    fn untaken(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) {}
+
+    fn key_target(
+        &self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+        step: KeyStep,
+    ) -> Result<Option<WidgetId>, InUse> {
+        let buttons = widgets::key_buttons(self, window);
+        Ok(match step {
+            KeyStep::Equivalent => equivalent_button(&buttons, key, modifiers),
+            KeyStep::Role => role_button(&buttons, key, modifiers),
+        })
+    }
+
+    /// XAML moves the focus itself, except from the window into its content.
+    fn walk(&self, id: WindowId, msg: &MSG, menu_has_it: bool) -> bool {
+        if menu_has_it {
+            return false;
+        }
+        let Some(window) = self.window(id) else {
+            return false;
+        };
+        let tab = msg.message == WM_KEYDOWN && msg.wParam.0 == usize::from(VK_TAB.0);
+        // SAFETY: a plain query.
+        if tab && unsafe { GetFocus() } == window.hwnd {
+            window.enter(windows::is_shift_down());
+            return true;
+        }
+        pre_translate(msg)
+    }
+
+    fn keep_in_reach(&self) {}
+
+    fn holds(&self, _window: WindowId) -> bool {
+        false
+    }
+
+    /// XAML keeps the focused element of an island that lost the keyboard. Its
+    /// window for input is one that never "shows", so the shell cannot do it.
+    fn give_back(&self, window: WindowId) -> bool {
+        let window = self.window(window);
+        let had = window.and_then(|window| {
+            let had = window.left.take();
+            had.filter(|(hwnd, _)| window.has(*hwnd))
+        });
+        let Some((hwnd, widget)) = had else {
+            return false;
+        };
+        // One that was removed meanwhile: XAML chose a neighbour then.
+        if widget.is_some_and(|widget| !widgets::can_hold_focus(self, widget)) {
+            return false;
+        }
+        // SAFETY: the island's window for input, of this thread. `SetFocus`
+        // gives what had it before, which is nothing after another program.
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+            GetFocus() == hwnd
+        }
+    }
+
+    fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
+        match self.focus_in(window) {
+            Inside::Widget(id) if self.is_label(id) => Ok(None),
+            Inside::Widget(id) | Inside::Open(id) => Ok(Some(id)),
+            Inside::Nothing => Ok(None),
+            Inside::Else => Err(InUse),
+        }
+    }
+
+    fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse> {
+        Ok(widgets::can_focus(self, widget))
+    }
+
+    fn focus(&self, widget: WidgetId) -> Focused {
+        let Some(widget) = self.widget(widget) else {
+            return Focused::Moved;
+        };
+        widget.focus(&self.shell).unwrap_or(Focused::Moved)
+    }
+
+    fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {
+        self.window(window)
+            .is_some_and(|window| window.enter(at == Enter::Last))
+    }
+
+    fn focus_told(&self, _widget: WidgetId, _gained: bool, _by_pointer: bool) {}
+
+    fn lend(&self) -> Option<Lent> {
+        None
+    }
+
+    fn still_lent(&self, _page: &Lent) -> bool {
+        false
+    }
+
+    fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {
+        Ok(self.widget(widget).map(|widget| widget.window))
+    }
+
+    /// XAML's popups are windows of their own, each owned by the one it is
+    /// for.
+    fn owns(&self, hwnd: HWND) -> Option<WindowId> {
+        self.shell.window_at(windows::owner_of_popup(hwnd)?)
+    }
+
+    fn modal(&self, _window: WindowId) -> Result<Modal, InUse> {
+        Ok(Modal::default())
+    }
+
+    fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse> {
+        Ok(widgets::bounds(self, widget))
+    }
+
+    fn edit(&self, _command: Edit) {}
+
+    fn window_message(
+        &self,
+        _window: HWND,
+        _msg: u32,
+        _wparam: WPARAM,
+        _lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        None
+    }
+}
+
+impl WinUiContent {
+    /// End the session if XAML refused what no app can have caused.
+    fn report(&self, done: crate::xaml::Result<()>) {
+        if let Err(refused) = done {
+            self.shell.fail(error(refused));
+        }
+    }
+}

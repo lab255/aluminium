@@ -10,8 +10,8 @@ use super::{
     Text, TextArea, TextInput,
 };
 use crate::protocol::{
-    AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Key, Modifiers, Prop, Shortcut,
-    Truncation,
+    AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Figures, FontFamily, Key, Modifiers,
+    Prop, Shortcut, Truncation,
 };
 use crate::runtime::FocusHandle;
 use std::rc::Rc;
@@ -196,6 +196,40 @@ control_size_methods!(
     Slider,
     Select,
     Switch,
+    RadioGroup,
+    NumberInput,
+);
+
+/// `.font_family(..)` and `.figures(..)` for the controls with a text of
+/// their own. Each sets that alone: in the themed tier the rest of the font
+/// stays the theme's.
+macro_rules! font_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// The font family of the control's text. In the themed tier the
+            /// platform's own families are the theme's fonts for them
+            /// ([`FontSlots`](crate::theme::FontSlots)), except in a field,
+            /// whose editor is the platform's.
+            pub fn font_family(mut self, family: FontFamily) -> Self {
+                self.el_mut().style.font_family = family;
+                self.el_mut().push_static_prop(Prop::FontFamily(family));
+                self
+            }
+            /// Proportional (the default) or tabular figures, as
+            /// [`Text::figures`].
+            pub fn figures(mut self, figures: Figures) -> Self {
+                self.el_mut().push_static_prop(Prop::Figures(figures));
+                self
+            }
+        }
+    )*};
+}
+
+font_methods!(
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
     RadioGroup,
     NumberInput,
 );

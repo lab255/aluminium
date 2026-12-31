@@ -42,11 +42,11 @@ for (const name of ['counter', 'temperature']) {
 }
 
 test('showcase-notes.tsx does what showcase-notes.ts does', () =>
-  // Its lists and its editor are others; the window, the note's title and the status bar are not.
+  // Its lists are others; the window, the note and the status bar are not.
   twins('showcase-notes', (session) => {
     const { windows } = session.command({ cmd: 'dump' });
     const all = widgets(session);
     const at = (label) => all.filter((w) => w.a11yLabel === label).map((w) => w.text);
     const status = all.map((w) => w.text).filter((t) => /^(\d+ notes?|Edited .*|Note moved to Trash|Moved to .*)$/.test(t));
-    return { title: windows[0].title, note: at('Title'), status, asks: at('Folder name') };
+    return { title: windows[0].title, note: [at('Title'), at('Note')], status, asks: at('Folder name') };
   }));

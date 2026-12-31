@@ -222,9 +222,10 @@ function isOf(entry, id) {
 /** What the core asks for by its callback id when a row is on screen: `build`
  *  gives the view, or is who renders it (`rowsOf` in `__renderer`). */
 class Factory {
-  constructor(build, entry) {
+  constructor(build, entry, slot) {
     this.build = build;
     this.entry = entry;
+    this.slot = slot;
     this.m = entry.m;
   }
 }
@@ -245,7 +246,7 @@ function factory(entry, slot, build, what) {
   if (typeof build !== 'function' && typeof build?.show !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
   const known = entry.views?.get(slot);
   const { era } = entry;
-  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry));
+  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry, slot));
   entry.next ??= new Map();
   entry.next.set(slot, { build, id, era });
   return `{"Int":${id}}`;
@@ -266,7 +267,7 @@ const CELL_FIELDS = {
 };
 
 /** The record of a table's row: `item` in each of `columns`. */
-function tableRecord(entry, { columns, disabled, rowTestId }) {
+function tableRecord(entry, { columns, disabled, rowTestId, cells: hosted }) {
   const { item } = entry;
   let cells = '';
   let options = '';
@@ -286,6 +287,7 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
       for (const name in cell) {
         const value = cell[name];
         if (value === undefined || value === null || name === 'text' || name === 'number') continue;
+        if (name === 'view' && hosted) throw new I.ViewError("a cell has no 'view' here: it is a prop of the column");
         if (name === 'view') more += `,["view",${factory(entry, i, value, "a cell's view")}]`;
         else if (own(CELL_FIELDS, name)) more += `,["${name}",${CELL_FIELDS[name](value)}]`;
         else throw new I.ViewError(`a cell has no '${name}': expected text, number, view, ${Object.keys(CELL_FIELDS).join(', ')}`);
@@ -293,6 +295,9 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
     } else if (cell !== null && cell !== undefined) {
       throw new I.ViewError(`the column '${columns[i].id}' gave ${q(cell)} for a cell: expected text, a number or an object`);
     }
+    // By the column's name: columns that change places keep their views' ids.
+    const { id: slot } = columns[i];
+    if (isShown(hosted?.views.get(slot)?.(item))) more += `,["view",${factory(entry, slot, hosted.host)}]`;
     cells += `${i ? ',' : ''}{"Text":${q(text)}}`;
     if (more) options += `${options ? ',' : ''}{"Record":[["column",{"Int":${i}}]${more}]}`;
   }
@@ -331,7 +336,7 @@ function listRecord(entry, { row, cells }) {
     else if (own(ROW_FIELDS, name)) out += `,["${name}",${ROW_FIELDS[name](value)}]`;
     else throw new I.ViewError(`a row has no '${name}': expected accessory, ${Object.keys(ROW_FIELDS).join(', ')}`);
   }
-  if (isShown(cells?.accessory?.(entry.item))) out += `,["accessory",${factory(entry, 0, cells.host)}]`;
+  if (isShown(cells?.views.get(0)?.(entry.item))) out += `,["accessory",${factory(entry, 0, cells.host)}]`;
   return `${out}]}`;
 }
 const isShown = (view) => view !== null && view !== undefined && typeof view !== 'boolean';
@@ -378,7 +383,8 @@ class Rows {
     this.answers = 0; // how many there were
     this.closed = false;
     this.asks = () => this.ask();
-    this.isRow = (key) => this.byKey.has(String(key));
+    /** Whether the core takes `key` as selected: its row is there, and enabled. */
+    this.isRow = (key) => this.mayActOn([String(key)]);
     this.then = []; // what waits for one: [its number, function]
     this.later = (then) => (this.closed ? then() : this.then.push([Infinity, then]));
     /** Whether the app's selection was sent again since the user's last. */
@@ -481,7 +487,7 @@ class Rows {
   sameRows(how) {
     const old = this.how;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-    const made = (h) => [h.row, h.cells?.accessory, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell)];
+    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).flatMap((c) => [c.id, c.cell]), ...(h.cells ? [...h.cells.views].flat() : [])];
     return same(made(old), made(how));
   }
 
@@ -596,7 +602,12 @@ class Rows {
             const changed = this.took(entry, now);
             if (changed) this.dirty.add(entry);
             // What `cells` give for it may read the signal alone.
-            if (changed || this.how.cells) I.beforeFlush(this, () => this.settle());
+            if (changed || this.how.cells) {
+              I.beforeFlush(this, () => {
+                this.settle();
+                this.how.cells?.rowsAre(this.isRow); // it may be disabled now, or enabled
+              });
+            }
           }
           first = false;
         }),
@@ -1259,14 +1270,14 @@ let cells = 0;
 export const heldCells = () => cells;
 
 function buildCell(m, cell, id) {
-  const { build, entry } = callbackOf(id) ?? {};
+  const { build, entry, slot } = callbackOf(id) ?? {};
   if (!build) return; // its row went: the core has released the cell too
   // The cell's own, under its window: it lives until the core releases it,
   // whatever builds the list again.
   const scope = m.win.scope.run(() => createScope());
   let content = null;
   I.guard(`error in a cell of ui.${m.view.spec.name}`, () => {
-    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(typeof build === 'function' ? build() : build.show(entry, id)), m.win));
+    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(typeof build === 'function' ? build() : build.show(entry, id, slot)), m.win));
   });
   m.cells ??= new Map();
   const name = cellName(cell);

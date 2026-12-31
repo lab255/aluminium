@@ -93,7 +93,7 @@ const checked = new WeakMap();
 function componentOf(kind, props) {
   const known = checked.get(props);
   if (known?.kind === kind) return known;
-  if (!(kind in aluminium.ui)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @able.online/aluminium-react`);
+  if (!seam.has(kind)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @able.online/aluminium-react`);
   const { reported } = seam.events(kind);
   const given = {};
   const first = new Map();

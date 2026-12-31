@@ -1,0 +1,207 @@
+//! Text measured by the control that shows it, and the controls' metrics.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+use aluminium_core::metrics::ContentPlacement;
+use aluminium_core::protocol::{
+    Appearance, ControlSize, FontFamily, FontMetrics, HeuristicMeasurer, Rgba, Size, SystemColor,
+    TextMeasurer, TextStyle, WidgetKind,
+};
+use aluminium_core::{ControlMetrics, DefaultMetrics, Edges, PlatformMetrics};
+use windows_core::Interface;
+
+use super::Result;
+use crate::bindings::{FontWeight, IUIElement, Size as XamlSize, TextBlock, TextWrapping};
+
+/// WinUI's body text.
+pub(crate) const BODY: f32 = 14.0;
+/// WinUI's `ControlHeight`-tall controls.
+const CONTROL_HEIGHT: f32 = 32.0;
+
+/// A text, its size, its weight, and the width it wraps at.
+type Key = (String, u32, u16, Option<u32>);
+
+thread_local! {
+    static BLOCKS: Cell<u32> = const { Cell::new(0) };
+    static LAST: RefCell<Weak<Measuring>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(super) fn is_in_use() -> bool {
+    BLOCKS.get() > 0
+}
+
+/// The one made last, if it is there still.
+pub(super) fn last() -> Option<Measurer> {
+    LAST.with_borrow(Weak::upgrade).map(Measurer)
+}
+
+/// The block, counted while it is held.
+struct Block(TextBlock);
+
+impl Block {
+    fn new() -> Result<Self> {
+        let block = TextBlock::new()?;
+        BLOCKS.set(BLOCKS.get() + 1);
+        Ok(Self(block))
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        BLOCKS.set(BLOCKS.get() - 1);
+    }
+}
+
+/// Measures with a `TextBlock` that is in no window. All clones are one: the
+/// core has one, and so may every view of its.
+#[derive(Clone)]
+pub(crate) struct Measurer(Rc<Measuring>);
+
+struct Measuring {
+    /// `None` after [`Measurer::end`].
+    block: RefCell<Option<Block>>,
+    known: RefCell<HashMap<Key, (Size, f32)>>,
+}
+
+impl Measurer {
+    pub(crate) fn new() -> Result<Self> {
+        let measuring = Rc::new(Measuring {
+            block: RefCell::new(Some(Block::new()?)),
+            known: RefCell::default(),
+        });
+        LAST.set(Rc::downgrade(&measuring));
+        Ok(Self(measuring))
+    }
+
+    /// Let go of what is XAML's, while XAML is still there: whoever has the
+    /// measurer may keep it for longer. It estimates from then on.
+    pub(crate) fn end(&self) {
+        let block = self.0.block.take();
+        drop(block); // with nothing borrowed
+    }
+
+    /// `None`: there is no XAML any more.
+    fn block(&self) -> Option<TextBlock> {
+        self.0.block.borrow().as_ref().map(|block| block.0.clone())
+    }
+
+    /// The text's size and its first baseline.
+    fn read(&self, text: &str, style: &TextStyle, width: Option<f32>) -> (Size, f32) {
+        let block = self.block();
+        let read = block.map(|block| self.ask(&block, text, style, width));
+        read.map(Result::unwrap_or_default).unwrap_or_else(|| {
+            let size = HeuristicMeasurer.measure(text, style, width);
+            (size, HeuristicMeasurer.font_metrics(style).ascent)
+        })
+    }
+
+    fn ask(
+        &self,
+        block: &TextBlock,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> Result<(Size, f32)> {
+        // A scale change is a new session in this proof: sizes are kept.
+        let key = (
+            text.to_string(),
+            style.size.to_bits(),
+            style.weight.0,
+            width.map(f32::to_bits),
+        );
+        if let Some(known) = self.0.known.borrow().get(&key) {
+            return Ok(*known);
+        }
+        block.SetText(text)?;
+        block.SetFontSize(f64::from(style.size))?;
+        block.SetFontWeight(FontWeight {
+            weight: style.weight.0,
+        })?;
+        block.SetTextWrapping(match width {
+            Some(_) => TextWrapping::Wrap,
+            None => TextWrapping::NoWrap,
+        })?;
+        let element = block.cast::<IUIElement>()?;
+        element.Measure(XamlSize {
+            width: width.unwrap_or(f32::INFINITY),
+            height: f32::INFINITY,
+        })?;
+        let size = element.DesiredSize()?;
+        let read = (
+            Size::new(size.width, size.height),
+            block.BaselineOffset()? as f32,
+        );
+        self.0.known.borrow_mut().insert(key, read);
+        Ok(read)
+    }
+}
+
+impl TextMeasurer for Measurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.read(text, style, max_width).0
+    }
+
+    fn supports_family(&self, family: FontFamily) -> bool {
+        family == FontFamily::System
+    }
+
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let (size, ascent) = self.read("Ag", style, None);
+        FontMetrics {
+            ascent,
+            descent: size.height - ascent,
+            line_gap: 0.0,
+        }
+    }
+}
+
+/// WinUI's sizes, from its own styles.
+pub(crate) struct Metrics;
+
+impl PlatformMetrics for Metrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let base = DefaultMetrics.control_metrics(kind, size);
+        let fluent = |m: ControlMetrics| {
+            m.with_default_size(m.default_width, Some(CONTROL_HEIGHT))
+                .with_content_placement(ContentPlacement::Center)
+        };
+        match kind {
+            WidgetKind::Label => ControlMetrics::chrome(0.0, 0.0),
+            // `ButtonPadding` 11 and a border of 1, each side.
+            WidgetKind::Button => fluent(ControlMetrics::chrome(24.0, 0.0)),
+            // The box, 20, and the padding of 8 before the text.
+            WidgetKind::Checkbox => fluent(ControlMetrics::chrome(29.0, 0.0)),
+            // The row is 32 high, 6 above the line and 7 under it.
+            WidgetKind::RadioGroup => ControlMetrics::chrome(29.0, 13.0),
+            // The text, 12 before it and 38 with the arrow after it.
+            WidgetKind::Select => fluent(ControlMetrics::chrome(50.0, 0.0)),
+            // The track is 40 x 20; WinUI leaves 12 empty after it.
+            WidgetKind::Switch => {
+                let mut m = ControlMetrics::fixed(52.0, 40.0).with_min_size(52.0, 40.0);
+                m.alignment_insets = Edges {
+                    left: 0.0,
+                    top: 10.0,
+                    right: 12.0,
+                    bottom: 10.0,
+                };
+                m
+            }
+            WidgetKind::Slider => base
+                .with_default_size(base.default_width, Some(CONTROL_HEIGHT))
+                .with_min_size(18.0, CONTROL_HEIGHT),
+            WidgetKind::TextInput => fluent(base),
+            WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 3.0).with_min_size(0.0, 3.0),
+            _ => base,
+        }
+    }
+
+    fn body_font(&self) -> TextStyle {
+        TextStyle::new(BODY)
+    }
+
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}

@@ -120,6 +120,7 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use crate::rules::{self, SceneUse, ScreenRect};
+use aluminium_core::protocol::UntoldValues;
 use aluminium_core::{
     AluError, App, Appearance, Backend, Capabilities, ColorValue, Event, ImageFit, Mutation,
     NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId,
@@ -439,6 +440,9 @@ struct Shared {
     /// The single target-action receiver all controls point at.
     proxy: RefCell<Option<Retained<EventProxy>>>,
     pending_events: RefCell<VecDeque<Event>>,
+    /// The user's values among them, which win over what the core writes to
+    /// the same controls meanwhile.
+    untold: RefCell<UntoldValues>,
     /// Re-entrancy guard: `handle_event` must never be called while a batch
     /// is being applied. Events received meanwhile remain in `pending_events`
     /// for the outer pump to deliver after the current batch.
@@ -591,6 +595,7 @@ impl Shared {
             by_ptr: RefCell::new(HashMap::new()),
             proxy: RefCell::new(None),
             pending_events: RefCell::new(VecDeque::new()),
+            untold: RefCell::default(),
             dispatching: Cell::new(false),
             test_driver,
             dispatches: Cell::new(0),
@@ -635,6 +640,7 @@ impl Shared {
     /// Feed one event to the core and apply the resulting batch. Guards
     /// against re-entrant delivery (see [`Shared::dispatching`]).
     fn dispatch(self: &Rc<Self>, event: Event) {
+        self.untold.borrow_mut().queued(&event);
         self.pending_events.borrow_mut().push_back(event);
         self.pump();
     }
@@ -667,6 +673,11 @@ impl Shared {
                 break;
             };
             self.dispatches.set(self.dispatches.get() + 1);
+            // Every event is told.
+            let shows = self.untold.borrow_mut().taken(&event, true);
+            if let Some(shows) = shows {
+                self.apply(vec![shows]);
+            }
             let batch = self.core.handle_event(event);
             self.apply(batch);
             self.show_new_windows();
@@ -678,6 +689,10 @@ impl Shared {
     fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
         let mut reveal = Vec::new();
         for mutation in batch {
+            // The user's value is newer, though the core has yet to hear it.
+            if self.untold.borrow_mut().holds_back(&mutation) {
+                continue;
+            }
             match mutation {
                 Mutation::CreateWindow {
                     window,

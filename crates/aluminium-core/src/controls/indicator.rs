@@ -307,7 +307,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
     if let Some(label) = &label {
         let label = label.clone();
         let m = machine.clone();
-        let text = label_text(Text::dynamic(move || label()), props.size, &common.style)
+        let text = label_text(Text::dynamic(move || label()), props.size, &common.font)
             .dynamic_color(move || {
                 if m.is_enabled() {
                     crate::theme::ColorToken::Label
@@ -528,7 +528,7 @@ fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
     let choice = Choice::new(props.items, props.selected, events);
     let size = props.size;
     // The app's font (`.font_size(..)` and the like) is the rows' text's.
-    let font = Rc::new(common.style.clone());
+    let font = Rc::new(common.font.clone());
     let rows = {
         let choice = choice.clone();
         let machine = machine.clone();
@@ -571,7 +571,7 @@ fn radio_row(
     index: usize,
     item: String,
     size: ControlSize,
-    font: &crate::style::Style,
+    font: &super::dispatch::Font,
 ) -> View {
     let m = machine.clone();
     let c = choice.clone();

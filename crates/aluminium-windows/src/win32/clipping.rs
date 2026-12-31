@@ -35,9 +35,9 @@ use windows::Win32::Graphics::Gdi::{
     RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowLongW, GetWindowRect, CB_ERR, CB_SELECTSTRING, CB_SETCURSEL,
-    CB_SHOWDROPDOWN, GWL_STYLE, PRF_CLIENT, PRF_ERASEBKGND, WM_ERASEBKGND, WM_NCDESTROY,
-    WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT, WM_SETREDRAW, WM_TIMER, WS_VISIBLE,
+    GetClientRect, GetWindowLongW, GetWindowRect, GWL_STYLE, PRF_CLIENT, PRF_ERASEBKGND,
+    WM_ERASEBKGND, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT, WM_SETREDRAW, WM_TIMER,
+    WS_VISIBLE,
 };
 
 /// Whether widgets of this kind draw when they like, not only when asked to.
@@ -111,14 +111,6 @@ pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: WidgetId, kind:
     }
 }
 
-/// Whether another program, or assistive technology, chooses something in a
-/// combo box by `msg`, or opens its list: not behind a dialog, nor in one
-/// that is disabled. It tells
-/// nobody, so the notification that is refused (`procs.rs`) is not enough.
-fn chooses(msg: u32, wparam: WPARAM) -> bool {
-    matches!(msg, CB_SETCURSEL | CB_SELECTSTRING) || (msg == CB_SHOWDROPDOWN && wparam.0 != 0)
-}
-
 unsafe extern "system" fn clip_proc(
     hwnd: HWND,
     msg: u32,
@@ -133,23 +125,21 @@ unsafe extern "system" fn clip_proc(
     if !matches!(
         msg,
         WM_PAINT | WM_NCPAINT | WM_PRINTCLIENT | WM_ERASEBKGND | WM_TIMER | WM_NCDESTROY
-    ) && !chooses(msg, wparam)
+    ) && !super::outside::sets(msg, wparam)
     {
+        let _input = super::outside::Input::enter(hwnd, msg);
         return forward();
     }
     let ptr = dwrefdata as *const Win32Content;
-    if chooses(msg, wparam) {
+    if super::outside::sets(msg, wparam) {
         // SAFETY: as below.
         let shared = unsafe {
             Rc::increment_strong_count(ptr);
             Rc::from_raw(ptr)
         };
         return guarded(Some(&shared), || {
-            let app = shared.kit.suppress.get() > 0;
-            match app || super::set_aside::may_change(&shared, hwnd) {
-                true => forward(),
-                false => LRESULT(CB_ERR as isize),
-            }
+            let id = WidgetId(uidsubclass as u64);
+            super::outside::set(&shared, id, hwnd, (msg, wparam, lparam), forward)
         });
     }
     if msg == WM_NCDESTROY {

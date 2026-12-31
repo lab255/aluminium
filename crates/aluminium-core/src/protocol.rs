@@ -22,9 +22,11 @@ use std::path::PathBuf;
 mod cells;
 mod pickers;
 mod table;
+mod untold;
 pub use cells::*;
 pub use pickers::*;
 pub use table::*;
+pub use untold::UntoldValues;
 
 /// Identifies a native widget. Allocated by the core; never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
