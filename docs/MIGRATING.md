@@ -2,6 +2,13 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Rows of a `RowStore` that read a signal
+
+In TypeScript, when a list or table is made anew round the same `RowStore` with
+the same `row`, `cell` and `disabled` functions, these run again for the rows in
+which they read a signal, as they did for an array. Before, those rows stopped
+following it.
+
 ## Tab leaves a text area
 
 Tab and Shift-Tab now move the focus out of a `TextArea` on every platform.

@@ -184,6 +184,50 @@ test('a signal that `accessory` reads is followed, and one that `row` reads or a
   await sound(s);
 });
 
+for (const strict of ['', '&strict']) {
+  test(`rows of a RowStore go on following their signals once the parent has rendered with the same functions${strict}`, async () => {
+    const s = await rows({ items: 'store', row: 'follows', accessory: 'follows', buildRows: 'all' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}${strict}`);
+    const follow = async (word, ids, what) => {
+      await s.app('word', word);
+      const all = texts(s);
+      for (const id of ids) for (const text of [`n${id} ${word}`, `n${id} is ${word}`]) assert.equal(all.filter((t) => t === text).length, 1, `${what}: ${text} in ${all.join()}`);
+      assert.equal(all.filter((t) => / (is )?[wxyz]$/.test(t)).length, 2 * ids.length, `${what}: ${all.join()}`);
+    };
+    await follow('x', [1, 2, 3, 4], 'at first');
+    await s.app('again');
+    await follow('y', [1, 2, 3, 4], 'after a render');
+    // Edits come with the next render, or on their own.
+    await s.app('again');
+    await s.app('store', 'remove', 0);
+    await s.app('store', 'moveRow', 0, 1, 2);
+    await s.app('store', 'push', { id: 9, name: 'n9' });
+    await s.app('again');
+    await follow('z', [2, 3, 4, 9], 'after edits');
+    await sound(s);
+  });
+}
+
+test('so does a row of a RowStore whose `accessory` alone reads the signal', async () => {
+  const s = await rows({ items: 'store', accessory: 'follows' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  await s.app('again');
+  await s.app('word', 'z');
+  assert.deepEqual(texts(s).filter((t) => / is /.test(t)), ['n1 is z', 'n2 is z', 'n3 is z', 'n4 is z']);
+  await sound(s);
+});
+
+test('a render of the parent makes only those of 10,000 rows of a RowStore again that read a signal, and sends nothing', async () => {
+  const s = await rows({ items: 'store', row: 'counted' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  await s.app('store', 'setAll', some(10_000));
+  await s.app('calls');
+  assert.equal((await sent(s, () => s.app('again'))).flat().length, 0);
+  assert.equal(await s.app('calls'), 4, 'two rows, each looked at for signals first');
+  const batches = await sent(s, () => s.app('word', 'z'));
+  assert.equal(await s.app('calls'), 2);
+  assert.equal(edits(batches).length, 1, edits(batches).join('\n').slice(0, 500));
+  assert.ok(texts(s).length < 100 && table(s).rows.slice(0, 3).map((r) => r.title ?? r.cells?.[0]).join() === 'n1 z,n2 z,n3', JSON.stringify(table(s).rows.slice(0, 3)));
+  await sound(s);
+});
+
 // ---------------------------------------------------------------------------
 // The selection.
 

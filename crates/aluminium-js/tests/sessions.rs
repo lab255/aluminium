@@ -214,6 +214,12 @@ fn inplace() {
     play("inplace");
 }
 
+/// Rows follow their signals after their list was made anew.
+#[test]
+fn followed() {
+    play("followed");
+}
+
 #[test]
 fn keyed() {
     play("keyed");
