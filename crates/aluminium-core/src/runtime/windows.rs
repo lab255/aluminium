@@ -450,6 +450,7 @@ impl UiCore {
             inner.timers.remove(&id);
             inner.tree.mutations.push(Mutation::StopTimer { id });
         }
+        super::assist::window_closed(&mut inner, window);
         // The survivors (owned by a scope outside the window) tick on with
         // no window: window-scoped calls from them now report `NoWindow`
         // instead of reaching a closed window.

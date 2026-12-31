@@ -8,9 +8,11 @@ use crate::components::content::{
 use crate::headless::HeadlessUi;
 use crate::protocol::{
     AccessibilityAction as Action, AccessibilityActions as Actions, AccessibilityRange,
-    Capabilities, Event, Mutation, PointerEvent, PointerPhase, Prop, WidgetId,
+    AccessibilityRole, Capabilities, Event, Mutation, PointerEvent, PointerPhase, Prop, WidgetId,
+    WidgetKind, WindowId,
 };
 use crate::reactive::{signal, Signal};
+use crate::runtime::WindowHandle;
 use crate::theme::Theme;
 use crate::view::{
     show_modal_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Surface,
@@ -596,6 +598,211 @@ fn a_dialog_ends_what_waits_for_a_press() {
         core.handle_event(Event::FocusChanged { id, focused });
         let expected = if comes { (None, 0) } else { (Some(2), 1) };
         assert_eq!((one.get(), log.borrow().len()), expected, "{comes}");
+    }
+}
+
+/// Two windows: a field and a list of 1 and 2 in the first, a surface of the
+/// app's own in the second. All write down what they do and the current
+/// window.
+struct Two {
+    core: crate::runtime::UiCore,
+    list: WidgetId,
+    row: [WidgetId; 2],
+    field: WidgetId,
+    own: WidgetId,
+    did: Rc<RefCell<Vec<(&'static str, u32)>>>,
+    /// The timers that run, as a backend has them.
+    timers: Vec<u64>,
+    ui: HeadlessUi,
+}
+
+impl Two {
+    /// `lost`: the first's field lost the focus; `acted`: the second's surface
+    /// hears of an action.
+    fn new(lost: fn(&WindowHandle), acted: fn()) -> Self {
+        let did: Rc<RefCell<Vec<(&'static str, u32)>>> = Rc::default();
+        let here = || WindowHandle::current().expect("a window").id().0;
+        let (pressed, asked) = (did.clone(), did.clone());
+        let first = move || {
+            let did = pressed.clone();
+            let its = WindowHandle::current().expect("it is being built");
+            let row = |n: &u32| ListRow::new(n.to_string());
+            let list = List::new(|| vec![1u32, 2], |n| *n, row)
+                .build_rows(BuildRows::All)
+                .on_activate(move |_| did.borrow_mut().push(("activated", here())));
+            let field = TextInput::new().on_focus(move |has| {
+                if !has {
+                    lost(&its);
+                }
+            });
+            Column::new().child(field).child(list).into()
+        };
+        let second = move || {
+            let did = asked.clone();
+            let act = move |action| {
+                let press = action == Action::Press;
+                let what = if press { "press" } else { "select" };
+                did.borrow_mut().push((what, here()));
+                acted();
+            };
+            Surface::new()
+                .test_id("own")
+                .a11y_actions(|| Actions::PRESS | Actions::SELECT, act)
+                .into()
+        };
+        let app = App::new().window(Window::new("first", first));
+        let mut ui = HeadlessUi::new(app.window(Window::new("second", second)));
+        let field = ui.only(WidgetKind::TextInput);
+        ui.focus(field);
+        let is = |w: &crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("own");
+        let own = *ui.widgets.iter().find(|(_, w)| is(w)).expect("it").0;
+        Two {
+            core: ui.core().clone(),
+            list: list_widget(&ui),
+            row: ["1", "2"].map(|title| row_widget(&ui, title)),
+            field,
+            own,
+            did,
+            timers: Vec::new(),
+            ui,
+        }
+    }
+
+    fn tell(&mut self, event: Event) -> Vec<Mutation> {
+        let told = self.core.handle_event(event);
+        for mutation in &told {
+            match mutation {
+                Mutation::StartTimer { id, .. } => self.timers.push(*id),
+                Mutation::StopTimer { id } => self.timers.retain(|on| on != id),
+                _ => {}
+            }
+        }
+        told
+    }
+
+    fn ask(&mut self, id: WidgetId, action: Action) -> Vec<Mutation> {
+        self.tell(Event::AccessibilityAction { id, action })
+    }
+
+    fn focus(&mut self, id: WidgetId, focused: bool) {
+        self.tell(Event::FocusChanged { id, focused });
+    }
+}
+
+/// A press waits for the focus in its own window: what is asked for in
+/// another is done at once, there, and the press goes on with the focus or
+/// without it.
+#[test]
+fn a_press_that_waits_is_nothing_to_another_window() {
+    for comes in [true, false] {
+        let acted = || {
+            let over = || Text::new("Over").test_id("over").into();
+            SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+        };
+        let mut two = Two::new(|_| {}, acted);
+        two.ask(two.row[0], Action::Press);
+        // Behind it, in its window.
+        two.ask(two.row[1], Action::Press);
+        assert_eq!(two.did.take(), [], "they wait");
+        two.ask(two.own, Action::Select);
+        assert_eq!(two.did.take(), [("select", 2)], "at once");
+        // The dialog is over the second window, and ends nothing in the first.
+        two.ask(two.own, Action::Select);
+        assert_eq!(two.did.take(), [], "a dialog is over it");
+        if comes {
+            two.focus(two.list, true);
+        } else {
+            let id = two.timers.pop().expect("one runs");
+            two.tell(Event::Tick { id });
+            // The second asks for the focus itself.
+            two.focus(two.list, true);
+        }
+        assert_eq!(two.did.take(), [("activated", 1); 2], "{comes}");
+        assert_eq!(two.timers, [0; 0], "{comes}");
+        drop(SHOWN.take());
+    }
+}
+
+/// A press waits in each of two windows, and each goes on by itself.
+#[test]
+fn two_windows_wait_by_themselves() {
+    let app = |title: &'static str| {
+        let row = |n: &u32| ListRow::new(n.to_string());
+        let list = move || {
+            List::new(|| vec![1u32], |n| *n, row)
+                .build_rows(BuildRows::All)
+                .on_activate(move |_| DID.with_borrow_mut(|all| all.push(title)))
+                .into()
+        };
+        Window::new(title, list)
+    };
+    thread_local! {
+        static DID: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    let ui = HeadlessUi::new(App::new().window(app("first")).window(app("second")));
+    let core = ui.core().clone();
+    let of = |role: AccessibilityRole| {
+        let is = |w: &crate::headless::FakeWidget| w.a11y_role == Some(role);
+        let mut all: Vec<_> = ui.widgets.iter().filter(|(_, w)| is(w)).collect();
+        all.sort_by_key(|(id, _)| id.0);
+        all.iter().map(|(id, _)| **id).collect::<Vec<_>>()
+    };
+    let (rows, lists) = (of(AccessibilityRole::ListItem), of(AccessibilityRole::List));
+    let action = Action::Press;
+    for id in &rows {
+        core.handle_event(Event::AccessibilityAction { id: *id, action });
+    }
+    assert_eq!(DID.take(), [""; 0], "both wait");
+    for (list, title) in lists.iter().zip(["first", "second"]).rev() {
+        let (id, focused) = (*list, true);
+        core.handle_event(Event::FocusChanged { id, focused });
+        assert_eq!(DID.take(), [title]);
+    }
+}
+
+/// The window closes while a press there waits, as the app answers the field's
+/// commit so or the user does it: the wait goes with it, and its timer.
+#[test]
+fn a_window_that_closes_takes_its_wait_along() {
+    for by_the_user in [false, true] {
+        let lost: fn(&WindowHandle) = if by_the_user {
+            |_| {}
+        } else {
+            |its| its.close()
+        };
+        let mut two = Two::new(lost, || {});
+        two.ask(two.row[0], Action::Press);
+        two.ask(two.row[1], Action::Press);
+        two.focus(two.field, false);
+        if by_the_user {
+            let window = WindowId(1);
+            two.tell(Event::WindowCloseRequested { window });
+        }
+        assert_eq!(two.timers, [0; 0], "by the user: {by_the_user}");
+        assert_eq!(two.core.presses_waiting(), 0);
+        two.ask(two.own, Action::Select);
+        two.ask(two.own, Action::Press);
+        assert_eq!(two.did.take(), [("select", 2), ("press", 2)]);
+        assert!(two.ui.widgets.contains_key(&two.own));
+    }
+}
+
+/// A press that is asked for while the pointer holds one is none, though
+/// another waits for the focus and the pointer has let go as that comes.
+#[test]
+fn a_press_under_the_pointer_does_not_wait() {
+    for held in [true, false] {
+        let mut two = Two::new(|_| {}, || {});
+        let at = |id, phase| Event::Pointer(PointerEvent::new(id, phase, 5.0, 5.0));
+        two.ask(two.row[0], Action::Press);
+        if held {
+            two.tell(at(two.field, PointerPhase::Down));
+        }
+        two.ask(two.row[1], Action::Press);
+        two.tell(at(two.field, PointerPhase::Cancel));
+        two.focus(two.list, true);
+        let times = if held { 1 } else { 2 };
+        assert_eq!(two.did.take(), vec![("activated", 1); times], "{held}");
     }
 }
 

@@ -11,14 +11,18 @@
 //! has. The first asks for the focus ([`press_after_focus`]), and what loses
 //! it tells what it has not told yet: a field commits. The second comes with
 //! the focus, once the app has answered that, and is judged again. A dialog
-//! that came in between ends it, gone again or not. What is asked for
-//! meanwhile waits behind it.
+//! that came in between ends it, gone again or not. What is asked for in that
+//! window meanwhile is judged as it is asked for, waits behind it, and is
+//! judged again. Another window has nothing to wait for; and one that closes
+//! takes its wait along.
 
-use super::context::CURRENT_CORE;
+use super::context::{CurrentWindowGuard, CURRENT_CORE};
 use super::events::Flow;
 use super::focus::FocusHandle;
 use super::{modal_focus, CoreInner, Timer, UiCore};
-use crate::protocol::{AccessibilityAction, Event, Mutation, PointerEvent, PointerPhase, WidgetId};
+use crate::protocol::{
+    AccessibilityAction, Event, Mutation, PointerEvent, PointerPhase, WidgetId, WindowId,
+};
 use crate::view::Assistive;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -30,18 +34,28 @@ const NO_FOCUS_MS: u64 = 250;
 pub(super) struct Assist {
     /// What reported a press that is not over.
     held: Vec<WidgetId>,
-    waiting: Option<Waiting>,
+    /// One in a window at most.
+    waiting: Vec<Waiting>,
+}
+
+#[cfg(test)]
+impl UiCore {
+    /// How many presses wait.
+    pub(crate) fn presses_waiting(&self) -> usize {
+        self.inner.borrow().assist.waiting.len()
+    }
 }
 
 /// A press between its two turns.
 struct Waiting {
+    window: WindowId,
     /// What was pressed; `None` once a dialog came over it.
     pressed: Option<WidgetId>,
     /// What gets the focus.
     focus: WidgetId,
     /// Its second turn if that never comes.
     timer: u64,
-    /// What was asked for since.
+    /// What was asked for in the window since.
     then: Vec<(WidgetId, AccessibilityAction)>,
 }
 
@@ -54,15 +68,17 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
     let (Some(core), Some(to), false) = (core, focus.widget(), focus.is_focused()) else {
         return false;
     };
+    let Some(window) = core.borrow().window_of_widget(id) else {
+        return false;
+    };
     focus.focus();
     let mut inner = core.borrow_mut();
     let timer = inner.tree.alloc_timer();
-    let window = inner.window_of_widget(to);
     let nothing = Rc::new(RefCell::new(|| {}));
     inner.timers.insert(
         timer,
         Timer {
-            window,
+            window: Some(window),
             scoped: false,
             background: false,
             callback: nothing,
@@ -71,7 +87,8 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
     let ms = NO_FOCUS_MS;
     let start = Mutation::StartTimer { id: timer, ms };
     inner.tree.mutations.push(start);
-    inner.assist.waiting = Some(Waiting {
+    inner.assist.waiting.push(Waiting {
+        window,
         pressed: Some(id),
         focus: to,
         timer,
@@ -82,12 +99,18 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
 
 /// A batch is over: what waits is no more if a dialog is over it now.
 pub(super) fn dialog_came(inner: &mut CoreInner) {
-    if let Some(mut waiting) = inner.assist.waiting.take() {
-        let behind = |id: &WidgetId| modal_focus::is_behind(inner, *id);
+    let mut all = std::mem::take(&mut inner.assist.waiting);
+    let behind = |id: &WidgetId| modal_focus::is_behind(inner, *id);
+    for waiting in &mut all {
         waiting.pressed = waiting.pressed.filter(|id| !behind(id));
         waiting.then.retain(|(id, _)| !behind(id));
-        inner.assist.waiting = Some(waiting);
     }
+    inner.assist.waiting = all;
+}
+
+/// `window` closed, and its timers with it: nothing there waits any more.
+pub(super) fn window_closed(inner: &mut CoreInner, window: WindowId) {
+    inner.assist.waiting.retain(|w| w.window != window);
 }
 
 impl UiCore {
@@ -121,12 +144,17 @@ impl UiCore {
 
     /// Assistive technology asks surface `id` for `action`.
     pub(super) fn assistive(&self, id: WidgetId, action: AccessibilityAction) -> Flow {
-        if let Some(waiting) = &mut self.inner.borrow_mut().assist.waiting {
-            waiting.then.push((id, action));
-            return Flow::Finish;
-        }
         if !self.may_assist(id, action) {
             return Flow::Finish;
+        }
+        {
+            let mut inner = self.inner.borrow_mut();
+            let window = inner.window_of_widget(id);
+            let mut all = inner.assist.waiting.iter_mut();
+            if let Some(waiting) = all.find(|w| Some(w.window) == window) {
+                waiting.then.push((id, action));
+                return Flow::Finish;
+            }
         }
         self.call(
             id,
@@ -144,14 +172,15 @@ impl UiCore {
                 Event::Tick { id } => *id == w.timer,
                 _ => false,
             };
-            if !inner.assist.waiting.as_ref().is_some_and(its) {
+            let Some(at) = inner.assist.waiting.iter().position(its) else {
                 return;
-            }
-            let waiting = inner.assist.waiting.take();
-            inner.stop_timer(waiting.as_ref().map(|w| w.timer));
+            };
+            let waiting = inner.assist.waiting.remove(at);
+            inner.stop_timer(Some(waiting.timer));
             waiting
         };
-        let Some(waiting) = waiting else { return };
+        // The app answers in that window, whatever the event's was.
+        let _window = CurrentWindowGuard::enter(Some(waiting.window));
         let press = AccessibilityAction::Press;
         if let Some(id) = waiting.pressed.filter(|id| self.may_assist(*id, press)) {
             let _ = self.call(id, |h| h.on_assistive.clone(), |f| f(Assistive::Press));
