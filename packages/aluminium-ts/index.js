@@ -322,8 +322,8 @@ function wireKey(key) {
   if (given !== '' && name === '') return 'Space';
   const text = name.toLowerCase();
   if ([...name].length === 1) {
-    // As the core has it: in its small form, if that is one character too.
-    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text].length === 1 ? text : name };
+    // As the core has it: in its small form, the first character of a longer one.
+    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text][0] };
   }
   const f = /^f(\d+)$/.exec(text);
   if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };

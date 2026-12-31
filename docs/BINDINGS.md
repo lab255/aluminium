@@ -382,7 +382,8 @@ from it.
   the entries of a grid's `passThrough`) is modifiers and a key joined with
   `+`; the schema's `shortcuts` has the names, which count without their
   hyphens and in letters of either size. Spaces, tabs and line ends around a
-  part do not count; any other white space is a wrong key. The core leaves out
+  part do not count; any other white space is a wrong key. A
+  character counts in its small form (`i` for `I` and `İ`). The core leaves out
   one that names no key, and says so in the log: refuse it where it was
   written. A `fontFamily` in double quotes (`"Mono"`) is the app's own, also
   when a built-in one has that name. `spacing`, `rowSpacing` and

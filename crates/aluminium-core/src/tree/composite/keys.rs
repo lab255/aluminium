@@ -50,7 +50,8 @@ pub const FUNCTION_KEYS: u8 = 24;
 ///
 /// Spaces, tabs and line ends around a part do not count, and are the space
 /// key where a key should be. No other white space is one, nor a control
-/// character. A character is in its small form, if that is one character too.
+/// character. A character is in its small form, the first character of a longer
+/// one: `i` for `İ`, as a press of that key is reported.
 pub fn shortcut(text: &str) -> Option<Shortcut> {
     let mut parts: Vec<&str> = text.split('+').collect();
     let last = parts.pop()?;
@@ -79,11 +80,7 @@ fn key(name: &str) -> Option<Key> {
     let mut chars = name.chars();
     if let (Some(c), "") = (chars.next(), chars.as_str()) {
         let none = c.is_whitespace() || c.is_control() || c == '\u{feff}';
-        let mut small = c.to_lowercase();
-        let small = match (small.next(), small.next()) {
-            (Some(small), None) => small,
-            _ => c,
-        };
+        let small = c.to_lowercase().next().unwrap_or(c);
         return (!none).then_some(Key::Character(small));
     }
     let lower = name.to_lowercase();
@@ -174,7 +171,7 @@ mod tests {
         is("primary+\t", Key::Space, Modifiers::PRIMARY);
         is("primary+É", Key::Character('é'), Modifiers::PRIMARY);
         // Its small form is two characters.
-        is("primary+İ", Key::Character('İ'), Modifiers::PRIMARY);
+        is("primary+İ", Key::Character('i'), Modifiers::PRIMARY);
         for none in [
             "",
             "ctrl+",

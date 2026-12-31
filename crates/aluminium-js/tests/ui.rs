@@ -1777,7 +1777,7 @@ fn a_shortcut_is_the_keys_the_core_makes_of_it() {
         list(&read)[at].clone()
     };
     for (text, key) in [
-        ("primary+İ", "İ"),
+        ("primary+İ", "i"),
         ("primary+É", "é"),
         ("primary+S", "s"),
         ("primary+ß", "ß"),
