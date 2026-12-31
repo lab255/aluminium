@@ -21,7 +21,7 @@ fn main() {
         for n in 1..=args[3].parse().unwrap() {
             failed += run(runtime.as_ptr(), route.as_ptr(), n);
         }
-        if args[2].contains("-keep") {
+        if args[2].contains("-keep") && !args[2].contains("-noend") {
             failed += end(runtime.as_ptr(), route.as_ptr());
         }
     }

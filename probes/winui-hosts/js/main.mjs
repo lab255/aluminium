@@ -57,7 +57,8 @@ await new Promise((done) => setTimeout(done, 300));
 say("the host's loop goes on", true);
 say("failed", failed);
 process.on("exit", (code) => {
-  if (route.includes("-keep")) end(runtime, route);
+  if (route.includes("-keep") && !route.includes("-noend")) end(runtime, route);
   console.log(`RESULT exit: ${code}`);
 });
 process.exitCode = failed === 0 ? 0 : 1;
+if (route.includes("-exit")) process.exit();

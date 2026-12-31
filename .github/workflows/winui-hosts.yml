@@ -16,7 +16,11 @@ env:
   ALUMINIUM_WINUI_CACHE: ${{ github.workspace }}\target\winui-cache
 jobs:
   probe:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +43,7 @@ jobs:
         run: >
           probes/winui-hosts/run.ps1 -Built target/debug
           -Library target/probe/debug/winui_hosts_probe.dll -Pictures pictures
-          -Routes none,preload,preload-mta,preload-stay,preload-keep,preload-mta-plain,preload-mta-variable
+          -Routes none,context,preload,preload-stay,preload-keep,preload-keep-exit,preload-keep-noend
       - name: Pictures as PNG
         if: always()
         shell: pwsh
@@ -53,6 +57,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pictures
+          name: pictures-${{ matrix.image }}
           path: pictures/*.png
           retention-days: 7

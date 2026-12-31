@@ -31,7 +31,8 @@ $rest = Get-ChildItem $runtime -Filter *.dll | Where-Object { $named -notcontain
   ForEach-Object { "<file name=`"$($_.Name)`"/>" }
 "In the manifest: $($named.Count) DLLs with classes, $($rest.Count) without: $($rest -join ' ')"
 "The first: $($parts[0].Substring(0, [Math]::Min(300, $parts[0].Length)))"
-$identity = 'type="win32" name="Aluminium.WinUI" version="1.0.0.0" processorArchitecture="amd64"'
+$identity = 'type="win32" name="Aluminium.WinUI" version="1.0.0.0" processorArchitecture="' +
+  $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }) + '"'
 $head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`n" +
   '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">' + "`n"
 [IO.File]::WriteAllText((Join-Path $runtime 'program.manifest'),
