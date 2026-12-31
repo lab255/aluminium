@@ -90,7 +90,15 @@ impl MacosTestDriver {
     pub fn new(app: App) -> Result<Self, AluError> {
         let measurer = MacTextMeasurer::new();
         let layout = Some(measurer.clone());
-        Self::launch(app, measurer, layout, false, true)
+        Self::launch(UiCore::new(app), measurer, layout, false, true)
+    }
+
+    /// Like [`MacosTestDriver::new`], with a core that has what an ops client
+    /// made before the start, as the bindings do.
+    pub fn from_core(core: UiCore) -> Result<Self, AluError> {
+        let measurer = MacTextMeasurer::new();
+        let layout = Some(measurer.clone());
+        Self::launch(core, measurer, layout, false, true)
     }
 
     /// Build `app` with a custom text measurer and the core's
@@ -102,7 +110,7 @@ impl MacosTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::launch(app, measurer, None, false, false)
+        Self::launch(UiCore::new(app), measurer, None, false, false)
     }
 
     /// Build `app` with window frame autosave on, as
@@ -113,11 +121,11 @@ impl MacosTestDriver {
     pub fn with_frame_autosave(app: App) -> Result<Self, AluError> {
         let measurer = MacTextMeasurer::new();
         let layout = Some(measurer.clone());
-        Self::launch(app, measurer, layout, true, true)
+        Self::launch(UiCore::new(app), measurer, layout, true, true)
     }
 
     fn launch(
-        app: App,
+        core: UiCore,
         measurer: impl TextMeasurer + 'static,
         layout_measurer: Option<MacTextMeasurer>,
         frame_autosave: bool,
@@ -134,7 +142,7 @@ impl MacosTestDriver {
             test_driver: true,
             layout_measurer,
         };
-        let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
+        let shared = Shared::launch(mtm, core, measurer, options);
         if !LAUNCHED.replace(true) {
             NSApplication::sharedApplication(mtm).finishLaunching();
         }

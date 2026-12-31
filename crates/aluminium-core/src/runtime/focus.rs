@@ -165,6 +165,21 @@ impl FocusHandle {
         }
     }
 
+    /// Whether a release at `(x, y)` in the bound widget's frame is on it:
+    /// inside, in view, and not on a control in it, which has its own
+    /// clicks. `false` while unbound.
+    pub(crate) fn is_under(&self, x: f32, y: f32) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.relayout_if_dirty();
+        inner.tree.is_under(id, (x, y))
+    }
+
     /// Scroll the bound widget into view in every scroll view containing
     /// it (`Mutation::ScrollToVisible`, applied after the batch so its
     /// frame is current). Does nothing while unbound. For keyboard
