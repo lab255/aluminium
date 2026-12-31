@@ -10,7 +10,7 @@ import { PLATFORMS } from '../aluminium-ts/host/platform.js';
 import { HOSTS } from './stage.mjs';
 
 /** The oldest system that each library is for. */
-export const OLDEST = { macos: '11.0', glibc: '2.39' };
+export const OLDEST = { macos: '11.0', glibc: '2.35' };
 
 export function compare(a, b) {
   const [x, y] = [a, b].map((v) => v.split('.').map(Number));

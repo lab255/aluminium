@@ -50,7 +50,7 @@ module built in and needs no package.
 | System | Processors | The oldest it is built for |
 |---|---|---|
 | macOS | arm64, x64 | 11.0, or what your Node or Bun needs |
-| Linux with glibc | x64, arm64 | glibc 2.39, GTK 4.14, libadwaita 1.5 and WebKitGTK 6.0, as in Ubuntu 24.04 |
+| Linux with glibc | x64, arm64 | glibc 2.35, GTK 4.14, libadwaita 1.5 and WebKitGTK 6.0, as in Ubuntu 24.04 |
 | Windows | x64, arm64 | what your Node or Bun needs |
 
 On Debian and Ubuntu, Linux needs
