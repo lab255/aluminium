@@ -124,6 +124,15 @@ pub trait Content {
     /// and the toolbar left it.
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered;
 
+    /// A key of [`Shell::emit_key`] that the app's handler left has its turn:
+    /// whether the control with the focus takes it itself, before the steps of
+    /// the window (Space presses it).
+    fn declined(&self, window: WindowId, key: Key, modifiers: Modifiers) -> bool;
+
+    /// No step took it either: do what the key does by itself (Tab moves the
+    /// focus). It is not sent into the system again.
+    fn untaken(&self, window: WindowId, key: Key, modifiers: Modifiers);
+
     /// What in `window`, in reach of its modal surfaces, a key clicks.
     fn key_target(
         &self,
@@ -277,6 +286,19 @@ pub enum Focused {
     Moved,
     /// It has it once nothing is over it any more.
     SetAside,
+    /// It cannot have it yet, as it is not loaded, say: the shell asks again
+    /// in each later turn, until the focus moves otherwise. The content asks
+    /// for that turn with [`Shell::later`].
+    NotNow,
+}
+
+/// What is left to do for a key that waits for the core ([`Shell::emit_key`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rest {
+    /// The steps of the window. The control had the key already.
+    Steps,
+    /// [`Content::declined`], the steps, and [`Content::untaken`].
+    StepsThenUntaken,
 }
 
 /// Where the focus comes into the content ([`Content::enter`]).
@@ -388,6 +410,28 @@ impl Shell {
         super::dispatch::queue_event(&self.shared, event);
     }
 
+    /// Queue the key that a handler of the content's marks as used, for the
+    /// core to answer: `event`, if there is one to tell, and then `rest`. It
+    /// keeps its place among the events. A dialog that comes before its turn
+    /// ends it, but for the event.
+    pub fn emit_key(
+        &self,
+        window: WindowId,
+        event: Option<Event>,
+        key: Key,
+        modifiers: Modifiers,
+        rest: Rest,
+    ) {
+        let key = (key, modifiers);
+        let waiting = super::keyboard::Waiting::now(&self.shared, window, event, key, rest);
+        super::dispatch::queue_key(&self.shared, waiting);
+    }
+
+    /// Ask for a turn, with nothing to tell.
+    pub fn later(&self) {
+        super::procs::wake_loop(&self.shared);
+    }
+
     /// Queue `event`, and tell the core all that is queued unless something
     /// is being told already or a [`Hold`] is there: then as [`Shell::emit`].
     pub fn deliver_now(&self, event: Event) {
@@ -410,7 +454,9 @@ impl Shell {
         self.shared.dispatching.get()
     }
 
-    /// Nothing is told while the guard is there.
+    /// Nothing is told while the guard is there. For as long as Windows, or a
+    /// handler of the content's, is in the middle of something: a message of
+    /// the window's that comes in the meantime has its turn after.
     pub fn hold(&self) -> Hold {
         Hold::enter(&self.shared)
     }

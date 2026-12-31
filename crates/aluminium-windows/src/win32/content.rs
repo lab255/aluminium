@@ -399,6 +399,13 @@ impl Content for Win32Content {
         }
     }
 
+    /// Never asked: no key of its waits (`offer.rs`).
+    fn declined(&self, _window: WindowId, _key: Key, _modifiers: Modifiers) -> bool {
+        false
+    }
+
+    fn untaken(&self, _window: WindowId, _key: Key, _modifiers: Modifiers) {}
+
     fn key_target(
         &self,
         window: WindowId,

@@ -36,7 +36,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WindowId};
 
-use super::line::{Content, InUse};
+use super::line::{Content, Focused, InUse};
 use super::notices;
 use super::state::Shared;
 use super::util::key;
@@ -144,15 +144,17 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
     let Some(id) = shared.focus_request.take() else {
         return;
     };
+    shared.focus_wish.set(None); // it is for another now
     let content = shared.content();
     if content.can_focus(id) != Ok(true) {
         return;
     }
-    let root = content.window_of(id).unwrap_or(None).and_then(|window| {
+    let there = content.window_of(id).unwrap_or(None).and_then(|window| {
         let st = shared.state.borrow();
-        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+        let root = st.shell.windows.get(&window.0).map(|w| w.hwnd);
+        root.map(|root| (window, root))
     });
-    let Some(root) = root else {
+    let Some((window, root)) = there else {
         return;
     };
     // SAFETY: a live window of this thread. Activating the window first
@@ -162,7 +164,65 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
             let _ = SetActiveWindow(root);
         }
     }
-    content.focus(id);
+    if content.focus(id) == Focused::NotNow {
+        shared.focus_wish.set(Some(Wish {
+            widget: id,
+            window,
+            instead: Instead::now(&*content, window),
+        }));
+    }
+}
+
+/// A focus that the content could not give yet.
+#[derive(Clone, Copy)]
+pub(super) struct Wish {
+    widget: WidgetId,
+    window: WindowId,
+    instead: Instead,
+}
+
+/// What has the focus while a wish waits.
+#[derive(Clone, Copy, PartialEq)]
+struct Instead {
+    hwnd: HWND,
+    widget: Result<Option<WidgetId>, InUse>,
+}
+
+impl Instead {
+    fn now(content: &dyn Content, window: WindowId) -> Self {
+        Instead {
+            // SAFETY: a plain query.
+            hwnd: unsafe { GetFocus() },
+            widget: content.focused(window),
+        }
+    }
+}
+
+/// With the queue empty: ask again for the focus that the content could not
+/// give. The window is not activated again. The wish is over when the focus
+/// has moved since, by the user or the app, or its widget is gone or cannot
+/// have it any more.
+pub(super) fn try_again(shared: &Shared, content: &dyn Content) {
+    let Some(mut wish) = shared.focus_wish.take() else {
+        return;
+    };
+    let now = Instead::now(content, wish.window);
+    match (now.widget, wish.instead.widget) {
+        // It cannot tell: in a later turn.
+        (Err(InUse), _) => return shared.focus_wish.set(Some(wish)),
+        // It could not as the wish was made.
+        (Ok(_), Err(InUse)) if now.hwnd == wish.instead.hwnd => wish.instead = now,
+        _ if now != wish.instead => return,
+        _ => {}
+    }
+    let waits = match content.can_focus(wish.widget) {
+        Err(InUse) => true,
+        Ok(false) => false,
+        Ok(true) => content.focus(wish.widget) == Focused::NotNow,
+    };
+    if waits {
+        shared.focus_wish.set(Some(wish));
+    }
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to

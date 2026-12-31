@@ -57,8 +57,24 @@ pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
 
 /// Put `event` in the queue, and no more.
 pub(super) fn push(shared: &Shared, event: Event) {
-    let queued = (Began::now(shared), event);
+    let queued = Queued::Event(Began::now(shared), event);
     shared.pending.borrow_mut().push_back(queued);
+}
+
+/// What waits in the queue.
+pub(super) enum Queued {
+    Event(Began, Event),
+    /// A key, with what is left to do for it ([`Shell::emit_key`](super::line::Shell::emit_key)).
+    Key(super::keyboard::Waiting),
+}
+
+/// Queue a key that the content has marked as used, to return at once.
+pub(super) fn queue_key(shared: &Shared, key: super::keyboard::Waiting) {
+    if shared.quit.get() {
+        return;
+    }
+    shared.pending.borrow_mut().push_back(Queued::Key(key));
+    wake_for_pending(shared);
 }
 
 /// Queue `event` and return: it is delivered after the message being handled,
@@ -73,11 +89,11 @@ pub(super) fn queue_event(shared: &Shared, event: Event) {
 }
 
 /// The loop comes to what is in `pending`, though the message that put it
-/// there was sent from outside and the loop has none to go on with. A
-/// dispatch in progress comes to it by itself.
+/// there was sent from outside and the loop has none to go on with. So for a
+/// turn that a hold refused. A dispatch in progress comes to it by itself.
 pub(super) fn wake_for_pending(shared: &Shared) {
     let waits = !shared.dispatching.get() && shared.leaving.get() == 0;
-    if waits && !shared.pending.borrow().is_empty() {
+    if waits && (shared.turn_refused.get() || !shared.pending.borrow().is_empty()) {
         wake_loop(shared);
     }
 }
@@ -85,7 +101,7 @@ pub(super) fn wake_for_pending(shared: &Shared) {
 /// `event` as the core gets it, now that its turn has come; `None` when there
 /// is nothing to tell any more. What came over the toolbar in the meantime
 /// ends what the user did there before.
-fn when_told(
+pub(super) fn when_told(
     shared: &Rc<Shared>,
     content: &dyn Content,
     began: Began,
@@ -134,14 +150,26 @@ impl Drop for Dispatching<'_> {
 /// (WAVE6.md §2.1), then the windows the batches created, then focus reports
 /// (`focus.rs`), until there is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
-    if shared.dispatching.get() || shared.leaving.get() > 0 {
+    if shared.dispatching.get() {
         return;
     }
+    if shared.leaving.get() > 0 {
+        shared.turn_refused.set(true);
+        return;
+    }
+    shared.turn_refused.set(false);
     let _dispatching = Dispatching::enter(shared);
     let content = shared.content();
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
-        let batch = if let Some((began, event)) = next {
+        let batch = if let Some(next) = next {
+            let (began, event) = match next {
+                Queued::Event(began, event) => (began, event),
+                Queued::Key(key) => {
+                    super::keyboard::take_up(shared, &*content, key);
+                    continue;
+                }
+            };
             let Some(event) = when_told(shared, &*content, began, event) else {
                 continue;
             };
@@ -159,6 +187,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             if !shared.pending.borrow().is_empty() {
                 continue;
             }
+            super::focus::try_again(shared, &*content);
             // Idle: report a focus change, one at a time (the reply
             // decides what is reported next).
             let Some(event) = next_focus_event(shared) else {
