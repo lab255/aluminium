@@ -340,7 +340,7 @@ fn a_select_keeps_its_frame_height_through_a_restyle() {
     driver.pump(SETTLE);
     let select = nth(&driver, WidgetKind::Select, 0);
     let frame = |d: &Win32TestDriver| d.snapshot(select).unwrap().frame.height;
-    let core = driver.session().shared.state.borrow().content.widgets[&select.0]
+    let core = driver.session().shared.state.borrow().widgets[&select.0]
         .frame
         .height;
     assert_eq!(

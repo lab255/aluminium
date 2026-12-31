@@ -174,6 +174,10 @@ impl Recorder {
 }
 
 impl Content for Recorder {
+    fn held(&self) -> Held {
+        Held::Free
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         note("capabilities");
         // As if it drew all that the Win32 content does.
@@ -1034,7 +1038,7 @@ fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
     let root = run.root();
     let field = {
         let st = shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a toolbar");
+        let bar = st.windows[&W.0].bar.as_ref().expect("a toolbar");
         bar.searches[0].edit
     };
     let mut themes = Vec::new();
@@ -1209,11 +1213,6 @@ fn a_dialog_counts_from_when_the_app_asks_for_it() {
         (&|| file(DialogPresentation::Sheet), [true, false]),
         (&|| file(DialogPresentation::Modal), [true, true]),
     ];
-    // Only for a content that wants it.
-    for (ask, _) in &every {
-        assert_eq!(over(*ask), [false; 2]);
-    }
-    shell.count_dialogs();
     for (n, (ask, want)) in every.iter().enumerate() {
         assert_eq!(over(*ask), *want, "{n}");
     }

@@ -50,7 +50,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
 
 use super::dispatch::dispatch_event;
-use super::state::{Shared, State};
+use super::state::{Shared, ShellState};
 use super::util::{colorref, key, wide};
 
 use aluminium_core::protocol::Rgba;
@@ -153,14 +153,14 @@ pub(super) fn has_menu_bar(hwnd: HWND) -> bool {
 }
 
 /// The style of the window `hwnd`, if it is one of this session's.
-fn style_of(st: &State, hwnd: HWND) -> Option<(WindowId, WindowStyle, u32)> {
-    let id = *st.shell.window_ids.get(&key(hwnd))?;
-    let w = st.shell.windows.get(&id.0)?;
+fn style_of(st: &ShellState, hwnd: HWND) -> Option<(WindowId, WindowStyle, u32)> {
+    let id = *st.window_ids.get(&key(hwnd))?;
+    let w = st.windows.get(&id.0)?;
     Some((id, w.style, w.dpi))
 }
 
 /// Whether `hwnd` is a window of this session with a custom title band.
-pub(super) fn has_custom_title_bar(st: &State, hwnd: HWND) -> bool {
+pub(super) fn has_custom_title_bar(st: &ShellState, hwnd: HWND) -> bool {
     style_of(st, hwnd).is_some_and(|(_, style, _)| custom(style, hwnd))
 }
 
@@ -266,7 +266,6 @@ pub(super) fn insets(shared: &Shared, window: WindowId) -> WindowInsets {
     shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&window.0)
         .and_then(|w| w.insets)
@@ -298,9 +297,9 @@ fn measure(hwnd: HWND, style: WindowStyle, dpi: u32) -> WindowInsets {
 /// Log a refused request once, and keep it for the test driver.
 pub(super) fn note(shared: &Shared, reason: &str) {
     let mut st = shared.state.borrow_mut();
-    if !st.shell.notes.iter().any(|n| n == reason) {
+    if !st.notes.iter().any(|n| n == reason) {
         eprintln!("aluminium: {reason}");
-        st.shell.notes.push(reason.to_owned());
+        st.notes.push(reason.to_owned());
     }
 }
 
@@ -331,8 +330,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     }
     let changed = {
         let mut st = shared.state.borrow_mut();
-        st.shell
-            .windows
+        st.windows
             .get_mut(&id.0)
             .is_some_and(|w| w.insets.replace(insets) != Some(insets))
     };
@@ -399,18 +397,9 @@ pub(super) fn handle(
             let caption = shared
                 .state
                 .borrow()
-                .shell
                 .window_ids
                 .get(&key(hwnd))
-                .and_then(|id| {
-                    shared
-                        .state
-                        .borrow()
-                        .shell
-                        .windows
-                        .get(&id.0)
-                        .map(|w| w.caption)
-                })
+                .and_then(|id| shared.state.borrow().windows.get(&id.0).map(|w| w.caption))
                 .unwrap_or_default();
             if !caption.0.is_null() {
                 // SAFETY: plain invalidation of a live child window.
@@ -523,7 +512,7 @@ fn caption_message(
     let (dpi, palette, state) = {
         let st = shared.state.borrow();
         let (id, _, dpi) = style_of(&st, top)?;
-        let w = st.shell.windows.get(&id.0)?;
+        let w = st.windows.get(&id.0)?;
         (dpi, w.palette, w.caption_buttons)
     };
     match msg {
@@ -596,7 +585,6 @@ fn place_caption(shared: &Rc<Shared>, id: WindowId, hwnd: HWND, dpi: u32, custom
     let existing = shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&id.0)
         .map_or(HWND::default(), |w| w.caption);
@@ -634,7 +622,7 @@ fn place_caption(shared: &Rc<Shared>, id: WindowId, hwnd: HWND, dpi: u32, custom
         };
         match created {
             Ok(caption) => {
-                if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
                     w.caption = caption;
                 }
                 caption
@@ -669,7 +657,6 @@ pub(super) fn raise_captions(shared: &Shared) {
     let captions: Vec<HWND> = shared
         .state
         .borrow()
-        .shell
         .windows
         .values()
         .map(|w| w.caption)
@@ -758,10 +745,9 @@ pub(super) struct CaptionButtons {
 
 fn button_state(shared: &Shared, hwnd: HWND) -> CaptionButtons {
     let st = shared.state.borrow();
-    st.shell
-        .window_ids
+    st.window_ids
         .get(&key(hwnd))
-        .and_then(|id| st.shell.windows.get(&id.0))
+        .and_then(|id| st.windows.get(&id.0))
         .map(|w| w.caption_buttons)
         .unwrap_or_default()
 }
@@ -775,8 +761,8 @@ fn set_button_state(
 ) {
     let changed = {
         let mut st = shared.state.borrow_mut();
-        let id = st.shell.window_ids.get(&key(hwnd)).copied();
-        id.and_then(|id| st.shell.windows.get_mut(&id.0))
+        let id = st.window_ids.get(&key(hwnd)).copied();
+        id.and_then(|id| st.windows.get_mut(&id.0))
             .is_some_and(|w| {
                 let before = w.caption_buttons;
                 change(&mut w.caption_buttons);
@@ -787,10 +773,9 @@ fn set_button_state(
         let rect = buttons(hwnd, dpi);
         let caption = {
             let st = shared.state.borrow();
-            st.shell
-                .window_ids
+            st.window_ids
                 .get(&key(hwnd))
-                .and_then(|id| st.shell.windows.get(&id.0))
+                .and_then(|id| st.windows.get(&id.0))
                 .map_or(HWND::default(), |w| w.caption)
         };
         // SAFETY: plain invalidation of live windows.
@@ -919,13 +904,11 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
             return;
         };
         let palette = st
-            .shell
             .windows
             .get(&id.0)
             .map(|w| w.palette)
             .unwrap_or(super::palette::Palette::Light);
         let state = st
-            .shell
             .windows
             .get(&id.0)
             .map(|w| w.caption_buttons)
@@ -942,7 +925,7 @@ pub(super) fn paint_band(shared: &Shared, hwnd: HWND, hdc: HDC, active: bool) {
     let subtitle = {
         let st = shared.state.borrow();
         style_of(&st, hwnd)
-            .and_then(|(id, _, _)| st.shell.windows.get(&id.0).map(|w| w.subtitle.clone()))
+            .and_then(|(id, _, _)| st.windows.get(&id.0).map(|w| w.subtitle.clone()))
             .unwrap_or_default()
     };
     // The subtitle follows the title, as Windows titles put a document

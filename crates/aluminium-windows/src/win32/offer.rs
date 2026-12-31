@@ -38,13 +38,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Whether the control with keyboard focus belongs to an input that is
 /// composing (between `WM_IME_STARTCOMPOSITION` and its end).
 pub(super) fn composing(shared: &Win32Content) -> bool {
-    let Ok(st) = shared.state.try_borrow() else {
+    let Ok(st) = shared.try_state() else {
         return false;
     };
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     focus_owner(&st, focus)
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| w.composing)
 }
 
@@ -58,7 +58,7 @@ pub(super) fn offer(
 ) -> Offered {
     let behind_modal;
     let focused = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return Offered::Pass { walk: true };
         };
         // SAFETY: plain query.
@@ -69,13 +69,13 @@ pub(super) fn offer(
         // (`set_aside.rs`) the dialog manager would take the arrows and the
         // letters to the controls there. The system's own go on (Alt+F4).
         let on_window = || {
-            let window = st.shell.window_ids.get(&super::util::key(root));
+            let window = st.shell.window_at(root);
             focus == root
                 && msg.message == WM_KEYDOWN
-                && window.is_some_and(|w| topmost_modal(&st, *w).is_some())
+                && window.is_some_and(|w| topmost_modal(&st, w).is_some())
         };
         behind_modal = match owner {
-            Some(id) => st.content.widgets.get(&id.0).is_some_and(|w| {
+            Some(id) => st.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
                     && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
             }),
@@ -83,7 +83,7 @@ pub(super) fn offer(
         };
         owner
             .filter(|id| {
-                st.content.widgets.get(&id.0).is_some_and(|w| {
+                st.widgets.get(&id.0).is_some_and(|w| {
                     // A focused control behind a modal surface gets no key:
                     // it goes on to the modal's roles.
                     root_matches(&st, w.window, root)
@@ -91,8 +91,7 @@ pub(super) fn offer(
                 })
             })
             .and_then(|id| {
-                st.content
-                    .widgets
+                st.widgets
                     .get(&id.0)
                     .map(|w| (id, w.kind, w.focusable, w.clickable))
             })
@@ -116,15 +115,11 @@ pub(super) fn offer(
             // The KeyDown handler ran app code: activate only if the surface
             // still has focus and can take it.
             let still = shared.told_focus.get() == Some(id)
-                && shared.state.try_borrow().is_ok_and(|st| {
+                && shared.try_state().is_ok_and(|st| {
                     // A disabled role surface (`Prop::Enabled(false)`
                     // reaches only its themed state) does not press.
                     can_take_focus(&st, id)
-                        && st
-                            .content
-                            .widgets
-                            .get(&id.0)
-                            .is_some_and(|w| w.a11y.themed.enabled)
+                        && st.widgets.get(&id.0).is_some_and(|w| w.a11y.themed.enabled)
                 });
             // Space presses it everywhere; plain Return too where the
             // focused control owns Return (Windows: "Who owns Return").
@@ -145,8 +140,8 @@ pub(super) fn offer(
                 && shared.core.return_key() == ReturnKey::FocusedControl =>
         {
             // In a dialog, Return runs no destructive action: Space does.
-            let usable = shared.state.try_borrow().is_ok_and(|st| {
-                let role = st.content.widgets.get(&id.0).map(|w| w.button_role);
+            let usable = shared.try_state().is_ok_and(|st| {
+                let role = st.widgets.get(&id.0).map(|w| w.button_role);
                 can_take_focus(&st, id)
                     && (before.modal.is_none() || role != Some(ButtonRole::Destructive))
             });
@@ -184,8 +179,8 @@ pub(super) fn offer(
         }
         // Tab in a text area, by its `TextTabKey`.
         Some((id, WidgetKind::TextArea, _, _)) if key == Key::Tab => {
-            let press = shared.state.try_borrow().ok().and_then(|st| {
-                let w = st.content.widgets.get(&id.0)?;
+            let press = shared.try_state().ok().and_then(|st| {
+                let w = st.widgets.get(&id.0)?;
                 w.tab_key.press(key, modifiers, can_take_focus(&st, id))
             });
             match press {
@@ -245,11 +240,11 @@ fn selects_by_letter(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
     }
     let plain = (modifiers_now() | Modifiers::SHIFT) == Modifiers::SHIFT;
     plain
-        && shared.state.try_borrow().is_ok_and(|st| {
+        && shared.try_state().is_ok_and(|st| {
             // SAFETY: plain query.
             let id = focus_owner(&st, unsafe { GetFocus() });
             id.is_some_and(|id| {
-                st.content.widgets.get(&id.0).is_some_and(|w| {
+                st.widgets.get(&id.0).is_some_and(|w| {
                     w.kind == WidgetKind::Select
                         && root_matches(&st, w.window, root)
                         && reach(&st, w.window).is_none_or(|r| r.has(&st, id))

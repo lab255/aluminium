@@ -80,9 +80,9 @@ pub(super) fn refuses_edit(shared: &Win32Content, hwnd: HWND) -> bool {
 }
 
 fn composes(shared: &Win32Content, hwnd: HWND) -> bool {
-    shared.state.try_borrow().is_ok_and(|st| {
-        let id = st.content.widget_ids.get(&key(hwnd));
-        id.and_then(|id| st.content.widgets.get(&id.0))
+    shared.try_state().is_ok_and(|st| {
+        let id = st.widget_ids.get(&key(hwnd));
+        id.and_then(|id| st.widgets.get(&id.0))
             .is_some_and(|w| w.composing)
     })
 }
@@ -92,7 +92,6 @@ fn is_composing(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow()
-        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.composing)
@@ -203,9 +202,15 @@ unsafe fn edit_subclass(
             OnEnter::Run(f) => Some(f),
             OnEnter::Stock => None,
         };
-        // Nothing of the app's runs until this message is done with.
-        let _leaving =
-            (shared.as_ref().filter(|_| msg == WM_KILLFOCUS)).map(|shared| shared.shell.hold());
+        // Nothing of the app's runs until this message is done with. In the
+        // middle of a change of the content's the shell is not asked for that:
+        // [`left`] posts the message again and sees to it after the change. No
+        // sequence is known that takes the focus from a field there and has
+        // the app hear of something before that.
+        let leaves = |shared: &&Rc<Win32Content>| {
+            msg == WM_KILLFOCUS && super::state::held(&shared.state) != super::line::Held::Written
+        };
+        let _leaving = (shared.as_ref().filter(leaves)).map(|shared| shared.shell.hold());
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled, or behind a dialog.
@@ -284,9 +289,9 @@ unsafe fn edit_subclass(
             // `placeholder.rs`).
             WM_PAINT | WM_PRINTCLIENT => {
                 let color = shared.as_deref().and_then(|s| {
-                    let st = s.state.try_borrow().ok()?;
-                    let w = st.content.widgets.get(&id.0)?;
-                    let palette = super::palette::Palette::of(&st, w.window);
+                    let st = s.try_state().ok()?;
+                    let w = st.widgets.get(&id.0)?;
+                    let palette = st.shell.palette(w.window);
                     // SAFETY: a plain query on a live window.
                     let enabled = unsafe {
                         windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd)
@@ -354,7 +359,7 @@ unsafe fn edit_subclass(
                 let result = flags & GCS_RESULTSTR.0 != 0;
                 let cleared = !result && flags & GCS_COMPSTR.0 == 0;
                 if let Some(shared) = &shared {
-                    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+                    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                         w.ime_result |= result;
                         w.ime_ending |= result || cleared;
                     }
@@ -413,7 +418,7 @@ fn text_area_moved(shared: &Rc<Win32Content>, id: WidgetId, edit: HWND, msg: u32
             | WM_LBUTTONUP
     ) || (msg == WM_MOUSEMOVE && wparam.0 & 0x0001 != 0/* MK_LBUTTON */);
     // With the state borrowed the message was refused, or the backend's own.
-    if moves && is_multiline(edit) && shared.state.try_borrow().is_ok() {
+    if moves && is_multiline(edit) && shared.try_state().is_ok() {
         super::overlay_scroll::update(shared, id);
     }
 }
@@ -576,7 +581,7 @@ unsafe fn centre_line(hwnd: HWND, msg: u32, lparam: LPARAM, result: LRESULT) -> 
 
 /// Record that widget `id`'s input method started (or stopped) composing.
 fn set_composing(shared: &Win32Content, id: WidgetId, composing: bool) {
-    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
         w.composing = composing;
         w.ime_result = false;
         w.ime_ending = false;
@@ -590,7 +595,7 @@ fn set_composing(shared: &Win32Content, id: WidgetId, composing: bool) {
 fn end_composition(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     let (held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);
@@ -620,7 +625,7 @@ fn end_composition(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
 unsafe fn text_from_outside(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let composing = is_composing(shared, id);
     let set = |on: bool| {
-        if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
             (w.composing, w.ime_result) = (on, on);
         }
     };
@@ -645,7 +650,7 @@ unsafe fn text_from_outside(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND,
 /// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
 /// has no edit left. The app hears of both after the message.
 fn left(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
-    if shared.state.try_borrow_mut().is_err() {
+    if shared.try_state_mut().is_err() {
         super::window::later(hwnd, WM_KILLFOCUS);
         return;
     }

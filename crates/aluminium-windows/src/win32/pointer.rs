@@ -51,7 +51,7 @@ use aluminium_core::protocol::{
 
 use super::modals::Began;
 use super::order::document_children;
-use super::state::{State, WidgetData};
+use super::state::{ContentState, WidgetData};
 use super::util::{key, signed_x, signed_y};
 use super::widget_focus::can_take_focus;
 use super::Win32Content;
@@ -106,16 +106,10 @@ pub(super) fn surface_message(
     if !ours {
         return None;
     }
-    let id = shared
-        .state
-        .borrow()
-        .content
-        .widget_ids
-        .get(&key(hwnd))
-        .copied()?;
+    let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
     let passive = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0)?;
+        let w = st.widgets.get(&id.0)?;
         let passive = w.pointer_mask == PointerMask::NONE
             && !w.clickable
             && !w.hoverable
@@ -162,7 +156,7 @@ pub(super) fn surface_message(
         WM_MOUSEMOVE => {
             let start = {
                 let mut st = shared.state.borrow_mut();
-                let w = st.content.widgets.get_mut(&id.0)?;
+                let w = st.widgets.get_mut(&id.0)?;
                 let start = w.hoverable && !w.hovered && !w.hidden;
                 if start {
                     w.hovered = true;
@@ -214,7 +208,7 @@ pub(super) fn surface_message(
 pub(super) fn hover_prop_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     let hwnd = {
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         if !w.hovered || (w.hoverable && !w.hidden) {
@@ -229,7 +223,6 @@ fn take_pressed(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow_mut()
-        .content
         .widgets
         .get_mut(&id.0)
         .is_some_and(|w| std::mem::take(&mut w.pressed))
@@ -239,7 +232,6 @@ fn is_hovered(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow()
-        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.hovered)
@@ -250,7 +242,6 @@ fn end_hover(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     let was = shared
         .state
         .borrow_mut()
-        .content
         .widgets
         .get_mut(&id.0)
         .is_some_and(|w| std::mem::take(&mut w.hovered));
@@ -412,7 +403,7 @@ fn press(
     let began = Began::now(shared);
     let focusable = {
         let st = shared.state.borrow();
-        st.content.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
+        st.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
     };
     if button == PointerButton::Primary && focusable {
         // SAFETY: hwnd is a live window of this thread.
@@ -446,11 +437,11 @@ fn press_through(
     unsafe { MapWindowPoints(Some(hwnd), None, &mut at) };
     let (to, target) = {
         let st = shared.state.borrow();
-        if takes_pointer(st.content.widgets.get(&id.0)?) {
+        if takes_pointer(st.widgets.get(&id.0)?) {
             return None;
         }
         let to = beneath(&st, id, at[0], &takes_pointer)?;
-        let w = st.content.widgets.get(&to.0)?;
+        let w = st.widgets.get(&to.0)?;
         if !enabled(w.hwnd) {
             // It takes the press, and nothing comes of it.
             return Some(LRESULT(0));
@@ -493,7 +484,7 @@ fn press_beneath(
         let inside = document_children(&st, NativeParent::SurfaceContent(id));
         topmost(&st, &inside, at[0], &receives)
             .or_else(|| beneath(&st, id, at[0], &receives))
-            .and_then(|to| st.content.widgets.get(&to.0))
+            .and_then(|to| st.widgets.get(&to.0))
             .map(|w| (w.kind, w.hwnd))
     };
     match target {
@@ -549,20 +540,20 @@ fn takes_pointer(w: &WidgetData) -> bool {
 /// then what they are in, and so on up. In document order, which says what
 /// lies over what (`order.rs`: the z-order does not).
 fn beneath(
-    st: &State,
+    st: &ContentState,
     mut id: WidgetId,
     at: POINT,
     takes: &dyn Fn(&WidgetData) -> bool,
 ) -> Option<WidgetId> {
     loop {
-        let parent = st.content.widgets.get(&id.0)?.parent;
+        let parent = st.widgets.get(&id.0)?.parent;
         let siblings = document_children(st, parent);
         let under = siblings.iter().position(|s| *s == id).unwrap_or(0);
         if let Some(hit) = topmost(st, &siblings[..under], at, takes) {
             return Some(hit);
         }
         id = parent.container()?;
-        if takes(st.content.widgets.get(&id.0)?) {
+        if takes(st.widgets.get(&id.0)?) {
             return Some(id);
         }
     }
@@ -571,13 +562,13 @@ fn beneath(
 /// The topmost widget `takes` accepts at `at`, in or among
 /// `siblings` (in document order: a later one lies over an earlier one).
 fn topmost(
-    st: &State,
+    st: &ContentState,
     siblings: &[WidgetId],
     at: POINT,
     takes: &dyn Fn(&WidgetData) -> bool,
 ) -> Option<WidgetId> {
     siblings.iter().rev().find_map(|id| {
-        let w = st.content.widgets.get(&id.0)?;
+        let w = st.widgets.get(&id.0)?;
         let mut rect = RECT::default();
         // SAFETY: plain queries with a valid out-pointer.
         let shown = unsafe {
@@ -611,7 +602,7 @@ fn take_press(
 ) -> Option<LRESULT> {
     let (clickable, mask, busy) = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0)?;
+        let w = st.widgets.get(&id.0)?;
         (
             w.clickable,
             w.pointer_mask,
@@ -633,7 +624,7 @@ fn take_press(
     let at = position_of(hwnd, lparam);
     let count = {
         let mut st = shared.state.borrow_mut();
-        let w = st.content.widgets.get_mut(&id.0)?;
+        let w = st.widgets.get_mut(&id.0)?;
         w.pressed = clicks;
         if reports {
             w.capture = Some(button);
@@ -672,8 +663,7 @@ fn take_press(
     // answer may have taken it from this one too: then there is no press.
     let held = reports && {
         let st = shared.state.borrow();
-        st.content
-            .widgets
+        st.widgets
             .get(&id.0)
             .is_some_and(|w| w.capture == Some(button))
     };
@@ -714,7 +704,7 @@ fn release(
     unsafe { MapWindowPoints(Some(hwnd), None, &mut point) };
     let (captured, pressed, count, done) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return false;
         };
         let captured = w.capture == Some(button);
@@ -757,7 +747,7 @@ fn release(
     if pressed {
         // The widget as the `Up`'s handler left it: a click is on what is
         // still under the pointer.
-        let now = (shared.state.borrow().content.widgets.get(&id.0))
+        let now = (shared.state.borrow().widgets.get(&id.0))
             .filter(|w| w.clickable && !w.hidden)
             .map(|w| w.hwnd);
         let clicks = now.is_some_and(|hwnd| {
@@ -789,7 +779,7 @@ fn pointer_move(
     let buttons = MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2;
     let report = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let seen = Some((signed_x(lparam), signed_y(lparam)));
@@ -835,8 +825,7 @@ fn pointer_move(
 fn cancel_capture(shared: &Rc<Win32Content>, id: WidgetId) {
     let ended = {
         let mut st = shared.state.borrow_mut();
-        st.content
-            .widgets
+        st.widgets
             .get_mut(&id.0)
             .and_then(|w| w.capture.take().map(|b| (b, w.last_pointer)))
     };
@@ -879,7 +868,6 @@ fn end_held(shared: &Rc<Win32Content>, end: impl Fn(WidgetId, HWND) -> bool) {
     let held: Vec<(WidgetId, HWND)> = shared
         .state
         .borrow()
-        .content
         .widgets
         .iter()
         .filter(|(_, w)| w.capture.is_some() || w.pressed)
@@ -891,7 +879,7 @@ fn end_held(shared: &Rc<Win32Content>, end: impl Fn(WidgetId, HWND) -> bool) {
         }
         let ended = {
             let mut st = shared.state.borrow_mut();
-            st.content.widgets.get_mut(&id.0).map(|w| {
+            st.widgets.get_mut(&id.0).map(|w| {
                 w.pressed = false;
                 w.capture.take().map(|b| (b, w.last_pointer))
             })
@@ -951,7 +939,6 @@ fn capture_cursor(shared: &Win32Content, id: WidgetId) {
     let cursor = shared
         .state
         .borrow()
-        .content
         .widgets
         .get(&id.0)
         .and_then(|w| w.cursor);
@@ -966,8 +953,8 @@ pub(super) fn cursor_for(shared: &Win32Content, under: HWND) -> Option<CursorKin
     let st = shared.state.borrow();
     let mut hwnd = under;
     while !hwnd.0.is_null() {
-        if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
-            if let Some(kind) = st.content.widgets.get(&id.0).and_then(|w| w.cursor) {
+        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+            if let Some(kind) = st.widgets.get(&id.0).and_then(|w| w.cursor) {
                 return Some(kind);
             }
         }

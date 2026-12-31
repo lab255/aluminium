@@ -46,6 +46,11 @@ use windows::Win32::UI::WindowsAndMessaging::MSG;
 
 /// What is inside the windows.
 pub trait Content {
+    /// How the content's own state is in use now. A message that Windows sends
+    /// in the middle of a change finds the shell careful then. A content whose
+    /// state no message can meet half changed says [`Held::Free`].
+    fn held(&self) -> Held;
+
     // ----- The session and its windows ----------------------------------
 
     /// What the session can do, of what the shell offers and the content
@@ -233,6 +238,16 @@ pub enum Measuring {
     Platform,
     /// What the core has already.
     Given,
+}
+
+/// How a half of the state is in use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Held {
+    Free,
+    /// Someone reads it.
+    Read,
+    /// Someone changes it.
+    Written,
 }
 
 /// The content is in the middle of a change, and cannot tell.
@@ -428,9 +443,20 @@ impl Shell {
         Shell { shared }
     }
 
+    /// Every call goes through here, but for the two that answer at any time
+    /// ([`Shell::view`], [`Shell::window_at`]): none is made in the middle of a
+    /// change of the content's half of the state ([`Shared::content`]).
+    fn shared(&self) -> &Rc<Shared> {
+        debug_assert!(
+            self.shared.content_held() != Held::Written,
+            "the shell is called in the middle of a change of the content's"
+        );
+        &self.shared
+    }
+
     /// Queue `event`. It is told after what is being handled now.
     pub fn emit(&self, event: Event) {
-        super::dispatch::queue_event(&self.shared, event);
+        super::dispatch::queue_event(self.shared(), event);
     }
 
     /// Queue the key for `widget` that a handler of the content's marks as used,
@@ -449,13 +475,13 @@ impl Shell {
         rest: Rest,
     ) {
         let (whose, key) = ((window, widget), (key, modifiers));
-        let waiting = super::keyboard::Waiting::now(&self.shared, whose, event, key, rest);
-        super::dispatch::queue_key(&self.shared, waiting);
+        let waiting = super::keyboard::Waiting::now(self.shared(), whose, event, key, rest);
+        super::dispatch::queue_key(self.shared(), waiting);
     }
 
     /// Ask for a turn, with nothing to tell.
     pub fn later(&self) {
-        super::procs::wake_loop(&self.shared);
+        super::procs::wake_loop(self.shared());
     }
 
     /// Queue `event`, and tell the core all that is queued unless something
@@ -465,53 +491,53 @@ impl Shell {
     /// from inside its own code: a handler of the app's would change the
     /// widgets there. It has [`Shell::emit`] and [`Shell::push`].
     pub(super) fn deliver_now(&self, event: Event) {
-        super::dispatch::dispatch_event(&self.shared, event);
+        super::dispatch::dispatch_event(self.shared(), event);
     }
 
     /// Queue `event` in the middle of a batch, whose end the loop comes to.
     pub fn push(&self, event: Event) {
-        super::dispatch::push(&self.shared, event);
+        super::dispatch::push(self.shared(), event);
     }
 
     /// Tell the core now what is queued, and do what is due with the queue
     /// empty ([`Content::idle`]), unless something is being told already.
     /// Not for a content of another crate, as [`Shell::deliver_now`].
     pub(super) fn deliver_queued(&self) {
-        super::dispatch::pump(&self.shared);
+        super::dispatch::pump(self.shared());
     }
 
     /// Whether an event is being told or a batch applied.
     pub fn is_telling(&self) -> bool {
-        self.shared.dispatching.get()
+        self.shared().dispatching.get()
     }
 
     /// Nothing is told while the guard is there. For as long as Windows, or a
     /// handler of the content's, is in the middle of something: a message of
     /// the window's that comes in the meantime has its turn after.
     pub fn hold(&self) -> Hold {
-        Hold::enter(&self.shared)
+        Hold::enter(self.shared())
     }
 
     /// While the guard is there the focus moves as by a press of the pointer,
     /// for [`Content::focus_told`].
     pub(super) fn by_pointer(&self) -> super::focus::PointerPress<'_> {
-        super::focus::PointerPress::enter(&self.shared, true)
+        super::focus::PointerPress::enter(self.shared(), true)
     }
 
     /// Whether the message being handled is a press of the pointer.
     pub fn is_by_pointer(&self) -> bool {
-        self.shared.pointer_press.get()
+        self.shared().pointer_press.get()
     }
 
     /// Whether a test driver holds the timers: nothing blinks then.
     pub(super) fn timers_held(&self) -> bool {
-        self.shared.timers_held.get()
+        self.shared().timers_held.get()
     }
 
     /// The text of the clipboard that a test driver has in place of the
     /// system's; `None` without one.
     pub(super) fn stubbed_clipboard(&self) -> Option<String> {
-        let services = self.shared.appliance.services.borrow();
+        let services = self.shared().appliance.services.borrow();
         let stub = services.stub.as_ref()?;
         Some(stub.clipboard.clone().unwrap_or_default())
     }
@@ -520,31 +546,25 @@ impl Shell {
     /// never by `handle_event`: they would pass by the queue, and what the
     /// core answers would not be applied.
     pub fn core(&self) -> &UiCore {
-        &self.shared.core
+        &self.shared().core
     }
 
     /// Put the shell's own over the content of every window.
     pub fn strips_on_top(&self, which: Strips) {
         match which {
-            Strips::Bars => super::command_bar::raise_bars(&self.shared),
-            Strips::Captions => super::chrome::raise_captions(&self.shared),
+            Strips::Bars => super::command_bar::raise_bars(self.shared()),
+            Strips::Captions => super::chrome::raise_captions(self.shared()),
         }
     }
 
     /// A modal surface came to `window`, which leaves `toolbar` of its
     /// toolbar. What the user did before it is not done after it.
     pub fn modal_came(&self, window: WindowId, toolbar: ModalToolbar) {
-        self.shared.came.note(window, toolbar);
-    }
-
-    /// An alert or a file dialog that the app asks for is as good as a modal
-    /// surface from now on: what the user did before it is not done after it.
-    pub fn count_dialogs(&self) {
-        self.shared.came.with_dialogs.set(true);
+        self.shared().came.note(window, toolbar);
     }
 
     /// Whether a modal surface came to `window` since `began`, gone again or
-    /// not, or a dialog ([`Shell::count_dialogs`]).
+    /// not, or an alert or a file dialog that blocks it.
     pub fn came_since(&self, began: Began, window: WindowId) -> bool {
         began.is_over(&self.shared, window)
     }
@@ -553,31 +573,31 @@ impl Shell {
     /// window's side, takes nothing: a modal surface covers it, or an alert
     /// or a file dialog.
     pub fn blocked(&self, window: WindowId) -> bool {
-        super::command_bar::blocked(&self.shared, window)
+        super::command_bar::blocked(self.shared(), window)
     }
 
     /// Whether `hwnd` is the toolbar of a window or something in it: of which.
     pub fn strip_window(&self, hwnd: HWND) -> Option<WindowId> {
-        super::command_bar::window_of(&self.shared, hwnd)
+        super::command_bar::window_of(self.shared(), hwnd)
     }
 
     /// Whether an input method has marked text in a toolbar's field that has
     /// the focus.
     pub fn strip_composing(&self) -> bool {
         // SAFETY: a plain query.
-        super::command_bar::composing_field(&self.shared, unsafe { GetFocus() })
+        super::command_bar::composing_field(self.shared(), unsafe { GetFocus() })
     }
 
     /// Whether a menu has the keyboard of a web page ([`Content::lend`]).
     pub fn has_lent(&self) -> bool {
-        super::drawn_menu::borrows_focus(&self.shared)
-            || super::drawn_menu_bar::borrows_focus(&self.shared)
+        super::drawn_menu::borrows_focus(self.shared())
+            || super::drawn_menu_bar::borrows_focus(self.shared())
     }
 
     /// The user asks for a menu: queue `event`, with whether the keyboard did.
     /// The caller has asked [`Shell::blocked`].
     pub fn menu_asked(&self, event: Event, by_keyboard: bool) {
-        super::dispatch::queue_menu(&self.shared, event, by_keyboard);
+        super::dispatch::queue_menu(self.shared(), event, by_keyboard);
     }
 
     /// The same, and tell the core all that is queued. Not for a content of
@@ -589,37 +609,38 @@ impl Shell {
 
     /// Start or stop the clock of the animations ([`Content::tick`]).
     pub fn clock(&self, runs: bool) {
-        super::lifecycle::animation_clock(&self.shared, runs);
+        super::lifecycle::animation_clock(self.shared(), runs);
     }
 
     /// Widget `widget` goes: a menu of its ends, with no report.
     pub fn gone(&self, widget: WidgetId) {
-        super::menus::widget_destroyed(&self.shared, widget);
+        super::menus::widget_destroyed(self.shared(), widget);
     }
 
     /// Something was hidden, or a modal surface came: a menu whose widget the
     /// user does not reach any more ends ([`Content::bounds`]).
     pub fn hidden(&self) {
-        super::menus::close_out_of_reach(&self.shared);
+        super::menus::close_out_of_reach(self.shared());
     }
 
     /// A web page got the focus. If the user pressed it, that was outside of
     /// an open menu.
     pub fn page_focused(&self) {
-        super::drawn_menu::page_focused(&self.shared);
+        super::drawn_menu::page_focused(self.shared());
     }
 
     /// The content is about to make a web view. Every content calls this
     /// before its first WebView2: Windows drops all annotations of a process
     /// whose first one comes after it, the shell's too (`annotate.rs`).
     pub fn before_a_web_view(&self) {
-        let _ = super::annotate::services(&self.shared.kit);
+        let _ = super::annotate::services(&self.shared().kit);
     }
 
-    /// Window `window`, if it is there and can be looked at now.
+    /// Window `window`, if it is there and can be looked at now. To be asked at
+    /// any time, also in the middle of a change of the content's.
     pub fn view(&self, window: WindowId) -> Option<View> {
-        let st = self.shared.state.try_borrow().ok()?;
-        let w = st.shell.windows.get(&window.0)?;
+        let st = self.shared.try_state().ok()?;
+        let w = st.windows.get(&window.0)?;
         Some(View {
             hwnd: w.hwnd,
             dpi: w.dpi,
@@ -628,22 +649,53 @@ impl Shell {
         })
     }
 
-    /// The window whose top-level handle `hwnd` is.
+    /// The scale of `window`; 96 if it is gone.
+    pub(super) fn dpi(&self, window: WindowId) -> u32 {
+        let st = self.shared().state.borrow();
+        st.windows.get(&window.0).map_or(96, |w| w.dpi)
+    }
+
+    /// The colours of `window`; the light ones if it is gone.
+    pub(super) fn palette(&self, window: WindowId) -> Palette {
+        Palette::of(&self.shared().state.borrow(), window)
+    }
+
+    /// The top-level handle of `window`.
+    pub(super) fn root(&self, window: WindowId) -> Option<HWND> {
+        let st = self.shared().state.borrow();
+        st.windows.get(&window.0).map(|w| w.hwnd)
+    }
+
+    /// The top-level handles of all windows, by the windows' ids.
+    pub(super) fn roots(&self) -> Vec<HWND> {
+        let st = self.shared().state.borrow();
+        let mut all: Vec<_> = st.windows.iter().map(|(id, w)| (*id, w.hwnd)).collect();
+        all.sort_by_key(|(id, _)| *id);
+        all.into_iter().map(|(_, hwnd)| hwnd).collect()
+    }
+
+    /// The top of the content in the client area of `window`, in pixels.
+    pub(super) fn top(&self, window: WindowId) -> i32 {
+        super::command_bar::content_top_px(&self.shared().state.borrow(), window)
+    }
+
+    /// The window whose top-level handle `hwnd` is, if that can be told now.
+    /// To be asked at any time, as [`Shell::view`].
     pub fn window_at(&self, hwnd: HWND) -> Option<WindowId> {
-        let st = self.shared.state.try_borrow().ok()?;
-        st.shell.window_ids.get(&key(hwnd)).copied()
+        let st = self.shared.try_state().ok()?;
+        st.window_ids.get(&key(hwnd)).copied()
     }
 
     /// End the session with `error`.
     pub fn fail(&self, error: AluError) {
-        *self.shared.error.borrow_mut() = Some(error);
-        self.shared.quit.set(true);
-        super::procs::wake_loop(&self.shared);
+        *self.shared().error.borrow_mut() = Some(error);
+        self.shared().quit.set(true);
+        super::procs::wake_loop(self.shared());
     }
 
     /// Whether the session is ending: nothing is told any more.
     pub fn is_ending(&self) -> bool {
-        self.shared.quit.get()
+        self.shared().quit.get()
     }
 }
 

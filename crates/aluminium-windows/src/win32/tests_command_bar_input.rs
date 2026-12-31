@@ -19,6 +19,7 @@ use aluminium_core::runtime::FocusHandle;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::MenuPresentation;
 
+use super::content::Half;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
 use super::tests::{nth, serial, start, SETTLE};
@@ -44,8 +45,8 @@ fn field_hwnd(
     driver: &Win32TestDriver,
     item: aluminium_core::protocol::ToolbarItemId,
 ) -> windows::Win32::Foundation::HWND {
-    let st = driver.session().shared.state.borrow();
-    st.shell.windows[&W.0]
+    let st = driver.session().shared.shell_state();
+    st.windows[&W.0]
         .bar
         .as_ref()
         .and_then(|b| b.field(item))
@@ -55,14 +56,14 @@ fn field_hwnd(
 
 /// The search the user opened over the bar.
 fn covering(driver: &Win32TestDriver) -> Option<ToolbarItemId> {
-    let st = driver.session().shared.state.borrow();
-    st.shell.windows[&W.0].bar.as_ref().unwrap().expanded
+    let st = driver.session().shared.shell_state();
+    st.windows[&W.0].bar.as_ref().unwrap().expanded
 }
 
 /// The slot item `item` is shown in.
 fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
-    let st = driver.session().shared.state.borrow();
-    let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
+    let st = driver.session().shared.shell_state();
+    let bar = st.windows[&W.0].bar.as_ref().unwrap();
     bar.layout.slot_of(bar.index_of(item).unwrap()).unwrap()
 }
 
@@ -302,8 +303,8 @@ fn a_dialog_may_leave_the_commands_alive() {
     let (add, search) = (item(&driver, "Add").id, search_id(&driver));
     let shared = driver.session().shared.clone();
     let dimmed = || {
-        let st = shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
+        let st = shared.shell_state();
+        let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
         (bar.dimmed, bar.fields_dimmed)
     };
     driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
@@ -322,7 +323,7 @@ fn a_dialog_may_leave_the_commands_alive() {
     let invoked = unsafe {
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
-        let bar = shared.state.borrow().shell.windows[&W.0]
+        let bar = shared.shell_state().windows[&W.0]
             .bar
             .as_ref()
             .unwrap()
@@ -852,8 +853,8 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     // Open the collapsed field if the bar is too narrow for it.
     driver.focus_search(W, search).unwrap();
     let opened = {
-        let st = driver.session().shared.state.borrow();
-        st.shell.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
+        let st = driver.session().shared.shell_state();
+        st.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
     };
     assert!(opened, "the collapsed search opened over the bar");
     driver.take_events();
@@ -943,14 +944,16 @@ fn the_bar_takes_nothing_when_it_cannot_check_for_a_modal() {
     let mut driver = start(bar_app(log.clone(), signal(false), signal(false), 640.0));
     let shared = driver.session().shared.clone();
     driver.take_events();
-    {
-        let _held = shared.state.borrow_mut();
+    let refused = || {
         assert!(
             super::command_bar::blocked(&shared, W),
             "an unreadable state counts as blocked"
         );
         // Re-entrant activation, as from a message sent during a change.
         super::command_bar::activate(&shared.shell.shared, W, Slot::Item(0), false);
+    };
+    for half in Half::BOTH {
+        half.changing(&shared, refused);
     }
     driver.pump(SETTLE);
     assert!(log.borrow().is_empty(), "ran: {:?}", log.borrow());

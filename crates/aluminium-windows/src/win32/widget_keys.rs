@@ -11,8 +11,7 @@ use aluminium_core::theme::ReturnKey;
 
 use super::line::{InUse, KeyStep, Modal};
 use super::order::document_children;
-use super::state::State;
-use super::util::key;
+use super::state::ContentState;
 use super::window::modifiers_now;
 use super::Win32Content;
 use crate::logic::{equivalent_button, role_button, KeyButton};
@@ -29,21 +28,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The topmost modal surface shown in the window whose HWND is `root`.
 pub(super) fn root_modal(shared: &Win32Content, root: HWND) -> Option<WidgetId> {
-    let st = shared.state.try_borrow().ok()?;
-    let window = st
-        .shell
-        .windows
-        .iter()
-        .find(|(_, w)| w.hwnd == root)
-        .map(|(id, _)| WindowId(*id))?;
+    let st = shared.try_state().ok()?;
+    let window = st.shell.window_at(root)?;
     topmost_modal(&st, window)
 }
 
-pub(super) fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
-    st.shell
-        .windows
-        .get(&window.0)
-        .is_some_and(|w| w.hwnd == root)
+pub(super) fn root_matches(st: &ContentState, window: WindowId, root: HWND) -> bool {
+    st.shell.root(window) == Some(root)
 }
 
 /// What in `window` a key clicks at `step` (`keyboard.rs`), of what is in
@@ -60,7 +51,7 @@ pub(super) fn key_target(
     if step == KeyStep::Role && !presses {
         return Ok(None);
     }
-    let st = shared.state.try_borrow().map_err(|_| InUse)?;
+    let st = shared.try_state().map_err(|_| InUse)?;
     let mut buttons = KeyTargets::default();
     collect_key_targets(shared, &st, NativeParent::Window(window), &mut buttons);
     // While a modal surface is shown, only what is in reach counts.
@@ -107,7 +98,7 @@ struct KeyTargets {
 /// first. In a table, those in the rows in view.
 fn collect_key_targets(
     shared: &Win32Content,
-    st: &State,
+    st: &ContentState,
     parent: NativeParent,
     out: &mut KeyTargets,
 ) {
@@ -115,9 +106,14 @@ fn collect_key_targets(
 }
 
 /// [`collect_key_targets`] of `siblings` and what is in them.
-fn collect_among(shared: &Win32Content, st: &State, siblings: Vec<WidgetId>, out: &mut KeyTargets) {
+fn collect_among(
+    shared: &Win32Content,
+    st: &ContentState,
+    siblings: Vec<WidgetId>,
+    out: &mut KeyTargets,
+) {
     for id in siblings {
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             continue;
         };
         // SAFETY: plain queries on live windows of this thread.
@@ -171,15 +167,15 @@ fn collect_among(shared: &Win32Content, st: &State, siblings: Vec<WidgetId>, out
 
 /// The topmost (last in document order) visible modal surface
 /// (`Prop::Modal`) in `window`.
-pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
+pub(super) fn topmost_modal(st: &ContentState, window: WindowId) -> Option<WidgetId> {
     modals(st, window).pop()
 }
 
 /// The topmost modal surface shown in `window`, and what all of them leave of
 /// its command bar.
-pub(super) fn modal(st: &State, window: WindowId) -> Modal {
+pub(super) fn modal(st: &ContentState, window: WindowId) -> Modal {
     let shown = modals(st, window);
-    let toolbar = |id: &WidgetId| st.content.widgets[&id.0].modal_toolbar;
+    let toolbar = |id: &WidgetId| st.widgets[&id.0].modal_toolbar;
     Modal {
         topmost: shown.last().copied(),
         toolbar: ModalToolbar::together(shown.iter().map(toolbar)),
@@ -187,10 +183,10 @@ pub(super) fn modal(st: &State, window: WindowId) -> Modal {
 }
 
 /// The visible modal surfaces of `window`, in document order.
-fn modals(st: &State, window: WindowId) -> Vec<WidgetId> {
-    fn walk(st: &State, parent: NativeParent, found: &mut Vec<WidgetId>) {
+fn modals(st: &ContentState, window: WindowId) -> Vec<WidgetId> {
+    fn walk(st: &ContentState, parent: NativeParent, found: &mut Vec<WidgetId>) {
         for id in document_children(st, parent) {
-            let Some(w) = st.content.widgets.get(&id.0) else {
+            let Some(w) = st.widgets.get(&id.0) else {
                 continue;
             };
             // SAFETY: plain query on a live window of this thread.
@@ -210,7 +206,7 @@ fn modals(st: &State, window: WindowId) -> Vec<WidgetId> {
         }
     }
     let mut found = Vec::new();
-    if !st.content.modals.is_empty() {
+    if !st.modals.is_empty() {
         walk(st, NativeParent::Window(window), &mut found);
     }
     found
@@ -220,8 +216,8 @@ fn modals(st: &State, window: WindowId) -> Vec<WidgetId> {
 /// shown there: the topmost one and every widget from it on in document order,
 /// which are what is in it and what is above it (a popover opened from a
 /// dialog). `None` without one: everything.
-pub(super) fn reach(st: &State, window: WindowId) -> Option<Reach> {
-    fn walk(st: &State, parent: NativeParent, all: &mut Vec<u64>) {
+pub(super) fn reach(st: &ContentState, window: WindowId) -> Option<Reach> {
+    fn walk(st: &ContentState, parent: NativeParent, all: &mut Vec<u64>) {
         for id in document_children(st, parent) {
             all.push(id.0);
             walk(st, NativeParent::SurfaceContent(id), all);
@@ -240,13 +236,13 @@ pub(super) struct Reach(HashSet<u64>);
 
 impl Reach {
     /// Whether widget `id` is one of them, or in a table's cell in one.
-    pub(super) fn has(&self, st: &State, id: WidgetId) -> bool {
+    pub(super) fn has(&self, st: &ContentState, id: WidgetId) -> bool {
         let mut at = Some(id);
         while let Some(id) = at {
             if self.0.contains(&id.0) {
                 return true;
             }
-            at = st.content.widgets.get(&id.0).and_then(|w| match w.parent {
+            at = st.widgets.get(&id.0).and_then(|w| match w.parent {
                 NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
                 NativeParent::TableCell(cell) => Some(cell.table),
                 _ => None,
@@ -258,9 +254,8 @@ impl Reach {
 
 /// Whether widget `id` lies behind its window's topmost modal surface
 /// ([`reach`]): covered, it takes no input.
-pub(super) fn behind_modal(st: &State, id: WidgetId) -> bool {
-    st.content
-        .widgets
+pub(super) fn behind_modal(st: &ContentState, id: WidgetId) -> bool {
+    st.widgets
         .get(&id.0)
         .is_some_and(|w| reach(st, w.window).is_some_and(|r| !r.has(st, id)))
 }
@@ -277,24 +272,18 @@ pub(super) fn is_default(role: ButtonRole) -> bool {
 /// `Default`-role buttons. Called when focus moves and when a role changes.
 pub(super) fn sync_default_emphasis(shared: &Win32Content) {
     let changes: Vec<(HWND, bool)> = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
         let focused_button = shared
             .told_focus
             .get()
             .filter(|_| shared.core.return_key() == ReturnKey::FocusedControl)
-            .and_then(|id| {
-                st.content
-                    .widgets
-                    .get(&id.0)
-                    .map(|w| (id, w.kind, w.window))
-            })
+            .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
             .filter(|(_, kind, _)| *kind == WidgetKind::Button);
         // Behind a modal surface no default is emphasised.
         let mut reaches: HashMap<u32, Option<Reach>> = Default::default();
-        st.content
-            .widgets
+        st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Button)
             .filter_map(|(id, w)| {
@@ -339,10 +328,10 @@ pub(super) fn sync_default_emphasis(shared: &Win32Content) {
 /// The window of the modal surface that covers `root`'s others, if one does:
 /// Tab goes round what is in it, and the command bar is not.
 pub(super) fn modal_scope(shared: &Win32Content, root: HWND) -> Option<HWND> {
-    let st = shared.state.try_borrow().ok()?;
-    let window = *st.shell.window_ids.get(&key(root))?;
+    let st = shared.try_state().ok()?;
+    let window = st.shell.window_at(root)?;
     let modal = topmost_modal(&st, window)?;
-    st.content.widgets.get(&modal.0).map(|w| w.hwnd)
+    st.widgets.get(&modal.0).map(|w| w.hwnd)
 }
 
 /// The windows Tab goes through in `scope`, in tab order: the visible, enabled

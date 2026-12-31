@@ -35,7 +35,7 @@ use aluminium_core::protocol::{
 
 use super::frames::{apply_frame, flush_frames};
 use super::palette::{resolve, Palette};
-use super::state::{State, WidgetData};
+use super::state::{ContentState, WidgetData};
 use super::widgets::apply_prop;
 use super::Win32Content;
 use crate::logic::{curve_progress, lerp, lerp_u8};
@@ -278,7 +278,7 @@ fn prop_for(channel: Channel, value: Value, last: Option<&Prop>) -> Option<Prop>
 /// if one runs, else the state's.
 fn on_screen(
     t: &Transactions,
-    st: &State,
+    st: &ContentState,
     id: u64,
     channel: Channel,
     now: Instant,
@@ -286,8 +286,8 @@ fn on_screen(
     if let Some(a) = t.animations.get(&(id, channel)) {
         return Some(interpolate(a.from, a.to, progress(a, now)));
     }
-    let w = st.content.widgets.get(&id)?;
-    Some(value_in_state(w, channel, Palette::of(st, w.window)))
+    let w = st.widgets.get(&id)?;
+    Some(value_in_state(w, channel, st.shell.palette(w.window)))
 }
 
 fn progress(a: &Animation, now: Instant) -> f32 {
@@ -312,7 +312,6 @@ pub(super) fn set_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) ->
     let framed = shared
         .state
         .borrow()
-        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.framed);
@@ -334,7 +333,7 @@ pub(super) fn set_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) ->
     }
     // The layout's frame is final now; the window follows it on screen.
     apply_frame(shared, id, frame);
-    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
         w.presented = Some(from);
     }
     shared.transactions.borrow_mut().animations.insert(
@@ -366,10 +365,10 @@ pub(super) fn set_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: &Prop) -> 
     let (from, to) = {
         let t = shared.transactions.borrow();
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return false;
         };
-        let palette = Palette::of(&st, w.window);
+        let palette = st.shell.palette(w.window);
         (
             on_screen(&t, &st, id.0, channel, now),
             value_of_prop(prop, palette),
@@ -406,7 +405,7 @@ fn stop(shared: &Win32Content, id: WidgetId, channel: Channel) {
         .animations
         .remove(&(id.0, channel));
     if removed.is_some() && channel == Channel::Frame {
-        if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
             w.presented = None;
         }
     }
@@ -438,11 +437,11 @@ pub(super) fn tick(shared: &Rc<Win32Content>) {
         match (channel, value) {
             (Channel::Frame, Value::Frame(frame)) => {
                 let mut st = shared.state.borrow_mut();
-                if let Some(w) = st.content.widgets.get_mut(&id) {
+                if let Some(w) = st.widgets.get_mut(&id) {
                     w.presented = (!done).then_some(frame);
                     let parent = w.parent;
-                    if !st.content.pending_frames.contains(&widget) {
-                        st.content.pending_frames.push(widget);
+                    if !st.pending_frames.contains(&widget) {
+                        st.pending_frames.push(widget);
                     }
                     // What it overlaps, and what it covers, change.
                     super::order::touch(&mut st, parent);
@@ -456,7 +455,7 @@ pub(super) fn tick(shared: &Rc<Win32Content>) {
                     prop_for(channel, value, last.as_ref())
                 };
                 if let Some(prop) = prop {
-                    if shared.state.borrow().content.widgets.contains_key(&id) {
+                    if shared.state.borrow().widgets.contains_key(&id) {
                         // A step changes the look of what snapshots show, as
                         // a batch's change does.
                         super::behind::changed(&mut shared.state.borrow_mut(), Some(widget));

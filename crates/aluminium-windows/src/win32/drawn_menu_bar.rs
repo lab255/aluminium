@@ -42,7 +42,7 @@ use aluminium_core::theme::{ThemePlace, TypeStyle};
 use super::draw::Mark;
 use super::drawn_menu::{self, End, Purpose, Request};
 use super::palette::{sys_color, Palette};
-use super::state::{Shared, State};
+use super::state::{Shared, ShellState};
 use super::util::{colorref, key, signed_x, signed_y};
 use crate::alert_layout::Area;
 use crate::drawn_menu_logic::Anchor;
@@ -96,7 +96,7 @@ pub(super) const STRIP_CLASS: PCWSTR = w!("AluminiumMenuBar");
 const REPEATED: isize = 1 << 30;
 
 // ---------------------------------------------------------------------------
-// State
+// ShellState
 // ---------------------------------------------------------------------------
 
 /// A window's strip.
@@ -161,9 +161,8 @@ fn strip_px(dpi: u32) -> i32 {
 }
 
 /// Window `window`'s strip height in pixels; zero without one.
-pub(super) fn height_px(st: &State, window: WindowId) -> i32 {
-    st.shell
-        .windows
+pub(super) fn height_px(st: &ShellState, window: WindowId) -> i32 {
+    st.windows
         .get(&window.0)
         .filter(|w| w.strip.is_some())
         .map_or(0, |w| strip_px(w.dpi))
@@ -179,18 +178,12 @@ pub(super) fn has_strip(hwnd: HWND) -> bool {
 
 /// Window `window`'s strip window.
 pub(super) fn strip(shared: &Shared, window: WindowId) -> Option<HWND> {
-    let st = shared.state.try_borrow().ok()?;
-    st.shell
-        .windows
-        .get(&window.0)?
-        .strip
-        .as_ref()
-        .map(|s| s.hwnd)
+    let st = shared.try_state().ok()?;
+    st.windows.get(&window.0)?.strip.as_ref().map(|s| s.hwnd)
 }
 
-fn window_of_strip(st: &State, strip: HWND) -> Option<(WindowId, HWND)> {
-    st.shell
-        .windows
+fn window_of_strip(st: &ShellState, strip: HWND) -> Option<(WindowId, HWND)> {
+    st.windows
         .iter()
         .find(|(_, w)| w.strip.as_ref().is_some_and(|s| s.hwnd == strip))
         .map(|(id, w)| (WindowId(*id), w.hwnd))
@@ -201,13 +194,8 @@ fn with_strip<T>(
     window: WindowId,
     work: impl FnOnce(&mut Strip) -> T,
 ) -> Option<T> {
-    let mut st = shared.state.try_borrow_mut().ok()?;
-    st.shell
-        .windows
-        .get_mut(&window.0)?
-        .strip
-        .as_mut()
-        .map(work)
+    let mut st = shared.try_state_mut().ok()?;
+    st.windows.get_mut(&window.0)?.strip.as_mut().map(work)
 }
 
 fn read_strip<T>(
@@ -215,8 +203,8 @@ fn read_strip<T>(
     window: WindowId,
     work: impl FnOnce(&Strip, u32) -> T,
 ) -> Option<T> {
-    let st = shared.state.try_borrow().ok()?;
-    let w = st.shell.windows.get(&window.0)?;
+    let st = shared.try_state().ok()?;
+    let w = st.windows.get(&window.0)?;
     w.strip.as_ref().map(|s| work(s, w.dpi))
 }
 
@@ -347,7 +335,6 @@ pub(super) fn show(shared: &Rc<Shared>, window: WindowId, drawn: bool) {
     let Some((hwnd, dpi, had)) = shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&window.0)
         .map(|w| (w.hwnd, w.dpi, w.strip.is_some()))
@@ -366,7 +353,6 @@ pub(super) fn show(shared: &Rc<Shared>, window: WindowId, drawn: bool) {
             let strip = shared
                 .state
                 .borrow_mut()
-                .shell
                 .windows
                 .get_mut(&window.0)
                 .and_then(|w| w.strip.take());
@@ -415,7 +401,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
         }
     };
     super::input_method::keep_out(strip);
-    if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
+    if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
         w.strip = Some(Strip {
             hwnd: strip,
             titles: Vec::new(),
@@ -443,8 +429,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
 pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
     let Some((root, dpi, hwnd)) = ({
         let st = shared.state.borrow();
-        st.shell
-            .windows
+        st.windows
             .get(&window.0)
             .and_then(|w| w.strip.as_ref().map(|s| (w.hwnd, w.dpi, s.hwnd)))
     }) else {
@@ -500,7 +485,6 @@ pub(super) fn bar_changed(shared: &Rc<Shared>) {
     let windows: Vec<WindowId> = shared
         .state
         .borrow()
-        .shell
         .windows
         .iter()
         .filter(|(_, w)| w.strip.is_some())
@@ -556,11 +540,10 @@ fn ensure_font(shared: &Shared, window: WindowId, dpi: u32) -> HFONT {
 /// "…" cut-off follows.
 pub(super) fn refresh_fonts(shared: &Rc<Shared>) {
     let strips: Vec<(WindowId, u32, Option<FontKey>)> = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
-        st.shell
-            .windows
+        st.windows
             .iter()
             .filter_map(|(id, w)| w.strip.as_ref().map(|s| (WindowId(*id), w.dpi, s.font_key)))
             .collect()
@@ -600,7 +583,7 @@ pub(super) fn sync_scrims(shared: &Shared) {
         return;
     };
     let (changed, covered): (Vec<HWND>, Vec<HWND>) = {
-        let Ok(mut st) = shared.state.try_borrow_mut() else {
+        let Ok(mut st) = shared.try_state_mut() else {
             return;
         };
         let mut now_covered = Vec::new();
@@ -608,7 +591,7 @@ pub(super) fn sync_scrims(shared: &Shared) {
             .into_iter()
             .filter_map(|(WindowId(id), modal)| {
                 let covered = modal.topmost.is_some();
-                let s = st.shell.windows.get_mut(&id)?.strip.as_mut()?;
+                let s = st.windows.get_mut(&id)?.strip.as_mut()?;
                 (s.dimmed != covered).then(|| {
                     s.dimmed = covered;
                     if covered && (s.mode || s.open.is_some()) {
@@ -651,7 +634,7 @@ struct StripPaint {
 fn read_paint(shared: &Shared, hwnd: HWND) -> Option<StripPaint> {
     let st = shared.state.borrow();
     let (window, _) = window_of_strip(&st, hwnd)?;
-    let w = st.shell.windows.get(&window.0)?;
+    let w = st.windows.get(&window.0)?;
     let s = w.strip.as_ref()?;
     let dpi = w.dpi;
     let palette = w.palette;
@@ -994,7 +977,7 @@ pub(super) fn open(
     };
     let found = {
         let st = shared.state.borrow();
-        st.shell.windows.get(&window.0).and_then(|w| {
+        st.windows.get(&window.0).and_then(|w| {
             let s = w.strip.as_ref()?;
             let p = s.placed.iter().find(|p| p.slot == slot)?;
             let hidden = logic::in_more(&s.placed, menus.len());
@@ -1196,13 +1179,7 @@ fn finish(shared: &Rc<Shared>, window: WindowId, end: End) {
         }
         (s.hwnd, back)
     });
-    let root = shared
-        .state
-        .borrow()
-        .shell
-        .windows
-        .get(&window.0)
-        .map(|w| w.hwnd);
+    let root = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
     if let Some((hwnd, back)) = state {
         invalidate(hwnd);
         if back {
@@ -1562,7 +1539,6 @@ pub(super) fn may_hold(shared: &Shared) -> bool {
     let drawn = shared
         .state
         .borrow()
-        .shell
         .windows
         .values()
         .any(|w| w.strip.is_some());
@@ -1583,15 +1559,10 @@ pub(super) fn key_menu(shared: &Rc<Shared>, root: HWND, lparam: LPARAM) -> bool 
     KEY_MENUS.with(|n| n.set(n.get() + 1));
     let window = {
         let st = shared.state.borrow();
-        let Some(id) = st.shell.window_ids.get(&key(root)).copied() else {
+        let Some(id) = st.window_ids.get(&key(root)).copied() else {
             return false;
         };
-        if st
-            .shell
-            .windows
-            .get(&id.0)
-            .is_none_or(|w| w.strip.is_none())
-        {
+        if st.windows.get(&id.0).is_none_or(|w| w.strip.is_none()) {
             return false;
         }
         id
@@ -1652,13 +1623,7 @@ pub(super) fn leave(shared: &Rc<Shared>, window: WindowId) {
     .flatten();
     if let Some(hwnd) = left {
         invalidate(hwnd);
-        let root = shared
-            .state
-            .borrow()
-            .shell
-            .windows
-            .get(&window.0)
-            .map(|w| w.hwnd);
+        let root = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
         if let Some(root) = root {
             give_page_back(shared, window, root);
         }
@@ -1683,13 +1648,7 @@ fn has_focus_within(root: HWND) -> bool {
 
 /// Top-level `root` was deactivated or disabled: its bar mode ends.
 pub(super) fn window_left(shared: &Rc<Shared>, root: HWND) {
-    let window = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(root))
-        .copied();
+    let window = shared.state.borrow().window_ids.get(&key(root)).copied();
     if let Some(window) = window {
         leave(shared, window);
     }
@@ -1698,12 +1657,12 @@ pub(super) fn window_left(shared: &Rc<Shared>, root: HWND) {
 /// A web page has the focus: while in bar mode the window holds it in the
 /// page's place, so that the keys come to this thread.
 fn borrow_page(shared: &Shared, window: WindowId, root: HWND) {
-    let page = shared.content().lend().map(|page| page.hwnd);
+    let page = shared.lend().map(|page| page.hwnd);
     let Some(page) = page else {
         return;
     };
     with_strip(shared, window, |s| s.borrowed = Some(page));
-    if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
+    if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
         w.last_focus = page;
     }
     // SAFETY: a live window of this thread.
@@ -1730,9 +1689,8 @@ fn give_page_back(shared: &Shared, window: WindowId, root: HWND) {
 /// While a page's focus is held for bar mode, the core is not told that
 /// it moved (`focus.rs`).
 pub(super) fn borrows_focus(shared: &Shared) -> bool {
-    shared.state.try_borrow().is_ok_and(|st| {
-        st.shell
-            .windows
+    shared.try_state().is_ok_and(|st| {
+        st.windows
             .values()
             .any(|w| w.strip.as_ref().is_some_and(|s| s.borrowed.is_some()))
     })
@@ -1779,8 +1737,8 @@ fn typed(shared: &Rc<Shared>, window: WindowId, root: HWND, c: char) {
 
 /// The window whose strip is in bar mode with no menu open.
 fn in_mode(shared: &Shared) -> Option<(WindowId, HWND, HWND)> {
-    let st = shared.state.try_borrow().ok()?;
-    st.shell.windows.iter().find_map(|(id, w)| {
+    let st = shared.try_state().ok()?;
+    st.windows.iter().find_map(|(id, w)| {
         let s = w.strip.as_ref()?;
         (s.mode && s.open.is_none()).then_some((WindowId(*id), w.hwnd, s.hwnd))
     })
@@ -1788,9 +1746,8 @@ fn in_mode(shared: &Shared) -> Option<(WindowId, HWND, HWND)> {
 
 /// Whether a strip is in bar mode, a menu of it open or not.
 fn any_in_mode(shared: &Shared) -> bool {
-    shared.state.try_borrow().is_ok_and(|st| {
-        st.shell
-            .windows
+    shared.try_state().is_ok_and(|st| {
+        st.windows
             .values()
             .any(|w| w.strip.as_ref().is_some_and(|s| s.mode))
     })
