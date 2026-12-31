@@ -11,6 +11,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: never
 jobs:
   build:
     runs-on: windows-2025
@@ -26,11 +27,11 @@ jobs:
         run: |
           mkdir bin
           cargo test --locked --no-run -p aluminium-windows --lib 2>&1 | tee log
-          cp "$(sed -n 's/.*Executable .*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/windows.exe
+          cp "$(sed -n 's/.*Executable.*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/windows.exe
           cargo test --locked --no-run -p aluminium-testkit --lib 2>&1 | tee log
-          cp "$(sed -n 's/.*Executable .*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/testkit.exe
+          cp "$(sed -n 's/.*Executable.*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/testkit.exe
           cargo test --locked --no-run -p aluminium-testkit --test visual 2>&1 | tee log
-          cp "$(sed -n 's/.*Executable .*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/visual.exe
+          cp "$(sed -n 's/.*Executable.*(\(.*\.exe\)).*/\1/p' log | tail -1 | tr '\\' '/')" bin/visual.exe
           ls -l bin
       - uses: actions/upload-artifact@v4
         with:
