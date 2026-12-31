@@ -134,6 +134,10 @@ pub struct Style {
     /// when `.style(..)` replaces the rest). Layout sizes the control from
     /// the platform's metrics for it.
     pub(crate) control_size: ControlSize,
+    /// It fills the space left along its parent's main axis unless the app
+    /// says otherwise: a size along that axis, or a grow factor of its own
+    /// (`layout::fill_rest`).
+    pub(crate) fills: bool,
     /// The native control this element stands in for (a themed control's
     /// outer surface): layout gives it that control's default width and
     /// minimum width from the platform's [`ControlMetrics`], and a window
@@ -344,6 +348,7 @@ impl Default for Style {
             wrap: false,
             text_align: TextAlign::Start,
             control_size: ControlSize::Regular,
+            fills: false,
             control_kind: None,
             tokens: None,
             absolute: None,
