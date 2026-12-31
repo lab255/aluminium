@@ -1241,14 +1241,11 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
     }
 
-    /// Assistive technology asked for `action` on the row `key`, which
-    /// offered it. Selecting leaves the keyboard focus where it is, as in a
+    /// Assistive technology asked for `action` on the row `key`, which offers
+    /// it now: it is there and enabled, or the core would not have handed
+    /// this on. Selecting leaves the keyboard focus where it is, as in a
     /// native table; a press is a click that activates, focus included.
     fn assist(&self, key: &K, action: AccessibilityAction) {
-        // The row may have left the list, its widget still going.
-        if self.index_of(key).is_none() || self.is_disabled(key) {
-            return;
-        }
         match action {
             AccessibilityAction::Press => {
                 self.focus.focus();

@@ -8,12 +8,13 @@ use crate::components::content::{
 use crate::headless::HeadlessUi;
 use crate::protocol::{
     AccessibilityAction as Action, AccessibilityActions as Actions, AccessibilityRange,
-    Capabilities, Event,
+    Capabilities, Event, Prop,
 };
 use crate::reactive::{signal, Signal};
 use crate::theme::Theme;
 use crate::view::{
-    show_modal_overlay, Button, Column, OverlayHandle, OverlayPlacement, Surface, Text, View,
+    show_modal_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Surface,
+    Text, View,
 };
 use crate::{App, Window};
 use std::cell::RefCell;
@@ -282,5 +283,76 @@ fn a_backend_without_them_is_sent_none() {
         let is = |w: &&crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("own");
         let sent = ui.widgets.values().find(is).expect("it").wave6.actions;
         assert_eq!(sent == Actions::PRESS, able);
+    }
+}
+
+/// The row left the list, or was disabled, and the change is not on the
+/// screen yet: the core has it before it hands the action on.
+#[test]
+fn a_row_on_its_way_out_does_nothing() {
+    for leaves in [true, false] {
+        let (items, off) = (signal(vec![1, 2]), signal(0u32));
+        let (one, log) = (signal(None), Activated::default());
+        let activated = log.clone();
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            let activated = activated.clone();
+            let row = move |n: &u32| {
+                let n = *n;
+                ListRow::new(n.to_string()).disabled(off.get() == n)
+            };
+            List::new(move || items.get(), |n| *n, row)
+                .build_rows(BuildRows::All)
+                .selection(one)
+                .on_activate(move |keys| activated.borrow_mut().push(keys))
+                .into()
+        })));
+        let id = row_widget(&ui, "2");
+        match leaves {
+            true => items.set(vec![1]),
+            false => off.set(2),
+        }
+        for action in [Action::Select, Action::Press] {
+            ui.deliver(Event::AccessibilityAction { id, action });
+        }
+        let after = (one.get(), log.borrow().len());
+        assert_eq!(after, (None, 0), "leaves: {leaves}");
+    }
+}
+
+/// The rows of a list of buttons are pressed as the buttons they are.
+#[test]
+fn a_row_that_is_a_button_offers_its_click_alone() {
+    let clicks = signal(0);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        List::new(|| vec![1u32], |n| *n, |n| ListRow::new(n.to_string()))
+            .build_rows(BuildRows::All)
+            .selection(signal(None))
+            .invoke(move || clicks.update(|n| *n += 1))
+            .into()
+    })));
+    assert_eq!(offered(&ui, "1"), Actions::NONE);
+    assist(&mut ui, "1", Action::Select).unwrap_err();
+    assist(&mut ui, "1", Action::Press).unwrap();
+    assert_eq!(clicks.get(), 1);
+}
+
+/// A disabled surface of an app's own does nothing, whatever it offers.
+#[test]
+fn a_disabled_surface_does_nothing() {
+    let (on, heard) = (signal(true), signal(0));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        let mut own = Surface::new().test_id("own");
+        own.el_mut().push_dynamic(Prop::Enabled, move || on.get());
+        own.a11y_actions(|| Actions::PRESS, move |_| heard.update(|n| *n += 1))
+            .into()
+    })));
+    let is = |w: &crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("own");
+    let id = *ui.widgets.iter().find(|(_, w)| is(w)).expect("it").0;
+    let action = Action::Press;
+    for (enabled, times) in [(true, 1), (false, 1), (true, 2)] {
+        on.set(enabled);
+        ui.flush();
+        ui.deliver(Event::AccessibilityAction { id, action });
+        assert_eq!(heard.get(), times, "{enabled}");
     }
 }
