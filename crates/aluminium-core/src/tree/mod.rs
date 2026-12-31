@@ -220,6 +220,10 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 27 (wave 7, KB-4): what the toolbar does behind a dialog.
 /// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
 /// [`DialogSpec`] ends with `toolbar`.
+///
+/// Version NEXT: `Event::WebDownloadsMissed`,
+/// `NodeEventKind::DownloadsMissed` and `EventMask::DOWNLOADS_MISSED`, which is
+/// in `EventMask::ALL`, are new.
 pub const PROTOCOL_VERSION: u32 = 27;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
@@ -399,8 +403,11 @@ impl EventMask {
     pub const CELLS: EventMask = EventMask(1 << 15);
     /// Accept responsibility for answering each download request.
     pub const DOWNLOADS: EventMask = EventMask(1 << 16);
+    /// [`NodeEventKind::DownloadsMissed`]. Without it the core writes a line
+    /// to stderr.
+    pub const DOWNLOADS_MISSED: EventMask = EventMask(1 << 17);
     /// All reporting events. Bits that require an answer are always opt-in.
-    pub const ALL: EventMask = EventMask((1 << 16) - 1);
+    pub const ALL: EventMask = EventMask(((1 << 16) - 1) | (1 << 17));
 
     /// Whether every event in `other` is in `self`.
     pub const fn contains(self, other: EventMask) -> bool {
@@ -1178,6 +1185,8 @@ pub enum NodeEventKind {
         download: u64,
         state: crate::protocol::WebDownloadState,
     },
+    /// Downloads that a web view's page asked for and that will not come.
+    DownloadsMissed(Box<crate::protocol::DownloadsMissed>),
 }
 
 /// What happened to a window. See the matching [`Event`] variants.

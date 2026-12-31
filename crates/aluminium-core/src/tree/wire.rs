@@ -1865,11 +1865,12 @@ mod tests {
             (EventMask::ROWS, 1 << 14),
             (EventMask::CELLS, 1 << 15),
             (EventMask::DOWNLOADS, 1 << 16),
+            (EventMask::DOWNLOADS_MISSED, 1 << 17),
         ];
         for (mask, bit) in bits {
             assert_eq!(mask.0, bit);
         }
-        assert_eq!(EventMask::ALL.0, (1 << 16) - 1);
+        assert_eq!(EventMask::ALL.0, 0x2_ffff);
         assert!(!EventMask::ALL.contains(EventMask::DOWNLOADS));
         assert_eq!(EventMask::NONE.0, 0);
     }

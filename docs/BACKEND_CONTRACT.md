@@ -2757,6 +2757,17 @@ WebView::new(url).on_download(move |request| {
   app load but WebKit has yet to convert it to a download, the transfer
   can still start afterward if a slot is available. Configure limits and
   prompts with `DownloadLimits` and `DownloadStrings`.
+* Report every download that a page asked for and that never starts with
+  `WebDownloadsMissed`: reason `Limit` for what the backend refuses because
+  `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
+  what it allowed and the engine has not started within the grace period above
+  (2 s, and one more turn). A page change ends the reservation, not this wait,
+  since the transfer can still start. Collect them: one report for each reason
+  at most every 100 ms, with the count and the last one's URL, origin and
+  trust. Send nothing more once the view is destroyed or the app quits: the
+  app has ended these downloads itself, and nobody is left to hear of it.
+  If the app does not listen, the core writes a line with the count, reason
+  and origin, and not the URL, which may hold a token.
 * For `Save`, stage in a private replacement directory on the destination
   volume. On macOS verify quarantine before installing, adding it if
   necessary and failing if that fails. Move only the completed file.

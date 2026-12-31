@@ -430,6 +430,9 @@ An `onDownload(request)` handler returns `'ask'`, `'refuse'` or
 `request.onChange(f)` reports progress and the end, and `request.cancel()`
 stops the transfer. Configure panel frequency, limits and wording with
 `downloadLimits` and `downloadStrings`. Check `webDownloads` for support.
+`onDownloadsMissed({ reason, count, url, origin, trusted })` hears of downloads
+that never started, above the limit or dropped by the web engine; without it
+they are a line on stderr.
 See [web downloads](BACKEND_CONTRACT.md#web-downloads).
 
 **A surface that can be pressed** is a `ui.Surface` with `onInvoke`. It is

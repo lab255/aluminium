@@ -109,6 +109,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::RowMenuShown(..) => 29,
         NodeEventKind::DownloadRequested(..) => 30,
         NodeEventKind::DownloadChanged { .. } => 31,
+        NodeEventKind::DownloadsMissed(..) => 32,
     }
 }
 
@@ -303,6 +304,7 @@ pub(super) fn index_event(value: &Event) -> u8 {
         Event::CellSelectRequested { .. } => 60,
         Event::WebDownloadRequested(..) => 61,
         Event::WebDownloadChanged(..) => 62,
+        Event::WebDownloadsMissed { .. } => 63,
     }
 }
 
@@ -1243,8 +1245,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             download: 1,
             state: WebDownloadState::Cancelled,
         },
+        NodeEventKind::DownloadsMissed(Box::new(downloads_missed())),
     ];
-    assert_eq!(samples.len(), 32, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 33, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -1864,8 +1867,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             download: 1,
             state: WebDownloadState::Cancelled,
         }),
+        Event::WebDownloadsMissed {
+            id: WidgetId(1),
+            missed: Box::new(downloads_missed()),
+        },
     ];
-    assert_eq!(samples.len(), 63, "one sample per variant of Event");
+    assert_eq!(samples.len(), 64, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -4047,4 +4054,30 @@ fn download_payloads() {
         },
         &[27, 31, 3, 3],
     );
+    check(
+        Event::WebDownloadsMissed {
+            id: WidgetId(2),
+            missed: Box::new(downloads_missed()),
+        },
+        &[27, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
+    );
+    check(
+        NodeEventKind::DownloadsMissed(Box::new(DownloadsMissed {
+            reason: DownloadsMissedReason::Limit,
+            origin: None,
+            trusted: false,
+            ..downloads_missed()
+        })),
+        &[27, 32, 0, 49, 1, b'u', 0, 0],
+    );
+}
+
+fn downloads_missed() -> DownloadsMissed {
+    DownloadsMissed {
+        reason: DownloadsMissedReason::Dropped,
+        count: 49,
+        url: "u".into(),
+        origin: Some("o".into()),
+        trusted: true,
+    }
 }

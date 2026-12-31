@@ -833,6 +833,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "LoadFailed",
     "DownloadRequested",
     "DownloadChanged",
+    "DownloadsMissed",
     // A cell grid's (W6-D).
     "CellInput",
     "CellsResized",

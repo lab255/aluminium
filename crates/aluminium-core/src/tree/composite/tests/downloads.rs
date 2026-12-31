@@ -1,8 +1,10 @@
 use super::*;
 use crate::headless::DownloadStart;
 use crate::protocol::{
-    DownloadAnswer, FileDialogKind, FileDialogOptions, WebDownloadAnswer, WebDownloadState,
+    DownloadAnswer, DownloadsMissed, DownloadsMissedReason, FileDialogKind, FileDialogOptions,
+    WebDownloadAnswer, WebDownloadState,
 };
+use crate::runtime::downloads::LOGGED;
 use crate::tree::NativePath;
 use std::path::Path;
 
@@ -591,4 +593,109 @@ fn mime_is_limited_before_the_request_reaches_a_binding() {
         [AppEvent::Node { kind: NodeEventKind::DownloadRequested(req), .. }]
             if req.mime == "ä".repeat(255)
     ));
+}
+
+fn missed(count: u32) -> DownloadsMissed {
+    DownloadsMissed {
+        reason: DownloadsMissedReason::Dropped,
+        count,
+        url: "https://example.com/a?token=secret".into(),
+        origin: Some("https://example.com".into()),
+        trusted: true,
+    }
+}
+
+#[test]
+fn a_client_hears_of_missed_downloads_or_stderr_does() {
+    LOGGED.take();
+    let mut ui = page(EventMask::DOWNLOADS_MISSED);
+    let id = ui.only(WidgetKind::WebView);
+    ui.miss_downloads(id, missed(49));
+    assert!(matches!(
+        &ui.core().take_app_events()[..],
+        [AppEvent::Node { id: NodeId(1), kind: NodeEventKind::DownloadsMissed(m), .. }]
+            if **m == missed(49)
+    ));
+    // Of a data URL, which holds the file itself, only the header.
+    let data = DownloadsMissed {
+        url: "data:text/plain,contents".into(),
+        ..missed(1)
+    };
+    ui.miss_downloads(id, data);
+    assert!(matches!(
+        &ui.core().take_app_events()[..],
+        [AppEvent::Node { kind: NodeEventKind::DownloadsMissed(m), .. }]
+            if m.url == "data:text/plain"
+    ));
+    assert_eq!(LOGGED.take(), [""; 0]);
+    // Listening to something else of the page is no listening to this.
+    apply(
+        &mut ui,
+        &[listen(EventMask::CONTENT | EventMask::DOWNLOADS)],
+    );
+    ui.miss_downloads(id, missed(49));
+    let limit = DownloadsMissed {
+        reason: DownloadsMissedReason::Limit,
+        origin: None,
+        ..missed(1)
+    };
+    ui.miss_downloads(id, limit);
+    assert!(ui.core().take_app_events().is_empty());
+    let lines = LOGGED.take();
+    assert_eq!(lines.len(), 2, "each report, not one for each run");
+    assert_eq!(
+        lines[0],
+        "Aluminium: 49 web downloads from https://example.com never started by the web engine, \
+         which may start only the last of several at once"
+    );
+    assert_eq!(
+        lines[1],
+        "Aluminium: 1 web download from an unknown origin refused, more at once than the web \
+         view's limit"
+    );
+}
+
+#[test]
+fn a_request_that_the_core_refuses_for_the_limit_is_missed_too() {
+    LOGGED.take();
+    let mut ui = page(EventMask::DOWNLOADS | EventMask::DOWNLOADS_MISSED);
+    apply(&mut ui, &[prop(1, "downloadLive", Value::Int(1))]);
+    let first = start(&mut ui);
+    let second = start(&mut ui);
+    assert_eq!(ui.download_answer(first), None);
+    assert_eq!(ui.download_answer(second), Some(&WebDownloadAnswer::Refuse));
+    let events = ui.core().take_app_events();
+    let missed: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AppEvent::Node {
+                kind: NodeEventKind::DownloadsMissed(m),
+                ..
+            } => Some((m.reason, m.count, m.url.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        missed,
+        [(DownloadsMissedReason::Limit, 1, "data:text/plain")]
+    );
+    assert_eq!(LOGGED.take(), [""; 0]);
+}
+
+#[test]
+fn a_rust_app_hears_of_missed_downloads_in_a_batch() {
+    LOGGED.take();
+    let heard = crate::signal(Vec::new());
+    let mut ui = HeadlessUi::new(crate::app::App::new().window(crate::app::Window::new(
+        "Page",
+        move || {
+            crate::view::WebView::new("https://example.com")
+                .on_downloads_missed(move |m| heard.update(|all| all.push(m)))
+                .into()
+        },
+    )));
+    let id = ui.only(WidgetKind::WebView);
+    ui.miss_downloads(id, missed(3));
+    assert_eq!(heard.get_untracked(), [missed(3)]);
+    assert_eq!(LOGGED.take(), [""; 0]);
 }

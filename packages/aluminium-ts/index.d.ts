@@ -514,6 +514,20 @@ export type DownloadAnswer = 'ask' | 'refuse' | { path: import('./shell.js').Cho
 /** Check trusted before saving automatically. Without a handler the user is asked. */
 export type DownloadHandler = (request: DownloadRequest) => DownloadAnswer | Promise<DownloadAnswer>;
 
+/** Downloads that a page asked for and that never started. */
+export interface DownloadsMissed {
+  /** `limit`: more at once than `downloadLimits` allows. `dropped`: the web engine started none,
+   *  though it was allowed to (before macOS 27 it starts only the last that a page begins in one turn). */
+  reason: 'limit' | 'dropped';
+  /** How many. What follows is about the last of them. */
+  count: number;
+  /** It may hold a token: do not log it. */
+  url: string;
+  /** Where the file would have come from. */
+  origin: string | null;
+  trusted: boolean;
+}
+
 /** Why a `ui.WebView`'s page did not load. */
 export interface LoadFailure {
   url: string;
