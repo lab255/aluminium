@@ -104,7 +104,10 @@ fn run(field: Field, rewrite: fn(&str) -> Option<String>) -> Run {
     let hears = {
         let heard = heard.clone();
         move |typed: String| {
-            if let Some(own) = rewrite(&typed) {
+            // `ToolbarItem::text` only shows the signal: the app keeps what it
+            // hears.
+            let kept = (field == Field::Search).then(|| typed.clone());
+            if let Some(own) = rewrite(&typed).or(kept) {
                 text.set(own);
             }
             heard.borrow_mut().push(typed);
