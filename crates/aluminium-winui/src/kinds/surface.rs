@@ -108,9 +108,9 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Surface>> {
     let parts = all.cast::<IPanel>()?.Children()?;
     parts.Append(&look.inside.cast::<UIElement>()?)?;
     let on = Rc::downgrade(&look);
-    let is_on = move |at| {
+    let is_on = move |at, size| {
         on.upgrade()
-            .is_some_and(|look| is_inside(at, look.size.get(), look.radii.get()))
+            .is_some_and(|look| is_inside(at, size, look.radii.get()))
     };
     let pointer = Pointer::new(panel.cast()?, id, tell, Box::new(is_on));
     *look.pointer.borrow_mut() = Rc::downgrade(&pointer);
@@ -228,9 +228,9 @@ impl Control for Surface {
         Some(&self.pointer)
     }
 
-    fn shows_inside(&self, at: (f32, f32)) -> bool {
+    fn shows_inside(&self, at: (f32, f32), size: (f32, f32)) -> bool {
         let look = &self.look;
-        is_within(at, look.size.get(), look.radii.get(), look.width.get())
+        is_within(at, size, look.radii.get(), look.width.get())
     }
 
     fn ring(&self, ring: Option<Ring>) -> Result<()> {

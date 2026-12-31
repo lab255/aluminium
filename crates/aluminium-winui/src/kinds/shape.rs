@@ -75,13 +75,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Shape>> {
     let fading = Rc::new(Fading::new(panel.clone()));
     *look.fading.borrow_mut() = Rc::downgrade(&fading);
     panel.cast::<IUIElement>()?.SetClip(&look.frame)?;
-    let on = Rc::downgrade(&look);
-    let is_on = move |(x, y): (f32, f32)| {
-        on.upgrade().is_some_and(|look| {
-            let (w, h) = look.size.get();
-            x >= 0.0 && y >= 0.0 && x < w && y < h
-        })
-    };
+    let is_on = |(x, y): (f32, f32), (w, h): (f32, f32)| x >= 0.0 && y >= 0.0 && x < w && y < h;
     let pointer = Pointer::new(panel.cast()?, id, tell, Box::new(is_on));
     Ok(Made {
         events: Vec::new(),

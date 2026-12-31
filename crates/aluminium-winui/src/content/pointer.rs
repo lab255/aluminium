@@ -256,12 +256,17 @@ fn is_in(content: &WinUiContent, widget: &Widget, (x, y): (f32, f32)) -> bool {
         let frame = widgets::in_window(content, widget);
         let at = (x - frame.x, y - frame.y);
         let inside = at.0 >= 0.0 && at.1 >= 0.0 && at.0 < frame.width && at.1 < frame.height;
-        inside.then_some(at)
+        inside.then_some((at, (frame.width, frame.height)))
     };
-    let on = |at| widget.control.pointer().is_none_or(|p| p.is_on(at));
+    let on = |(at, size)| {
+        let pointer = widget.control.pointer();
+        pointer.is_none_or(|pointer| pointer.is_on(at, size))
+    };
     within(widget).is_some_and(on)
-        && widgets::around(content, widget)
-            .all(|around| within(&around).is_some_and(|at| around.control.shows_inside(at)))
+        && widgets::around(content, widget).all(|around| {
+            let shows = |(at, size)| around.control.shows_inside(at, size);
+            within(&around).is_some_and(shows)
+        })
 }
 
 /// The topmost widget at `(x, y)` in `parent` that `takes` what is asked.
@@ -276,9 +281,10 @@ fn topmost(
         let widget = content.widget(id)?;
         let frame = widget.frame.get();
         let at = (x - frame.x, y - frame.y);
-        let inside = at.0 >= 0.0 && at.1 >= 0.0 && at.0 < frame.width && at.1 < frame.height;
+        let size = (frame.width, frame.height);
+        let inside = at.0 >= 0.0 && at.1 >= 0.0 && at.0 < size.0 && at.1 < size.1;
         let pointer = widget.control.pointer();
-        if widget.hidden.get() || !inside || pointer.is_some_and(|p| !p.is_on(at)) {
+        if widget.hidden.get() || !inside || pointer.is_some_and(|p| !p.is_on(at, size)) {
             return None;
         }
         let (within, at) = match widget.kind {
@@ -289,7 +295,7 @@ fn topmost(
             _ => (NativeParent::SurfaceContent(id), at),
         };
         // What the border covers is not there for the pointer either.
-        let inside = widget.control.shows_inside(at);
+        let inside = widget.control.shows_inside(at, size);
         let inside = inside
             .then(|| topmost(content, within, at, takes))
             .flatten();

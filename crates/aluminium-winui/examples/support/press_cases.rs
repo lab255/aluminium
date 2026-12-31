@@ -29,6 +29,8 @@ const HIDES: u32 = 2;
 const ENDS: u32 = 3;
 const AROUND_HIDES: u32 = 4;
 const WINDOW_MOVES: u32 = 5;
+const GROWS: u32 = 6;
+const SHRINKS: u32 = 7;
 const RESET: u32 = 9;
 
 /// Our window `by` to the right.
@@ -55,7 +57,6 @@ fn changes_on_the_up() -> View {
     let pad = move || {
         Surface::new()
             .width(60.0)
-            .height(60.0)
             .background(RED)
             .on_pointer_events(PointerMask::PRESS, move |e| {
                 told("pad")(e);
@@ -68,6 +69,21 @@ fn changes_on_the_up() -> View {
                 }
             })
             .on_click(clicked("pad"))
+            // As high as what is in it: 60, or 160, or 20.
+            .child(
+                Column::new()
+                    .child(Surface::new().height(20.0))
+                    .child(
+                        Surface::new()
+                            .height(40.0)
+                            .hidden(move || up.get() == SHRINKS),
+                    )
+                    .child(
+                        Surface::new()
+                            .height(100.0)
+                            .hidden(move || up.get() != GROWS),
+                    ),
+            )
             .hidden(move || up.get() == HIDES)
             .test_id("pad")
             .into()
@@ -101,6 +117,9 @@ pub fn up() {
             ("the window moves away", WINDOW_MOVES, 30, false),
             ("it stays, and the pointer has left it", STAYS, 130, false),
             ("it comes under the pointer", MOVES, 130, true),
+            // Told before XAML has laid it out again.
+            ("it grows to under the pointer", GROWS, 130, true),
+            ("it shrinks away from it", SHRINKS, 30, false),
         ] {
             THEN.store(then, Ordering::SeqCst);
             // Not a double click.

@@ -44,7 +44,7 @@ pub struct Pointer {
     id: WidgetId,
     tell: Tell,
     /// Whether a point is on the widget, not only in its frame.
-    is_on: Box<dyn Fn((f32, f32)) -> bool>,
+    is_on: IsOn,
     mask: Cell<PointerMask>,
     clickable: Cell<bool>,
     /// It can have the focus, which a press gives it.
@@ -101,6 +101,9 @@ impl Release {
     }
 }
 
+/// Whether a point is on a widget of a size.
+type IsOn = Box<dyn Fn((f32, f32), (f32, f32)) -> bool>;
+
 /// What an event says of its pointer.
 struct Now {
     pointer: u32,
@@ -114,12 +117,7 @@ struct Now {
 }
 
 impl Pointer {
-    pub fn new(
-        element: UIElement,
-        id: WidgetId,
-        tell: Tell,
-        is_on: Box<dyn Fn((f32, f32)) -> bool>,
-    ) -> Rc<Self> {
+    pub fn new(element: UIElement, id: WidgetId, tell: Tell, is_on: IsOn) -> Rc<Self> {
         Rc::new_cyclic(|me| Self {
             events: RefCell::default(),
             element,
@@ -190,9 +188,10 @@ impl Pointer {
         self.takes_press() || self.focusable.get()
     }
 
-    /// Whether the point is on the widget, not only in its frame.
-    pub fn is_on(&self, at: (f32, f32)) -> bool {
-        (self.is_on)(at)
+    /// Whether the point is on the widget, not only in its frame, which has
+    /// this size now: XAML may not have laid it out yet.
+    pub fn is_on(&self, at: (f32, f32), size: (f32, f32)) -> bool {
+        (self.is_on)(at, size)
     }
 
     /// It has to be under the pointer, for a press or for the hover.

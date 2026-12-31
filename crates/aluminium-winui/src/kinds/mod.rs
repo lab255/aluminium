@@ -311,9 +311,9 @@ mod windows_only {
         fn pointer(&self) -> Option<&Pointer> {
             None
         }
-        /// Whether what is in it shows at this place of it: a surface cuts
-        /// that inside its border.
-        fn shows_inside(&self, _at: (f32, f32)) -> bool {
+        /// Whether what is in it shows at this place of it, with the size of its
+        /// frame now: a surface cuts that inside its border.
+        fn shows_inside(&self, _at: (f32, f32), _size: (f32, f32)) -> bool {
             true
         }
         /// Show the focus ring so, or none. A kind of XAML's shows its own.
