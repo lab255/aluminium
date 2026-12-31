@@ -5,6 +5,12 @@
 # a noisy neighbour on a shared runner rarely does. CI's self-test runs this
 # same check with a seeded 2x slowdown, which must fail all attempts.
 #
+# MEASURE_BASE, if set, is a command that measures the baseline again. It
+# runs before every attempt but the first, so that each compares two
+# measurements close in time: against one baseline, a runner that slows down
+# after it, or a benchmark that happened to be fast in it, fails them all.
+# It must give every benchmark of the baseline again (exit 2 if not).
+#
 #   bench-check.sh <baseline> [attempts]
 #
 # Every benchmark the baseline has must give a fresh comparison on every
@@ -60,7 +66,33 @@ if ((${#expected[@]} == 0)); then
 fi
 echo "bench-check: ${#expected[@]} benchmark(s) have the baseline $baseline"
 
+# Measure the baseline again. The old one is deleted first, so a benchmark
+# that is not measured again cannot be compared with it.
+measure_base() {
+  local saved="*/$baseline/estimates.json" missing=() k
+  echo "bench-check: measuring the baseline $baseline again"
+  # All of it: Criterion reports an error for one without its estimates.
+  for k in "${!expected[@]}"; do
+    rm -rf "${expected[$k]:?}/${baseline:?}" || fail "cannot delete the old baseline"
+  done
+  find_all "$saved"
+  [[ -s $list ]] && fail "an old baseline is still there"
+  bash -c "$MEASURE_BASE" || fail "the baseline could not be measured again"
+  for k in "${!expected[@]}"; do
+    if [[ ! -f ${expected[$k]}/$baseline/estimates.json ]] ||
+      [[ $(identity "${expected[$k]}/$baseline") != "${ids[$k]}" ]]; then
+      missing+=("${expected[$k]#"$criterion"/}")
+    fi
+  done
+  if ((${#missing[@]})); then
+    fail "the baseline measured again has no ${missing[*]}"
+  fi
+}
+
 for ((i = 1; i <= attempts; i++)); do
+  if ((i > 1)) && [[ -n ${MEASURE_BASE:-} ]]; then
+    measure_base
+  fi
   echo "bench-check: attempt $i of $attempts against baseline $baseline"
   # Nothing from before may count: an earlier comparison, or an earlier
   # run's record of what was measured.
