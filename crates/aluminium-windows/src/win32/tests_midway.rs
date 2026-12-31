@@ -47,6 +47,13 @@ pub(super) fn notice() {
     std::mem::forget(NOTICE.replace(Some(shown)));
 }
 
+/// The app closes its [`notice`], if there is one.
+pub(super) fn close_notice() {
+    if let Some(shown) = NOTICE.take() {
+        shown.close();
+    }
+}
+
 /// [`notice`] with a field that closes it as it gets the focus: come and gone
 /// before the app's answer to one event is through.
 fn flash() {
@@ -137,7 +144,7 @@ impl Midway {
         assert!(self.modals_are_gone());
     }
 
-    fn modals_are_gone(&self) -> bool {
+    pub(super) fn modals_are_gone(&self) -> bool {
         let shared = &self.driver.session().shared;
         shared.state.borrow().content.modals.is_empty()
     }

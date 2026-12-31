@@ -16,9 +16,10 @@ use aluminium_core::protocol::{
 };
 
 use super::driver_front::bring_to_front;
+use super::state::Shared;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
-use super::tests_midway::{at, capture, ending, midway, notice, Answer};
+use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
 use super::tests_refused_changes::{element, pattern, send};
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -44,6 +45,41 @@ fn told_of(id: WidgetId, mut events: Vec<Event>) -> Vec<PointerPhase> {
     ending(&events)
 }
 
+/// The middle of the scroll indicator of grid `id`, whose window is `hwnd`.
+fn on_thumb(shared: &Shared, id: WidgetId, hwnd: HWND) -> (i32, i32) {
+    let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(shared, id));
+    let thumb = super::cell_grid::read(shared, id, |g| g.bar.thumb(g.extent(), &track));
+    let thumb = thumb.flatten().expect("a scroll indicator");
+    let (x, y) = (thumb.x + thumb.width / 2.0, thumb.y + thumb.height / 2.0);
+    (x as i32, y as i32)
+}
+
+/// A press sent to the scroll indicator of a grid that a dialog is over holds
+/// nothing.
+#[test]
+fn a_press_on_a_grids_indicator_behind_the_dialog_holds_nothing() {
+    let _serial = serial();
+    let handle = CellGridHandle::new();
+    let shows = handle.clone();
+    let mut on = midway(move || grid(&shows).height(120.0).into());
+    let mut line = 0;
+    handle.update(|f| super::cell_grid::tests::write_lines(f, &mut line, 300));
+    on.driver.run_for(Duration::from_millis(100));
+    let id = nth(&on.driver, WidgetKind::CellGrid, 0);
+    let hwnd = on.driver.hwnd(id).unwrap();
+    let shared = on.driver.session().shared.clone();
+    let (x, y) = on_thumb(&shared, id, hwnd);
+    for covered in [false, true] {
+        if covered {
+            on.open();
+        }
+        send(hwnd, WM_LBUTTONDOWN, 1, at(x, y));
+        let held = if covered { HWND::default() } else { hwnd };
+        assert_eq!(capture(), held, "covered {covered}");
+        send(hwnd, WM_LBUTTONUP, 0, at(x, y));
+    }
+}
+
 /// Another button pressed and let go while a grid's content or its scroll
 /// indicator is dragged ends nothing.
 #[test]
@@ -64,14 +100,7 @@ fn another_button_ends_no_drag_of_a_grid() {
         let shared = on.driver.session().shared.clone();
         let (x, y) = match bar {
             false => (20, 10),
-            true => {
-                let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(&shared, id));
-                let thumb =
-                    super::cell_grid::read(&shared, id, |g| g.bar.thumb(g.extent(), &track));
-                let thumb = thumb.flatten().expect("a scroll indicator");
-                let (x, y) = (thumb.x + thumb.width / 2.0, thumb.y + thumb.height / 2.0);
-                (x as i32, y as i32)
-            }
+            true => on_thumb(&shared, id, hwnd),
         };
         let value = || super::cell_grid::read(&shared, id, |g| g.value).unwrap();
         on.driver.take_events();
@@ -228,6 +257,55 @@ fn a_second_paste_brings_nothing_after_the_dialog() {
             "pastedpasted"
         };
         assert_eq!(heard.take().concat(), expected, "{answer:?}");
+    }
+}
+
+/// Three inputs wait in the queue: at the click the app opens a dialog, at the
+/// slider's value it closes it. The second click was made before either, so it
+/// is late, though no dialog is there when its turn comes.
+#[test]
+fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
+    let _serial = serial();
+    for opens in [true, false] {
+        let clicks = Rc::new(Cell::new(0));
+        let closed = Rc::new(Cell::new(0));
+        let (clicked, closes) = (clicks.clone(), closed.clone());
+        let mut on = midway(move || {
+            let (clicked, closes) = (clicked.clone(), closes.clone());
+            let click = move || {
+                clicked.set(clicked.get() + 1);
+                if opens {
+                    notice();
+                }
+            };
+            let change = move |_| {
+                closes.set(closes.get() + 1);
+                close_notice();
+            };
+            Column::new()
+                .child(Button::new("Erase").on_click(click))
+                .child(Slider::new(0.0, 10.0).value(|| 0.0).on_change(change))
+                .into()
+        });
+        let button = nth(&on.driver, WidgetKind::Button, 0);
+        let slider = nth(&on.driver, WidgetKind::Slider, 0);
+        let shared = on.driver.session().shared.clone();
+        let value = Event::ValueChanged {
+            id: slider,
+            value: 4.0,
+        };
+        for event in [
+            Event::Clicked { id: button },
+            value,
+            Event::Clicked { id: button },
+        ] {
+            super::dispatch::push(&shared, event);
+        }
+        super::dispatch::pump(&shared);
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(closed.get(), 1, "the slider told its value");
+        assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");
+        assert!(on.modals_are_gone());
     }
 }
 
