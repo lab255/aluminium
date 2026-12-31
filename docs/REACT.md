@@ -273,6 +273,13 @@ for these:
   `selection={current}` the list shows that, whatever the user does; `null` is no
   row. `selection={null}` with an `onSelect` is a list whose rows only open
   something.
+* **A selected key may have no row** (yet, or any more). Nothing is shown for it,
+  your state stays as it is, and the row is selected as soon as it is there: a
+  saved selection may be given before the rows are loaded. When a selected row
+  goes, `onSelect` is told once what is left, `null` or the other keys. If you
+  do not take that, the row is selected again when it comes back. A first value
+  waits for its row too, until the user selects something. A signal is written
+  to, as in the signals API: there the key is gone.
 * **A row can be empty.** If `row` or `accessory` throws for an item, the error
   is reported and that row shows nothing. With a `RowStore` it stays as it was.
 * **A list of another record's rows needs a key** (`<List key={folder.id} … />`),
@@ -336,7 +343,8 @@ keyboard in a list with `buildRows="visible"`. So give a field in a row its
 `text`, not a `defaultText`.
 
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
-`defaultSelected` and `onSelect` are as with other inputs.
+`defaultSelected` and `onSelect` are as with other inputs. A key without a row
+waits for it, as in a list; when a filter hides the selected row, `onSelect` is not told.
 
 ### Themes
 
