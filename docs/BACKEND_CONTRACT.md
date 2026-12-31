@@ -2717,8 +2717,8 @@ page may revoke its blob URL immediately. A plain blob or data URL still
 navigates normally. An app can also return `NavigationAnswer::Download`
 from `on_navigation`. Without `web_navigation_downloads` this denies the
 navigation. A download leaves the page in place and causes no load failure.
-On macOS 26, if a page starts several downloads in one turn of the event
-loop, WebKit may begin only the last one.
+Before macOS 27, if a page starts several downloads in one turn of the event
+loop, WebKit begins only the last one (measured on macOS 15 and 26).
 
 Any frame may ask. No path or result goes back to the page. Set `trusted`
 only for a main frame entitled to exchange messages with the app, and
@@ -2790,10 +2790,15 @@ WebView::new(url).on_download(move |request| {
   `NavigationAnswer::Download` from `on_navigation` for a same-origin URL.
   WebKit may already have sent the request before identifying a download
   by its response.
-  On macOS 26 a new download click from the main frame targeting itself
-  replaces the previous unconverted click's reservation. Check the new
-  click against its own limits. Keep separate reservations for subframes,
-  new windows and responses.
+  Before macOS 27 a new download click from the main frame targeting itself
+  replaces the previous unconverted click's reservation: of a turn's clicks
+  WebKit starts only the last, and refusing that one would lose them all.
+  Check the new click against its own limits. Keep separate reservations for
+  subframes, new windows and responses.
+  macOS 14 is not measured. If WebKit starts only the last click there too,
+  that one gets its slot, as on 15 and 26. If it starts each click, those
+  that find no free slot when they start are cancelled then, not refused
+  before. In either case downloads start, and no more than the limit run.
   Exchange each reservation for its transfer when it starts. Release
   abandoned reservations after a short grace period and on page changes,
   process exit or shutdown. Check capacity again for a late conversion

@@ -804,7 +804,7 @@ fn wait_for_conversions(driver: &mut MacosTestDriver, id: WidgetId) {
     );
 }
 
-// On macOS 26 WebKit can ask about every click in a single script
+// Before macOS 27 WebKit can ask about every click in a single script
 // but turn only the last one into a WKDownload. Give each its own turn
 // while the server holds all the responses before their headers.
 fn start_pending(
