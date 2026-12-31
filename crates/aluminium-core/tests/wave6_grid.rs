@@ -443,9 +443,6 @@ fn the_font_is_the_body_size_unless_set() {
     assert_eq!(g.metrics(), body);
 }
 
-/// The backend draws what the core measured: the font family is sent,
-/// and paint 0 carries the terminal background the colours were solved
-/// against.
 /// Built again with other options and its widget kept: an idle grid, whose
 /// frame timer has stopped, takes them up without waiting for a write.
 #[test]
@@ -498,6 +495,9 @@ fn an_idle_grid_built_again_takes_its_new_options() {
     assert_eq!(metrics.font_size, 26.0);
 }
 
+/// The backend draws what the core measured: the font family is sent,
+/// and paint 0 carries the terminal background the colours were solved
+/// against.
 #[test]
 fn the_backend_gets_the_font_family_and_the_background() {
     let g = G::new(|grid| grid);
