@@ -112,6 +112,10 @@ async function rows(entry) {
   try {
     const button = (label) => wait(s, `a button says "${label}"`, ({ widgets }) => widgets.find((w) => w.text === label));
     const { id: window } = await wait(s, 'the window opens', ({ windows }) => windows.find((w) => w.open && w.title === 'Rows'));
+    // What the driver would ignore is an error, and at once.
+    await button('b 0 0');
+    const table = s.command({ cmd: 'dump' }).widgets.find((w) => w.kind === 'Table');
+    assert.throws(() => s.command({ cmd: 'click', id: table.id }), { message: new RegExp(`${table.id}.*Table`) });
     for (const n of [0, 1, 2]) {
       const one = await button(`b ${n} ${n}`);
       s.command({ cmd: 'click', id: one.surface ?? one.id });

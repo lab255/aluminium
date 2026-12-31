@@ -3,6 +3,8 @@
 //! invariant after every batch, so every test in this crate checks it.
 
 mod common;
+use aluminium_core::components::content::BuildRows;
+use aluminium_core::theme::{ControlStyle, ThemeScope};
 use aluminium_core::WidgetId;
 use common::*;
 
@@ -109,6 +111,39 @@ fn keyed_reorder_emits_reorder_without_create_or_destroy() {
         )),
         0
     );
+}
+
+/// `UiCore::native_parent` knows the parent of every widget, those in a
+/// table's cells too: the label of a drawn button is on its surface there as
+/// anywhere else.
+#[test]
+fn every_widget_has_its_native_parent_in_a_hosted_cell_too() {
+    let ui = app(|| {
+        let list = List::new(
+            || vec!["row"],
+            |r| *r,
+            |r| ListRow::new(*r).accessory(Button::new("in a row")),
+        );
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new()
+                .child(Button::new("outside"))
+                .child(list.build_rows(BuildRows::Visible).height(100.0)),
+        )
+        .into()
+    });
+    for (id, widget) in &ui.widgets {
+        assert_eq!(ui.core().native_parent(*id), Some(widget.parent), "{id}");
+    }
+    for label in ["outside", "in a row"] {
+        let label = ui.find_by_text(label).unwrap();
+        let on = ui.core().native_parent(label).and_then(|p| p.container());
+        assert!(ui.widget(on.expect("on a surface")).clickable);
+    }
+    let surface = ui.widget(ui.find_by_text("in a row").unwrap()).parent;
+    let cell = ui.core().native_parent(surface.container().unwrap());
+    assert!(matches!(cell, Some(NativeParent::TableCell(_))), "{cell:?}");
+    assert_eq!(ui.core().native_parent(WidgetId(9999)), None);
 }
 
 #[test]
