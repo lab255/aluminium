@@ -224,6 +224,11 @@ pub(super) fn handle_surface_message(
             return Some(result);
         }
     }
+    if msg == WM_GETOBJECT {
+        if let Some(result) = super::uia_actions::get_object(shared, hwnd, wparam, lparam) {
+            return Some(result);
+        }
+    }
     if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
@@ -232,6 +237,14 @@ pub(super) fn handle_surface_message(
         if may_change(shared, hwnd) {
             super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
+        return Some(LRESULT(0));
+    }
+    if msg == super::window::action_message() {
+        super::uia_actions::act(shared, hwnd, Some(wparam.0));
+        return Some(LRESULT(0));
+    }
+    // A press it offers is that action, and no click.
+    if msg == super::window::invoke_message() && super::uia_actions::act(shared, hwnd, None) {
         return Some(LRESULT(0));
     }
     if msg == super::window::invoke_message() {

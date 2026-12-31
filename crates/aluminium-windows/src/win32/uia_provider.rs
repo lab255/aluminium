@@ -142,7 +142,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                     .content
                     .widgets
                     .get(&id.0)
-                    .is_some_and(|w| w.clickable)
+                    .is_some_and(super::surface_acc::pressable)
             })?
             .unwrap_or(false);
         if pattern == UIA_InvokePatternId && clickable && self.role == Role::Heading {

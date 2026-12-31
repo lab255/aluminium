@@ -217,6 +217,7 @@ pub(super) fn too_late(shared: &Win32Content, began: Began, event: &Event) -> bo
         | Event::ColumnResized { id, .. }
         | Event::SortRequested { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
+        | Event::AccessibilityAction { id, .. }
         | Event::CellText { id, .. }
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),

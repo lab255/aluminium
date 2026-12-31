@@ -27,7 +27,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityAction, Mutation, Prop, WidgetId, WidgetKind};
 
 use super::state::WidgetData;
 use super::text::get_window_text;
@@ -58,7 +58,13 @@ pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
         .widget_ids
         .get(&key(hwnd))
         .and_then(|id| st.content.widgets.get(&id.0))
-        .is_some_and(|w| w.clickable || own_state(w) != 0)
+        .is_some_and(|w| pressable(w) || own_state(w) != 0)
+}
+
+/// Whether it has a default action: a click, or the press it offers
+/// (`AccessibilityActions`).
+pub(super) fn pressable(w: &WidgetData) -> bool {
+    w.clickable || w.a11y.actions.offers(AccessibilityAction::Press)
 }
 
 fn own_state(w: &WidgetData) -> u32 {
@@ -129,12 +135,12 @@ impl DrawnControl {
     }
 
     /// Whether the surface can be pressed.
-    fn clickable(&self) -> bool {
+    fn pressable(&self) -> bool {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
             let st = shared.state.try_borrow().ok()?;
             let id = st.content.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
-            st.content.widgets.get(&id.0).map(|w| w.clickable)
+            st.content.widgets.get(&id.0).map(pressable)
         })
         .flatten()
         .unwrap_or(false)
@@ -160,7 +166,7 @@ impl DrawnControl {
 }
 
 /// What a surface is called by if the app has not named it.
-fn text_inside(shared: &Win32Content, surface: HWND) -> String {
+pub(super) fn text_inside(shared: &Win32Content, surface: HWND) -> String {
     let mut texts = Vec::new();
     collect_texts(shared, surface, &mut texts);
     texts.join(" ")
@@ -410,7 +416,7 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accSelection() }
     }
     fn get_accDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
-        if is_self(varchild) && self.clickable() {
+        if is_self(varchild) && self.pressable() {
             return Ok(BSTR::from(PRESS));
         }
         unsafe { self.inner.get_accDefaultAction(varchild) }
@@ -438,7 +444,7 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accHitTest(xleft, ytop) }
     }
     fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<()> {
-        if !is_self(varchild) || !self.clickable() {
+        if !is_self(varchild) || !self.pressable() {
             // SAFETY: as above.
             return unsafe { self.inner.accDoDefaultAction(varchild) };
         }

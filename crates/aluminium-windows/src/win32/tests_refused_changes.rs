@@ -503,6 +503,59 @@ fn drawn_controls_refuse_assistive_technology() {
     assert_eq!(*answers.borrow(), [false, true, false, true]);
 }
 
+/// The row of a composed list is neither selected nor pressed.
+#[test]
+fn a_composed_list_keeps_its_selection() {
+    use aluminium_core::components::content::{BuildRows, List, ListRow};
+    let _serial = serial();
+    let (selected, opened) = (signal(None), signal(0u32));
+    let mut under = under(move || {
+        let row = |n: &u32| ListRow::new(format!("Row {n}"));
+        List::new(|| vec![1u32, 2, 3], |n| *n, row)
+            .build_rows(BuildRows::All)
+            .selection(selected)
+            .on_activate(move |_| opened.update(|n| *n += 1))
+            .into()
+    });
+    let root = under.driver.window_hwnd(W).unwrap();
+    let answers: Rc<RefCell<Vec<Option<u32>>>> = Rc::default();
+    let shown =
+        move |_: &mut Win32TestDriver| format!("{:?}", (selected.get_untracked(), opened.get()));
+    for (row, press) in [("Row 2", false), ("Row 3", true)] {
+        let answered = answers.clone();
+        let act = move |_: &mut Win32TestDriver| {
+            let row = element(root, Some(row));
+            // SAFETY: plain calls on live objects.
+            let done = unsafe {
+                if press {
+                    pattern::<IUIAutomationInvokePattern>(&row, UIA_InvokePatternId).Invoke()
+                } else {
+                    let id = UIA_SelectionItemPatternId;
+                    pattern::<IUIAutomationSelectionItemPattern>(&row, id).Select()
+                }
+            };
+            let refused = done.err().map(|e| e.code().0 as u32);
+            answered.borrow_mut().push(refused);
+        };
+        under.refused(row, act, shown);
+    }
+    let disabled = Some(UIA_E_ELEMENTNOTENABLED);
+    assert_eq!(*answers.borrow(), [disabled, None, disabled, None]);
+    // As the provider sends them, by another program.
+    let two = element(root, Some("Row 2"));
+    // SAFETY: a plain property of a live object.
+    let two = unsafe { two.CurrentNativeWindowHandle() }.unwrap();
+    for message in [
+        super::window::action_message(),
+        super::window::invoke_message(),
+    ] {
+        let act = move |_: &mut Win32TestDriver| {
+            send(two, message, 0, 0);
+        };
+        under.refused("its message", act, shown);
+    }
+}
+
 /// A table keeps its rows' selection and their order.
 #[test]
 fn a_table_keeps_its_selection() {

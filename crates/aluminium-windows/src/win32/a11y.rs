@@ -110,7 +110,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
 /// and `AccessibilityRequired` on any widget, and on a surface the themed
 /// control state (`Enabled`, `Checked`, `Value`, `Range`,
 /// `AccessibilityRange`, `Items`, `Selected`), which a native widget shows
-/// itself.
+/// itself, and what may be done with it (`AccessibilityActions`).
 pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
     match prop {
         Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
@@ -119,6 +119,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
         | Prop::Value(_)
         | Prop::Range { .. }
         | Prop::AccessibilityRange(_)
+        | Prop::AccessibilityActions(_)
         | Prop::Items(_)
         | Prop::Selected(_)
         | Prop::Text(_) => kind == WidgetKind::Surface,
@@ -130,7 +131,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let selection = matches!(prop, Prop::Selected(_));
     let mut was = None;
-    let mut options = false;
+    let (mut options, mut chosen) = (false, false);
     {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.content.widgets.get_mut(&id.0) else {
@@ -138,7 +139,14 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         };
         let a = &mut w.a11y;
         match prop {
-            Prop::AccessibilitySelected(on) => a.selected = on,
+            Prop::AccessibilitySelected(on) => {
+                chosen = std::mem::replace(&mut a.selected, on) != on
+            }
+            // Read when it is asked for (`uia_actions.rs`).
+            Prop::AccessibilityActions(actions) => {
+                a.actions = actions;
+                return;
+            }
             Prop::AccessibilityRequired(on) => a.required = on,
             Prop::Enabled(on) => a.themed.enabled = on,
             Prop::Checked(on) => a.themed.checked = on,
@@ -157,6 +165,9 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         }
     }
     refresh(shared, id);
+    if chosen {
+        super::uia_actions::selected_changed(shared, id);
+    }
     if options {
         super::uia_choice::options_changed(shared, id);
     }

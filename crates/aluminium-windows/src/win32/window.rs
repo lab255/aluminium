@@ -182,7 +182,7 @@ pub(super) fn refuse_untold(
             // Nonzero: the arrows' control does not move.
             Some((code == UDN_DELTAPOS).then_some(LRESULT(1)))
         }
-        _ if msg == set_value_message() || msg == invoke_message() => done,
+        _ if [set_value_message(), invoke_message(), action_message()].contains(&msg) => done,
         _ => None,
     }
 }
@@ -257,6 +257,21 @@ pub(super) fn set_value_message() -> u32 {
     *ID.get_or_init(|| {
         // SAFETY: a static NUL-terminated name.
         let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.RangeSetValue")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// The private message UI Automation's `SelectionItem` posts to a surface;
+/// `uia_actions.rs` says what its `WPARAM` is.
+pub(super) fn action_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceAction")) };
         if id == 0 {
             WM_NULL
         } else {
