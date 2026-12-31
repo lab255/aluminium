@@ -1,7 +1,8 @@
 // The packages as somebody gets them: packed, installed by their names with
 // npm and with Bun into an empty project outside this repository, and used
 // there. Staged libraries are needed first (stage.mjs binaries).
-//   node packages/scripts/test/install.test.mjs [npm] [bun]
+//   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir>]
+// With --release it takes the tarballs that `stage.mjs release` wrote there.
 //
 // The registry is a small server here. It has our packages, those of the other
 // platforms by their manifest alone, and hands every other name on to npm's.
@@ -9,10 +10,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
@@ -20,12 +21,14 @@ import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js'
 import { HOSTS, atVersion, pack, platformManifest } from '../stage.mjs';
 
 const NPM = 'https://registry.npmjs.org';
-/** Nobody has published this one, so it can only come from here. */
-const VERSION = '0.0.0-install.1';
 const repository = fileURLToPath(new URL('../../../', import.meta.url)).replace(/[\\/]$/, '');
 const windows = process.platform === 'win32';
 const key = currentPlatform().key;
 const wanted = process.argv.slice(2);
+const released = wanted.includes('--release') ? resolve(wanted.splice(wanted.indexOf('--release'), 2)[1]) : null;
+const { version: VERSION, packages } = released
+  ? JSON.parse(readFileSync(join(released, 'release.json'), 'utf8'))
+  : { version: '0.0.0-install.1' }; // Nobody has published this one, so it can only come from here.
 const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'alu-install-'));
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -91,11 +94,12 @@ function offer(manifest, file) {
 
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const registry = `http://127.0.0.1:${server.address().port}`;
-const tarballs = await pack(join(scratch, 'tarballs'), { version: VERSION, open: true });
+const tarballs = released ? packages.map((p) => ({ ...p, file: join(released, p.file) })) : await pack(join(scratch, 'tarballs'), { version: VERSION, open: true });
 for (const host of HOSTS) for (const p of PLATFORMS) offer(atVersion(platformManifest(host, p), VERSION));
 for (const { name, file } of tarballs) {
   const dir = mkdtempSync(join(scratch, 'manifest-'));
-  await ok(dir, 'tar', ['-xzf', relative(dir, file), 'package/package.json']);
+  cpSync(file, join(dir, 'package.tgz'));
+  await ok(dir, 'tar', ['-xzf', 'package.tgz', 'package/package.json']);
   offer(JSON.parse(readFileSync(join(dir, 'package', 'package.json'), 'utf8')), file);
   assert.ok(basename(file).startsWith('able.online-aluminium'), `${name} is in ${file}`);
 }

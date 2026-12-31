@@ -24,11 +24,15 @@
 //       package that has its library, into <dir>. They are made from copies:
 //       the version, and with --public that npm would publish them, are in the
 //       tarballs only.
+//   node packages/scripts/stage.mjs release <dir> --version V --tag T
+//       The same for a release: every platform has to be there, and
+//       <dir>/release.json says what was packed, in the order to publish it.
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PLATFORMS, cdylibName, currentPlatform } from '../aluminium-ts/host/platform.js';
@@ -252,16 +256,51 @@ export async function pack(out, { version, open = false } = {}) {
   }
 }
 
+/** Why `version` cannot be released under `tag`, or null. */
+export function releaseFault(version, tag) {
+  const found = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(?:0|[1-9]\d*|\d*[a-z-][\da-z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-z-][\da-z-]*))*)?$/i.exec(version ?? '');
+  if (!found) return `'${version}' is not a version such as 0.1.0 or 0.1.0-next.1`;
+  if (!/^[a-z][a-z-]*$/.test(tag ?? '')) return `'${tag}' is not a tag such as next or latest`;
+  if (found[4] && tag === 'latest') return `${version} is a pre-release: npm install would give it to everybody under the tag latest`;
+  return null;
+}
+
+/** Whether npm has to have the package `a` before `b`, as a number for `sort`: what others depend on comes first. */
+export function publishOrder(a, b) {
+  const rank = (name) => (PLATFORMS.some((p) => name.endsWith(`-${p.key}`)) ? 0 : name.endsWith('/aluminium') ? 1 : 2);
+  return rank(a) - rank(b) || a.localeCompare(b);
+}
+
+async function release(out, version, tag) {
+  const fault = releaseFault(version, tag);
+  if (fault) throw new Error(fault);
+  const packed = await pack(out, { version, open: true });
+  const names = new Set(packed.map((p) => p.name));
+  const missing = expectedManifests().map(({ text }) => JSON.parse(text).name).filter((name) => !names.has(name));
+  if (missing.length) throw new Error(`these have no library staged: ${missing.join(', ')}`);
+  const packages = packed.sort((a, b) => publishOrder(a.name, b.name)).map(({ name, file, size, unpackedSize }) => ({
+    name,
+    file: basename(file),
+    integrity: `sha512-${createHash('sha512').update(readFileSync(file)).digest('base64')}`,
+    size,
+    unpackedSize,
+  }));
+  writeFileSync(join(out, 'release.json'), json({ version, tag, commit: process.env.GITHUB_SHA, packages }));
+  return packed;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'manifests') manifests(args.includes('--check'));
   else if (command === 'binaries') await binaries(args);
-  else if (command === 'pack' && args[0] && !args[0].startsWith('-')) {
-    for (const p of await pack(args[0], { version: option(args, '--version'), open: args.includes('--public') })) {
+  else if (['pack', 'release'].includes(command) && args[0] && !args[0].startsWith('-')) {
+    const version = option(args, '--version');
+    const packed = command === 'pack' ? pack(args[0], { version, open: args.includes('--public') }) : release(args[0], version, option(args, '--tag'));
+    for (const p of await packed) {
       console.log(`${p.name}@${p.version} ${(p.size / 1e6).toFixed(2)} MB packed, ${(p.unpackedSize / 1e6).toFixed(2)} MB unpacked`);
     }
   } else {
-    console.error('usage: stage.mjs manifests [--check] | binaries [--profile P] [--target TRIPLE] | pack <dir> [--version V] [--public]');
+    console.error('usage: stage.mjs manifests [--check] | binaries [--profile P] [--target TRIPLE] | pack <dir> [--version V] [--public] | release <dir> --version V --tag T');
     process.exitCode = 2;
   }
 }
