@@ -39,7 +39,7 @@ export function Takes({ children }: { children?: ReactNode }) {
       <NavigationSplit sidebar={<Text>side</Text>} detail="bare" defaultDetailShown />
       <Tabs tabs={[{ title: 'One' }]} defaultSelected="one"><Text>one</Text></Tabs>
       <ThemeScope theme="fluent"><Button label="Fluent" /></ThemeScope>
-      <Dialog title="Sure?" actions={[{ title: 'Yes' }]} onClose={(action: number | null) => void action}>text</Dialog>
+      <Dialog title="Sure?" toolbar="active" actions={[{ title: 'Yes' }]} onClose={(action: number | null) => void action}>text</Dialog>
       <VStack gap="group">{children}{null}{false}{text && <Text>{text}</Text>}{[1, 2].map((i) => <Text key={i}>{i}</Text>)}</VStack>
       {field.current && createPortal(<Text>there</Text>, { in: field.current, slot: 'content' })}
       <LogView ref={(handle) => handle?.append('line')} />

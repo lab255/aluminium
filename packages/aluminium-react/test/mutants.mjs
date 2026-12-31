@@ -29,6 +29,7 @@ const mutants = {
   'a cell shows an item that its row could not': [LISTS, 'cell.entry.failed || ', '', 'rows', '`row` or `accessory` that throws'],
   'rows of a store follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'rows', 'rows of a RowStore go on'],
   'all rows of a store are made again': [ROWS, 'for (const entry of this.stale) if', 'for (const entry of this.shown) if', 'rows', 'only those of 10,000 rows of a RowStore'],
+  'a dialog does not say what the toolbar does': [INDEX, 'dismissal, toolbar, window: win.handle', 'dismissal, window: win.handle', 'package', 'a dialog says what the toolbar does'],
   'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0))', 'rows', 'a render of the parent with new functions'],
   'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.accessory?.(entry.item)))', 'if (cells?.accessory)', 'rows', 'a row without an accessory'],
   'what was on its way to a row that left is a fault': [RENDERER, '  if (batch <= taken.get(error.UnknownNode)) return true;\n', '', 'rows', 'what was on its way'],

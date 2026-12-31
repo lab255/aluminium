@@ -84,12 +84,14 @@ export function ThemeScope(props: { theme: Theme | ReadonlySignal<Theme>; childr
  */
 export function createPortal(children: ReactNode, place: Handle | { in: Handle; slot: string }, key?: Key | null): ReactPortal;
 
-/** Props of {@link Dialog}. `title`, `actions` and `dismissal` are those it opens with. */
+/** Props of {@link Dialog}. `title`, `actions`, `dismissal` and `toolbar` are those it opens with. */
 export interface DialogProps {
   title: string;
   /** The buttons below the content. Without any the content closes it. */
   actions?: readonly AlertButton[];
   dismissal?: DialogOptions['dismissal'];
+  /** What the window's toolbar does meanwhile. With `'active'` its buttons and menus work. Default: `'blocked'`. */
+  toolbar?: DialogOptions['toolbar'];
   /**
    * The user closed it, with the button `action`, or without one (`null`).
    * Take the `<Dialog>` away then. It is not called when the app did so.

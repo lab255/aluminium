@@ -42,13 +42,16 @@ function Dialogs() {
   const [open, setOpen] = useState(params.has('open'));
   const [n, setN] = useState(0);
   const [there, setThere] = useState(true);
+  const [toolbar, setToolbar] = useState(params.get('toolbar') ?? undefined);
   api.open = setOpen;
+  api.toolbar = (value) => flushSync(() => setToolbar(value));
   api.leave = () => setThere(false);
   useEffect(() => void log.push(`open ${open}`), [open]);
   if (!there) return h(Text, null, 'gone');
   return h(Page, null, h(Button, { label: 'Ask', onInvoke: () => setOpen(true) }), h(Text, null, `n is ${n}`),
     open && h(Dialog, {
       title: 'Details',
+      toolbar,
       actions: params.has('actions') ? [{ title: 'Done' }, { title: 'Cancel' }] : undefined,
       onClose(action) {
         log.push(`closed with ${action}, n is ${n}`);
@@ -174,5 +177,5 @@ const root = run(options, h(StrictMode, null, h(scenes[params.get('scene')])));
 offer({
   unmount: () => root.render(null),
   render: (t) => root.render(h(Text, null, t)),
-  ...Object.fromEntries(['set', 'text', 'leave', 'title', 'open', 'to', 'next', 'theme', 'scope', 'write', 'focus', 'refs', 'flush', 'blink'].map((name) => [name, (...args) => api[name](...args)])),
+  ...Object.fromEntries(['set', 'text', 'leave', 'title', 'open', 'to', 'next', 'theme', 'scope', 'write', 'focus', 'refs', 'flush', 'blink', 'toolbar'].map((name) => [name, (...args) => api[name](...args)])),
 });

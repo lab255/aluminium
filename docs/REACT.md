@@ -511,7 +511,9 @@ export function NewFolder() {
 ```
 
 `onClose` gets the index of the button, or `null` where the user closed it
-another way. The title and the buttons are those it opens with.
+another way. The window's toolbar does nothing meanwhile, unless you say
+`toolbar="active"`: then its buttons and menus work. The title, the buttons,
+`dismissal` and `toolbar` are those it opens with.
 
 `createPortal(children, handle)` shows children in another component, given
 that component's handle, and `createPortal(children, { in: handle, slot: 'leading' })`
