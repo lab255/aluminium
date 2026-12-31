@@ -568,3 +568,24 @@ fn a_clients_grow_factor_wins_over_its_size_and_the_size_over_filling() {
         }
     }
 }
+
+/// A client's scroll view fills with a margin of the theme too, which is laid out
+/// again when the theme changes.
+#[test]
+fn a_clients_scroll_view_with_a_tokens_margin_fills() {
+    let mut style = Style::default();
+    style.set_margin(crate::theme::Length::from(Space::Group).into());
+    let mut node = vec![primitive(1, NodeKind::Scroll)];
+    node.extend(label(10, "a line"));
+    node.push(insert(1, 10));
+    let mut ui = client(&in_a_line(false, node));
+    let filled = length_of(&ui, false);
+    ui.core().apply_ops(&[restyle(1, &style)]).unwrap();
+    ui.flush();
+    // The margin is within what it takes.
+    assert_eq!(length_of(&ui, false), filled);
+    let theme = app_theme(kit_spec());
+    ui.core().apply_ops(&[theme]).unwrap();
+    ui.flush();
+    assert!(length_of(&ui, false) > 200.0);
+}

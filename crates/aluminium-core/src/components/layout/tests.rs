@@ -254,6 +254,34 @@ fn a_scroll_view_in_a_page_takes_the_rest_or_its_height() {
             Page::new()
                 .child(Text::new("first"))
                 .child(said(Scroll::new(tall)).test_id("list"))
+                .child(Surface::new().height(60.0).child(Text::new("last")))
+                .into()
+        });
+        // It could give way, and does not have to.
+        let below = ui.widgets.values().filter(|w| w.frame.height == 60.0);
+        assert_eq!(below.count(), 1);
+        let list = ui.widget(ui.find_by_test_id("list").unwrap()).frame;
+        (frame(&ui, "first"), list, frame(&ui, "last"))
+    };
+    let rest = shown(|s| s);
+    assert_eq!(rest, shown(|s| s.grow()));
+    assert!(rest.1.height > 200.0, "{rest:?}");
+    let sized = shown(|s| s.height(120.0));
+    assert_eq!(sized.1.height, 120.0);
+    assert_eq!(sized.0.height, rest.0.height);
+}
+
+/// The same where the page has to build a component to find the scroll view, and
+/// scrolls itself: what is in the view does not make the page longer.
+#[test]
+fn a_scroll_view_that_a_component_builds_takes_the_rest_of_a_page() {
+    let shown = |said: fn(Scroll) -> Scroll| {
+        let ui = run(LayoutMetrics::macos(), 500.0, 400.0, move || {
+            let tall = Surface::new().width(50.0).height(2000.0);
+            let list = said(Scroll::new(tall)).test_id("list");
+            Page::new()
+                .child(Text::new("first"))
+                .child(ThemeScope::modify(|_| {}, list))
                 .child(Text::new("last"))
                 .into()
         });
@@ -262,10 +290,8 @@ fn a_scroll_view_in_a_page_takes_the_rest_or_its_height() {
     };
     let rest = shown(|s| s);
     assert_eq!(rest, shown(|s| s.grow()));
-    assert!(rest.1.height > 250.0, "{rest:?}");
-    let sized = shown(|s| s.height(120.0));
-    assert_eq!(sized.1.height, 120.0);
-    assert_eq!(sized.0.height, rest.0.height);
+    assert!((250.0..400.0).contains(&rest.1.height), "{rest:?}");
+    assert_eq!(shown(|s| s.height(120.0)).1.height, 120.0);
 }
 
 #[test]
