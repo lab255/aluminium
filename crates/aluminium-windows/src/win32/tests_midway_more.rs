@@ -18,7 +18,7 @@ use aluminium_core::protocol::{
 use super::driver_front::bring_to_front;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
-use super::tests_midway::{at, capture, ending, midway, notice, Answer};
+use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
 use super::tests_refused_changes::{element, pattern, send};
 
 use windows::Win32::Foundation::{HWND, RECT};
@@ -228,6 +228,55 @@ fn a_second_paste_brings_nothing_after_the_dialog() {
             "pastedpasted"
         };
         assert_eq!(heard.take().concat(), expected, "{answer:?}");
+    }
+}
+
+/// Three inputs wait in the queue: at the click the app opens a dialog, at the
+/// slider's value it closes it. The second click was made before either, so it
+/// is late, though no dialog is there when its turn comes.
+#[test]
+fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
+    let _serial = serial();
+    for opens in [true, false] {
+        let clicks = Rc::new(Cell::new(0));
+        let closed = Rc::new(Cell::new(0));
+        let (clicked, closes) = (clicks.clone(), closed.clone());
+        let mut on = midway(move || {
+            let (clicked, closes) = (clicked.clone(), closes.clone());
+            let click = move || {
+                clicked.set(clicked.get() + 1);
+                if opens {
+                    notice();
+                }
+            };
+            let change = move |_| {
+                closes.set(closes.get() + 1);
+                close_notice();
+            };
+            Column::new()
+                .child(Button::new("Erase").on_click(click))
+                .child(Slider::new(0.0, 10.0).value(|| 0.0).on_change(change))
+                .into()
+        });
+        let button = nth(&on.driver, WidgetKind::Button, 0);
+        let slider = nth(&on.driver, WidgetKind::Slider, 0);
+        let shared = on.driver.session().shared.clone();
+        let value = Event::ValueChanged {
+            id: slider,
+            value: 4.0,
+        };
+        for event in [
+            Event::Clicked { id: button },
+            value,
+            Event::Clicked { id: button },
+        ] {
+            super::dispatch::push(&shared, event);
+        }
+        super::dispatch::pump(&shared);
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(closed.get(), 1, "the slider told its value");
+        assert!(on.modals_are_gone());
+        assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");
     }
 }
 
