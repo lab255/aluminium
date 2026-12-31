@@ -440,8 +440,8 @@ struct Shared {
     /// The single target-action receiver all controls point at.
     proxy: RefCell<Option<Retained<EventProxy>>>,
     pending_events: RefCell<VecDeque<Event>>,
-    /// The user's values and texts among them, which win over what the core writes to
-    /// the same controls meanwhile.
+    /// The user's values and texts among them, which win over what the core
+    /// writes to the same controls meanwhile.
     untold: RefCell<UntoldValues>,
     /// Re-entrancy guard: `handle_event` must never be called while a batch
     /// is being applied. Events received meanwhile remain in `pending_events`
