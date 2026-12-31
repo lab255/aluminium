@@ -11,21 +11,26 @@ say("host", `${process.execPath} ${process.versions.bun ?? process.version}`);
 
 say("native module before", require("@node-rs/crc32").crc32("before"));
 
-let run;
+let run, end;
 if (process.versions.bun) {
   const { dlopen, ptr } = await import("bun:ffi");
   const { symbols } = dlopen(library, {
     wh1_run: { args: ["ptr", "ptr", "u32"], returns: "i32" },
+    wh1_end: { args: ["ptr", "ptr"], returns: "i32" },
   });
   const text = (s) => Buffer.from(`${s}\0`);
   run = (folder, name, n) => {
     const [a, b] = [text(folder), text(name)];
     return symbols.wh1_run(ptr(a), ptr(b), n);
   };
+  end = (folder, name) => {
+    const [a, b] = [text(folder), text(name)];
+    return symbols.wh1_end(ptr(a), ptr(b));
+  };
 } else {
   const addon = { exports: {} };
   process.dlopen(addon, library);
-  run = addon.exports.run;
+  ({ run, end } = addon.exports);
 }
 
 // sharp has a DLL of its own beside its addon (libvips): it is found only
@@ -39,12 +44,20 @@ await next();
 const meanwhile = next();
 worker.postMessage("go");
 
-const failed = run(runtime, route, Number(sessions));
+let failed = 0;
+for (let n = 1; n <= Number(sessions); n++) {
+  failed += run(runtime, route, n);
+  // The host's own loop between two apps.
+  await new Promise((done) => setTimeout(done, 200));
+}
 say("native module meanwhile", await meanwhile);
 say("native module after", require("@node-rs/bcrypt").hashSync("after", 4).length);
 await worker.terminate();
 await new Promise((done) => setTimeout(done, 300));
 say("the host's loop goes on", true);
 say("failed", failed);
-process.on("exit", (code) => console.log(`RESULT exit: ${code}`));
+process.on("exit", (code) => {
+  if (route.includes("-keep")) end(runtime, route);
+  console.log(`RESULT exit: ${code}`);
+});
 process.exitCode = failed === 0 ? 0 : 1;

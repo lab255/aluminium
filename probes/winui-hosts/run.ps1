@@ -50,8 +50,9 @@ $library = (Resolve-Path $Library).Path
 $main = Join-Path $PSScriptRoot 'js\main.mjs'
 $table = @()
 $wrong = $false
-foreach ($name in 'node', 'bun') {
-  $program = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+foreach ($name in 'plain', 'node', 'bun') {
+  $program = if ($name -eq 'plain') { Join-Path (Split-Path $library) 'examples\plain.exe' }
+    else { (Get-Command $name -CommandType Application | Select-Object -First 1).Source }
   # npm's bun is a script; the program itself is asked for.
   if ($program -notlike '*.exe') { throw "$program is no program" }
   "$name is $program, signed: $((Get-AuthenticodeSignature $program).Status)"
@@ -59,8 +60,8 @@ foreach ($name in 'node', 'bun') {
   foreach ($route in $Routes) {
     "::group::$name, $route"
     $log = Join-Path $env:RUNNER_TEMP "$name-$route.log"
-    $run = Start-Process $program -PassThru -NoNewWindow -ArgumentList @(
-      "`"$main`"", "`"$library`"", "`"$runtime`"", $route, '2') `
+    $run = Start-Process $program -PassThru -NoNewWindow -ArgumentList (@(
+      if ($name -ne 'plain') { "`"$main`"" }) + "`"$library`"", "`"$runtime`"", $route, '3') `
       -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $run.Handle # or ExitCode stays empty
     $ended = $run.WaitForExit(120000)

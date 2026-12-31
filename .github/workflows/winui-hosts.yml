@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           (cd probes/winui-hosts/js && npm install --no-audit --no-fund --no-package-lock)
-          cargo build --manifest-path probes/winui-hosts/Cargo.toml --target-dir target/probe
+          cargo build --manifest-path probes/winui-hosts/Cargo.toml --lib --example plain --target-dir target/probe
           cargo build --locked -p aluminium-winui-launch --features runtime
       - name: Minimise the runner's own windows
         shell: pwsh
@@ -39,7 +39,7 @@ jobs:
         run: >
           probes/winui-hosts/run.ps1 -Built target/debug
           -Library target/probe/debug/winui_hosts_probe.dll -Pictures pictures
-          -Routes none,assembly,assembly-stay,preload,preload-stay,assembly-no-resources,assembly-variable
+          -Routes none,preload,preload-mta,preload-stay,preload-keep,preload-mta-plain,preload-mta-variable
       - name: Pictures as PNG
         if: always()
         shell: pwsh

@@ -10,7 +10,9 @@ use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::ApplicationInstallationAndServicing::{
     ActivateActCtx, CreateActCtxW, DeactivateActCtx, GetCurrentActCtx, ReleaseActCtx, ACTCTXW,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, RtlCaptureStackBackTrace,
     EXCEPTION_POINTERS,
@@ -40,15 +42,15 @@ use crate::stage::*;
 
 const BASE: &str = "MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY";
 
-/// 0 when every session showed, typed, opened and ended, and the process is
+/// One session; 0 when it showed, typed, opened and ended, and the process is
 /// as it was.
-pub fn run(runtime: &str, route: &str, sessions: u32) -> i32 {
+pub fn run(runtime: &str, route: &str, n: u32) -> i32 {
     let runtime = PathBuf::from(runtime);
     // SAFETY: the function only reads and prints.
     let watch = unsafe { AddVectoredExceptionHandler(1, Some(crashed)) };
     let before = Process::now();
     let mut failed = 0;
-    for n in 1..=sessions {
+    {
         result("session", format!("{n} begins, route {route}"));
         let done = std::panic::catch_unwind(|| session(&runtime, route, n));
         match done {
@@ -94,11 +96,18 @@ unsafe extern "system" fn crashed(info: *mut EXCEPTION_POINTERS) -> i32 {
             },
             place(address),
         );
-        let mut frames = [std::ptr::null_mut(); 24];
+        let mut frames = [std::ptr::null_mut(); 40];
         // SAFETY: the buffer says its size.
         let n = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) } as usize;
         for frame in &frames[..n] {
             println!("RESULT CRASH:   {}", place(*frame as usize));
+        }
+        let names = std::backtrace::Backtrace::force_capture().to_string();
+        for line in names
+            .lines()
+            .filter(|l| l.contains("winui_hosts") || l.contains("src"))
+        {
+            println!("RESULT CRASH, ours: {}", line.trim());
         }
     }
     0 // go on searching
@@ -229,56 +238,77 @@ impl Drop for Base {
     }
 }
 
-fn session(runtime: &Path, route: &str, n: u32) -> Result<(), String> {
-    // `-stay`: the thread's apartment stays, as an app of ours leaves it.
-    let _thread = Thread::begin(route.ends_with("-stay"));
-    let mut _context = None;
-    let mut _base = None;
-    let resources = runtime.join("resources.pri");
-    use_resources(None);
-    match route {
-        // Nothing: it has to fail, or the others show nothing.
-        "none" => {}
-        "context" => {
-            _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
-            use_resources(Some(resources));
-        }
-        // The manifest names an assembly in the runtime's folder, and that
-        // one has the files: Windows then knows the folder.
-        "assembly" | "assembly-stay" => {
-            _context = Some(Context::of(&runtime.join("program.manifest"))?);
-            use_resources(Some(resources));
-        }
-        // Each DLL loaded by its full path before anything asks for it.
-        "preload" | "preload-stay" => {
-            _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
-            preload(runtime);
-            use_resources(Some(resources));
-        }
-        // Is the event needed at all?
-        "assembly-no-resources" => {
-            _context = Some(Context::of(&runtime.join("program.manifest"))?);
-        }
-        // Microsoft's own variable in the place of the event.
-        "assembly-variable" => {
-            let mut folder = runtime.as_os_str().to_owned();
-            folder.push("\\");
-            std::env::set_var(BASE, folder);
-            _base = Some(Base);
-            _context = Some(Context::of(&runtime.join("program.manifest"))?);
-        }
+/// The way to the DLLs, for one session or for the end.
+///
+/// - `none`: nothing. It has to fail, or the others show nothing.
+/// - `context`: the program's manifest as #171 makes it.
+/// - `loadfrom`: with the files' places in it.
+/// - `assembly`: it names an assembly in the runtime's folder, and that one
+///   has the files.
+/// - `preload`: as `context`, and each DLL is loaded by its full path before
+///   anything asks for it.
+fn way(runtime: &Path, route: &str) -> Result<Option<Context>, String> {
+    let manifest = match route.split('-').next().unwrap_or_default() {
+        "none" => return Ok(None),
+        "context" | "preload" => "runtime.manifest",
+        "loadfrom" => "runtime-loadfrom.manifest",
+        "assembly" => "program.manifest",
         other => return Err(format!("no route {other}")),
+    };
+    let context = Context::of(&runtime.join(manifest))?;
+    if route.starts_with("preload") {
+        preload(runtime);
     }
-    let found = classes();
-    let shown = if found {
+    Ok(Some(context))
+}
+
+/// What a route has after its way:
+///
+/// - `stay`: the thread's apartment stays between sessions.
+/// - `mta`: COM stays in the process, though not on the thread.
+/// - `keep`: WinUI and the thread's queue stay too, until [`end`].
+/// - `plain`: nobody says where `resources.pri` is.
+/// - `variable`: Microsoft's own variable says it, not XAML's event.
+fn session(runtime: &Path, route: &str, n: u32) -> Result<(), String> {
+    let has = |option| route.split('-').skip(1).any(|o| o == option);
+    if has("mta") {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: no conditions. Never given back: that is the point.
+            let kept = unsafe { CoIncrementMTAUsage() };
+            result("COM kept", format!("{:?}", kept.map(|_| ())));
+        });
+    }
+    let _thread = Thread::begin(has("stay") || has("keep"));
+    let _way = way(runtime, route)?;
+    let _base = has("variable").then(|| {
+        let mut folder = runtime.as_os_str().to_owned();
+        folder.push("\\");
+        std::env::set_var(BASE, folder);
+        Base
+    });
+    let told = !has("plain") && !has("variable");
+    use_resources(told.then(|| runtime.join("resources.pri")));
+    let shown = if classes() {
         show(n).map_err(|e| e.to_string())
     } else {
         Err("Windows does not find the classes".into())
     };
+    if has("keep") {
+        return shown;
+    }
     // The queue ends before the context and the apartment do.
     let ended = Runtime::end();
     result("WinUI's end", format!("{ended:?}"));
     shown.and(ended.map_err(|e| e.to_string()))
+}
+
+/// For `keep`: the end of WinUI, when the host is about to leave.
+pub fn end(runtime: &str, route: &str) -> i32 {
+    let way = way(Path::new(runtime), route);
+    let ended = Runtime::end();
+    result("WinUI's end, last", format!("{ended:?}"));
+    i32::from(way.is_err() || ended.is_err())
 }
 
 /// Whether Windows itself finds the classes: the bindings would also look for
