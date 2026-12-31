@@ -1278,6 +1278,18 @@ using behind-window blending. Replacing a material must preserve this ordering.
 only when the corresponding Surface handler exists. They are not application
 styling APIs. Tracking geometry must be refreshed after every `SetFrame`.
 
+A hoverable surface is hovered while the pointer is over it or over anything
+inside it that is part of its window, however the pointer got there: straight
+onto a control inside, enabled or not, counts as much as over the edge. Report
+`HoverChanged` only when that changes, so moving between the surface and what is
+inside it reports nothing. Of hoverable surfaces inside one another each is
+hovered by itself. A hover does not start for a surface that is hidden, is not
+`Hoverable` at the moment, or lies behind a modal surface, also when the pointer
+gets to a control inside it. On Win32 the moves over a web page go to the
+browser's process: a pointer straight onto a page inside a surface starts no
+hover before it touches the surface or another control in it. `HeadlessUi` has
+no pointer to follow: it reports the hover that a test says.
+
 `CreateWindow`'s appended fields control transparent/full-size titlebars,
 background, background dragging, and initial appearance. Applications use the
 cross-platform `TRANSPARENT_TITLEBAR_INSET` constant (28 logical points) when
