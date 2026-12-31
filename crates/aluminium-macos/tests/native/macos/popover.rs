@@ -152,7 +152,10 @@ fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     assert!(details(&driver).is_none(), "dismissed by the click outside");
     assert_eq!(dismissed.get(), 1);
     // The scrim went with it: the anchor takes clicks again.
-    click_at(&mut driver, a.origin.x + 4.0, a.origin.y + 4.0);
+    // (In its middle: macOS 15 draws a push button 5 to 7 pt inside its frame,
+    // and takes no click on that margin.)
+    let (x, y) = (a.size.width / 2.0, a.size.height / 2.0);
+    click_at(&mut driver, a.origin.x + x, a.origin.y + y);
     assert!(details(&driver).is_some(), "the anchor opened it again");
     escape(&mut driver);
     assert!(details(&driver).is_none());

@@ -12,6 +12,9 @@ export { List, Sidebar, Table } from './rows.js';
 export const TextArea = host('TextArea');
 export const Image = host('Image');
 export const Shape = host('Shape');
+export const Box = host('Box');
+export const Scroll = host('Scroll');
+export const Spacer = host('Spacer');
 export { flushSync } from './renderer.js';
 export {
   announce,
@@ -137,12 +140,12 @@ export function createPortal(children, place, key) {
 }
 
 /** A dialog that is open while this is shown. */
-export function Dialog({ title, actions, dismissal, onClose, children }) {
+export function Dialog({ title, actions, dismissal, toolbar, onClose, children }) {
   const win = needWindow('<Dialog>');
   const [container] = useState(() => new Container());
   const latest = useRef(null);
   useLayoutEffect(() => {
-    latest.current = { title, actions, dismissal, onClose };
+    latest.current = { title, actions, dismissal, toolbar, onClose };
   });
   useLayoutEffect(() => {
     let dialog = null;
@@ -150,8 +153,8 @@ export function Dialog({ title, actions, dismissal, onClose, children }) {
     // With the turn's batch: StrictMode mounts twice in one turn, and shows one dialog.
     seam.beforeFlush(container, () => {
       if (!there) return;
-      const { title, actions, dismissal } = latest.current;
-      dialog = seam.showDialog({ title, actions, dismissal, window: win.handle, content: () => containerView(container) });
+      const { title, actions, dismissal, toolbar } = latest.current;
+      dialog = seam.showDialog({ title, actions, dismissal, toolbar, window: win.handle, content: () => containerView(container) });
       dialog.closed.then((action) => {
         if (there) latest.current.onClose?.(action);
       });

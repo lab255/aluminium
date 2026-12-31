@@ -1,11 +1,13 @@
-// The text area, images and shapes for React. In the `@able.online/aluminium` package these
-// are builders (`TextArea()`, `Image()`, `Shape()`), whose methods are the props here.
+// The text area, images, shapes, boxes, scroll views and spacers for React. In the
+// `@able.online/aluminium` package these are builders (`TextArea()`, `Image()`), whose methods are
+// the props here. `Box` is the builder `Surface()`.
 import type { ReactElement } from 'react';
 import type {
-  AccessibilityRole, Color, ControlSize, Cursor, Dynamic, Figures, FontFamily, Handle, ImageFit, LinearGradient, MenuEntry,
-  PointerEvent, PointerEvents, ReadonlySignal, ScrollBars, ShapeOutline, Stroke, TextTabKey, ui,
+  AccessibilityRange, AccessibilityRole, Alignment, Color, ControlSize, CornerRadii, Cursor, Dynamic, Edges, Figures, FontFamily, Handle, ImageFit,
+  Justification, KeyEvent, LinearGradient, Material, MenuEntry, PointerEvent, PointerEvents, ReadonlySignal, ScrollBars, Shadow, ShapeOutline, Stroke,
+  TextTabKey, ui,
 } from '@able.online/aluminium';
-import type { Leaf, ReactProps } from './types.js';
+import type { Leaf, Parent, ReactProps } from './types.js';
 
 /** What each of them takes. */
 interface ViewProps
@@ -93,3 +95,72 @@ export interface ShapeProps extends ViewProps {
 
 /** A drawn outline. Without a size of its own it is as big as its `viewBox`. */
 export const Shape: Leaf<ShapeProps>;
+
+/** Props of {@link Box}. */
+export interface BoxProps extends ViewProps {
+  /** Space around its children. */
+  padding?: Dynamic<Edges>;
+  /** Space between its children. */
+  gap?: Dynamic<number>;
+  /** How its children are placed from left to right. */
+  align?: Dynamic<Alignment>;
+  /** How its children are spread from top to bottom. */
+  justify?: Dynamic<Justification>;
+  background?: Dynamic<Color>;
+  /** It is seen with a `borderWidth`. */
+  borderColor?: Dynamic<Color>;
+  /** In points. */
+  borderWidth?: Dynamic<number>;
+  /** One radius for every corner, or one for each. What is in it is cut to that. */
+  cornerRadius?: Dynamic<number | CornerRadii>;
+  /** A material of the platform's behind it, where there is one. */
+  material?: Dynamic<Material | null>;
+  shadow?: Dynamic<Shadow | null>;
+  /** 0 to 1, for it and all that is in it. */
+  opacity?: Dynamic<number>;
+  /** Whether it takes the keyboard. Default: with `onInvoke` or `onKeyDown`, yes. */
+  focusable?: Dynamic<boolean>;
+  /** Which pointer interactions it tells of. */
+  pointerEvents?: Dynamic<PointerEvents>;
+  /** What assistive technology says it is. On Linux the first one stays. */
+  a11yRole?: Dynamic<AccessibilityRole>;
+  /** The value of a control that you draw, for assistive technology: with the `a11yRole` `'slider'` or `'spinButton'`. */
+  a11yRange?: Dynamic<AccessibilityRange | null>;
+  /** It was clicked, or Space was pressed in it. */
+  onInvoke?: () => void;
+  /** Presses and drags, unless `pointerEvents` asks for others. */
+  onPointer?: (event: PointerEvent) => void;
+  /** The pointer came over it (`true`) or left it. */
+  onHover?: (hovered: boolean) => void;
+  /** It got the keyboard (`true`) or lost it. */
+  onFocus?: (focused: boolean) => void;
+  /** A key was pressed while it had the keyboard: it, and not a field in it. */
+  onKeyDown?: (event: KeyEvent) => void;
+  /** Assistive technology set the value of its `a11yRange`. */
+  onAdjust?: (value: number) => void;
+}
+
+/**
+ * A bare box that you draw yourself: it has no look but what you give it. For the
+ * theme's (a card, a group, a toolbar) there is `Surface`. It stacks its children.
+ */
+export const Box: Parent<BoxProps>;
+
+/** Props of {@link Scroll}. */
+export interface ScrollProps extends ViewProps {
+  /** Default: `'auto'`, the platform's. */
+  scrollBars?: Dynamic<ScrollBars>;
+}
+
+/** Shows one view, and scrolls it up and down where it is too high. It takes the space there is, unless it is given a size or `grow={false}`. */
+export const Scroll: Parent<ScrollProps>;
+
+/** Props of {@link Spacer}. */
+export interface SpacerProps {
+  /** In points. Without, it takes the space that is left. */
+  size?: number | ReadonlySignal<number>;
+  hidden?: Dynamic<boolean>;
+}
+
+/** Empty space in a stack. */
+export function Spacer(props: Omit<ReactProps<SpacerProps>, 'ref' | 'autoFocus'> & { children?: never }): ReactElement;

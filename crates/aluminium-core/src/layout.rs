@@ -163,6 +163,15 @@ pub(crate) fn chrome(ctx: &MeasureCtx, metrics: &dyn PlatformMetrics) -> Size {
 /// backends can place rows on exactly the pitch the core measured.
 pub const RADIO_ROW_GAP: f32 = 8.0;
 
+/// Let a view that [fills](Style::fills) by default grow, unless the app gave
+/// it a size along the parent's main axis or a grow factor.
+pub(crate) fn fill_rest(taffy_style: &mut taffy::Style, s: &Style, parent_is_row: bool) {
+    let given = if parent_is_row { s.width } else { s.height };
+    if s.fills && s.flex_grow == 0.0 && given == Dim::Auto && s.flex_basis == Dim::Auto {
+        taffy_style.flex_grow = 1.0;
+    }
+}
+
 /// Thickness of a `Divider` along its parent stack's main axis.
 pub(crate) const DIVIDER_THICKNESS: f32 = 1.0;
 

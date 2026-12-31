@@ -11,6 +11,8 @@
 //! | `flush` | | runs the native loop until it is idle | `null` |
 //! | `click` | `id` | presses a button, native or drawn (its surface); an error for anything else | `null` |
 //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
+//! | `cells` | `id` | | a cell grid's `size` (`[columns, rows]`) and the `rows` it has on screen, as the native control shows them, without the blanks at their ends |
+//! | `typeKeys` | `id`, `text` | focuses a cell grid and presses a key for each character | `null` |
 //! | `close` | `window` | the window's close button | `null` |
 //! | `pixels` | `window` | | `{ colours, hash }` of what it shows, or `null` |
 
@@ -100,6 +102,20 @@ fn perform(driver: &mut Driver, command: &Value) -> std::result::Result<Value, S
             let text = command["text"].as_str().ok_or("no `text`")?;
             let id = WidgetId(number("id")?);
             act(driver, id, NativeAction::SetText(text.into()))?;
+        }
+        "cells" => {
+            let cells = driver
+                .cells(WidgetId(number("id")?))
+                .map_err(|e| e.to_string())?;
+            // The control also has the row below them, for when it is scrolled.
+            let size = (cells.size.0, cells.size.1.saturating_sub(1));
+            let rows = cells.rows.iter().take(size.1.into());
+            let rows: Vec<_> = rows.map(|r| r.trim_end()).collect();
+            return Ok(json!({ "size": size, "rows": rows }));
+        }
+        "typeKeys" => {
+            let text = command["text"].as_str().ok_or("no `text`")?;
+            driver.type_cells_by_keys(WidgetId(number("id")?), text)?;
         }
         "close" => close(driver, window()?)?,
         other => return Err(format!("no command `{other}` in a native run")),

@@ -759,8 +759,8 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
 ```
 
 AppKit measures the switch after applying its control size. The headless
-reference uses the same footprints of 44×20 for Small, 54×24 for Regular
-and 64×28 for Large. If the app gives it a different frame, AppKit centers
+reference uses macOS 26's footprints: 44×20 for Small, 54×24 for Regular
+and 64×28 for Large. On macOS 15 a regular switch is 42×25. If the app gives it a different frame, AppKit centers
 the switch at its natural size because stretching it distorts the drawing.
 A themed switch is as wide as the track its design kit draws, at least 24 tall.
 
@@ -1857,6 +1857,7 @@ the selection and the text a screen reader reads.
 |---|---|---|
 | Typing | On when there is an `on_input`; otherwise read-only, and keys go on to the window (Return to the default button, Escape to the cancel button) | `.mode(GridMode::Interactive \| ReadOnly)` |
 | Size | As many whole cells as fit, reported by `on_resize`; the rest is padding | `.size(GridSize::Fixed { columns, rows })`: the widget takes that natural size and reports none |
+| Room | Fills the direction for which it has no size | `.width(..)`, `.height(..)`; `.grow()` fills with a size too |
 | Font | The platform's monospaced font at body size | `.font_size(..)`, `.font(FontFamily)`: monospaced families only |
 | Line height | The font's own, so box drawing joins | `.line_height(1.2)` |
 | Colours | The theme's `terminal` style: 16 colours solved for contrast in every preset, kit and mode | `.palette(TerminalPalette)`, or an `Rgba` per cell |

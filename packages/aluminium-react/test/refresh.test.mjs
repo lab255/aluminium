@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assert, click, HOST, test, texts, type, widgets } from './kit.mjs';
+import { assert, click, HOST, labelled, test, texts, type, widgets } from './kit.mjs';
 
 // As `alu-bun dev` runs an app: Bun has to be told before it starts.
 if (HOST === 'bun' && process.env.BUN_JSC_useTailCalls === undefined) {
@@ -379,6 +379,40 @@ test('rows, dialogs, refs, memo and signals go on; a class begins anew', () =>
     for (const label of ['add', 'ROW 2: 1', 'MEMO 1', 'up', 'to field']) await app.do(click(label));
     for (const text of ['TOTAL 2', 'MEMO 2', 'ROW 2: 2', 'level 2']) assert.ok(app.texts().includes(text), `${text} in ${app.texts().join()}`);
     assert.equal(app.session.command({ cmd: 'editing' }).label, 'Field');
+    assert.deepEqual(app.log, []);
+  }));
+
+const BOXES = `import { useState } from 'react';
+import { Box, run, Scroll, Spacer, Text, VStack } from '@able.online/aluminium-react';
+
+function Tile() {
+  const [n, setN] = useState(0);
+  return (
+    <Box a11yLabel="Tile" background="#ff0000" padding={4} onInvoke={() => setN(n + 1)}>
+      <Text>{\`tile \${n}\`}</Text>
+      <Spacer size={8} />
+    </Box>
+  );
+}
+run({ title: 'Boxes' }, <VStack><Scroll><Tile /></Scroll></VStack>);
+`;
+
+test('a box goes on with what is in it, and is drawn and pressed as the new code says', () =>
+  inDevMode({ 'app.tsx': BOXES }, async (app) => {
+    const tile = () => labelled(app.session, 'Tile');
+    await app.do({ cmd: 'clickId', id: tile().id });
+    const before = app.ids();
+    let result = await app.save({ 'app.tsx': BOXES.replace('#ff0000', '#0000ff').replace('n + 1', 'n + 10').replace('`tile', '`TILE').replace('size={8}', 'size={30}') });
+    assert.deepEqual([result.runtimeErrors, result.lost.remounted, app.ids()], [[], [], before]);
+    assert.ok(app.texts().includes('TILE 1'), app.texts().join());
+    assert.deepEqual(tile().background, [0, 0, 255, 255]);
+    await app.do({ cmd: 'clickId', id: tile().id });
+    assert.ok(app.texts().includes('TILE 11'), app.texts().join());
+    // What the new code no longer says is taken back.
+    const height = tile().frame[3];
+    result = await app.save({ 'app.tsx': BOXES.replace(' background="#ff0000" padding={4}', '').replace('`tile', '`TILE') });
+    assert.deepEqual([result.runtimeErrors, app.ids()], [[], before]);
+    assert.deepEqual([tile().background, tile().frame[3]], [[0, 0, 0, 0], height - 8 - 22]);
     assert.deepEqual(app.log, []);
   }));
 
@@ -773,7 +807,7 @@ test('what a boundary catches is its to show, and it recovers with the next save
 
 const BUSY = `import { readFile } from 'node:fs/promises';
 import { useEffect, useState, useTransition } from 'react';
-import { Button, flushSync, run, VStack } from '@able.online/aluminium-react';
+import { Button, flushSync, run } from '@able.online/aluminium-react';
 // It is replaced as something is read, which is between a timer and what React does next.
 for (let i = 0; i < 5; i++) await readFile(${JSON.stringify(fileURLToPath(import.meta.url))});
 
@@ -783,7 +817,11 @@ function App() {
   const [, start] = useTransition();
   useEffect(() => {});
   useEffect(() => {
-    const timer = setInterval(() => flushSync(() => tick((t) => t + 1)), 1);
+    // It takes longer than it waits: so it runs in every turn, and React has always something to do after it.
+    const timer = setInterval(() => {
+      for (const end = performance.now() + 1.5; performance.now() < end; );
+      flushSync(() => tick((t) => t + 1));
+    }, 1);
     return () => clearInterval(timer);
   }, []);
   return <Button label={\`busy \${n}\`} onInvoke={() => start(() => setN(n + 1))} />;
