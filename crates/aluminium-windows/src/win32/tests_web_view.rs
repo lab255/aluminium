@@ -717,6 +717,15 @@ impl bridge_tests::Browser for Page {
     fn received(&self) -> Vec<String> {
         self.driver.page_messages(self.id).unwrap()
     }
+    fn state(&self) -> String {
+        format!(
+            "{}, at {:?}, idle {}, {} failures",
+            super::web_view::stage(&self.driver.session().shared, self.id),
+            self.url(),
+            self.driver.web_view_idle(self.id),
+            self.driver.web_view_failures_reported(self.id)
+        )
+    }
 }
 
 #[test]

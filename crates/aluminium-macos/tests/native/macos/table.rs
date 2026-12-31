@@ -268,7 +268,7 @@ fn ms(d: Duration) -> f64 {
 
 /// This thread's CPU time: what the frame-time numbers quote, since the
 /// machine's load stretches wall time (W6-E, W6-P).
-fn thread_cpu() -> Duration {
+pub fn thread_cpu() -> Duration {
     extern "C" {
         fn clock_gettime_nsec_np(clock: u32) -> u64;
     }
