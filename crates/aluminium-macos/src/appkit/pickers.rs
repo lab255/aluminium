@@ -85,6 +85,9 @@ use super::widget::{NativeWidget, WidgetEntry};
 /// seconds.
 const RELEASE_CHECK: f64 = 0.03;
 
+/// The events of a drag, once the button is down.
+const DRAG: NSEventMask = NSEventMask(NSEventMask::LeftMouseDragged.0 | NSEventMask::LeftMouseUp.0);
+
 // ---- the date picker -----------------------------------------------------
 
 /// How much extra space the native view needs outside the layout slot.
@@ -641,9 +644,10 @@ pub(super) struct WellIvars {
     /// The core heard of a colour that was not final, and of no final one
     /// since.
     owed: Cell<bool>,
-    /// A modal surface came over the well during the drag going on: the rest
-    /// of that is no choice, also when the surface has gone again.
-    over: Cell<bool>,
+    /// The press ([`PRESSES`]) during which a modal surface came over the
+    /// well: the rest of its drag is no choice, also when the surface has gone
+    /// again.
+    over: Cell<Option<u64>>,
     /// The well's colour is being set from here: no choice of the user's.
     writing: Cell<bool>,
     /// The panel may still be in its own action: what the well should show
@@ -670,6 +674,28 @@ thread_local! {
     static PANEL_BEFORE: Cell<Option<PanelState>> = const { Cell::new(None) };
     /// A well is being activated: it takes the panel from the one that was.
     static TAKING_OVER: Cell<bool> = const { Cell::new(false) };
+    /// How often the pointer's first button went down in the app, since a well
+    /// was first active: the panel says nothing of a press that changes no
+    /// colour.
+    static PRESSES: Cell<u64> = const { Cell::new(0) };
+    static COUNTS_PRESSES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Count the presses of the pointer's first button from now on.
+fn count_presses() {
+    if COUNTS_PRESSES.replace(true) {
+        return;
+    }
+    let block = RcBlock::new(|event: NonNull<NSEvent>| {
+        PRESSES.set(PRESSES.get() + 1);
+        event.as_ptr()
+    });
+    // SAFETY: the block returns the event it was given, as the API requires.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &block)
+    };
+    // For as long as the app runs: it is one for all wells, and only counts.
+    std::mem::forget(monitor);
 }
 
 /// Remember how the panel is, for [`give_panel_back`].
@@ -721,6 +747,7 @@ define_class!(
             }
             let mtm = self.mtm();
             take_panel(mtm);
+            count_presses();
             let outer = TAKING_OVER.replace(true);
             // Always the only one: a colour chosen is one well's.
             // SAFETY: AppKit's own handling of the same call.
@@ -765,7 +792,7 @@ impl AluColorWell {
             chosen: Cell::new(None),
             going: Cell::new(false),
             owed: Cell::new(false),
-            over: Cell::new(false),
+            over: Cell::new(None),
             writing: Cell::new(false),
             handling: Cell::new(false),
             release: RefCell::new(None),
@@ -906,10 +933,11 @@ impl AluColorWell {
 
     /// A modal surface has come over the well: a drag in the panel ends.
     pub(super) fn end_choice(&self) {
-        if self.ivars().release.borrow().is_some() {
-            self.ivars().over.set(true);
-            self.drop_timer();
+        // (Pressed and not moved yet, it has given no colour.)
+        if self.ivars().release.borrow().is_some() || self.is_held() {
+            self.ivars().over.set(Some(PRESSES.get()));
             self.forget_choice();
+            self.watch_release();
         }
     }
 
@@ -917,14 +945,14 @@ impl AluColorWell {
     /// another press, or once the button is up and the drag's last event done.
     fn is_over(&self) -> bool {
         use NSEventType as T;
+        if self.ivars().over.get() != Some(PRESSES.get()) {
+            return false;
+        }
         let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
-        let goes_on = match event.map(|event| event.r#type()) {
-            Some(T::LeftMouseDown) => false,
-            Some(T::LeftMouseDragged | T::LeftMouseUp) => true,
+        match event.map(|event| event.r#type()) {
+            Some(T::LeftMouseDown | T::LeftMouseDragged | T::LeftMouseUp) => true,
             _ => self.is_held(),
-        };
-        self.ivars().over.set(self.ivars().over.get() && goes_on);
-        self.ivars().over.get()
+        }
     }
 
     /// Whether the user is choosing: the pointer is down in the panel. That
@@ -949,17 +977,6 @@ impl AluColorWell {
             return false;
         }
         let app = NSApplication::sharedApplication(self.mtm());
-        // Peeking runs the run loop. Use an expired deadline and a private
-        // mode so we don't run the app's timers or tracking callbacks.
-        let past = NSDate::distantPast();
-        let peek = |mask| {
-            app.nextEventMatchingMask_untilDate_inMode_dequeue(
-                mask,
-                Some(&past),
-                ns_string!("AluminiumColorWellPoll"),
-                false,
-            )
-        };
         // AppKit returns only the first match. An old key still in the
         // queue must not conceal a pointer move after the drag.
         let Some(current) = app.currentEvent() else {
@@ -971,11 +988,29 @@ impl AluColorWell {
             NSEventMask::LeftMouseDown,
         ]
         .into_iter()
-        .any(|mask| peek(mask).is_some_and(|event| event.timestamp() >= current.timestamp()));
+        .any(|mask| {
+            self.peek(mask)
+                .is_some_and(|event| event.timestamp() >= current.timestamp())
+        });
         // A busy app may still have the end of this drag to process.
-        later
-            && peek(NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp).is_none()
-            && !self.is_held()
+        later && !self.has_to_come(DRAG) && !self.is_held()
+    }
+
+    /// Whether an event of `mask` waits for the app.
+    fn has_to_come(&self, mask: NSEventMask) -> bool {
+        self.peek(mask).is_some()
+    }
+
+    /// The first event of `mask` that waits for the app.
+    fn peek(&self, mask: NSEventMask) -> Option<Retained<NSEvent>> {
+        // Peeking runs the run loop. Use an expired deadline and a private
+        // mode so we don't run the app's timers or tracking callbacks.
+        NSApplication::sharedApplication(self.mtm()).nextEventMatchingMask_untilDate_inMode_dequeue(
+            mask,
+            Some(&NSDate::distantPast()),
+            ns_string!("AluminiumColorWellPoll"),
+            false,
+        )
     }
 
     fn is_held(&self) -> bool {
@@ -994,7 +1029,15 @@ impl AluColorWell {
             let Some(well) = well.load() else {
                 return timer.invalidate();
             };
-            if well.can_answer() && well.in_drag() && !well.release_was_lost() {
+            let goes_on = well.in_drag() && !well.release_was_lost();
+            if well.ivars().over.get().is_some() {
+                // The app may have its last events still to come.
+                if goes_on || well.has_to_come(DRAG) {
+                    return;
+                }
+                well.ivars().over.set(None);
+            }
+            if well.can_answer() && goes_on {
                 return;
             }
             // A nested call may have dropped this choice and started a
@@ -1118,14 +1161,46 @@ impl AluColorWell {
         if !self.isActive() {
             self.activate(true);
         }
+        if !self.ivars().held.get() {
+            self.press_panel(true);
+        }
         // (The last colour of a drag that is over comes before its release.)
-        let over = self.ivars().over.get();
+        let over = self.ivars().over.get().is_some();
         self.ivars().held.set(!committed || over);
         NSColorPanel::sharedColorPanel(self.mtm()).setColor(&super::color::srgb(color));
         self.ivars().held.set(!committed);
         if committed {
             self.settle();
-            self.ivars().over.set(false);
+        }
+    }
+
+    /// Press where the panel's colour is, or let go there, which chooses
+    /// none; for the test driver.
+    pub(super) fn press_panel(&self, down: bool) {
+        self.ivars().held.set(down);
+        let kind = match down {
+            true => NSEventType::LeftMouseDown,
+            false => NSEventType::LeftMouseUp,
+        };
+        // Of no window, so that no control of the panel follows the pointer
+        // itself.
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            objc2_foundation::NSPoint::ZERO,
+            objc2_app_kit::NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            1,
+            1.0,
+        );
+        let event = event.expect("an event");
+        let app = NSApplication::sharedApplication(self.mtm());
+        match down {
+            true => app.sendEvent(&event),
+            // The app's current event until there is another.
+            false => app.postEvent_atStart(&event, true),
         }
     }
 }

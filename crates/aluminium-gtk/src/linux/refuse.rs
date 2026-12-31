@@ -157,7 +157,9 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::DateChanged { id, .. }
         | Event::ColorChanged { id, .. } => settle(shared, id, widget_refused(shared, id)),
         Event::ToolbarAction { window, item } => {
-            let refused = toolbar_refused(shared, window);
+            let refused = toolbar_refused(shared, window)
+                || super::chrome::item_widget(shared, window, item)
+                    .is_some_and(|item| shared.held.is_over(&item));
             if refused {
                 // A toggle flipped itself.
                 super::chrome::restore_item(shared, window, item);
@@ -246,7 +248,8 @@ fn value(entry: &WidgetEntry) -> Option<Prop> {
 pub(super) fn sync(shared: &Shared) {
     let blocking = shared.sheets.borrow().any();
     let looks_disabled = shared.any_disabled.get();
-    if blocking || looks_disabled || behind::has_modals(shared) {
+    let over = shared.held.over();
+    if blocking || looks_disabled || !over.is_empty() || behind::has_modals(shared) {
         let state = shared.state.borrow();
         let mut any_disabled = false;
         let mut values = std::collections::HashMap::new();
@@ -263,7 +266,13 @@ pub(super) fn sync(shared: &Shared) {
             any_disabled |= off;
             let Some(value) = value else { continue };
             let covered = || covered.get_or_init(|| behind::covered(shared));
-            if off || covered().contains(id) || (blocking && blocked(shared, &root)) {
+            // (What is over may still change its control, also when nothing
+            // covers that any more.)
+            if off
+                || over.iter().any(|input| input.is_on(&root))
+                || covered().contains(id)
+                || (blocking && blocked(shared, &root))
+            {
                 values.insert(*id, value);
             }
         }
@@ -340,10 +349,11 @@ pub(super) fn guard_buffer(shared: &Rc<Shared>, id: WidgetId, view: &gtk4::TextV
     });
 }
 
-/// Close `popover` again when it opens in a blocked window; whether it
-/// does. (Behind a modal surface `behind.rs` does, as it takes the focus.)
+/// Close `popover` again when it opens in a blocked window, or by what a
+/// modal surface has ended; whether it does. (Behind a modal surface `behind.rs` does, as it takes the focus.)
 pub(super) fn keep_closed(shared: &Shared, popover: &gtk4::Popover) -> bool {
-    let refused = blocked(shared, popover);
+    let of = popover.parent();
+    let refused = blocked(shared, popover) || of.is_some_and(|of| shared.held.is_over(&of));
     if refused {
         let popover = popover.clone();
         // Not inside its own `map`.
