@@ -579,6 +579,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_shortcuts(),
         shortcut_in_text_area(),
         modal_dialog(),
+        key_after_a_dialog(),
         alert_held(),
         context_menu_held(),
         button_styles(),
@@ -1703,6 +1704,82 @@ fn modal_dialog() -> Scenario {
     .expect_text(Locator::test_id("log"), "pressed DX")
     .key(Key::Enter)
     .expect_text(Locator::test_id("log"), "pressed DXW")
+}
+
+/// One key, one owner: Return submits a field, or is heard by a surface, and
+/// the app's answer opens a dialog that is gone at once. The key has had its
+/// effect, and presses no default button after it; the next one does.
+fn key_after_a_dialog() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let (field, pad, log) = (
+        || Locator::test_id("field"),
+        || Locator::test_id("pad"),
+        || Locator::test_id("log"),
+    );
+    Scenario::new("key-after-a-dialog", || {
+        window("A key and a dialog", || {
+            let log = signal(String::new());
+            let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            // Its field has it closed as it gets the focus.
+            let flash = move |open: &Rc<RefCell<Option<OverlayHandle>>>| {
+                let slot = open.clone();
+                let dialog = show_modal_overlay(OverlayPlacement::Center, move || {
+                    let slot = slot.clone();
+                    let gone = move |has: bool| {
+                        if let Some(dialog) = slot.borrow_mut().take_if(|_| has) {
+                            log.update(|l| l.push('F'));
+                            dialog.close();
+                        }
+                    };
+                    TextInput::new().autofocus().on_focus(gone).into()
+                });
+                *open.borrow_mut() = Some(dialog);
+            };
+            let answer = move |heard: char, open: &Rc<RefCell<Option<OverlayHandle>>>| {
+                let first = !log.get_untracked().contains(heard);
+                log.update(|l| l.push(heard));
+                if first {
+                    flash(open);
+                }
+            };
+            let (submitted, pressed) = (open.clone(), open);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("heard {}", log.get())).test_id("log"))
+                .child(
+                    TextInput::new()
+                        .test_id("field")
+                        .on_submit(move || answer('S', &submitted)),
+                )
+                .child(
+                    Surface::new()
+                        .width(60.0)
+                        .height(30.0)
+                        .focusable(true)
+                        .test_id("pad")
+                        .on_key_down(move |_, _| answer('K', &pressed)),
+                )
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push('W'))),
+                )
+                .into()
+        })
+    })
+    .focus(field())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SF")
+    .focus(field())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSW")
+    .focus(pad())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSWKF")
+    .focus(pad())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSWKFKW")
 }
 
 /// `ButtonStyle`, read back from each native button.

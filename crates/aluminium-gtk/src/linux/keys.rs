@@ -285,6 +285,8 @@ pub(super) fn on_key(
         // composition, Escape cancels it).
         return false;
     }
+    // A handler that shows or closes a modal, or both, takes the key with it.
+    let before = shared.modal_changes.count(window);
     let plain = modifiers.is_empty();
     // `Capabilities::modal_surfaces`: while a modal surface is shown, the
     // widgets behind it are inert. A focused control outside it gets no key
@@ -383,7 +385,7 @@ pub(super) fn on_key(
             WidgetKind::DatePicker if key == Key::Enter && plain => {
                 dispatch(shared, Event::Submitted { id });
                 // As for a text input below.
-                if topmost_modal(shared, window) != modal {
+                if shared.modal_changes.count(window) != before {
                     return true;
                 }
             }
@@ -397,7 +399,7 @@ pub(super) fn on_key(
                 }
                 // One key, one owner: a submit handler that showed or
                 // closed a modal took the key with it.
-                if topmost_modal(shared, window) != modal {
+                if shared.modal_changes.count(window) != before {
                     return true;
                 }
             }
@@ -409,7 +411,7 @@ pub(super) fn on_key(
                 }
                 // A `ValueChanged` handler that showed or closed a modal
                 // took the key with it.
-                if topmost_modal(shared, window) != modal {
+                if shared.modal_changes.count(window) != before {
                     return true;
                 }
             }
@@ -437,7 +439,7 @@ pub(super) fn on_key(
                 // must not then click this surface behind a new dialog.
                 if keeps_return
                     || shared.core.key_consumed()
-                    || topmost_modal(shared, window) != modal
+                    || shared.modal_changes.count(window) != before
                 {
                     return true;
                 }
@@ -538,6 +540,15 @@ fn scope(shared: &Shared, window: WindowId) -> Option<Scope> {
         modal: reach[0],
         reach,
     })
+}
+
+/// A batch was applied: count the modal surfaces that came and went, before the
+/// app is told anything.
+pub(super) fn note_modals(shared: &Shared) {
+    let windows: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
+    let shown = windows.into_iter();
+    let shown = shown.map(|window| (window, topmost_modal(shared, window)));
+    shared.modal_changes.note(shown);
 }
 
 /// The topmost modal surface of `window`.

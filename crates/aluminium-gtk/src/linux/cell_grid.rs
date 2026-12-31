@@ -1138,12 +1138,6 @@ impl CellView {
                 }
                 glib::Propagation::Stop
             }
-            gdk::EventType::GrabBroken => {
-                if let Some(input) = self.mouse() {
-                    self.cancel_press(&input);
-                }
-                glib::Propagation::Proceed
-            }
             _ => glib::Propagation::Proceed,
         }
     }

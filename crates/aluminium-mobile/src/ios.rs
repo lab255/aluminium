@@ -414,6 +414,7 @@ struct Shared {
     repeat: RefCell<Option<input::Repeat>>,
     focused: Cell<Option<WidgetId>>,
     pending_focus: Cell<Option<WidgetId>>,
+    modal_changes: aluminium_core::modals::ModalChanges,
     pending_window: Cell<Option<WindowId>>,
     /// What pages ask the user, in order; the first of a window is shown.
     page_dialogs: RefCell<Vec<Rc<dialog::PageDialog>>>,
@@ -579,6 +580,7 @@ impl Shared {
             repeat: RefCell::default(),
             focused: Cell::new(None),
             pending_focus: Cell::new(None),
+            modal_changes: Default::default(),
             pending_window: Cell::new(None),
             page_dialogs: RefCell::default(),
             page_dialogs_due: Cell::new(false),
@@ -815,6 +817,8 @@ impl Shared {
                 other => aluminium_core::unhandled!("uikit", "Mutation", &other),
             }
         }
+        // Before the app is told anything.
+        self.note_modals();
         self.reconcile_focus();
         self.leave_hidden_pages();
         for id in reveal {

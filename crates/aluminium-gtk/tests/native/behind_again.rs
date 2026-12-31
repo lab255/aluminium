@@ -46,6 +46,10 @@ pub const CASES: &[Case] = &[
         a_click_that_takes_a_number_does_not_press_too,
     ),
     (
+        "behind_again_return_that_opens_a_dialog_presses_nothing",
+        return_that_opens_a_dialog_presses_nothing,
+    ),
+    (
         "behind_again_a_press_ends_with_cancel",
         a_press_ends_with_cancel,
     ),
@@ -715,6 +719,78 @@ fn a_dialog_while_a_switch_moves_ends_it_too() {
     settings.set_gtk_enable_animations(was);
 }
 
+/// Return in a control, whose answer has a dialog come, stays its own: it
+/// presses no default button, not the window's once the dialog has gone either.
+fn return_that_opens_a_dialog_presses_nothing() {
+    for (kind, flashes) in [
+        WidgetKind::TextInput,
+        WidgetKind::NumberInput,
+        WidgetKind::DatePicker,
+        WidgetKind::Surface,
+    ]
+    .into_iter()
+    .flat_map(|kind| [(kind, false), (kind, true)])
+    {
+        let presses = Rc::new(Cell::new(0));
+        let pressed = presses.clone();
+        let mut driver = boot(move || {
+            let pressed = pressed.clone();
+            let answer = move || come(flashes);
+            let control: View = match kind {
+                WidgetKind::TextInput => TextInput::new().on_submit(answer).into(),
+                WidgetKind::NumberInput => NumberInput::new(0.0, 100.0)
+                    .value(|| 1.0)
+                    .on_change(move |_| answer())
+                    .into(),
+                WidgetKind::DatePicker => {
+                    let date = signal(Date::new(2026, 3, 10).unwrap());
+                    DatePicker::new(date)
+                        .style(DatePickerStyle::Calendar)
+                        .commit(DateCommit::OnEnd)
+                        .on_change(move |_| answer())
+                        .into()
+                }
+                _ => Surface::new()
+                    .width(60.0)
+                    .height(30.0)
+                    .focusable(true)
+                    .on_key_down(move |_, _| answer())
+                    .into(),
+            };
+            let ok = Button::new("OK").role(ButtonRole::Default);
+            let ok = ok.on_click(move || pressed.set(pressed.get() + 1));
+            Column::new().child(control).child(ok).into()
+        });
+        let case = format!("{kind:?}, flashes: {flashes}");
+        let id = nth(&driver, kind, 0);
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        match kind {
+            WidgetKind::NumberInput => {
+                let spin = native(&driver, kind).downcast::<gtk4::SpinButton>();
+                spin.expect("a spin button").select_region(0, -1);
+                driver.type_text(MAIN, "7");
+            }
+            WidgetKind::DatePicker => {
+                driver.key_press(MAIN, Key::ArrowRight, Modifiers::NONE);
+                driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+            }
+            _ => {}
+        }
+        driver.pump(SETTLE);
+        driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+        driver.pump(SETTLE);
+        came(&mut driver, flashes);
+        assert_eq!(presses.get(), 0, "{case}");
+        // The next one is the window's too.
+        driver.perform(id, NativeAction::Focus);
+        driver.pump(SETTLE);
+        driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+        driver.pump(SETTLE);
+        assert_eq!(presses.get(), 1, "{case}");
+    }
+}
+
 /// Space holds a button that has the focus, which clicks as it is let go or a
 /// while later. A dialog comes and goes by itself before that: no click, not
 /// of the key's repeats either.
@@ -1236,38 +1312,102 @@ fn a_press_from_before_clicks_nothing_after() {
     }
 }
 
-/// A program in a cell grid that hears of the pointer hears no more of a
-/// drag; one that selects selects no more.
+/// Any end the system or the app puts to a press on a cell grid is a `Cancel`,
+/// and its program hears a release, once: it would stay in its drag. Another
+/// button that comes and goes meanwhile is no part of it.
 fn a_drag_over_cells_ends() {
-    let heard: Heard<String> = Rc::default();
-    let hears = heard.clone();
-    let mut driver = boot(move || {
-        let hears = hears.clone();
-        let size = GridSize::Fixed {
-            columns: 20,
-            rows: 4,
-        };
-        let grid = CellGrid::new(&CellGridHandle::new()).size(size);
-        let grid = grid.mouse(CellMouse::Report).on_input(move |input| {
-            if let CellInput::Pointer(p) = input {
-                hears.borrow_mut().push(format!("{:?}", p.action));
-                notice();
-            }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum By {
+        Dialog,
+        Flash,
+        GrabLost,
+        Disabled,
+        Hidden,
+        OtherButton,
+    }
+    use By::*;
+    use PointerPhase::{Cancel, Down, Move, Up};
+    for by in [Dialog, Flash, GrabLost, Disabled, Hidden, OtherButton] {
+        let heard: Heard<String> = Rc::default();
+        let hears = heard.clone();
+        let mut driver = boot(move || {
+            let hears = hears.clone();
+            let hidden = signal(false);
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            let grid = CellGrid::new(&CellGridHandle::new()).size(size);
+            let grid = grid.mouse(CellMouse::Report).on_input(move |input| {
+                if let CellInput::Pointer(p) = input {
+                    hears.borrow_mut().push(format!("{:?}", p.action));
+                    match by {
+                        Dialog | Flash => come(by == Flash),
+                        Hidden => hidden.set(!QUIET.replace(true)),
+                        _ => {}
+                    }
+                }
+            });
+            Column::new()
+                .child(grid)
+                .hidden(move || hidden.get())
+                .into()
         });
-        grid.into()
-    });
-    let grid = native(&driver, WidgetKind::CellGrid);
-    let (x, y) = middle(&grid);
-    driver.clear_events();
-    drag(&mut driver, &grid, (x, y), &[(x + 60.0, y)]);
-    let events = driver.events();
-    let phases = events.iter().filter_map(|e| match e {
-        Event::Pointer(p) => Some(p.phase),
-        _ => None,
-    });
-    let phases: Vec<_> = phases.collect();
-    assert_eq!(phases, [PointerPhase::Down, PointerPhase::Cancel]);
-    assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
+        let id = nth(&driver, WidgetKind::CellGrid, 0);
+        let enable = |driver: &mut GtkTestDriver, on: bool| {
+            let prop = Prop::Enabled(on);
+            driver.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+        };
+        let grid = native(&driver, WidgetKind::CellGrid);
+        let (x, y) = middle(&grid);
+        driver.clear_events();
+        begin(&mut driver, &grid, (x, y));
+        match by {
+            Dialog | Flash | Hidden => {}
+            GrabLost => driver.pointer_cancel(MAIN).unwrap(),
+            Disabled => enable(&mut driver, false),
+            OtherButton => {
+                driver.pointer_button(2, true).unwrap();
+                driver.pointer_button(2, false).unwrap();
+            }
+        }
+        driver.pump(SETTLE);
+        go_on(&mut driver, &grid, (x + 60.0, y));
+        release(&mut driver);
+        let phases = |driver: &GtkTestDriver| -> Vec<_> {
+            let of = |e| match e {
+                Event::Pointer(p) => Some((p.phase, p.button)),
+                _ => None,
+            };
+            driver.events().into_iter().filter_map(of).collect()
+        };
+        let first = Some(PointerButton::Primary);
+        let (told, told_app) = match by {
+            OtherButton => (
+                vec![(Down, first), (Move, first), (Up, first)],
+                vec![
+                    "Press(Primary)",
+                    "Move { held: Some(Primary) }",
+                    "Release(Primary)",
+                ],
+            ),
+            _ => (
+                vec![(Down, first), (Cancel, first)],
+                vec!["Press(Primary)", "Release(Primary)"],
+            ),
+        };
+        assert_eq!(phases(&driver), told, "{by:?}");
+        assert_eq!(*heard.borrow(), told_app, "{by:?}");
+        // The next press is one of its own.
+        if matches!(by, Dialog | Flash) {
+            came(&mut driver, by == Flash);
+        }
+        enable(&mut driver, true);
+        driver.pump(SETTLE);
+        driver.clear_events();
+        drag(&mut driver, &grid, (x, y), &[]);
+        assert_eq!(phases(&driver), [(Down, first), (Up, first)], "{by:?}");
+    }
 }
 
 /// A number is typed, and a cell grid pressed: the grid takes the focus, and

@@ -31,6 +31,8 @@ pub mod headless;
 pub mod inspect;
 pub mod layout;
 pub mod metrics;
+#[doc(hidden)]
+pub mod modals;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;

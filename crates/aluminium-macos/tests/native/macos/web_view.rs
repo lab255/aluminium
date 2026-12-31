@@ -28,6 +28,7 @@ mod downloads;
 pub const TESTS: &[(&str, fn())] = &[
     ("web_view::resend_opened_dialog", resend_opened_dialog),
     ("web_view::resend_closed_dialog", resend_closed_dialog),
+    ("web_view::resend_flashed_dialog", resend_flashed_dialog),
     (
         "web_view::resend_in_another_window",
         resend_in_another_window,
@@ -2149,6 +2150,47 @@ fn resend_opened_dialog() {
         [true, true],
         "neither Return nor Escape answers the dialog it opened"
     );
+}
+
+/// A dialog that is gone again by the time WebKit sends the key back has taken
+/// it all the same.
+fn resend_flashed_dialog() {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let (mut p, pressed) = open_with_default_button();
+    message_on_key(&mut p);
+    let (flashes, dialog) = (
+        Rc::new(std::cell::Cell::new(0)),
+        Rc::new(RefCell::new(None)),
+    );
+    let (gone, opened) = (flashes.clone(), dialog.clone());
+    *p.seen.on_message.borrow_mut() = Some(Box::new(move || {
+        if gone.get() > 0 {
+            return;
+        }
+        let (gone, slot) = (gone.clone(), opened.clone());
+        let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+            let (gone, slot) = (gone.clone(), slot.clone());
+            let on_focus = move |has: bool| {
+                let shown: Option<OverlayHandle> = slot.borrow_mut().take_if(|_| has);
+                if let Some(shown) = shown {
+                    shown.close();
+                    gone.set(gone.get() + 1);
+                }
+            };
+            TextInput::new().autofocus().on_focus(on_focus).into()
+        });
+        *opened.borrow_mut() = Some(shown);
+    }));
+    press(&mut p, Key::Enter);
+    assert!(p.driver.pump_until(WAIT, |_| flashes.get() == 1));
+    p.settle(Duration::from_millis(500));
+    assert_eq!(pressed.get(), 0, "the key the page's dialog took");
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.js("field.blur()");
+    press(&mut p, Key::Enter);
+    let count = pressed.clone();
+    p.driver.pump_until(WAIT, |_| count.get() > 0);
+    assert_eq!(pressed.get(), 1, "the next one");
 }
 
 fn resend_closed_dialog() {

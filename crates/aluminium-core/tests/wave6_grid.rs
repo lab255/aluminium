@@ -830,6 +830,88 @@ fn dragging_selects_unless_the_program_takes_the_mouse() {
     assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
 }
 
+/// A press that the program did not hear of is none of its own, also where it
+/// selects nothing.
+#[test]
+fn an_unreported_press_has_no_release() {
+    let mode = signal(CellMouse::Select);
+    let mut g = G::new(move |grid| grid.mouse(mode).selectable(false));
+    let (x, y) = g.at(0, 1);
+    for cancelled in [false, true] {
+        mode.set(CellMouse::Select);
+        g.settle();
+        g.ui.pointer_down(W, x, y, PointerButton::Primary);
+        mode.set(CellMouse::Report);
+        g.settle();
+        match cancelled {
+            true => g.ui.pointer_cancel(),
+            false => g.ui.pointer_up(W, x, y, PointerButton::Primary),
+        }
+        let inputs = g.inputs();
+        let told = |i: &CellInput| matches!(i, CellInput::Pointer(_));
+        assert!(!inputs.iter().any(told), "{cancelled}: {inputs:?}");
+    }
+}
+
+/// The app's answer to a press may build the grid again. Its release comes all
+/// the same if the widget is kept; with the widget the press goes, and is no
+/// part of what the user does to the next one.
+#[test]
+fn a_press_belongs_to_the_widget() {
+    for kept in [true, false] {
+        let (built, there) = (signal(0), signal(true));
+        let handle = CellGridHandle::new();
+        let heard: Rc<RefCell<Vec<CellPointerAction>>> = Rc::default();
+        let hears = heard.clone();
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    let (handle, hears) = (handle.clone(), hears.clone());
+                    Dyn::new(move || {
+                        built.get();
+                        if !there.get() {
+                            return Text::new("Gone").into();
+                        }
+                        let hears = hears.clone();
+                        CellGrid::new(&handle)
+                            .mouse(CellMouse::Report)
+                            .on_input(move |input| {
+                                let CellInput::Pointer(p) = input else {
+                                    return;
+                                };
+                                hears.borrow_mut().push(p.action);
+                                if matches!(p.action, CellPointerAction::Press(_)) {
+                                    built.update(|n| *n += 1);
+                                }
+                            })
+                            .into()
+                    })
+                    .into()
+                })
+                .size(640.0, 480.0),
+            ),
+        );
+        let button = PointerButton::Primary;
+        let id = ui.only(WidgetKind::CellGrid);
+        ui.pointer_down(W, 20.0, 20.0, button);
+        ui.flush();
+        assert_eq!(ui.only(WidgetKind::CellGrid), id, "it is kept");
+        if !kept {
+            for on in [false, true] {
+                there.set(on);
+                ui.flush();
+            }
+            assert_ne!(ui.only(WidgetKind::CellGrid), id, "it is another");
+            // The user selects in it.
+            ui.pointer_down_with(W, 20.0, 20.0, button, Modifiers::SHIFT, 1);
+        }
+        ui.pointer_up(W, 20.0, 20.0, button);
+        let mut told = vec![CellPointerAction::Press(button)];
+        told.extend(kept.then_some(CellPointerAction::Release(button)));
+        assert_eq!(*heard.borrow(), told, "kept: {kept}");
+    }
+}
+
 /// A program that hears a press and no release stays in its drag, so it hears
 /// one, once, however the press ends, at the last cell it was told of where the
 /// pointer is taken away. Nothing ends for it that it has not heard begin.
@@ -866,20 +948,24 @@ fn a_reported_press_is_released_however_it_ends() {
         g.inputs();
         let (x, y) = g.at(0, 1);
         g.ui.pointer_down(W, x, y, button);
-        let (x, y) = g.at(1, 3);
-        g.ui.pointer_move(W, x, y);
+        // With Shift held after it.
+        let id = g.id();
+        let frame = g.ui.absolute_frame(id);
+        let goes_on = |g: &mut G, phase, (x, y): (f32, f32)| {
+            let event = PointerEvent::new(id, phase, x - frame.x, y - frame.y);
+            g.ui.deliver(Event::Pointer(event.button(held).modifiers(shift)));
+        };
+        let at = g.at(1, 3);
+        goes_on(&mut g, PointerPhase::Move, at);
         if how.starts_with("off") {
             mode.set(CellMouse::Select);
             g.settle();
         }
-        let id = g.id();
-        let (frame, (x, y)) = (g.ui.absolute_frame(id), g.at(1, 5));
+        let at = g.at(1, 5);
         if how.ends_with("cancel") {
             g.ui.pointer_cancel();
         } else {
-            // With Shift held by the time of the release.
-            let up = PointerEvent::new(id, PointerPhase::Up, x - frame.x, y - frame.y);
-            g.ui.deliver(Event::Pointer(up.button(held).modifiers(shift)));
+            goes_on(&mut g, PointerPhase::Up, at);
         }
         assert_eq!(told(&g), whole(last), "{how}, {shift:?}");
         assert_eq!(g.handle.selected_text(), None, "{how}");

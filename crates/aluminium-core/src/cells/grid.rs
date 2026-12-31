@@ -488,6 +488,8 @@ struct Drag {
 /// A press that was reported as input.
 #[derive(Clone, Copy, Debug)]
 struct Pressed {
+    /// The grid's widget then: a press goes with it, and nothing ends it.
+    id: crate::protocol::WidgetId,
     button: PointerButton,
     /// The row and the column it was last reported in.
     cell: (u16, u16),
@@ -649,10 +651,6 @@ impl GridCore {
             return;
         }
         self.live.set(0);
-        // Its press went with the widget, and nothing ends it.
-        if let Ok(mut st) = self.st.try_borrow_mut() {
-            st.pressed = None;
-        }
         // As the grid last heard from the backend: a focus that went to
         // another control since is not handed on. Its node is disposed
         // before its widget, so the widget has not lost it yet.
@@ -1314,7 +1312,7 @@ impl GridCore {
         let (row, column) = self.cell_at(p.x, p.y);
         let (dragging, pressed) = {
             let st = self.st.borrow();
-            (st.drag.is_some(), st.pressed)
+            (st.drag.is_some(), st.pressed.filter(|its| its.id == p.id))
         };
         let (report, selectable, copy_on_select) = {
             let config = self.config.borrow();
@@ -1335,7 +1333,8 @@ impl GridCore {
                 (PointerPhase::Down, _) if report => {
                     let Some(button) = p.button else { return };
                     let mut st = self.st.borrow_mut();
-                    st.pressed = Some(Pressed { button, cell });
+                    let id = p.id;
+                    st.pressed = Some(Pressed { id, button, cell });
                     st.pointer_cell = Some(cell);
                     (CellPointerAction::Press(button), cell)
                 }

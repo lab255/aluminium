@@ -748,8 +748,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
    there, a button that clicks a while after its key went down). What a
    control has still to do by itself ends with the dialog whatever else is
    pressed meanwhile, but another key's press may do the same at once. On GTK
-   a key that is held is one press, its repeats included, until it is let go,
-   wherever the focus is by then. The batch that shows a dialog settles which
+   and macOS a key that is held is one press, its repeats included, until it
+   is let go; the repeats that come to another control, once the focus has
+   moved there, start afresh on that one. The batch that shows a dialog settles which
    inputs it ends, all of them, before the app is told of the first: that
    answer may take the dialog away. What is over never begins again, only
    another press does. A press or a drag that began before the dialog ends as
@@ -786,9 +787,11 @@ consumes it ends dispatch. "Plain" means no modifiers.
    does nothing.
    One key has one owner: if a handler
    run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
-   closes a modal surface, dispatch of that key ends there, so it neither
-   clicks the surface behind the new dialog nor presses the dialog's
-   default button. Menu shortcuts (step 3) still work. Without the
+   closes a modal surface, or both, dispatch of that key ends there, so it
+   neither clicks the surface behind the new dialog nor presses the dialog's
+   default button, nor the window's once the dialog has gone. One that came
+   and went shows no more by then: note the topmost modal surface after each
+   batch (`aluminium_core::modals::ModalChanges`). Menu shortcuts (step 3) still work. Without the
    capability the core sends no `Modal`, and dispatch runs over the whole
    window.
 
@@ -3741,6 +3744,16 @@ control in the window in document order, and consume the key, so a
 platform's own traversal must not also act on them; `.pass_through`
 shortcuts, the clipboard and history keys, the window's shortcuts, and
 everything else to the program.
+
+**The pointer.** The grid takes one press at a time, from its `Down` to one
+`Up` or one `Cancel`, as "Capture" has it: another button that is
+pressed meanwhile reports nothing. End the press with `Cancel` when a dialog
+comes over the grid, the grid is hidden or disabled, or the system takes the
+pointer away. A program that takes the mouse (`CellMouse::Report`) hears no
+`Cancel`: a program that heard a press and no release would stay in its drag.
+The core reports each press it was told of as released, once: where the
+pointer was let go, or at the last cell the program heard of if the press was
+cancelled. A press it did not hear of (a drag that selects) has no release.
 
 **The fallback.** Without `cell_grid` the core mounts a `Scroll` of one
 monospaced `Label` per row, in one colour, carrying the grid's label,

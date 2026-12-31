@@ -99,7 +99,9 @@ pub enum CellMouse {
     #[default]
     Select,
     /// Presses, releases and moves go to the program
-    /// (`CellInput::Pointer`); Shift-drag still selects.
+    /// (`CellInput::Pointer`); Shift-drag still selects. Each press the
+    /// program hears of ends with one release, also when a dialog or the
+    /// system takes the pointer away.
     Report,
 }
 

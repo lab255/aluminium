@@ -327,6 +327,18 @@ fn editing_action(key: Key, modifiers: Modifiers) -> Option<Sel> {
     }
 }
 
+/// The key that is held, from its first key-down on.
+pub(super) struct HeldKey {
+    code: u16,
+    window: isize,
+    /// [`Shared::modal_changes`], and what had the focus, as it last came.
+    changes: u64,
+    on: Option<WidgetId>,
+    /// What had the focus as a dialog ended the press, or `None` for the window
+    /// itself.
+    over: Vec<Option<WidgetId>>,
+}
+
 /// What the focused widget does with a key (step 2).
 enum Focused {
     /// Send this standard action to the first responder; dispatch ends.
@@ -343,6 +355,32 @@ enum Focused {
 }
 
 impl Shared {
+    /// Whether `event` is the repeat of a key whose press is over: a dialog has
+    /// come or gone since. Held on, the key does nothing more to what had the
+    /// focus then; on another control its repeats start afresh.
+    fn is_spent(&self, window: &NSWindow, event: &NSEvent) -> bool {
+        let (code, number) = (event.keyCode(), window.windowNumber());
+        let (changes, on) = (self.modal_changes(window), self.focused_in(window));
+        let mut held = self.held_key.borrow_mut();
+        let again =
+            |held: &&mut HeldKey| event.isARepeat() && (held.code, held.window) == (code, number);
+        if let Some(held) = held.as_mut().filter(again) {
+            if std::mem::replace(&mut held.changes, changes) != changes {
+                held.over.push(held.on);
+            }
+            held.on = on;
+            return held.over.contains(&on);
+        }
+        *held = Some(HeldKey {
+            code,
+            window: number,
+            changes,
+            on,
+            over: Vec::new(),
+        });
+        false
+    }
+
     /// Resolve a key-down in `window` (see the module docs). `native` hands
     /// the key to AppKit and says whether AppKit handled it. Returns
     /// whether the key was handled.
@@ -355,6 +393,9 @@ impl Shared {
         // A resend belongs to the original window. A field editor or
         // grid focused in the meantime must never process it as input.
         let resend = take_web_resend(event);
+        if resend.is_none() && self.is_spent(window, event) {
+            return true;
+        }
         if resend.is_some() {
             if !window.isKeyWindow() || event.windowNumber() != window.windowNumber() {
                 return true;
@@ -376,6 +417,7 @@ impl Shared {
         };
         // While a modal surface is shown, the widgets behind it are inert.
         let modal = self.topmost_modal(window);
+        let changes = self.modal_changes(window);
         let inside = |id: WidgetId| self.in_reach(window, modal.as_deref(), id);
         // A web page's own keyboard handling comes first (Return in a
         // textarea is a newline). WebKit answers asynchronously, and sends
@@ -391,7 +433,7 @@ impl Shared {
             if let Some(original) = resend {
                 // A key may itself open or close a dialog through a page
                 // message. It cannot also answer the newly exposed UI.
-                if !original.same_modal(&modal) {
+                if original.changes != changes {
                     return true;
                 }
                 // A button or an app command still belongs to this window.
@@ -415,7 +457,7 @@ impl Shared {
                 return native();
             }
             if let Some(id) = web.filter(|_| window.isKeyWindow()) {
-                remember_web_key(event, id, modal.as_ref());
+                remember_web_key(event, id, changes);
                 return native();
             }
         }
@@ -446,7 +488,7 @@ impl Shared {
             }
             // The focused widget's reply (a submit, a key handler) ran app
             // code: one that showed or closed a modal took the key with it.
-            if !same_modal(&self.topmost_modal(window), &modal) {
+            if self.modal_changes(window) != changes {
                 return true;
             }
         }
@@ -993,15 +1035,6 @@ enum RoleTarget {
     Surface(Retained<super::surface::SurfaceView>),
 }
 
-/// Whether two topmost-modal readings are the same surface (or both none).
-pub(super) fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSView>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 /// How many keys passed to a web view are remembered for WebKit's resend.
 /// WebKit answers within a few events; older ones were handled.
 const WEB_KEYS_KEPT: usize = 16;
@@ -1009,18 +1042,8 @@ const WEB_KEYS_KEPT: usize = 16;
 struct WebKey {
     event: Retained<NSEvent>,
     id: WidgetId,
-    // A handled key may stay in the bounded list indefinitely. Keep no
-    // closed dialog alive; a vanished surface still counts as a change.
-    modal: Option<objc2::rc::Weak<NSView>>,
-}
-
-impl WebKey {
-    fn same_modal(&self, now: &Option<Retained<NSView>>) -> bool {
-        match &self.modal {
-            None => now.is_none(),
-            Some(then) => now.is_some() && same_modal(&then.load(), now),
-        }
-    }
+    /// [`Shared::modal_changes`] as it came.
+    changes: u64,
 }
 
 thread_local! {
@@ -1030,7 +1053,7 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(super) fn remember_web_key(event: &NSEvent, id: WidgetId, modal: Option<&Retained<NSView>>) {
+pub(super) fn remember_web_key(event: &NSEvent, id: WidgetId, changes: u64) {
     WEB_KEYS.with(|keys| {
         let mut keys = keys.borrow_mut();
         if keys.len() == WEB_KEYS_KEPT {
@@ -1039,7 +1062,7 @@ pub(super) fn remember_web_key(event: &NSEvent, id: WidgetId, modal: Option<&Ret
         keys.push(WebKey {
             event: event.retain(),
             id,
-            modal: modal.map(objc2::rc::Weak::from_retained),
+            changes,
         });
     });
 }
