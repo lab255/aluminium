@@ -268,12 +268,15 @@ impl LogView {
         }
         // Away from the end and shown: keep the line being read in place.
         let keep = !following && self.view.is_mapped() && !self.state.stuck.get();
-        // How far that line is above the top edge.
+        // How far that line is above the top edge. If it goes, the first line
+        // that is left takes its place, whole.
         let mut above = 0.0;
         if keep {
             let top = self.scrolled.vadjustment().value();
             let (iter, line_top) = self.view.line_at_y(top as i32);
-            above = top - f64::from(line_top);
+            if iter >= cut {
+                above = top - f64::from(line_top);
+            }
             buffer.move_mark(&self.reading, &iter);
         }
         let mut start = buffer.start_iter();
