@@ -500,6 +500,60 @@ test('an answer from before the core released a cell says nothing of it', async 
   await sound(s);
 });
 
+test('what was on its way to a row as it left the screen is no fault of the app', async () => {
+  // It writes to what is in the row, or puts something in its cell.
+  for (const [name, change] of [['SetCompositeProp', { items: renamed(some(200), 1, 'X') }], ['InsertChild', { accessory: 'two' }]]) {
+    const s = await rows({ items: some(200) });
+    // The core has released the rows. The app has not heard of it.
+    await s.app('hold');
+    await s.act({ cmd: 'scrollRows', top: 100 });
+    const [ops] = await sent(s, () => s.app('set', change));
+    assert.ok(ops.some((op) => name in op), JSON.stringify(ops));
+    const words = ops.find((op) => name in op)[name];
+    await s.app('release', false);
+    await s.settle();
+    assert.ok((await s.app('refusals')).some((e) => e.UnknownNode), 'nothing was refused');
+    const said = async () => [...(await s.app('told')), ...(await s.app('reported'))];
+    assert.deepEqual(await said(), [], name);
+    assert.ok((await s.app('taken')) > 0);
+    if (name === 'InsertChild') {
+      await s.app('set', { shown: false });
+      assert.equal(await s.app('taken'), 0, 'the list went');
+      continue;
+    }
+    // What is sent to it from now on is a fault, whether the core has answered or not.
+    for (const n of [1, 2]) {
+      await s.app('inject', 0, 1, 1, null, { SetCompositeProp: { id: words.id, name: 'text', value: { Text: 'late' } } });
+      await s.app('set', { items: some(200 + n) });
+      assert.equal((await said()).length, n, 'a fault');
+      await timer(s);
+    }
+  }
+});
+
+test('a refusal that comes before the word that the row left is none either, and one for a row that is there is told', async () => {
+  for (const change of [{ items: renamed(some(200), 1, 'X') }, { accessory: 'two' }]) {
+    const s = await rows({ items: some(200) });
+    await s.app('hold');
+    await s.act({ cmd: 'scrollRows', top: 100 });
+    await s.app('set', change);
+    await s.app('release', false, 'Rejected');
+    await s.settle();
+    await timer(s);
+    await timer(s);
+    assert.ok((await s.app('refusals')).some((e) => e.UnknownNode), 'nothing was refused');
+    assert.deepEqual([await s.app('told'), await s.app('reported')], [[], []]);
+  }
+  const s = await rows({ items: some(200) });
+  const [[{ SetCompositeProp: words }]] = await sent(s, () => s.act(click('+1')));
+  assert.deepEqual(words.value, { Text: 'n1: 1' });
+  await s.app('inject', 0, 0, 1, null, { RemoveNode: { id: words.id } });
+  await s.act(click('+1'));
+  await timer(s);
+  assert.equal((await s.app('reported')).filter((m) => m.includes(`{"UnknownNode":${words.id}}`)).length, 1);
+  assert.ok(cells(s).includes('n1: 2'), 'made good');
+});
+
 test('all that is in the rows comes back when one went before, and two hide the list in turn', async () => {
   const s = await rows({ buildRows: 'visible', beside: false });
   await s.act(click('+2'));
@@ -613,6 +667,8 @@ test('4: nothing is held after 10,000 rows have scrolled by, nor when the list g
   await timer(s);
   assert.deepEqual(await s.app('held'), start);
   assert.equal((await s.app('audit')).here, nodes);
+  await timer(s); // the app heard of the last scroll with the one before
+  assert.equal(await s.app('taken'), 0);
   // Each row was asked for its accessory once for its record, and each time that it came on screen.
   const { of, kept } = await s.app('kept', 100);
   console.log(`     of ${of} elements ${kept} are in use`);
