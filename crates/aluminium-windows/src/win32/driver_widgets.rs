@@ -197,7 +197,7 @@ impl Win32TestDriver {
     /// the message loop is.
     pub(super) fn press_button(&self, hwnd: HWND) {
         let shared = &self.session.shared;
-        let _press = super::widget_focus::PointerPress::enter(shared, true);
+        let _press = super::focus::PointerPress::enter(shared, true);
         // SAFETY: BM_CLICK synthesizes a press and release on a live
         // button, which notifies its parent with BN_CLICKED.
         unsafe {

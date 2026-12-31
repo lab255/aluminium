@@ -8,21 +8,23 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     ButtonRole, Event, Key, ModalToolbar, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::theme::ReturnKey;
 
 use super::dispatch::dispatch_event;
 use super::order::document_children;
 use super::state::{Shared, State};
 use super::util::key;
+use super::window::modifiers_now;
 use crate::logic::{equivalent_button, role_button, KeyButton};
 
-use aluminium_core::theme::ReturnKey;
-
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongW, IsChild, IsWindowVisible, SendMessageW, BM_SETSTYLE,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, GWL_EXSTYLE, GWL_STYLE, GW_CHILD, GW_HWNDNEXT,
-    WS_EX_CONTROLPARENT, WS_TABSTOP,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTTAB, GWL_EXSTYLE,
+    GWL_STYLE, GW_CHILD, GW_HWNDNEXT, MSG, WM_GETDLGCODE, WM_KEYDOWN, WS_EX_CONTROLPARENT,
+    WS_TABSTOP,
 };
 
 /// The topmost modal surface shown in the window whose HWND is `root`.
@@ -426,4 +428,62 @@ pub(super) fn next_stop(shared: &Shared, root: HWND, from: HWND, backwards: bool
     let modal = modal_scope(shared, root);
     let order = tab_order(modal.unwrap_or(root), modal.is_some());
     stop_after(&order, Some(from), backwards)
+}
+
+/// Tab or Shift+Tab, also with Ctrl as the dialog manager takes them, where
+/// that does not move the focus as it
+/// should: while the top-level window itself has it (no control focused), in a
+/// window with a focusable surface ([`tab_order`]), and behind a modal one,
+/// whose stops are the only ones. Returns whether the key was handled.
+pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
+        return false;
+    }
+    let modifiers = modifiers_now();
+    let either = Modifiers::CONTROL | Modifiers::SHIFT;
+    if (modifiers | either) != either {
+        return false;
+    }
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    if focus != root {
+        let ours = modal.is_some() || order.iter().any(|(h, stops)| *stops && is_container(*h));
+        // SAFETY: a query of a live window; `msg` outlives it.
+        let wanted = || unsafe {
+            let (vk, at) = (WPARAM(VK_TAB.0.into()), LPARAM(msg as *const MSG as isize));
+            SendMessageW(focus, WM_GETDLGCODE, Some(vk), Some(at)).0 as u32
+                & (DLGC_WANTTAB | DLGC_WANTALLKEYS)
+        };
+        if !ours || msg.hwnd != focus || wanted() != 0 {
+            return false;
+        }
+    }
+    // With no stop in the modal the dialog manager would go behind it.
+    move_on(shared, root, modifiers.contains(Modifiers::SHIFT)) || modal.is_some()
+}
+
+/// Move the focus of the window `root` to its next tab stop, or to the one
+/// before. Returns whether there is one, or the only one has the focus.
+pub(super) fn move_on(shared: &Shared, root: HWND, backwards: bool) -> bool {
+    let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    let from = (focus != root).then_some(focus);
+    let Some(target) = stop_after(&order, from, backwards) else {
+        // The only stop keeps the focus.
+        return focus != root;
+    };
+    // SAFETY: a live window of this thread. A field reached by Tab has its
+    // text selected, as the dialog manager does.
+    unsafe {
+        let _ = SetFocus(Some(target));
+        let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;
+        if code & DLGC_HASSETSEL != 0 {
+            SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+    true
 }

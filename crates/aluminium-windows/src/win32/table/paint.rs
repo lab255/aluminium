@@ -18,7 +18,7 @@ use aluminium_core::theme::{
 };
 
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
-use super::super::drawn_menu::{make_font, Font};
+use super::super::fonts::{make_font, Font};
 use super::super::palette::{resolve, Palette};
 use super::super::state::Shared;
 use super::super::util::colorref;
@@ -28,14 +28,11 @@ use crate::scroll_indicator::{Bar, Extent, Track};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DrawTextW, GetTextMetricsW, SelectObject, SetBkMode, SetTextColor,
-    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, TEXTMETRICW,
-    TRANSPARENT,
-};
-use windows::Win32::Graphics::Gdi::{
-    InvalidateRect, MapWindowPoints, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE,
+    CreateRoundRectRgn, DrawTextW, GetTextMetricsW, InvalidateRect, MapWindowPoints, RedrawWindow,
+    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+    DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT,
+    DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -113,10 +110,10 @@ fn look_from(
     digits.figures = aluminium_core::protocol::Figures::Tabular;
     let footnote = theme.type_style(TextRole::Footnote);
     let (title, title_digits, detail, head) = (
-        make_font(shared, &body, dpi),
-        make_font(shared, &digits, dpi),
-        make_font(shared, &footnote, dpi),
-        make_font(shared, &body, dpi),
+        make_font(&shared.kit, &body, dpi),
+        make_font(&shared.kit, &digits, dpi),
+        make_font(&shared.kit, &footnote, dpi),
+        make_font(&shared.kit, &body, dpi),
     );
     let step = |f: HFONT| line_height(f).max(1);
     let (title_step, detail_step, header_step) =

@@ -39,11 +39,12 @@ use aluminium_core::protocol::{
     ColorValue, Icon, MenuItemStyle, NativeMenu, NativeMenuEntry, NativeMenuItem, Rgba,
     StatusItemId, ToolbarItemId, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace, TypeStyle};
+use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace};
 
 use super::appearance;
 use super::draw::{paint_marks, Mark};
 use super::driver::MenuPick;
+use super::fonts::{make_font, Font};
 use super::palette::{self, composite, Palette};
 use super::state::Shared;
 use super::util::{colorref, key, signed_x, signed_y, wheel_delta, wide};
@@ -62,8 +63,8 @@ use windows::Win32::Graphics::Gdi::{
     GdiFlush, GetMonitorInfoW, IntersectClipRect, MonitorFromPoint, MonitorFromWindow,
     SelectClipRgn, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HFONT,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, TRANSPARENT,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -278,20 +279,6 @@ impl Drop for Popup {
     }
 }
 
-pub(super) struct Font {
-    pub(super) font: HFONT,
-    pub(super) _face: Option<Arc<super::fonts::Installed>>,
-}
-
-impl Drop for Font {
-    fn drop(&mut self) {
-        // SAFETY: our own font, selected into no DC any more.
-        unsafe {
-            let _ = DeleteObject(self.font.into());
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Inside another modal loop
 // ---------------------------------------------------------------------------
@@ -489,7 +476,7 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
         return report(shared, purpose, End::Dismissed);
     };
     let (work, dpi) = room(shared, &purpose, owner, anchor);
-    let font = make_font(shared, &look.menu.font, dpi);
+    let font = make_font(&shared.kit, &look.menu.font, dpi);
     let mut pointer = POINT::default();
     // SAFETY: valid for writes.
     let _ = unsafe { GetCursorPos(&mut pointer) };
@@ -653,21 +640,6 @@ fn colors(look: &MenuLook, palette: Palette) -> Colors {
         highlighted: item(look.highlighted),
         pressed: item(look.pressed),
         disabled: item(look.disabled),
-    }
-}
-
-/// `style` at `dpi`, in the app's registered font when it names one.
-pub(super) fn make_font(shared: &Shared, style: &TypeStyle, dpi: u32) -> Font {
-    let (weight, size) = (style.weight.0, style.size);
-    match super::fonts::resolve(style.family, weight, style.figures) {
-        Some(app) => Font {
-            font: super::text::create_font(&app.face, size, app.weight, dpi),
-            _face: Some(app.installed),
-        },
-        None => Font {
-            font: super::text::create_font(&shared.kit.face, size, weight, dpi),
-            _face: None,
-        },
     }
 }
 
@@ -1111,7 +1083,7 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
     };
     let font = {
         let dpi = shared.drawn_menus.borrow().open.as_ref().map(|o| o.dpi);
-        make_font(shared, &look.menu.font, dpi.unwrap_or(96))
+        make_font(&shared.kit, &look.menu.font, dpi.unwrap_or(96))
     };
     let levels = {
         let mut menus = shared.drawn_menus.borrow_mut();

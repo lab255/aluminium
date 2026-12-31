@@ -196,7 +196,7 @@ impl Win32TestDriver {
             }
         }
         let owner = shared.state.borrow().shell.timer_hwnd;
-        super::services::read_system_clipboard(owner)
+        super::clipboard::read_system_clipboard(owner)
     }
 
     /// URLs `OpenUrl` asked to open, in order (recorded, never opened).

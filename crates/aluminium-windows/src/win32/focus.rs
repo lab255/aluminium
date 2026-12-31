@@ -265,3 +265,26 @@ pub(super) fn bring_to_front(shared: &Shared, hwnd: HWND) {
         let _ = SetForegroundWindow(target);
     }
 }
+
+/// While held, focus changes are reported as a pointer press's, which
+/// does not reveal what it focused (R5-W1). Held across delivering the
+/// press and the focus reports that follow it.
+pub(super) struct PointerPress<'a> {
+    shared: &'a Shared,
+    previous: bool,
+}
+
+impl<'a> PointerPress<'a> {
+    /// Hold it if `pressing`; otherwise leave the state as it is.
+    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
+        let previous = shared.pointer_press.get();
+        shared.pointer_press.set(previous || pressing);
+        PointerPress { shared, previous }
+    }
+}
+
+impl Drop for PointerPress<'_> {
+    fn drop(&mut self) {
+        self.shared.pointer_press.set(self.previous);
+    }
+}

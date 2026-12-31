@@ -11,14 +11,13 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::AluError;
 
-use super::a11y;
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
+use super::modals::Began;
 use super::order::place;
 use super::palette::{composite, resolve, Palette};
 use super::pointer::hover_prop_changed;
-use super::set_aside::Began;
 use super::state::{
     A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
 };
@@ -28,7 +27,7 @@ use super::tooltip::{remove_tooltip, set_tooltip};
 use super::util::{colorref, key, static_style_bits, wide};
 use super::widget_look::theme_subtree;
 use super::{
-    ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
+    a11y, ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
     SLIDER_TICKS, UPDOWN_RANGE,
 };
 use crate::logic::{

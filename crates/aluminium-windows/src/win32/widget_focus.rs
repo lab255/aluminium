@@ -11,29 +11,6 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{GetParent, IsWindowVisible};
 
-/// While held, focus changes are reported as a pointer press's, which
-/// does not reveal what it focused (R5-W1). Held across delivering the
-/// press and the focus reports that follow it.
-pub(super) struct PointerPress<'a> {
-    shared: &'a Shared,
-    previous: bool,
-}
-
-impl<'a> PointerPress<'a> {
-    /// Hold it if `pressing`; otherwise leave the state as it is.
-    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
-        let previous = shared.pointer_press.get();
-        shared.pointer_press.set(previous || pressing);
-        PointerPress { shared, previous }
-    }
-}
-
-impl Drop for PointerPress<'_> {
-    fn drop(&mut self) {
-        self.shared.pointer_press.set(self.previous);
-    }
-}
-
 /// Whether a widget of `kind` takes keyboard focus at all (when enabled
 /// and visible). A surface does only with `Focusable(true)`.
 pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool {

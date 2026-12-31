@@ -700,7 +700,7 @@ pub(super) fn control_message(
             }
             Some(LRESULT(0))
         }
-        WM_CONTEXTMENU => super::menus::on_context_request(shared, wparam, lparam),
+        WM_CONTEXTMENU => super::context_request::on_context_request(shared, wparam, lparam),
         WM_COMMAND => {
             if lparam.0 == 0 {
                 return None; // a menu bar item reaches only top-level windows

@@ -15,13 +15,12 @@ use super::batch::apply_batch;
 use super::focus::{
     apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
 };
-use super::menus;
+use super::modals::Began;
 use super::palette::Palette;
 use super::procs::wake_loop;
-use super::set_aside::Began;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
-use super::ALU_WINDOW_CLASS;
+use super::{menus, ALU_WINDOW_CLASS};
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;

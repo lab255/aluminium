@@ -25,14 +25,14 @@
 //! and the app's answer to the first be a dialog: the second is not told
 //! ([`too_late`]). That holds when the dialog is gone again by then: what the
 //! user did before it is not done after it. So an input that goes on after the
-//! app was told of it asks whether one came since it [`Began`].
+//! app was told of it asks whether one came since it [`Began`] (`modals.rs`).
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, ModalToolbar, PointerPhase, WidgetId, WidgetKind, WindowId};
 
+use super::modals::Began;
 use super::state::{Shared, State};
 use super::util::key;
 use super::widget_focus::{can_take_focus, focus_owner, focus_window};
@@ -69,57 +69,30 @@ struct Control {
     widget: Option<WidgetId>,
 }
 
-/// The modal surfaces that came, counted.
-#[derive(Default)]
-pub(super) struct Came {
-    count: Cell<u64>,
-    /// By window, the count as the last one came there.
-    last: RefCell<HashMap<u32, u64>>,
-    /// The same of those that leave the toolbar nothing (`Prop::ModalToolbar`).
-    last_over_bar: RefCell<HashMap<u32, u64>>,
-    /// Those that were shown as the last batch ended.
-    shown: RefCell<HashSet<u64>>,
-}
-
-impl Came {
-    /// A batch is applied: count the modal surfaces it showed.
-    fn note(&self, st: &State) {
-        let mut shown = self.shown.borrow_mut();
-        if st.content.modals.is_empty() && shown.is_empty() {
-            return;
-        }
-        let mut now = HashSet::new();
-        for id in &st.content.modals {
-            let Some(w) = st.content.widgets.get(id) else {
-                continue;
-            };
-            // SAFETY: a plain query.
-            if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
-                continue;
-            }
-            if !shown.contains(id) {
-                self.count.set(self.count.get() + 1);
-                let came = (w.window.0, self.count.get());
-                self.last.borrow_mut().extend([came]);
-                if !ModalToolbar::lets_through(Some(w.modal_toolbar), false) {
-                    self.last_over_bar.borrow_mut().extend([came]);
-                }
-            }
-            now.insert(*id);
-        }
-        *shown = now;
+/// A batch is applied: count the modal surfaces it showed.
+fn note_came(shared: &Shared, st: &State) {
+    let mut shown = shared.modals_shown.borrow_mut();
+    if st.content.modals.is_empty() && shown.is_empty() {
+        return;
     }
+    let mut now = HashSet::new();
+    for id in &st.content.modals {
+        let Some(w) = st.content.widgets.get(id) else {
+            continue;
+        };
+        // SAFETY: a plain query.
+        if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
+            continue;
+        }
+        if !shown.contains(id) {
+            shared.came.note(w.window, w.modal_toolbar);
+        }
+        now.insert(*id);
+    }
+    *shown = now;
 }
-
-/// When an input began: how many modal surfaces had come by then.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Began(u64);
 
 impl Began {
-    pub(super) fn now(shared: &Shared) -> Self {
-        Began(shared.came.count.get())
-    }
-
     /// Whether the input still goes on on `hwnd`: that is [`in_reach`], and
     /// no modal surface came to its window since, gone again or not.
     pub(super) fn goes_on(self, shared: &Shared, hwnd: HWND) -> bool {
@@ -130,12 +103,6 @@ impl Began {
             let window = st.shell.window_ids.get(&key(root));
             !is_covered(shared, &st, hwnd) && !window.is_some_and(|w| self.is_over(shared, *w))
         })
-    }
-
-    /// Whether a modal surface came to `window` since.
-    fn is_over(self, shared: &Shared, window: WindowId) -> bool {
-        let last = shared.came.last.borrow();
-        last.get(&window.0).is_some_and(|at| *at > self.0)
     }
 
     /// Whether what the user did to widget `id` is from before a modal surface
@@ -186,7 +153,7 @@ pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
 /// composed. And what is set aside and can have the focus no more has lost it,
 /// in the windows that are not active too.
 pub(super) fn dialog_came(shared: &Rc<Shared>) {
-    shared.came.note(&shared.state.borrow());
+    note_came(shared, &shared.state.borrow());
     forget_unusable(shared);
     if shared.state.borrow().content.modals.is_empty() {
         return;
@@ -255,9 +222,8 @@ pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
         Event::ToolbarAction { window, .. } => {
-            let last = shared.came.last_over_bar.borrow();
             !ModalToolbar::lets_through(over_toolbar(&st, *window), false)
-                || last.get(&window.0).is_some_and(|at| *at > began.0)
+                || began.is_over_bar(shared, *window)
         }
         _ => false,
     }

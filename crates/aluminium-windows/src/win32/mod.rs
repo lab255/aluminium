@@ -60,10 +60,12 @@ mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
+mod clipboard;
 mod clipping;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
+mod context_request;
 mod cues;
 mod dialogs;
 mod dispatch;
@@ -98,6 +100,7 @@ mod locale;
 pub(crate) mod log_view;
 mod menus;
 mod metrics;
+mod modals;
 mod notices;
 mod order;
 mod overlay_scroll;
@@ -431,6 +434,7 @@ impl Session {
             reported_focus: Cell::new(None),
             set_aside: Default::default(),
             came: Default::default(),
+            modals_shown: Default::default(),
             unheard_press: Cell::new(None),
             focus_seen: Cell::new(None),
             ring_window: RefCell::new(None),
@@ -692,7 +696,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
-    let _press = widget_focus::PointerPress::enter(shared, window::is_pointer_press(msg.message));
+    let _press = focus::PointerPress::enter(shared, window::is_pointer_press(msg.message));
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
@@ -743,7 +747,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
             DispatchMessageW(msg);
         }
     } else if route != keyboard::KeyRoute::Consumed
-        && !dialog.is_some_and(|root| keyboard::tab(shared, root, msg))
+        && !dialog.is_some_and(|root| widget_keys::tab(shared, root, msg))
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.

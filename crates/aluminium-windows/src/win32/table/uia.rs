@@ -25,7 +25,7 @@ use aluminium_core::protocol::{
     Modifiers, RowAlign, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
 };
 
-use super::super::set_aside::Began;
+use super::super::modals::Began;
 use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::super::util::text_variant as text;

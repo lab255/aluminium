@@ -50,8 +50,8 @@ use aluminium_core::protocol::{
 };
 
 use super::dispatch::dispatch_event;
+use super::modals::Began;
 use super::order::document_children;
-use super::set_aside::Began;
 use super::state::{Shared, State, WidgetData};
 use super::util::{key, signed_x, signed_y};
 use super::widget_focus::can_take_focus;

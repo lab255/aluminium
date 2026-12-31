@@ -459,7 +459,7 @@ pub(super) struct Shared {
     /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
     /// The events to deliver, each with when it was queued.
-    pub(super) pending: RefCell<VecDeque<(super::set_aside::Began, Event)>>,
+    pub(super) pending: RefCell<VecDeque<(super::modals::Began, Event)>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -496,8 +496,10 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
-    /// The modal surfaces that came (`set_aside.rs`).
-    pub(super) came: super::set_aside::Came,
+    /// The modal surfaces that came.
+    pub(super) came: super::modals::Came,
+    /// Those that were shown as the last batch ended (`set_aside.rs`).
+    pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
     /// The widget whose press the app did not hear of, as a dialog came over
     /// it first: nor does it hear that the press is taken away.
     pub(super) unheard_press: Cell<Option<WidgetId>>,
@@ -517,7 +519,7 @@ pub(super) struct Shared {
     pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
     /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
     pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
-    /// A pointer press is being delivered (`widget_focus::PointerPress`): the
+    /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
     /// The system appearance the test driver stands in for the setting

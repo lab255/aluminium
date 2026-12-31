@@ -1,5 +1,5 @@
 //! More of a dialog that comes in the middle of something the user does
-//! (`set_aside::Began`), of what the app does then to the thing itself, and of
+//! (`modals::Began`), of what the app does then to the thing itself, and of
 //! the focus and the pointer that go while the state is borrowed.
 
 use std::cell::{Cell, RefCell};

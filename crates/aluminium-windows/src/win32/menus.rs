@@ -65,26 +65,24 @@ use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TO
 use super::drawn_menu::{self, End};
 use super::driver::MenuPick;
 use super::lifecycle::quit_explicitly;
-use super::state::{Shared, State};
-use super::util::{key, signed_x, signed_y, wide};
-use super::widget_focus::focus_owner;
+use super::state::Shared;
+use super::util::{key, wide};
 use crate::drawn_menu_logic::Anchor;
-use crate::logic::to_pt;
 use crate::menu_logic::{self, CommandIds};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
-    DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
-    GetSubMenu, GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
-    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY,
-    WM_CUT, WM_NULL, WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
+    AppendMenuW, CheckMenuItem, CreateMenu, CreatePopupMenu, DestroyMenu, DrawMenuBar,
+    EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetSubMenu, GetWindowRect,
+    IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, GA_ROOT, HMENU, MENU_ITEM_FLAGS,
+    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL, WM_PASTE,
+    WM_SYSCOMMAND, WM_UNDO,
 };
 
 /// The command ids of the bars' items: each bar takes the range the one
@@ -876,98 +874,6 @@ pub(super) fn context_message() -> u32 {
             id
         }
     })
-}
-
-/// The widget at screen point `point`, at or under `from`: the deepest
-/// visible child window that is a widget.
-fn widget_at(st: &State, from: HWND, point: POINT) -> Option<WidgetId> {
-    let mut hwnd = from;
-    loop {
-        let mut local = point;
-        // SAFETY: plain coordinate conversion and query on live windows.
-        let child = unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut local);
-            ChildWindowFromPointEx(hwnd, local, CWP_SKIPINVISIBLE)
-        };
-        if child.0.is_null() || child == hwnd {
-            break;
-        }
-        hwnd = child;
-    }
-    focus_owner(st, hwnd)
-}
-
-/// The nearest widget at or above `id` with `ContextMenu(true)`.
-fn context_target(st: &State, mut id: Option<WidgetId>) -> Option<WidgetId> {
-    while let Some(current) = id {
-        let w = st.content.widgets.get(&current.0)?;
-        if w.context_menu {
-            return Some(current);
-        }
-        // SAFETY: plain window-manager query.
-        let parent = unsafe { GetParent(w.hwnd) }.unwrap_or_default();
-        id = focus_owner(st, parent);
-    }
-    None
-}
-
-/// `WM_CONTEXTMENU` reaching a container (`wparam` is the window the user
-/// asked on). Reports `ContextMenuRequested` for the widget it belongs to
-/// and consumes the message; `None` lets it go on to the parent.
-pub(super) fn on_context_request(
-    shared: &Rc<Shared>,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> Option<LRESULT> {
-    let from = HWND(wparam.0 as *mut std::ffi::c_void);
-    let keyboard = lparam.0 as i32 == -1 || (signed_x(lparam) == -1 && signed_y(lparam) == -1);
-    let (id, point, dpi, window) = {
-        let st = shared.state.try_borrow().ok()?;
-        let target = if keyboard {
-            // SAFETY: plain query.
-            context_target(&st, focus_owner(&st, unsafe { GetFocus() }))
-        } else {
-            let point = POINT {
-                x: signed_x(lparam),
-                y: signed_y(lparam),
-            };
-            context_target(&st, widget_at(&st, from, point))
-        }?;
-        let w = st.content.widgets.get(&target.0)?;
-        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-        let mut rect = RECT::default();
-        // SAFETY: plain query on a live window.
-        unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
-        let point = if keyboard {
-            POINT {
-                x: (rect.right - rect.left) / 2,
-                y: (rect.bottom - rect.top) / 2,
-            }
-        } else {
-            POINT {
-                x: signed_x(lparam) - rect.left,
-                y: signed_y(lparam) - rect.top,
-            }
-        };
-        (target, point, dpi, w.window)
-    };
-    // Behind an alert (or any modal) the app hears nothing: its menu's
-    // builder does not run, however the menu was asked for (the pointer,
-    // Shift+F10, the Menu key, a message posted straight to the widget).
-    if super::command_bar::blocked(shared, window) {
-        return Some(LRESULT(0));
-    }
-    shared.menus.borrow_mut().by_keyboard = keyboard;
-    dispatch_event(
-        shared,
-        Event::ContextMenuRequested {
-            id,
-            x: to_pt(point.x, dpi),
-            y: to_pt(point.y, dpi),
-        },
-    );
-    shared.menus.borrow_mut().by_keyboard = false;
-    Some(LRESULT(0))
 }
 
 /// `Mutation::ShowContextMenu`: hold it for the loop (replacing a menu

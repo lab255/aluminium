@@ -27,28 +27,23 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     ButtonRole, Event, Key, Modifiers, TextTabPress, WidgetId, WidgetKind,
 };
+use aluminium_core::theme::ReturnKey;
 
 use super::dispatch::dispatch_event;
-use super::set_aside::Began;
+use super::modals::Began;
 use super::state::Shared;
 use super::widget_focus::{can_take_focus, focus_owner};
 use super::widget_keys::{
-    click_matching_button, is_container, modal_scope, reach, root_matches, root_modal, stop_after,
-    tab_order, topmost_modal,
+    click_matching_button, move_on, reach, root_matches, root_modal, topmost_modal,
 };
-use crate::logic::{focused_key, key_from_vk, FocusedKey};
-
-use aluminium_core::theme::ReturnKey;
+use super::window::{message_key, modifiers_now};
+use crate::logic::{focused_key, FocusedKey};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL, VK_LWIN,
-    VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
-};
+use windows::Win32::UI::Controls::EM_REPLACESEL;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_PROCESSKEY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTTAB, MSG, WM_GETDLGCODE, WM_KEYDOWN,
-    WM_KEYFIRST, WM_KEYLAST, WM_SYSKEYDOWN,
+    SendMessageW, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSKEYDOWN,
 };
 
 /// What the loop does with a key message after [`before_dispatch`].
@@ -65,37 +60,6 @@ pub(super) enum KeyRoute {
     /// so it goes straight to the control (no dialog navigation, no key
     /// dispatch to the core).
     ToInputMethod,
-}
-
-/// The modifier keys held now, from the thread's key state (which is that
-/// of the message being processed).
-fn modifiers_now() -> Modifiers {
-    // SAFETY: plain queries of this thread's key state.
-    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
-    let mut m = Modifiers::NONE;
-    if down(VK_SHIFT.0) {
-        m |= Modifiers::SHIFT;
-    }
-    if down(VK_CONTROL.0) {
-        m |= Modifiers::CONTROL;
-    }
-    if down(VK_MENU.0) {
-        m |= Modifiers::ALT;
-    }
-    if down(VK_LWIN.0) || down(VK_RWIN.0) {
-        m |= Modifiers::META;
-    }
-    m
-}
-
-/// The protocol key of a key message.
-fn message_key(msg: &MSG) -> Option<Key> {
-    let vk = msg.wParam.0 as u16;
-    // SAFETY: pure keyboard-layout query.
-    let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
-    // Bit 31 marks a dead key; its character is still the key's.
-    let mapped = char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| *c != '\0');
-    key_from_vk(vk, mapped)
 }
 
 /// The shortcut that key message `msg` is.
@@ -375,62 +339,4 @@ impl Before {
     fn has_changed(self, shared: &Shared, root: HWND) -> bool {
         root_modal(shared, root) != self.modal || !self.began.goes_on(shared, root)
     }
-}
-
-/// Tab or Shift+Tab, also with Ctrl as the dialog manager takes them, where
-/// that does not move the focus as it
-/// should: while the top-level window itself has it (no control focused), in a
-/// window with a focusable surface ([`tab_order`]), and behind a modal one,
-/// whose stops are the only ones. Returns whether the key was handled.
-pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
-    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
-        return false;
-    }
-    let modifiers = modifiers_now();
-    let either = Modifiers::CONTROL | Modifiers::SHIFT;
-    if (modifiers | either) != either {
-        return false;
-    }
-    // SAFETY: plain query.
-    let focus = unsafe { GetFocus() };
-    let modal = modal_scope(shared, root);
-    let order = tab_order(modal.unwrap_or(root), modal.is_some());
-    if focus != root {
-        let ours = modal.is_some() || order.iter().any(|(h, stops)| *stops && is_container(*h));
-        // SAFETY: a query of a live window; `msg` outlives it.
-        let wanted = || unsafe {
-            let (vk, at) = (WPARAM(VK_TAB.0.into()), LPARAM(msg as *const MSG as isize));
-            SendMessageW(focus, WM_GETDLGCODE, Some(vk), Some(at)).0 as u32
-                & (DLGC_WANTTAB | DLGC_WANTALLKEYS)
-        };
-        if !ours || msg.hwnd != focus || wanted() != 0 {
-            return false;
-        }
-    }
-    // With no stop in the modal the dialog manager would go behind it.
-    move_on(shared, root, modifiers.contains(Modifiers::SHIFT)) || modal.is_some()
-}
-
-/// Move the focus of the window `root` to its next tab stop, or to the one
-/// before. Returns whether there is one, or the only one has the focus.
-fn move_on(shared: &Shared, root: HWND, backwards: bool) -> bool {
-    let modal = modal_scope(shared, root);
-    let order = tab_order(modal.unwrap_or(root), modal.is_some());
-    // SAFETY: plain query.
-    let focus = unsafe { GetFocus() };
-    let from = (focus != root).then_some(focus);
-    let Some(target) = stop_after(&order, from, backwards) else {
-        // The only stop keeps the focus.
-        return focus != root;
-    };
-    // SAFETY: a live window of this thread. A field reached by Tab has its
-    // text selected, as the dialog manager does.
-    unsafe {
-        let _ = SetFocus(Some(target));
-        let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;
-        if code & DLGC_HASSETSEL != 0 {
-            SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
-    }
-    true
 }

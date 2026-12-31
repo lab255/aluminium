@@ -108,7 +108,7 @@ pub(super) struct Strip {
     placed: Vec<Placed>,
     /// The titles' font: the window theme's menu text, as the strip's
     /// menus have, and the DPI and style it was made for.
-    font: Option<drawn_menu::Font>,
+    font: Option<super::fonts::Font>,
     font_key: Option<FontKey>,
     /// The title under the pointer.
     hover: Option<Slot>,
@@ -530,8 +530,8 @@ fn ensure_font(shared: &Shared, window: WindowId, dpi: u32) -> HFONT {
     }) == Some(true);
     if stale {
         let font = match style {
-            Some(style) => drawn_menu::make_font(shared, &style, dpi),
-            None => drawn_menu::Font {
+            Some(style) => super::fonts::make_font(&shared.kit, &style, dpi),
+            None => super::fonts::Font {
                 font: super::text::create_font(&shared.kit.face, shared.kit.body_size, 400, dpi),
                 _face: None,
             },

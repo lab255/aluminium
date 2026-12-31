@@ -4,18 +4,24 @@
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
+use aluminium_core::protocol::{Key, Modifiers};
+
 use super::util::hiword_w;
+use crate::logic::key_from_vk;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Accessibility::UiaReturnRawElementProvider;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLL, EM_SETSEL, EM_UNDO, NMHDR, UDN_DELTAPOS,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, IsWindowEnabled};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, MAPVK_VK_TO_CHAR,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowLongW, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
     SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK,
-    CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, WM_CAPTURECHANGED, WM_CHAR,
+    CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, MSG, WM_CAPTURECHANGED, WM_CHAR,
     WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT,
     WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS,
     WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT,
@@ -290,4 +296,35 @@ pub(super) fn moves_view(msg: u32) -> bool {
         msg,
         EM_SETSEL | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | EM_SCROLL | EM_LINESCROLL
     )
+}
+
+/// The modifier keys held now, from the thread's key state (which is that
+/// of the message being processed).
+pub(super) fn modifiers_now() -> Modifiers {
+    // SAFETY: plain queries of this thread's key state.
+    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
+    let mut m = Modifiers::NONE;
+    if down(VK_SHIFT.0) {
+        m |= Modifiers::SHIFT;
+    }
+    if down(VK_CONTROL.0) {
+        m |= Modifiers::CONTROL;
+    }
+    if down(VK_MENU.0) {
+        m |= Modifiers::ALT;
+    }
+    if down(VK_LWIN.0) || down(VK_RWIN.0) {
+        m |= Modifiers::META;
+    }
+    m
+}
+
+/// The protocol key of a key message.
+pub(super) fn message_key(msg: &MSG) -> Option<Key> {
+    let vk = msg.wParam.0 as u16;
+    // SAFETY: pure keyboard-layout query.
+    let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
+    // Bit 31 marks a dead key; its character is still the key's.
+    let mapped = char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| *c != '\0');
+    key_from_vk(vk, mapped)
 }

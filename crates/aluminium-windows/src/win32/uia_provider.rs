@@ -380,7 +380,7 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
         (id, x, w.frame.height / 2.0)
     };
     let (id, x, y) = target;
-    let began = super::set_aside::Began::now(shared);
+    let began = super::modals::Began::now(shared);
     for phase in [PointerPhase::Down, PointerPhase::Up] {
         // The app may have opened a dialog at the first: the press ends as
         // one that is taken away.

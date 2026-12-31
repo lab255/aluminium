@@ -65,8 +65,8 @@ use aluminium_core::protocol::{
 };
 
 use super::dispatch::dispatch_event;
+use super::modals::Began;
 use super::procs::class_proc;
-use super::set_aside::Began;
 use super::state::Shared;
 use super::util::{key, signed_x, signed_y, wheel_delta};
 use crate::scroll_indicator::{Axis, Extent, Press, ScrollIndicator, Track, Wheel};
@@ -555,7 +555,7 @@ fn clipboard_text(shared: &Shared, id: WidgetId) -> String {
         return text;
     }
     let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
-    super::services::read_system_clipboard(owner)
+    super::clipboard::read_system_clipboard(owner)
         .ok()
         .flatten()
         .unwrap_or_default()
@@ -1141,7 +1141,7 @@ fn press(
         return;
     }
     {
-        let _press = super::widget_focus::PointerPress::enter(shared, true);
+        let _press = super::focus::PointerPress::enter(shared, true);
         // SAFETY: a live window of this thread.
         unsafe {
             let _ = SetFocus(Some(hwnd));

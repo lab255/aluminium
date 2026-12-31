@@ -18,7 +18,7 @@ use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
 use super::super::dispatch::dispatch_event;
-use super::super::set_aside::Began;
+use super::super::modals::Began;
 use super::super::state::Shared;
 use super::super::util::{signed_x, signed_y, wheel_delta};
 use super::{
