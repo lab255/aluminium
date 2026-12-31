@@ -90,7 +90,7 @@ impl Midway {
 
     fn modals_are_gone(&self) -> bool {
         let shared = &self.driver.session().shared;
-        shared.state.borrow().modals.is_empty()
+        shared.state.borrow().content.modals.is_empty()
     }
 
     /// Until there is a dialog.
@@ -516,7 +516,7 @@ fn a_drag_whose_change_opens_a_dialog_changes_no_more() {
         let shared = &on.driver.session().shared;
         let tick = super::widgets::slider_tick(heard[0], 0.0, 10.0) as isize;
         assert_eq!(send(slider, super::TBM_GETPOS, 0, 0), tick);
-        assert_eq!(shared.state.borrow().widgets[&id.0].value, heard[0]);
+        assert_eq!(shared.state.borrow().content.widgets[&id.0].value, heard[0]);
     }
 }
 
