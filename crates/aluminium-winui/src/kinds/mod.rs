@@ -34,6 +34,7 @@ pub mod progress_bar;
 pub mod radio_group;
 #[cfg(target_os = "windows")]
 pub mod ring;
+#[cfg(target_os = "windows")]
 pub mod scroll;
 #[cfg(target_os = "windows")]
 pub mod select;
