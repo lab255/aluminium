@@ -11,10 +11,10 @@
 // worker, given `dev.handle`, that calls `devClient(handle)`.
 
 import { capi } from './ffi.js';
+import { devShared } from './host.js';
 
-// The code the hosts share, from the `@able.online/aluminium` package: installed, or the
-// sibling directory in the repository.
-const shared = await import('@able.online/aluminium/host/dev-mode.js').catch(() => import('../aluminium-ts/host/dev-mode.js'));
+// The code the hosts share, from the `@able.online/aluminium` package.
+const shared = await devShared();
 
 /** How often a client looks for answers, in milliseconds. */
 const LOOK_MS = 4;

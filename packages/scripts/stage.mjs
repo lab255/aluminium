@@ -9,20 +9,30 @@
 // library itself is copied in from Cargo's output before packing.
 //
 //   node packages/scripts/stage.mjs manifests [--check]
-//       Write every npm/<key>/package.json and the hosts' optionalDependencies
-//       from PLATFORMS, or with --check fail if any differs.
+//       Write every npm/<key>/package.json, and our packages' versions of each
+//       other, from PLATFORMS and the version in aluminium-ts/package.json; or
+//       with --check fail if any differs.
 //   node packages/scripts/stage.mjs binaries [--profile debug|release]
 //                                            [--target <rust triple>]
 //       Copy this platform's built libraries (aluminium_node as
 //       aluminium.node, aluminium_capi) into npm/<key>/ and confirm with
-//       `npm pack --dry-run` that each package would ship its library.
-//       Prints the staged directories.
+//       `npm pack --dry-run` that each package would ship its library. The
+//       README, the licence and the notices of what is in it are written there
+//       too. Prints the staged directories.
+//   node packages/scripts/stage.mjs pack <dir> [--version V] [--public]
+//       Write the tarballs of the JavaScript packages, and of every platform
+//       package that has its library, into <dir>. They are made from copies:
+//       the version, and with --public that npm would publish them, are in the
+//       tarballs only.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { PLATFORMS, cdylibName, currentPlatform } from '../aluminium-ts/host/platform.js';
+import { notices, noticesFault } from './notices.mjs';
 
 const packagesDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,6 +52,12 @@ export const HOSTS = [
   },
 ];
 
+/** The packages without a library: their version is the first one's. */
+export const JS_PACKAGES = ['aluminium-ts', ...HOSTS.map((h) => h.dir), 'aluminium-react'];
+
+/** What a platform package has beside its package.json and its library. */
+const PAPERS = ['README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.txt'];
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
@@ -58,35 +74,48 @@ export function platformManifest(host, platform) {
     private: parent.private,
     description: `The ${host.what} of ${parent.name} for ${platform.key} (${platform.rust})`,
     license: parent.license,
+    homepage: parent.homepage,
+    bugs: parent.bugs,
+    repository: { ...parent.repository, directory: `packages/${host.dir}/npm/${platform.key}` },
     os: [platform.os],
     cpu: [platform.cpu],
   };
   if (platform.libc) manifest.libc = [platform.libc];
   manifest.main = file;
-  manifest.files = [file];
+  manifest.files = [file, ...PAPERS];
   if (manifest.private === undefined) delete manifest.private;
   return manifest;
 }
 
-/** The optionalDependencies `host`'s package.json should list. */
-export function optionalDependencies(host) {
-  const parent = readJson(join(packagesDir, host.dir, 'package.json'));
-  return Object.fromEntries(PLATFORMS.map((p) => [`${parent.name}-${p.key}`, parent.version]));
+/** `manifest` with `version` for it and for every package of ours that it names. */
+export function atVersion(manifest, version) {
+  const ours = new Set(JS_PACKAGES.map((dir) => readJson(join(packagesDir, dir, 'package.json')).name));
+  for (const host of HOSTS) for (const p of PLATFORMS) ours.add(`${readJson(join(packagesDir, host.dir, 'package.json')).name}-${p.key}`);
+  const result = { ...manifest, version };
+  for (const kind of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    if (manifest[kind]) result[kind] = Object.fromEntries(Object.entries(manifest[kind]).map(([name, range]) => [name, ours.has(name) ? version : range]));
+  }
+  return result;
 }
 
 /** Every file `manifests` owns, with its expected contents. */
 export function expectedManifests() {
   const files = [];
+  const { version } = readJson(join(packagesDir, JS_PACKAGES[0], 'package.json'));
+  for (const dir of JS_PACKAGES) {
+    const path = join(packagesDir, dir, 'package.json');
+    const manifest = readJson(path);
+    const host = HOSTS.find((h) => h.dir === dir);
+    if (host) manifest.optionalDependencies = Object.fromEntries(PLATFORMS.map((p) => [`${manifest.name}-${p.key}`, version]));
+    files.push({ path, text: json(atVersion(manifest, version)) });
+  }
   for (const host of HOSTS) {
     for (const platform of PLATFORMS) {
       files.push({
         path: join(packagesDir, host.dir, 'npm', platform.key, 'package.json'),
-        text: json(platformManifest(host, platform)),
+        text: json({ ...platformManifest(host, platform), version }),
       });
     }
-    const parentPath = join(packagesDir, host.dir, 'package.json');
-    const parent = readJson(parentPath);
-    files.push({ path: parentPath, text: json({ ...parent, optionalDependencies: optionalDependencies(host) }) });
   }
   return files;
 }
@@ -129,14 +158,13 @@ const TEST_DRIVER = '__driveNative';
 /** Whether the library `bytes` has the native test driver in it. */
 export const hasTestDriver = (bytes) => bytes.includes(TEST_DRIVER);
 
-function binaries(args) {
+async function binaries(args) {
   const profile = option(args, '--profile', 'debug');
   const triple = option(args, '--target');
   const platform = triple ? PLATFORMS.find((p) => p.rust === triple) : currentPlatform();
   if (!platform) throw new Error(`no package for ${triple ?? `${process.platform}-${process.arch}`}`);
   const targetDir = process.env.CARGO_TARGET_DIR || join(packagesDir, '..', 'target');
   const built = join(targetDir, ...(triple ? [triple] : []), profile);
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   for (const host of HOSTS) {
     const source = join(built, cdylibName(host.stem, platform.os));
     if (!existsSync(source)) throw new Error(`${source} is missing; build it with cargo build -p ${host.stem.replace('_', '-')}`);
@@ -144,26 +172,100 @@ function binaries(args) {
     const dir = join(packagesDir, host.dir, 'npm', platform.key);
     const file = host.file(platform.os);
     copyFileSync(source, join(dir, file));
-    const [pack] = JSON.parse(
-      execFileSync(npm, ['pack', '--dry-run', '--json', '--ignore-scripts'], {
-        cwd: dir,
-        encoding: 'utf8',
-        shell: process.platform === 'win32',
-        env: { ...process.env, npm_config_update_notifier: 'false', npm_config_offline: 'true' },
-      }),
-    );
+    copyFileSync(join(packagesDir, '..', 'LICENSE'), join(dir, 'LICENSE'));
+    writeFileSync(join(dir, 'README.md'), platformReadme(host, platform));
+    writeFileSync(join(dir, 'THIRD_PARTY_NOTICES.txt'), notices(host.stem.replace('_', '-'), platform.rust));
+    const pack = await npmPack(dir, ['--dry-run']);
     const paths = pack.files.map((f) => f.path).sort();
-    if (!paths.includes(file)) throw new Error(`npm pack in ${dir} leaves out ${file}: ${paths.join(', ')}`);
+    for (const wanted of [file, ...PAPERS]) {
+      if (!paths.includes(wanted)) throw new Error(`npm pack in ${dir} leaves out ${wanted}: ${paths.join(', ')}`);
+    }
     console.log(`${dir}: ${pack.name}@${pack.version} ${paths.join(' ')} (${pack.unpackedSize} bytes)`);
+  }
+}
+
+function platformReadme(host, platform) {
+  const { name } = readJson(join(packagesDir, host.dir, 'package.json'));
+  return `# ${name}-${platform.key}
+
+The ${host.what} of [${name}](https://www.npmjs.com/package/${name}) for
+\`${platform.key}\` (\`${platform.rust}\`).
+
+npm installs this package by itself, as an optional dependency of
+\`${name}\`, on the systems it is for. There is no reason to depend on it
+directly.
+
+MIT licence. The code of other projects that is compiled into the library is
+listed in \`THIRD_PARTY_NOTICES.txt\`.
+`;
+}
+
+/** A cache of npm's own for this run: packing needs nothing of the user's. */
+let npmCache = null;
+
+/** `npm pack` in `dir`: what it says of the tarball. */
+async function npmPack(dir, args) {
+  if (!npmCache) {
+    npmCache = mkdtempSync(join(tmpdir(), 'alu-npm-'));
+    process.on('exit', () => rmSync(npmCache, { recursive: true, force: true }));
+  }
+  const windows = process.platform === 'win32';
+  const { stdout } = await promisify(execFile)(windows ? 'npm.cmd' : 'npm', ['pack', '--json', '--ignore-scripts', ...args.map((a) => (windows ? `"${a}"` : a))], {
+    cwd: dir,
+    encoding: 'utf8',
+    shell: windows,
+    env: { ...process.env, npm_config_update_notifier: 'false', npm_config_offline: 'true', npm_config_cache: npmCache },
+  });
+  return Object.values(JSON.parse(stdout))[0];
+}
+
+/** Write the tarballs of what is staged into `out`; resolves to `{ name, version, file, size, unpackedSize }` of each. */
+export async function pack(out, { version, open = false } = {}) {
+  const scratch = mkdtempSync(join(tmpdir(), 'alu-pack-'));
+  mkdirSync(out, { recursive: true });
+  try {
+    const platforms = HOSTS.flatMap((host) => PLATFORMS.filter((p) => existsSync(join(packagesDir, host.dir, 'npm', p.key, host.file(p.os)))).map((p) => `${host.dir}/npm/${p.key}`));
+    // At the same time: a library takes long to compress.
+    return await Promise.all([...JS_PACKAGES, ...platforms].map(async (dir) => {
+      const from = join(packagesDir, dir);
+      const given = readJson(join(from, 'package.json'));
+      const to = join(scratch, dir.replace(/\W/g, '-'));
+      for (const file of given.files) {
+        if (!existsSync(join(from, file))) throw new Error(`${dir}: ${file} is in its files and is not there`);
+        cpSync(join(from, file), join(to, file), { recursive: true });
+      }
+      if (given.os) {
+        const fault = noticesFault(readFileSync(join(from, 'THIRD_PARTY_NOTICES.txt'), 'utf8'), given.os[0]);
+        if (fault) throw new Error(`${given.name}: ${fault}`);
+      }
+      const manifest = atVersion(given, version ?? given.version);
+      // Neither means anything outside this repository.
+      delete manifest.scripts;
+      delete manifest.devDependencies;
+      if (open) {
+        delete manifest.private;
+        manifest.publishConfig = { access: 'public' };
+      }
+      writeFileSync(join(to, 'package.json'), json(manifest));
+      const { name, version: packed, filename, size, unpackedSize } = await npmPack(to, ['--pack-destination', resolve(out)]);
+      // npm has said "@scope/name-1.tgz" for the file scope-name-1.tgz.
+      return { name, version: packed, file: join(resolve(out), filename.replace(/^@/, '').replace('/', '-')), size, unpackedSize };
+    }));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'manifests') manifests(args.includes('--check'));
-  else if (command === 'binaries') binaries(args);
-  else {
-    console.error('usage: stage.mjs manifests [--check] | binaries [--profile P] [--target TRIPLE]');
+  else if (command === 'binaries') await binaries(args);
+  else if (command === 'pack' && args[0] && !args[0].startsWith('-')) {
+    for (const p of await pack(args[0], { version: option(args, '--version'), open: args.includes('--public') })) {
+      console.log(`${p.name}@${p.version} ${(p.size / 1e6).toFixed(2)} MB packed, ${(p.unpackedSize / 1e6).toFixed(2)} MB unpacked`);
+    }
+  } else {
+    console.error('usage: stage.mjs manifests [--check] | binaries [--profile P] [--target TRIPLE] | pack <dir> [--version V] [--public]');
     process.exitCode = 2;
   }
 }

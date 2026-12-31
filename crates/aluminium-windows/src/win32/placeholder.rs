@@ -29,9 +29,8 @@
 
 use aluminium_core::protocol::{Rgba, SystemColor};
 
-use super::appearance::{system_rgba, Palette};
+use super::palette::{composite, system_rgba, Palette};
 use super::util::colorref;
-use super::widgets::composite;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{

@@ -1,7 +1,7 @@
 //! A cell grid's keys: step 1 of §6.4's table (the keyboard layout's
 //! text, dead keys and the IME), then the core.
 //!
-//! The message loop's keyboard dispatch (`keyboard.rs`) hands each
+//! The message loop's keyboard dispatch (`offer.rs`) hands each
 //! `WM_KEYDOWN`/`WM_SYSKEYDOWN` of a focused grid to [`step_one`]:
 //!
 //! * **Text.** A press the keyboard layout turns into text (`ToUnicodeEx`
@@ -31,9 +31,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId};
 
-use super::super::keyboard::KeyRoute;
-use super::super::state::Shared;
 use super::{read, send, with};
+use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::Ime::{
@@ -164,24 +163,27 @@ fn forget_dead_key() {
     }
 }
 
-/// Step 1 for a key press in grid `id`: `Some` when the layout or the IME
+/// Step 1 for a key press in grid `id`: whether the layout or the IME
 /// takes it (it goes on to `TranslateMessage` and the grid, never to the
-/// core), `None` when it goes to the core as `KeyDown` ([`to_core`]).
+/// core); if not it goes to the core as `KeyDown` ([`to_core`]).
 pub(in super::super) fn step_one(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     msg: &MSG,
     modifiers: Modifiers,
-) -> Option<KeyRoute> {
-    let (input, composing, dead) = read(shared, id, |g| {
+) -> bool {
+    let state = read(shared, id, |g| {
         (
             g.input && g.enabled,
             g.ime.composing,
             g.ime.dead && g.ime.marked.is_some(),
         )
-    })?;
+    });
+    let Some((input, composing, dead)) = state else {
+        return false;
+    };
     if composing {
-        return Some(KeyRoute::ToInputMethod);
+        return true;
     }
     // Control or Alt alone is a key; both together are AltGr, which
     // gives text on the layouts that have it.
@@ -189,9 +191,9 @@ pub(in super::super) fn step_one(
     let alt = modifiers.contains(Modifiers::ALT);
     if input && ctrl == alt {
         match layout_text(msg) {
-            LayoutText::Dead => return Some(KeyRoute::ToInputMethod),
+            LayoutText::Dead => return true,
             LayoutText::Text(text) if !text.chars().any(char::is_control) => {
-                return Some(KeyRoute::ToInputMethod);
+                return true;
             }
             _ => {}
         }
@@ -202,16 +204,21 @@ pub(in super::super) fn step_one(
         forget_dead_key();
         end_marked(shared, id);
     }
-    None
+    false
 }
 
 /// Step 2: the press goes to the core as `KeyDown`.
-pub(in super::super) fn to_core(shared: &Rc<Shared>, id: WidgetId, key: Key, modifiers: Modifiers) {
+pub(in super::super) fn to_core(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    key: Key,
+    modifiers: Modifiers,
+) {
     send(shared, id, Event::KeyDown { id, key, modifiers });
 }
 
 /// Drop the marked text and tell the core the composition ended.
-fn end_marked(shared: &Rc<Shared>, id: WidgetId) {
+fn end_marked(shared: &Rc<Win32Content>, id: WidgetId) {
     let had = with(shared, id, |g| {
         g.ime.dead = false;
         g.ime.marked.take().is_some()
@@ -232,13 +239,13 @@ fn end_marked(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// Whether grid `id` takes what the user types.
-fn takes(shared: &Shared, id: WidgetId) -> bool {
+fn takes(shared: &Win32Content, id: WidgetId) -> bool {
     let hwnd = read(shared, id, |g| (g.input && g.enabled).then_some(g.hwnd)).flatten();
     hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
 }
 
 /// `WM_CHAR` (or `WM_DEADCHAR`, `dead`) with UTF-16 unit `unit`.
-pub(super) fn character(shared: &Rc<Shared>, id: WidgetId, dead: bool, unit: u16) {
+pub(super) fn character(shared: &Rc<Win32Content>, id: WidgetId, dead: bool, unit: u16) {
     if !takes(shared, id) {
         return;
     }
@@ -280,7 +287,7 @@ pub(super) fn character(shared: &Rc<Shared>, id: WidgetId, dead: bool, unit: u16
 
 /// Commit `text` as an input method commits (the driver's `SetText`): one
 /// `CellText`, after the end of any composition.
-pub(in super::super) fn commit_text(shared: &Rc<Shared>, id: WidgetId, text: &str) {
+pub(in super::super) fn commit_text(shared: &Rc<Win32Content>, id: WidgetId, text: &str) {
     if !takes(shared, id) || text.is_empty() {
         return;
     }
@@ -294,17 +301,17 @@ pub(in super::super) fn commit_text(shared: &Rc<Shared>, id: WidgetId, text: &st
     );
 }
 
-fn set_composing(shared: &Shared, id: WidgetId, on: bool) {
+fn set_composing(shared: &Win32Content, id: WidgetId, on: bool) {
     let _ = with(shared, id, |g| g.ime.composing = on);
     if let Ok(mut st) = shared.state.try_borrow_mut() {
-        if let Some(w) = st.widgets.get_mut(&id.0) {
+        if let Some(w) = st.content.widgets.get_mut(&id.0) {
             w.composing = on;
         }
     }
 }
 
 /// `WM_IME_STARTCOMPOSITION`.
-pub(super) fn ime_started(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn ime_started(shared: &Rc<Win32Content>, id: WidgetId) {
     if !takes(shared, id) {
         return;
     }
@@ -313,7 +320,12 @@ pub(super) fn ime_started(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// One of the IME's strings, `kind` (`GCS_COMPSTR` or `GCS_RESULTSTR`).
-fn ime_string(shared: &Shared, id: WidgetId, hwnd: HWND, kind: IME_COMPOSITION_STRING) -> String {
+fn ime_string(
+    shared: &Win32Content,
+    id: WidgetId,
+    hwnd: HWND,
+    kind: IME_COMPOSITION_STRING,
+) -> String {
     if let Some(Some(script)) = read(shared, id, |g| g.ime.script.clone()) {
         return if kind == GCS_RESULTSTR {
             script.result
@@ -345,7 +357,7 @@ fn ime_string(shared: &Shared, id: WidgetId, hwnd: HWND, kind: IME_COMPOSITION_S
 }
 
 /// The caret in the IME's composition, characters.
-fn ime_cursor(shared: &Shared, id: WidgetId, hwnd: HWND, composition: &str) -> usize {
+fn ime_cursor(shared: &Win32Content, id: WidgetId, hwnd: HWND, composition: &str) -> usize {
     if let Some(Some(script)) = read(shared, id, |g| g.ime.script.clone()) {
         return script.cursor.min(composition.chars().count());
     }
@@ -373,7 +385,7 @@ fn ime_cursor(shared: &Shared, id: WidgetId, hwnd: HWND, composition: &str) -> u
 /// `WM_IME_COMPOSITION` with `flags`: the result is committed first, then
 /// the marked text changes (an empty one ends the composition: a commit is
 /// one `CellText` and then one empty `CellComposition`).
-pub(super) fn ime_composition(shared: &Rc<Shared>, id: WidgetId, flags: u32) {
+pub(super) fn ime_composition(shared: &Rc<Win32Content>, id: WidgetId, flags: u32) {
     let Some(hwnd) = read(shared, id, |g| g.hwnd).filter(|_| takes(shared, id)) else {
         return;
     };
@@ -409,14 +421,14 @@ pub(super) fn ime_composition(shared: &Rc<Shared>, id: WidgetId, flags: u32) {
 }
 
 /// `WM_IME_ENDCOMPOSITION`.
-pub(super) fn ime_ended(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn ime_ended(shared: &Rc<Win32Content>, id: WidgetId) {
     set_composing(shared, id, false);
     end_marked(shared, id);
 }
 
 /// Cancel grid `id`'s composition and drop its marked text; with
 /// `report`, tell the core the composition ended (§6.4).
-pub(super) fn reset_ime(shared: &Rc<Shared>, id: WidgetId, report: bool) {
+pub(super) fn reset_ime(shared: &Rc<Win32Content>, id: WidgetId, report: bool) {
     let Some((hwnd, had, composing)) = with(shared, id, |g| {
         let had = g.ime.marked.take().is_some();
         let composing = std::mem::take(&mut g.ime.composing);
@@ -459,7 +471,7 @@ pub(super) fn reset_ime(shared: &Rc<Shared>, id: WidgetId, report: bool) {
 
 /// Put the IME's candidate and composition windows at the cursor's cell
 /// (after the marked text before the caret), held inside the grid (§6.4).
-pub(super) fn place_candidates(shared: &Shared, id: WidgetId) {
+pub(super) fn place_candidates(shared: &Win32Content, id: WidgetId) {
     let dpi = super::dpi(shared, id);
     let placed = with(shared, id, |g| {
         let (cw, ch, _) = g.cell_px(dpi)?;

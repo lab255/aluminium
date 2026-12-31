@@ -47,6 +47,15 @@ for (const build of ['development', 'production']) {
   });
 }
 
+test('the range for React is the minor version that the reconciler goes with', () => {
+  const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
+  const { peerDependencies: ours } = read('../package.json');
+  const { peerDependencies: its } = read('../node_modules/react-reconciler/package.json');
+  assert.equal(its.react, `^${ours.react.slice(1)}`);
+  assert.equal(ours.react[0], '~');
+  assert.equal(ours['@types/react'], ours.react);
+});
+
 test('the versions are the pinned ones', () => {
   const pinned = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const all = { ...pinned.dependencies, ...pinned.peerDependencies, ...pinned.devDependencies };

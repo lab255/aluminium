@@ -4,6 +4,13 @@
   "private": true,
   "description": "The C ABI library for bun:ffi of @able.online/aluminium-bun for win32-x64-msvc (x86_64-pc-windows-msvc)",
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-bun/npm/win32-x64-msvc"
+  },
   "os": [
     "win32"
   ],
@@ -12,6 +19,9 @@
   ],
   "main": "aluminium_capi.dll",
   "files": [
-    "aluminium_capi.dll"
+    "aluminium_capi.dll",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt"
   ]
 }
