@@ -5,10 +5,10 @@ use super::{values, ColorSpec, CompositeSpec, Value};
 use crate::protocol::{CellKey, ColumnId, Prop};
 use crate::reactive::{create_scope, effect, signal, untrack, Scope, Signal};
 use crate::rows::RowStore;
-use crate::runtime::tree::{CallbackId, NodeEventKind, NodeId};
+use crate::runtime::tree::{CallbackId, EventMask, NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
 use crate::style::Style;
-use crate::theme::{Color, Length};
+use crate::theme::{Color, Insets, Length};
 use crate::view::{Menu, View};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,9 @@ pub(crate) struct CompositeState {
     /// The widget props the client set on the node (`Op::SetProp`), at most
     /// one of a kind: laid over what the expansion mounts, if it is mounted.
     pub client_props: RefCell<Vec<Prop>>,
+    /// What the client listens for: the node's `listen`, within reach of a
+    /// handler without the core.
+    pub listening: Rc<Cell<EventMask>>,
     /// Bound to the control the kind renders, across renders: the client's
     /// `Focus` reaches it, and its events carry the editor's edit count
     /// and composition state.
@@ -259,6 +262,26 @@ impl Composite {
     /// A length prop, tokens included.
     pub fn length(&self, name: &str) -> Option<Length> {
         values::length_value(&self.value(name))
+    }
+
+    /// A prop of a length per edge ([`super::PropType::Insets`]), tokens
+    /// included. An edge that is not given has none.
+    pub fn insets(&self, name: &str) -> Option<Insets> {
+        let value = self.value(name);
+        let Value::Record(edges) = value else {
+            return values::length_value(&value).map(Insets::all);
+        };
+        let edge = |name| {
+            let given = edges.iter().rev().find(|(n, _)| n == name);
+            let length = given.and_then(|(_, v)| values::length_value(v));
+            length.unwrap_or(Length::Points(0.0))
+        };
+        Some(Insets {
+            left: edge("left"),
+            top: edge("top"),
+            right: edge("right"),
+            bottom: edge("bottom"),
+        })
     }
 
     /// A list of texts.
@@ -603,6 +626,19 @@ impl Composite {
     ) -> impl Fn(T) + 'static {
         let (core, id) = (self.core.clone(), self.state.id);
         move |value| super::host::emit(&core, id, make(value))
+    }
+
+    /// The handler of a control's focus. Most clients listen to none, and
+    /// the focus goes over every control on its way: without a listener it
+    /// looks nothing up in the core.
+    pub(crate) fn focus_emitter(&self) -> impl Fn(bool) + 'static {
+        let listening = self.state.listening.clone();
+        let (core, id) = (self.core.clone(), self.state.id);
+        move |focused| {
+            if listening.get().contains(EventMask::FOCUS) {
+                super::host::emit(&core, id, NodeEventKind::FocusChanged(focused));
+            }
+        }
     }
 
     /// Whether the client listens for any of the events in `mask`.

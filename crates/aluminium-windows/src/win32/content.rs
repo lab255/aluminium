@@ -743,7 +743,7 @@ fn note_change(shared: &Win32Content, mutation: &Mutation) {
 /// `event` as the core gets it, now that its turn has come. What the app wrote
 /// into a field while the field's last word was still in the queue has waited
 /// for it (`widgets.rs`), as it does during a composition: the user's
-/// committed text or number wins, and a cancelled composition leaves the
+/// committed text wins, and a cancelled composition leaves the
 /// app's. `None` when that is all there is to it.
 ///
 /// Nor is anything told of what a dialog has come over in the meantime
@@ -767,12 +767,6 @@ fn telling(shared: &Rc<Win32Content>, began: Began, event: Event) -> Option<Even
                 id,
                 text: String::new(),
             })
-        }
-        Event::ValueChanged { id, .. } => {
-            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
-                w.value_queued = false;
-            }
-            Some(event)
         }
         event => Some(event),
     }

@@ -1,9 +1,9 @@
 // What the types take and what they refuse. Each `@ts-expect-error` has to be one.
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
-  StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
-  type Handle, type ListProps, type RowsHandle,
+  Button, CellGrid, cellStyle, cellWidth, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Shape, Sidebar, signal, Slider,
+  StatusBar, Table, Tabs, Text, TextArea, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
+  type CellGridHandle, type CellInput, type CellSize, type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
 } from '@able.online/aluminium-react';
 
 const count = signal(0);
@@ -48,6 +48,29 @@ export function Takes({ children }: { children?: ReactNode }) {
   );
 }
 
+const prompt = cellStyle({ foreground: 'green', bold: true });
+export function Grids() {
+  const grid = useRef<CellGridHandle>(null);
+  grid.current?.update((frame) => frame.clearAll().put(0, 0, '$', prompt).cursor({ row: 0, column: cellWidth('$') }));
+  grid.current?.requestFrame((frame) => frame.scroll(0, 24, 1).title('make'));
+  const rows: number = grid.current ? 1 : 0;
+  return (
+    <VStack>
+      <CellGrid ref={grid} label="Terminal" grow={1} autoFocus onInput={(input: CellInput) => void (input.type === 'text' && input.text)} />
+      <CellGrid columns={80} rows={24 + rows} mode="readOnly" contextMenu={false} onResize={({ columns }: CellSize) => void columns} onClear={() => {}} />
+      <CellGrid contextMenu={[{ title: 'Mine', onInvoke() {} }]} history={0} palette={[]} />
+      {/* @ts-expect-error: it has no children */}
+      <CellGrid>text</CellGrid>
+      {/* @ts-expect-error: what it shows is written through its ref */}
+      <CellGrid text="a" />
+      {/* @ts-expect-error: a handle is React's ref */}
+      <CellGrid handle={grid.current} />
+      {/* @ts-expect-error: the handle of a grid is not a list's */}
+      <CellGrid ref={(handle: RowsHandle<number> | null) => void handle} />
+    </VStack>
+  );
+}
+
 interface Item {
   id: number;
   name: string;
@@ -82,7 +105,73 @@ export function Lists() {
   );
 }
 
+const columns: readonly TableColumn<Item>[] = [
+  { id: 'name', title: 'Name', cell: named, sortBy: (a, b) => a.id - b.id, width: { min: 40 } },
+  { id: 'id', cell: (it) => it.id, align: 'end' },
+  { id: 'look', cell: (it) => ({ text: it.name, icon: 'star', secondary: true }), view: (it) => it.done && <Button label={it.name} /> },
+  { id: 'only', view: (it) => <Text>{it.name}</Text> },
+  { id: 'none', cell: named, view: null },
+];
+const sorted = signal<TableSort | null>(null);
+export function Tables() {
+  const [sort, setSort] = useState<TableSort | null>(null);
+  const [keys, setKeys] = useState<number[]>([]);
+  const rows = useRef<RowsHandle<number>>(null);
+  return (
+    <VStack>
+      <Table items={items} rowKey={id} columns={columns} ref={rows} label="Items" disabled={(it) => !!it.done} rowTestId={named} />
+      <Table items={store} rowKey={(it) => it.id} columns={[{ id: 'a', cell: (it) => it.name, view: (it) => it.name }]} sort={sort} onSort={setSort} />
+      <Table items={items} rowKey={id} columns={columns} sort={sorted} multiSelection={keys} onSelect={setKeys} />
+      <Table items={items} rowKey={id} columns={columns} defaultSort={{ column: 'name', direction: 'descending' }} selection={1} onSelect={(now) => void (now === 2)} />
+      <Table items={items} rowKey={id} columns={columns} layout={[{ id: 'name', width: 90 }]} onColumnsChange={(now) => void now[0]?.width} reorderableColumns />
+      <Table items={items} rowKey={id} columns={columns} defaultLayout={[{ id: 'name' }]} empty={<Text>none</Text>} />
+    </VStack>
+  );
+}
+
+export function Views() {
+  const [text, setText] = useState('');
+  const area = useRef<Handle>(null);
+  area.current?.focus();
+  return (
+    <VStack>
+      <TextArea ref={area} autoFocus grow text={text} onInput={setText} onFocus={(on: boolean) => void on} fontSize={14} borderless tabKey="insertsTab" scrollBars="overlay" fontFamily="mono" />
+      <TextArea defaultText="first" enabled={false} a11yLabel="Left alone" width="100%" contextMenu />
+      <TextArea text={name} contextMenu={[{ title: 'x', onInvoke() {} }]} />
+      <Image src="a.png" fit="cover" a11yLabel="A" width={10} height={10} />
+      <Image symbol="star" tint={{ system: 'accent' }} />
+      <Image src={name} ref={(handle) => handle?.focus()} />
+      <Shape path={{ viewBox: [8, 8], d: 'M 0 0 L 8 8' }} fill="#336699" stroke={{ color: '#336699', width: 1 }} onPointer={({ phase, x }) => void (phase === 'down' && x > 1)} />
+      <Shape path={{ viewBox: [8, 8], d: 'M 0 0' }} fill={null} gradient={{ stops: [[0, '#ffffff'], [1, '#000000']] }} pointerEvents={{ hover: true }} opacity={0.5} />
+    </VStack>
+  );
+}
+
 export const refused = [
+  // @ts-expect-error a table needs columns
+  <Table items={items} rowKey={id} />,
+  // @ts-expect-error a cell is data: its view is a prop of the column
+  <Table items={items} rowKey={id} columns={[{ id: 'a', cell: (it) => ({ text: it.name, view: () => <Text>x</Text> }) }]} />,
+  // @ts-expect-error a cell is data, not a component
+  <Table items={items} rowKey={id} columns={[{ id: 'a', cell: (it) => <Text>{it.name}</Text> }]} />,
+  // @ts-expect-error a column shows something
+  <Table items={items} rowKey={id} columns={[{ id: 'a' }]} />,
+  // @ts-expect-error a direction
+  <Table items={items} rowKey={id} columns={columns} sort={{ column: 'name', direction: 'up' }} />,
+  // @ts-expect-error either one or several
+  <Table items={items} rowKey={id} columns={columns} selection={1} multiSelection={[1]} />,
+  // @ts-expect-error a file or a symbol
+  <Image fit="cover" />,
+  // @ts-expect-error and not both
+  <Image src="a.png" symbol="star" />,
+  // @ts-expect-error a shape needs its outline
+  <Shape fill="#336699" />,
+  // @ts-expect-error a text area has no placeholder
+  <TextArea placeholder="x" />,
+  // @ts-expect-error its text is a prop
+  <TextArea>text</TextArea>,
+  // @ts-expect-error `default…` is for what the user changes
+  <TextArea defaultFontSize={3} />,
   // @ts-expect-error a list needs what names its rows
   <List items={items} row={named} />,
   // @ts-expect-error React's `key` is not what names the rows

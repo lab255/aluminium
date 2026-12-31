@@ -244,7 +244,7 @@ pub(super) unsafe fn class_proc<T: AsRef<Shared>>(
         // Borrowed for a change: what is behind a dialog cannot be told.
         let told = match shared.state.try_borrow() {
             Ok(_) => None,
-            Err(_) => refuse_untold(hwnd, msg, wparam, lparam),
+            Err(_) => refuse_untold(&shared.kit, hwnd, msg, wparam, lparam),
         };
         match told.unwrap_or_else(|| handler(&owner, hwnd, msg, wparam, lparam)) {
             Some(result) => result,

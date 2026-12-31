@@ -21,7 +21,7 @@
 
 use super::chrome::ItemWidget;
 use super::{focus, ime, keys, number, Shared};
-use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{ModalToolbar, WidgetId, WidgetKind, WindowId};
 use gtk4::prelude::*;
 use std::collections::HashSet;
 use std::iter::successors;
@@ -82,6 +82,29 @@ pub(super) fn is_covered(shared: &Shared, widget: &gtk4::Widget) -> bool {
         root.and_then(|root| windows.find(|(_, w)| w.window == root).map(|(id, _)| *id))
     };
     window.is_some_and(|window| keys::is_behind_modal(shared, window, widget))
+}
+
+/// Whether a modal surface ends what the user is doing with `widget`. As
+/// [`is_covered`], but a dialog may leave the toolbar's buttons alive, though
+/// not its search fields, and never has the window's own buttons.
+pub(super) fn is_ended(shared: &Shared, widget: &gtk4::Widget) -> bool {
+    let in_header = {
+        let state = shared.state.borrow();
+        let mut windows = state.windows.iter();
+        windows.find_map(|(id, entry)| {
+            let inside = widget.is_ancestor(&entry.chrome.header());
+            inside.then(|| (*id, entry.chrome.has(widget)))
+        })
+    };
+    let Some((window, item)) = in_header else {
+        return is_covered(shared, widget);
+    };
+    let over = || keys::over_toolbar(shared, window);
+    match item {
+        Some(ItemWidget::Search(_)) => over().is_some(),
+        Some(_) => over().is_some_and(|toolbar| toolbar != ModalToolbar::Active),
+        None => false,
+    }
 }
 
 /// Set aside the focus widget of each window when it is behind a modal

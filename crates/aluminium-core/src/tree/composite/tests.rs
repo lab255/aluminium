@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 mod detached;
 mod downloads;
+mod given;
 mod records;
 mod rows;
 mod split;
@@ -815,6 +816,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "Clicked",
     "TextChanged",
     "Submitted",
+    "FocusChanged",
     "Toggled",
     "ValueChanged",
     "DateChanged",
@@ -985,6 +987,16 @@ fn random_value(rng: &mut Rng, ty: PropType) -> Value {
             1 => LengthSpec::Metric("RowInset".into(), 0.5),
             _ => LengthSpec::Points(8.0),
         }),
+        PropType::Insets => match rng.below(2) {
+            0 => random_value(rng, PropType::Length),
+            _ => Value::Record(vec![
+                ("left".into(), Value::Number(4.0)),
+                (
+                    "top".into(),
+                    Value::Length(LengthSpec::Space("Control".into(), 1.0)),
+                ),
+            ]),
+        },
         PropType::TextList => Value::List(vec![text("a"), text("b")]),
         PropType::IntList => Value::List(vec![Value::Int(1), Value::Int(0)]),
         PropType::Records(_) => Value::List(vec![Value::Record(vec![
@@ -5475,6 +5487,10 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "a scroll view around the page: no op gives a widget another parent",
     ),
     ("Pane.collapsed", "a hidden pane cannot have focus"),
+    (
+        "SearchField.cursor",
+        "no value of it is the platform's own, so without it the widget is another",
+    ),
     ("SearchField.enabled", "a disabled input cannot have focus"),
     ("Section.enabled", "a disabled input cannot have focus"),
     (
@@ -5486,8 +5502,16 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
         "`None` is another widget than a native surface",
     ),
     ("Table.columns", "other cells"),
+    (
+        "TextInput.borderless",
+        "a frame is decided when the widget is made",
+    ),
     ("TextInput.controlStyle", "another tier"),
+    ("TextInput.cursor", "as for SearchField"),
     ("TextInput.enabled", "a disabled input cannot have focus"),
+    ("TextInput.figures", "as for `cursor`"),
+    ("TextInput.fontFamily", "as for `cursor`"),
+    ("TextInput.fontSize", "as for `cursor`"),
     ("VStack.controlSize", "as for Grid"),
 ];
 

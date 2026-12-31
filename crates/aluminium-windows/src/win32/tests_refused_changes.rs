@@ -25,12 +25,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Controls::EM_REPLACESEL;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, TBM_SETPOS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowRect, SendMessageW, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_ERR,
-    CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN, OBJID_CLIENT,
-    WM_CHAR, WM_COMMAND, WM_DEADCHAR, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
-    WM_PASTE, WM_SETTEXT, WM_VSCROLL,
+    GetParent, GetWindowRect, SendMessageW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, CBN_SELCHANGE,
+    CB_ERR, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN,
+    OBJID_CLIENT, WM_CHAR, WM_COMMAND, WM_DEADCHAR, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEWHEEL, WM_PASTE, WM_SETTEXT, WM_VSCROLL,
 };
 
 pub(super) fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -72,7 +72,15 @@ pub(super) fn changes(driver: &mut Win32TestDriver) -> Vec<Event> {
     let mut events = driver.take_events();
     events.retain(|e| {
         let what = format!("{e:?}");
-        let other = ["Focus", "Tick", "Hover", "Pointer", "Window", "Environment"];
+        let other = [
+            "Focus",
+            "Tick",
+            "Hover",
+            "Pointer",
+            "Window",
+            "Environment",
+            "Wake",
+        ];
         !other.iter().any(|w| what.starts_with(w))
     });
     events
@@ -202,10 +210,7 @@ fn a_field_takes_no_text() {
         write();
         changes(&mut on.driver);
         assert!(!on.text().contains("app"), "{kind:?}: {}", on.text());
-        if kind != WidgetKind::TextArea {
-            // A multi-line `EDIT` tells nobody of a `WM_SETTEXT`.
-            assert_eq!(on.value.get_untracked(), on.text(), "{kind:?}");
-        }
+        assert_eq!(on.value.get_untracked(), on.text(), "{kind:?}");
     }
 }
 
@@ -359,6 +364,11 @@ fn native_controls_take_no_message() {
             let _ = unsafe { accessible(hwnd).accDoDefaultAction(&VARIANT::from(0i32)) };
         };
         under.refused(&format!("{kind:?}: MSAA"), toggle, shown);
+        let check = move |_: &mut Win32TestDriver| {
+            let other = 1 - send(hwnd, BM_GETCHECK, 0, 0);
+            send(hwnd, BM_SETCHECK, other as usize, 0);
+        };
+        under.refused(&format!("{kind:?}: BM_SETCHECK"), check, shown);
     }
     let group = nth(&under.driver, WidgetKind::RadioGroup, 0);
     let rows = {
@@ -372,6 +382,12 @@ fn native_controls_take_no_message() {
     };
     let (left, right) = (rows[0], rows[1]);
     under.refused("a radio button", click(right), move |_| {
+        send(left, BM_GETCHECK, 0, 0).to_string()
+    });
+    let check = move |_: &mut Win32TestDriver| {
+        send(left, BM_SETCHECK, 1, 0);
+    };
+    under.refused("a radio button: BM_SETCHECK", check, move |_| {
         send(left, BM_GETCHECK, 0, 0).to_string()
     });
     let combo = under.hwnd(WidgetKind::Select, 0);
@@ -408,16 +424,19 @@ fn native_controls_take_no_message() {
     assert_eq!(chosen(&mut under.driver), "1 0");
     under.close();
     let slider = under.hwnd(WidgetKind::Slider, 0);
+    let at = move |_: &mut Win32TestDriver| send(slider, super::TBM_GETPOS, 0, 0).to_string();
     let slide = move |_: &mut Win32TestDriver| {
-        use windows::Win32::UI::Controls::TBM_SETPOS;
         send(slider, TBM_SETPOS, 1, super::SLIDER_TICKS as isize);
         // SAFETY: a plain query of a live window.
         let parent = unsafe { GetParent(slider) }.unwrap();
         send(parent, WM_HSCROLL, 4, slider.0 as isize);
     };
-    under.refused("a slider", slide, move |_| {
-        send(slider, super::TBM_GETPOS, 0, 0).to_string()
-    });
+    under.refused("a slider", slide, at);
+    // With nobody told.
+    let slide = move |_: &mut Win32TestDriver| {
+        send(slider, TBM_SETPOS, 1, 0);
+    };
+    under.refused("TBM_SETPOS", slide, at);
 }
 
 /// The drawn controls, whose accessible objects are the backend's: a press, a
@@ -842,12 +861,16 @@ fn what_cannot_be_told_is_refused() {
         let rows = (0..40).fold(Column::new(), |c, i| c.child(Text::new(format!("Row {i}"))));
         Column::new()
             .child(TextInput::new())
+            .child(Checkbox::new("Check"))
+            .child(Select::new(["Small", "Medium"]))
             .child(Scroll::new(rows).height(120.0))
             .into()
     });
     let shared = under.driver.session().shared.clone();
     let scroll = nth(&under.driver, WidgetKind::Scroll, 0);
     let field = under.hwnd(WidgetKind::TextInput, 0);
+    let check = under.hwnd(WidgetKind::Checkbox, 0);
+    let combo = under.hwnd(WidgetKind::Select, 0);
     let all = || {
         let thumb = !super::overlay_scroll::covered(&shared, scroll);
         let change = super::set_aside::may_change(&shared, field);
@@ -858,6 +881,10 @@ fn what_cannot_be_told_is_refused() {
     {
         let _held = shared.state.borrow_mut();
         assert_eq!(all(), [false; 3]);
+        send(check, BM_SETCHECK, 1, 0);
+        assert_eq!(send(check, BM_GETCHECK, 0, 0), 0);
+        assert_eq!(send(combo, CB_SETCURSEL, 1, 0), CB_ERR as isize);
+        assert_eq!(send(combo, CB_GETCURSEL, 0, 0), 0);
     }
     under.show();
     assert_eq!(all(), [false; 3]);

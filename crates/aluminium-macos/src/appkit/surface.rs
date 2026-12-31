@@ -585,8 +585,12 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
             if self.ivars().clickable.get() {
-                self.ivars().pressed.set(true);
                 if let Some(shared) = self.ivars().shared.upgrade() {
+                    // It heard of the press already, and that may be over.
+                    if !shared.press_goes_on() {
+                        return;
+                    }
+                    self.ivars().pressed.set(true);
                     shared.state.borrow_mut().pressed_surface = Some(self.ivars().id);
                 }
             } else {

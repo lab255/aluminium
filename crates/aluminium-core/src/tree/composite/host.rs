@@ -917,6 +917,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             let Some(state) = inner.composite.composites.get(&id) else {
                 return Ok(());
             };
+            state.listening.set(events);
             match state.listened(events, batch) {
                 Listened::Same => {}
                 Listened::Rebuild => {
@@ -1125,6 +1126,7 @@ fn create(rc: &Rc<RefCell<CoreInner>>, id: NodeId, kind: CompositeKind) -> Resul
         style,
         outer: RefCell::new(None),
         client_props: RefCell::new(Vec::new()),
+        listening: Rc::new(Cell::new(EventMask::NONE)),
         focus: FocusHandle::new(),
         data: Cell::new(false),
         edits: Cell::new(Default::default()),
@@ -2393,8 +2395,18 @@ pub(crate) fn listens(core: &Weak<RefCell<CoreInner>>, id: NodeId, mask: EventMa
         .is_ok_and(|k| inner.tree.nodes[k].listen.0 & mask.0 != 0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a control's focus was looked at for a client.
+    pub(crate) static FOCUS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Report `kind` for composite `id`, if the client listens for it.
 pub(crate) fn emit(core: &Weak<RefCell<CoreInner>>, id: NodeId, kind: NodeEventKind) {
+    #[cfg(test)]
+    if matches!(kind, NodeEventKind::FocusChanged(_)) {
+        FOCUS_LOOKUPS.with(|n| n.set(n.get() + 1));
+    }
     let Some(rc) = core.upgrade() else {
         return;
     };

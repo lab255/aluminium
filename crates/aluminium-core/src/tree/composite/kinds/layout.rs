@@ -36,9 +36,17 @@ pub(crate) const JUSTIFY_TABLE: &[(&str, Justify)] = &[
     ("SpaceEvenly", Justify::SpaceEvenly),
 ];
 
+const PADDING: PropSpec = PropSpec::new(
+    "padding",
+    PropType::Insets,
+    PropDefault::Null,
+    "The space around the children, all of them together: for every edge, or for each (none when unset).",
+);
+
 const STACK_PROPS: &[PropSpec] = &[
     PropSpec::length("gap", "The gap between children (the theme's default when unset)."),
     PropSpec::length("spacing", "Another name for `gap`."),
+    PADDING,
     PropSpec::choice(
         "align",
         ALIGNS,
@@ -64,6 +72,9 @@ macro_rules! stack_kind {
                 let mut s = $ty::new().justify(pick(c, "justify", JUSTIFY_TABLE));
                 if let Some(gap) = length(c, "gap") {
                     s = s.gap(gap);
+                }
+                if let Some(padding) = c.insets("padding") {
+                    s = s.padding(padding);
                 }
                 if let Some(align) = pick(c, "align", ALIGN_TABLE) {
                     s = s.align(align);
@@ -191,6 +202,9 @@ pub(crate) static GRID: CompositeSpec =
         if let Some(gap) = length(c, "columnGap") {
             grid = grid.column_gap(gap);
         }
+        if let Some(padding) = c.insets("padding") {
+            grid = grid.padding(padding);
+        }
         if let Some(Some(align)) = ALIGN_TABLE
             .iter()
             .find(|(n, _)| *n == c.choice("align"))
@@ -222,6 +236,7 @@ pub(crate) static GRID: CompositeSpec =
         PropSpec::length("spacing", "Another name for `gap`."),
         PropSpec::length("rowSpacing", "Another name for `rowGap`."),
         PropSpec::length("columnSpacing", "Another name for `columnGap`."),
+        PADDING,
         PropSpec::choice("align", ALIGNS, "Default", "Cells' vertical alignment."),
         CONTROL_SIZE,
     ])

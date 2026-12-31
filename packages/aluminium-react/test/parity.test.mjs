@@ -2,9 +2,9 @@
 // package sends for the same, and for a change only what changed.
 import { assert, open, sound, test } from './kit.mjs';
 
-test('every kind is there, but those whose rows come later', async () => {
+test('every kind is there', async () => {
   const s = await open('parity.mjs');
-  assert.deepEqual((await s.app('missing')).sort(), ['CellGrid', 'Table']);
+  assert.deepEqual(await s.app('missing'), []);
 });
 
 /** The ops for the thing itself: without its insertion where the test puts it. */
@@ -34,8 +34,9 @@ test('each prop of each kind: the same ops as its twin, one op for a change, one
   };
   for (const kind of await s.app('kinds')) {
     const cases = await s.app('cases', kind);
+    const alone = await s.app('twin', kind, 0);
     for (const i of cases.keys()) {
-      const { name, twoWay, required, handler, pairs, same } = await s.app('info', i);
+      const { name, twoWay, required, handler, anew, pairs, same } = await s.app('info', i);
       const what = `${kind} ${name ?? 'alone'}`;
       count++;
       const made = own(await ops(() => s.app('show', kind, i)));
@@ -61,7 +62,9 @@ test('each prop of each kind: the same ops as its twin, one op for a change, one
         });
         if (!required) {
           const gone = await ops(() => s.app('change', kind, i, 'none'));
-          check(`${what}, gone`, () => twoWay ? assert.deepEqual(gone.filter((op) => !op.startsWith('{"Listen"')), [], 'it is the user\'s now') : assert.equal(gone.length, 1, gone.join('\n')));
+          // What the core cannot take back is made anew.
+          if (anew) check(`${what}, gone`, () => assert.deepEqual(own(gone), alone));
+          else check(`${what}, gone`, () => twoWay ? assert.deepEqual(gone.filter((op) => !op.startsWith('{"Listen"')), [], 'it is the user\'s now') : assert.equal(gone.length, 1, gone.join('\n')));
         }
       }
       await s.app('hide');
