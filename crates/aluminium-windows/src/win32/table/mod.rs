@@ -53,11 +53,11 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
 
-use super::batch::apply_batch;
 use super::procs::class_proc;
 use super::state::{Shared, State};
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
+use crate::win32::line::Turn;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -466,7 +466,7 @@ pub(super) fn invalidate_header(shared: &Shared, id: WidgetId) {
 /// reply applied whole before the table is looked up again. Runs in `pump`
 /// with its queue empty, so no batch is being applied and no borrow is
 /// held; a request made while it runs waits for the next run.
-pub(super) fn row_step(shared: &Rc<Shared>) {
+pub(super) fn row_step(shared: &Rc<Shared>, turn: &Turn) {
     {
         let Ok(mut tables) = shared.tables.try_borrow_mut() else {
             return;
@@ -508,13 +508,7 @@ pub(super) fn row_step(shared: &Rc<Shared>) {
                     break;
                 };
                 sent_in_round = true;
-                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-                    log.push(request.clone());
-                }
-                let batch = shared.core.handle_event(request);
-                if let Err(err) = apply_batch(shared, batch) {
-                    *shared.error.borrow_mut() = Some(err);
-                    shared.quit.set(true);
+                if !turn.tell(request) {
                     break;
                 }
                 let _ = with(shared, id, |t| t.state.refresh());

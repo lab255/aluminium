@@ -761,7 +761,7 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
     // Fonts for the DPI.
     if dpi != dpi_was {
         let face = shared.kit.face;
-        let body_size = shared.kit.body_size;
+        let body_size = shared.kit.body_size.get();
         let title_face = display_face(&face);
         let fonts = (
             super::text::create_font(&title_face, 20.0, 600, dpi),

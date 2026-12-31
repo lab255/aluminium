@@ -5,8 +5,8 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ActivationPolicy, Event, Mutation, Size, WindowActivation, WindowAppearance, WindowBackground,
-    WindowControls, WindowId, WindowPlacement, WindowStyle,
+    ActivationPolicy, Event, ModalToolbar, Mutation, Size, WindowActivation, WindowAppearance,
+    WindowBackground, WindowControls, WindowId, WindowPlacement, WindowStyle,
 };
 use aluminium_core::AluError;
 
@@ -15,6 +15,7 @@ use super::batch::apply_batch;
 use super::focus::{
     apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
 };
+use super::line::{Content, Place, Turn};
 use super::modals::Began;
 use super::palette::Palette;
 use super::procs::wake_loop;
@@ -74,73 +75,35 @@ pub(super) fn queue_event(shared: &Shared, event: Event) {
 /// The loop comes to what is in `pending`, though the message that put it
 /// there was sent from outside and the loop has none to go on with. A
 /// dispatch in progress comes to it by itself.
-fn wake_for_pending(shared: &Shared) {
+pub(super) fn wake_for_pending(shared: &Shared) {
     let waits = !shared.dispatching.get() && shared.leaving.get() == 0;
     if waits && !shared.pending.borrow().is_empty() {
         wake_loop(shared);
     }
 }
 
-/// A field is losing the focus (`WM_KILLFOCUS`): for the guard's lifetime
-/// events are queued and nothing is delivered. Windows is in the middle of the
-/// focus change, so an app's handler that ran now, and moved the focus itself,
-/// would be overruled by what Windows has yet to do.
-pub(super) struct Leaving<'a> {
-    shared: &'a Shared,
-}
-
-impl<'a> Leaving<'a> {
-    pub(super) fn enter(shared: &'a Shared) -> Self {
-        shared.leaving.set(shared.leaving.get() + 1);
-        Leaving { shared }
-    }
-}
-
-impl Drop for Leaving<'_> {
-    fn drop(&mut self) {
-        self.shared.leaving.set(self.shared.leaving.get() - 1);
-        wake_for_pending(self.shared);
-    }
-}
-
-/// `event` as the core gets it, now that its turn has come. What the app wrote
-/// into a field while the field's last word was still in the queue has waited
-/// for it (`widgets.rs`, `command_bar.rs`), as it does during a composition:
-/// the user's committed text or number wins, and a cancelled composition
-/// leaves the app's. `None` when that is all there is to it.
-///
-/// Nor is anything told of what a dialog has come over in the meantime
-/// (`set_aside.rs`).
-fn when_told(shared: &Rc<Shared>, began: Began, event: Event) -> Option<Event> {
-    if super::set_aside::too_late(shared, began, &event) {
-        return None;
-    }
+/// `event` as the core gets it, now that its turn has come; `None` when there
+/// is nothing to tell any more. What came over the toolbar in the meantime
+/// ends what the user did there before.
+fn when_told(
+    shared: &Rc<Shared>,
+    content: &dyn Content,
+    began: Began,
+    event: Event,
+) -> Option<Event> {
     match event {
-        Event::TextEdited(edit) if !edit.composing => {
-            let mut st = shared.state.borrow_mut();
-            let held = st.content.widgets.get_mut(&edit.id.0).is_some_and(|w| {
-                std::mem::take(&mut w.end_queued) && !w.composing && w.held_text.take().is_some()
-            });
-            let discarded = edit.discarded_text || held;
-            Some(Event::TextEdited(edit.discarded_text(discarded)))
+        Event::ToolbarAction { window, .. } => {
+            let through = content
+                .modal(window)
+                .is_ok_and(|modal| ModalToolbar::lets_through(modal.toolbar, false));
+            (through && !began.is_over_bar(shared, window)).then_some(event)
         }
-        // The core waits for an answer: there is nothing to paste.
-        Event::CellPaste { id, .. } if began.is_late(shared, &shared.state.borrow(), id) => {
-            Some(Event::CellPaste {
-                id,
-                text: String::new(),
-            })
-        }
-        Event::ValueChanged { id, .. } => {
-            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
-                w.value_queued = false;
-            }
-            Some(event)
-        }
+        // What the app wrote into the field while its last word was still in
+        // the queue has waited for it (`command_bar.rs`).
         Event::ToolbarSearchChanged { window, item, .. } => {
             super::command_bar::search_told(shared, window, item).then_some(event)
         }
-        event => Some(event),
+        event => content.telling(began, event),
     }
 }
 
@@ -175,10 +138,11 @@ pub(super) fn pump(shared: &Rc<Shared>) {
         return;
     }
     let _dispatching = Dispatching::enter(shared);
+    let content = shared.content();
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let batch = if let Some((began, event)) = next {
-            let Some(event) = when_told(shared, began, event) else {
+            let Some(event) = when_told(shared, &*content, began, event) else {
                 continue;
             };
             handle(shared, event)
@@ -186,12 +150,8 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             shared.core.menu_bar_closed()
         } else {
             shared.core.run_row_step();
-            // The tables' rounds (`table::row_step`), before the windows a
-            // batch created are shown.
-            super::table::row_step(shared);
-            // What the cell grids owe the core after the batches that
-            // asked (`cell_grid/`): snapshot requests and pastes.
-            for event in super::cell_grid::take_requests(shared) {
+            // Before the windows a batch created are shown.
+            for event in content.idle(&Turn::new(shared.clone())) {
                 push(shared, event);
             }
             // Each reports its size, which is queued.
@@ -206,14 +166,25 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             };
             handle(shared, event)
         };
-        if let Err(err) = apply_batch(shared, batch) {
-            *shared.error.borrow_mut() = Some(err);
-            shared.quit.set(true);
-            wake_loop(shared);
-        }
+        apply(shared, batch);
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
+    }
+}
+
+/// Tell the core `event`, out of turn, and apply its answer.
+pub(super) fn tell(shared: &Rc<Shared>, event: Event) {
+    let batch = handle(shared, event);
+    apply(shared, batch);
+}
+
+/// Apply `batch`; an error ends the session.
+fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
+    if let Err(err) = apply_batch(shared, batch) {
+        *shared.error.borrow_mut() = Some(err);
+        shared.quit.set(true);
+        wake_loop(shared);
     }
 }
 
@@ -536,6 +507,7 @@ pub(super) fn create_window(
         );
         st.shell.window_ids.insert(key(hwnd), id);
     }
+    shared.content().open(id, hwnd)?;
     // A custom title band takes the caption into the client area: the
     // frame changes with the style just recorded (`chrome.rs`).
     if style == WindowStyle::FullSizeContent {
@@ -589,15 +561,8 @@ pub(super) fn create_window(
     // Measure at the DPI this window will draw at: the DPI of the display
     // it was placed on (`WM_DPICHANGED` recorded it, and reported its
     // scale, during the placement).
-    let placed_dpi = shared
-        .state
-        .borrow()
-        .shell
-        .windows
-        .get(&id.0)
-        .map_or(dpi, |w| w.dpi);
-    let (measure, report) = crate::logic::creation_scale(dpi, placed_dpi);
-    shared.kit.measure_dpi.set(measure);
+    let placed_dpi = place_content(shared, id).unwrap_or(dpi);
+    let (_, report) = crate::logic::creation_scale(dpi, placed_dpi);
     if let Some(scale) = report {
         // Contract: report a backing scale other than 1.0 after creation
         // (queued; the batch creating the window is still applying).
@@ -605,6 +570,23 @@ pub(super) fn create_window(
     }
     shared.pending_show.borrow_mut().push((id, activation));
     Ok(())
+}
+
+/// Tell the content of window `id` where it is now; its DPI.
+pub(super) fn place_content(shared: &Shared, id: WindowId) -> Option<u32> {
+    let place = {
+        let st = shared.state.borrow();
+        let w = st.shell.windows.get(&id.0)?;
+        let mut rect = RECT::default();
+        // SAFETY: a plain query on a live window; `rect` is valid for writes.
+        unsafe {
+            let _ = GetClientRect(w.hwnd, &mut rect);
+        }
+        rect.top = super::command_bar::content_top_px(&st, id).min(rect.bottom);
+        Place { rect, dpi: w.dpi }
+    };
+    shared.content().place(id, place);
+    Some(place.dpi)
 }
 
 /// How to show a new window, and whether to ask for the foreground for it.
@@ -689,6 +671,7 @@ fn show_created_windows(shared: &Rc<Shared>) {
         if to_front {
             bring_to_front(shared, hwnd);
         }
+        place_content(shared, id);
         let mut rect = RECT::default();
         // SAFETY: rect is valid for writes.
         if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
@@ -721,13 +704,6 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             Some(w) => {
                 st.shell.window_ids.remove(&key(w.hwnd));
                 st.shell.closed_windows.insert(id.0);
-                st.content.tooltips.remove(&id.0);
-                st.content
-                    .top_order
-                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
-                st.content
-                    .shadowed
-                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
                 w.hwnd
             }
             None => {
@@ -736,6 +712,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             }
         }
     };
+    shared.content().close(id);
     let timer_ids = shared
         .state
         .borrow()

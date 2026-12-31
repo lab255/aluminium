@@ -26,7 +26,9 @@ use aluminium_core::{AluError, App, UiCore};
 use super::alerts::ArmedAlert;
 use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
+use super::content::Win32Content;
 use super::driver_fiber::PumpFiber;
+use super::line::Measuring;
 use super::menus::ArmedMenu;
 use super::state::Shared;
 use super::text::get_window_text;
@@ -47,15 +49,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL,
-    CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, WindowFromPoint, BM_GETCHECK, CBN_SELCHANGE,
+    CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SC_CLOSE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED,
     WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WM_SYSCOMMAND,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -126,8 +125,12 @@ impl Win32TestDriver {
     }
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
+        let measuring = match platform_measurer {
+            true => Measuring::Platform,
+            false => Measuring::Given,
+        };
         // Stubs the clipboard and URLs before the initial batch (WS-5E).
-        let session = Session::start(core, platform_measurer, true, true)?;
+        let session = Session::start(core, Win32Content::start, measuring, true, true)?;
         // A file dialog nobody armed an answer for is cancelled (through
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
@@ -1295,7 +1298,10 @@ impl Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let mut vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
-        if super::keyboard::composing_focus(&self.session.shared) {
+        let shared = &self.session.shared;
+        // SAFETY: a plain query.
+        let focus = unsafe { GetFocus() };
+        if super::offer::composing(shared) || super::command_bar::composing_field(shared, focus) {
             // The input method has the key: Windows sends this in its place.
             vk = VK_PROCESSKEY;
         }

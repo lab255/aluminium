@@ -65,6 +65,7 @@ use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TO
 use super::drawn_menu::{self, End};
 use super::driver::MenuPick;
 use super::lifecycle::quit_explicitly;
+use super::line::Edit;
 use super::state::Shared;
 use super::util::{key, wide};
 use crate::drawn_menu_logic::Anchor;
@@ -76,13 +77,12 @@ use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, CreateMenu, CreatePopupMenu, DestroyMenu, DrawMenuBar,
-    EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetSubMenu, GetWindowRect,
-    IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, GA_ROOT, HMENU, MENU_ITEM_FLAGS,
-    MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL, WM_PASTE,
-    WM_SYSCOMMAND, WM_UNDO,
+    EnableMenuItem, EndMenu, GetClientRect, GetMenu, GetSubMenu, GetWindowRect, IsZoomed,
+    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos,
+    TrackPopupMenuEx, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    WM_SYSCOMMAND,
 };
 
 /// The command ids of the bars' items: each bar takes the range the one
@@ -97,8 +97,6 @@ const BAR_COMMANDS: [Range<u16>; 2] = [FIRST_BAR_COMMAND..0x4000, 0x4000..CONTEX
 pub(super) const FIRST_BAR_COMMAND: u16 = 0x100;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
-/// `EM_SETSEL`, for the `SelectAll` role.
-const EM_SETSEL: u32 = 0x00B1;
 
 /// The menu state of one session.
 #[derive(Default)]
@@ -724,23 +722,12 @@ pub(super) fn choose(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<
 
 /// The platform's behaviour for a role item without an app action.
 fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
-    let edit = |msg: u32, wparam: usize, lparam: isize| {
-        // SAFETY: plain query; the message goes to this thread's focused
-        // control, which belongs to one of the session's windows. One behind
-        // a dialog is not edited by way of the menu either.
-        unsafe {
-            let focus = GetFocus();
-            let ours = !focus.0.is_null() && {
-                let root = GetAncestor(focus, GA_ROOT);
-                shared.state.try_borrow().is_ok_and(|st| {
-                    let owner = super::widget_focus::focus_owner(&st, focus);
-                    st.shell.window_ids.contains_key(&key(root))
-                        && !owner.is_some_and(|id| super::widget_keys::behind_modal(&st, id))
-                })
-            };
-            if ours {
-                SendMessageW(focus, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
-            }
+    let edit = |command: Edit| {
+        // SAFETY: a plain query.
+        let focus = unsafe { GetFocus() };
+        match super::command_bar::window_of(shared, focus) {
+            Some(_) => command.send(focus),
+            None => shared.content().edit(command),
         }
     };
     let window_hwnd = || {
@@ -750,12 +737,12 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
             .map(|w| w.hwnd)
     };
     match role {
-        MenuRole::Undo => edit(WM_UNDO, 0, 0),
-        MenuRole::Cut => edit(WM_CUT, 0, 0),
-        MenuRole::Copy => edit(WM_COPY, 0, 0),
-        MenuRole::Paste => edit(WM_PASTE, 0, 0),
-        MenuRole::Delete => edit(WM_CLEAR, 0, 0),
-        MenuRole::SelectAll => edit(EM_SETSEL, 0, -1),
+        MenuRole::Undo => edit(Edit::Undo),
+        MenuRole::Cut => edit(Edit::Cut),
+        MenuRole::Copy => edit(Edit::Copy),
+        MenuRole::Paste => edit(Edit::Paste),
+        MenuRole::Delete => edit(Edit::Delete),
+        MenuRole::SelectAll => edit(Edit::SelectAll),
         MenuRole::CloseWindow => {
             if let Some(window) = window {
                 dispatch_event(shared, Event::WindowCloseRequested { window });
@@ -965,14 +952,8 @@ pub(super) fn widget_destroyed(shared: &Shared, id: WidgetId) {
 /// widget that does not show, or is behind one, closes with
 /// `ContextMenuClosed`. (A waiting one is checked when it would open.)
 pub(super) fn close_out_of_reach(shared: &Shared) {
-    let visible = |id: WidgetId| {
-        shared.state.try_borrow().is_ok_and(|st| {
-            let hwnd = st.content.widgets.get(&id.0).map(|w| w.hwnd);
-            // SAFETY: plain query on a live window.
-            let shows = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
-            shows && !super::widget_keys::behind_modal(&st, id)
-        })
-    };
+    let content = shared.content();
+    let visible = |id: WidgetId| matches!(content.bounds(id), Ok(Some(at)) if at.shows);
     if let Some(id) = drawn_menu::context_widget(shared).filter(|id| !visible(*id)) {
         drawn_menu::end_context(shared, |i, _| i == id, End::Dismissed);
     }
@@ -1020,27 +1001,20 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         opening,
         keyboard,
     } = pending;
+    let (window, rect, shows) = match shared.content().bounds(id) {
+        Ok(Some(at)) => (at.window, at.rect, at.shows),
+        Ok(None) => return, // an unknown widget: ignored
+        Err(super::line::InUse) => (WindowId(0), RECT::default(), false),
+    };
     let found = {
         let st = shared.state.borrow();
-        st.content.widgets.get(&id.0).map(|w| {
-            let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-            // SAFETY: plain query on a live window.
-            let root = unsafe { GetAncestor(w.hwnd, GA_ROOT) };
-            (w.hwnd, w.window, dpi, root)
-        })
+        let w = st.shell.windows.get(&window.0).filter(|_| shows);
+        w.map(|w| (w.hwnd, w.dpi))
     };
-    let Some((hwnd, window, dpi, root)) = found else {
-        return; // an unknown widget: ignored
-    };
-    // SAFETY: plain query.
-    let shows = unsafe { IsWindowVisible(hwnd) }.as_bool();
-    if !shows || !super::set_aside::in_reach(shared, hwnd) {
+    let Some((root, dpi)) = found else {
         dispatch_event(shared, Event::ContextMenuClosed { id, opening });
         return;
-    }
-    let mut rect = RECT::default();
-    // SAFETY: plain query on a live window.
-    let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+    };
     let scale = dpi as f32 / 96.0;
     let at = POINT {
         x: rect.left + (x * scale).round() as i32,

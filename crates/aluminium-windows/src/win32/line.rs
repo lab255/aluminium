@@ -1,0 +1,564 @@
+//! The line between the two halves of the backend: the **shell** (the loop,
+//! the queue of events, the windows, the title and tool bars, menus, alerts,
+//! the tray) and the **content** (what is inside a window: the widgets).
+//!
+//! The shell asks and tells the content through [`Content`], the content the
+//! shell through [`Shell`]. Neither looks into the other. What both use and
+//! neither owns (a font, a brush, a question to Windows about a handle) is
+//! the floor: `kit.rs`, `window.rs`, `util.rs` and the like. Only handles,
+//! messages, rectangles, ids and protocol values cross.
+//!
+//! The content is chosen when the session starts and stays until its end.
+//! [`Win32Content`](super::content::Win32Content) draws the widgets with
+//! common controls and its own painting.
+//!
+//! **When.** The calls come from the loop, or from the procedure of a window
+//! of the shell's, inside whatever Windows is doing. Where one may come while
+//! the content is in the middle of a change, it can answer [`InUse`]; what
+//! the shell does then is said there.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, WidgetId, WindowId,
+};
+use aluminium_core::{AluError, UiCore};
+
+use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageW, WM_CLEAR, WM_COPY, WM_CUT, WM_PASTE, WM_UNDO,
+};
+
+pub use super::modals::Began;
+use super::palette::Palette;
+use super::state::Shared;
+use super::util::key;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::MSG;
+
+/// What is inside the windows.
+pub trait Content {
+    // ----- The session and its windows ----------------------------------
+
+    /// What the session can do, of what the shell offers and the content
+    /// adds or strikes out. Once, before the core starts.
+    fn capabilities(&self, offered: Capabilities) -> Capabilities;
+
+    /// Window `window` was made; its content goes into `parent`. Before the
+    /// window has its place, and while it is hidden.
+    fn open(&self, window: WindowId, parent: HWND) -> Result<(), AluError>;
+
+    /// The content of `window` has this place now, or still. Before the core
+    /// hears of the size or the scale.
+    fn place(&self, window: WindowId, place: Place);
+
+    /// The frames and fonts of everything in `window` once more, from what
+    /// the core last said: its scale changed, or its toolbar's height.
+    fn refit(&self, window: WindowId);
+
+    /// `window` looks different now: its palette ([`Shell::view`]), or the
+    /// system's colours.
+    fn appearance(&self, window: WindowId);
+
+    /// `window` was activated, or deactivated: what the pointer holds in it
+    /// ends then.
+    fn active(&self, window: WindowId, active: bool);
+
+    /// `window` moved on the screen.
+    fn moved(&self, window: WindowId);
+
+    /// `window` is about to be destroyed; its widgets are gone.
+    fn close(&self, window: WindowId);
+
+    /// The session ends, its windows still there: what else than windows the
+    /// content holds of the system goes.
+    fn stop(&self);
+
+    /// The session has ended and its windows are gone.
+    fn end(&self);
+
+    // ----- A batch of the core's changes --------------------------------
+
+    /// A batch is about to be applied.
+    fn begin_batch(&self);
+
+    /// Apply one that is about a widget. An error ends the session.
+    fn apply(&self, mutation: Mutation) -> Result<(), AluError>;
+
+    /// All are applied: do what waited for that. Returns the windows whose
+    /// content changed. The toolbars and the caption buttons go over the
+    /// content where the content says ([`Shell::strips_on_top`]).
+    fn end_batch(&self) -> Result<Vec<WindowId>, AluError>;
+
+    /// What the shell has over the content follows the batch now, and what it
+    /// asks the focus for has not got it yet: what a dialog came over ends
+    /// what it was doing.
+    fn before_focus(&self);
+
+    /// The batch has the focus where it asked: tell assistive technology.
+    fn batch_told(&self);
+
+    // ----- The queue ----------------------------------------------------
+
+    /// `event`, queued at `began`, as the core gets it now that its turn has
+    /// come; `None` when there is nothing to tell any more.
+    fn telling(&self, began: Began, event: Event) -> Option<Event>;
+
+    /// The queue is empty: what the content owes the core, as events to queue.
+    /// What cannot wait for a turn of its own it tells through `turn`.
+    fn idle(&self, turn: &Turn) -> Vec<Event>;
+
+    /// The clock of the running animations.
+    fn tick(&self);
+
+    // ----- The keyboard -------------------------------------------------
+
+    /// Whether an input method has marked text in the content, so that the
+    /// key message `msg` of `window` is its. Asked for each key message, first.
+    fn composing(&self, window: WindowId, msg: &MSG) -> bool;
+
+    /// A message of the loop, before it is delivered. `window`: whose it is, if
+    /// any's. `key`: the key it presses, if it presses one the protocol names
+    /// and the toolbar left it.
+    fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered;
+
+    /// What in `window`, in reach of its modal surfaces, a key clicks.
+    fn key_target(
+        &self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+        step: KeyStep,
+    ) -> Result<Option<WidgetId>, InUse>;
+
+    /// A message nobody took is about to be delivered: whether the walk of
+    /// the focus (Tab, the arrows in a group) takes it. `menu_has_it`: it is
+    /// the key of the window's menu bar.
+    fn walk(&self, window: WindowId, msg: &MSG, menu_has_it: bool) -> bool;
+
+    // ----- The focus ----------------------------------------------------
+
+    /// Once before each report of the focus: what a modal surface is over
+    /// does not keep the keyboard, and has it again after.
+    fn keep_in_reach(&self);
+
+    /// Whether what had the focus in `window` is behind a modal surface: then
+    /// the window has the focus itself when it is activated.
+    fn holds(&self, window: WindowId) -> bool;
+
+    /// The widget with the focus in `window`, which has the keyboard, for the
+    /// core. `InUse`: nothing is reported in this turn.
+    fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse>;
+
+    /// Whether `widget` can have the focus: there, shown, enabled, and of a
+    /// kind that takes it.
+    fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse>;
+
+    /// Give `widget`, which can have it, the focus. Its window is active.
+    fn focus(&self, widget: WidgetId) -> Focused;
+
+    /// The focus comes from the toolbar (`from`) to the first or last stop of
+    /// the content of `window`. Whether there is one.
+    fn enter(&self, window: WindowId, at: Enter, from: HWND) -> bool;
+
+    /// The core is about to hear that `widget` has the focus, or lost it.
+    /// `by_pointer`: a press of the pointer moved it.
+    fn focus_told(&self, widget: WidgetId, gained: bool, by_pointer: bool);
+
+    /// The web page that has the keyboard, and gives it to a menu.
+    fn lend(&self) -> Option<Lent>;
+
+    /// Whether that page is still there to have it back.
+    fn still_lent(&self, page: &Lent) -> bool;
+
+    // ----- Questions ----------------------------------------------------
+
+    /// The window `widget` is in; `None` for one that is not there.
+    fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse>;
+
+    /// The window that `hwnd`, a top-level window but none of the shell's,
+    /// belongs to: a popup of the content's own.
+    fn owns(&self, hwnd: HWND) -> Option<WindowId>;
+
+    /// The modal surfaces shown in `window`. `InUse`: the toolbar takes
+    /// nothing, and looks as it did.
+    fn modal(&self, window: WindowId) -> Result<Modal, InUse>;
+
+    /// Where `widget` is, for a menu of its.
+    fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse>;
+
+    /// A command of the Edit menu, for what has the focus.
+    fn edit(&self, command: Edit);
+
+    /// A message to a window of the shell's that is not the shell's: what a
+    /// control tells its parent, the wheel, the cursor, the ground.
+    fn window_message(
+        &self,
+        window: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT>;
+}
+
+/// What the core measures text and controls with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Measuring {
+    /// The platform: the content gives the core its measurer and metrics.
+    Platform,
+    /// What the core has already.
+    Given,
+}
+
+/// The content is in the middle of a change, and cannot tell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InUse;
+
+/// Where the content of a window is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    /// The client area without the menu bar and the toolbar, in pixels.
+    pub rect: RECT,
+    /// 96 for a scale of 1.
+    pub dpi: u32,
+}
+
+/// What the content does with a message ([`Content::offer`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Offered {
+    /// It used it: nothing more.
+    Used,
+    /// Not for the steps of the window: deliver it. `walk`: after
+    /// [`Content::walk`].
+    Pass { walk: bool },
+    /// A key it leaves to the steps of the window (key equivalents, the
+    /// menu's shortcuts, the default and cancel buttons).
+    NotTaken(Deliver),
+}
+
+impl Offered {
+    /// A key that nothing in the content has a use for. Return is dropped then
+    /// where no step takes it: the dialog manager would click the focused push
+    /// button with it, which the contract forbids.
+    pub(super) fn left(key: Key, modifiers: Modifiers) -> Self {
+        Offered::NotTaken(match key == Key::Enter && modifiers.is_empty() {
+            true => Deliver::Never,
+            false => Deliver::After,
+        })
+    }
+}
+
+/// When a key that the content left is delivered to the control.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deliver {
+    /// After the steps, if none took it.
+    After,
+    /// Before them; a control uses it too. No step then if that opened or
+    /// closed a dialog.
+    Before,
+    /// It is not.
+    Never,
+}
+
+/// The steps in which a key clicks something ([`Content::key_target`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyStep {
+    /// A key equivalent. Before the menu's shortcuts.
+    Equivalent,
+    /// What Return and Escape press. After them.
+    Role,
+}
+
+/// What became of the focus ([`Content::focus`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Focused {
+    Moved,
+    /// It has it once nothing is over it any more.
+    SetAside,
+}
+
+/// Where the focus comes into the content ([`Content::enter`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Enter {
+    First,
+    Last,
+}
+
+/// A web page whose keyboard a menu has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Lent {
+    pub widget: WidgetId,
+    /// The window to give the focus back to.
+    pub hwnd: HWND,
+}
+
+/// The modal surfaces shown in a window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Modal {
+    pub topmost: Option<WidgetId>,
+    /// What they leave of the toolbar, together; `None` without one.
+    pub toolbar: Option<ModalToolbar>,
+}
+
+/// Where a widget is ([`Content::bounds`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bounds {
+    pub window: WindowId,
+    /// On the screen, in pixels.
+    pub rect: RECT,
+    /// Whether the user can reach it: shown, and behind no modal surface.
+    pub shows: bool,
+}
+
+/// The commands of the Edit menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edit {
+    Undo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+
+impl Edit {
+    /// Send it to the control `to`, a window of this thread.
+    pub(super) fn send(self, to: HWND) {
+        let (msg, wparam, lparam) = match self {
+            Edit::Undo => (WM_UNDO, 0, 0),
+            Edit::Cut => (WM_CUT, 0, 0),
+            Edit::Copy => (WM_COPY, 0, 0),
+            Edit::Paste => (WM_PASTE, 0, 0),
+            Edit::Delete => (WM_CLEAR, 0, 0),
+            Edit::SelectAll => (EM_SETSEL, 0, -1),
+        };
+        // SAFETY: a plain message to a window of this thread.
+        unsafe {
+            SendMessageW(to, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
+        }
+    }
+}
+
+/// What of the shell's lies over the content.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Strips {
+    /// The menu bars and toolbars.
+    Bars,
+    /// The buttons of a custom title bar.
+    Captions,
+}
+
+/// A window as the content sees it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct View {
+    pub hwnd: HWND,
+    pub dpi: u32,
+    /// The top of the content in the client area, in pixels.
+    pub top: i32,
+    pub(super) palette: Palette,
+}
+
+impl View {
+    /// Whether the window is dark.
+    pub fn is_dark(&self) -> bool {
+        self.palette.is_dark()
+    }
+
+    /// Whether it has the colours of a high contrast theme.
+    pub fn is_high_contrast(&self) -> bool {
+        self.palette == Palette::HighContrast
+    }
+}
+
+/// The shell, for the content. From any turn, unless it says otherwise.
+#[derive(Clone)]
+pub struct Shell {
+    pub(super) shared: Rc<Shared>,
+}
+
+impl Shell {
+    pub(super) fn new(shared: Rc<Shared>) -> Self {
+        Shell { shared }
+    }
+
+    /// Queue `event`. It is told after what is being handled now.
+    pub fn emit(&self, event: Event) {
+        super::dispatch::queue_event(&self.shared, event);
+    }
+
+    /// Queue `event`, and tell the core all that is queued unless something
+    /// is being told already or a [`Hold`] is there: then as [`Shell::emit`].
+    pub fn deliver_now(&self, event: Event) {
+        super::dispatch::dispatch_event(&self.shared, event);
+    }
+
+    /// Queue `event` in the middle of a batch, whose end the loop comes to.
+    pub fn push(&self, event: Event) {
+        super::dispatch::push(&self.shared, event);
+    }
+
+    /// Tell the core now what is queued, and do what is due with the queue
+    /// empty ([`Content::idle`]), unless something is being told already.
+    pub fn deliver_queued(&self) {
+        super::dispatch::pump(&self.shared);
+    }
+
+    /// Whether an event is being told or a batch applied.
+    pub fn is_telling(&self) -> bool {
+        self.shared.dispatching.get()
+    }
+
+    /// Nothing is told while the guard is there.
+    pub fn hold(&self) -> Hold {
+        Hold::enter(&self.shared)
+    }
+
+    /// The core, to ask it. Events go by [`Shell::emit`] and the others.
+    pub fn core(&self) -> &UiCore {
+        &self.shared.core
+    }
+
+    /// Put the shell's own over the content of every window.
+    pub fn strips_on_top(&self, which: Strips) {
+        match which {
+            Strips::Bars => super::command_bar::raise_bars(&self.shared),
+            Strips::Captions => super::chrome::raise_captions(&self.shared),
+        }
+    }
+
+    /// A modal surface came to `window`, which leaves `toolbar` of its
+    /// toolbar. What the user did before it is not done after it.
+    pub fn modal_came(&self, window: WindowId, toolbar: ModalToolbar) {
+        self.shared.came.note(window, toolbar);
+    }
+
+    /// Whether the toolbar of `window`, and all that is asked for by the
+    /// window's side, takes nothing: a modal surface covers it, or an alert
+    /// or a file dialog.
+    pub fn blocked(&self, window: WindowId) -> bool {
+        super::command_bar::blocked(&self.shared, window)
+    }
+
+    /// Whether `hwnd` is the toolbar of a window or something in it: of which.
+    pub fn strip_window(&self, hwnd: HWND) -> Option<WindowId> {
+        super::command_bar::window_of(&self.shared, hwnd)
+    }
+
+    /// Whether an input method has marked text in a toolbar's field that has
+    /// the focus.
+    pub fn strip_composing(&self) -> bool {
+        // SAFETY: a plain query.
+        super::command_bar::composing_field(&self.shared, unsafe { GetFocus() })
+    }
+
+    /// Whether a menu has the keyboard of a web page ([`Content::lend`]).
+    pub fn has_lent(&self) -> bool {
+        super::drawn_menu::borrows_focus(&self.shared)
+            || super::drawn_menu_bar::borrows_focus(&self.shared)
+    }
+
+    /// The user asks for a menu: `event`, with whether the keyboard did.
+    /// The caller has asked [`Shell::blocked`].
+    pub fn menu_asked(&self, event: Event, by_keyboard: bool) {
+        self.shared.menus.borrow_mut().by_keyboard = by_keyboard;
+        self.deliver_now(event);
+        self.shared.menus.borrow_mut().by_keyboard = false;
+    }
+
+    /// Start or stop the clock of the animations ([`Content::tick`]).
+    pub fn clock(&self, runs: bool) {
+        super::lifecycle::animation_clock(&self.shared, runs);
+    }
+
+    /// Widget `widget` goes: a menu of its ends, with no report.
+    pub fn gone(&self, widget: WidgetId) {
+        super::menus::widget_destroyed(&self.shared, widget);
+    }
+
+    /// Something was hidden, or a modal surface came: a menu whose widget the
+    /// user does not reach any more ends ([`Content::bounds`]).
+    pub fn hidden(&self) {
+        super::menus::close_out_of_reach(&self.shared);
+    }
+
+    /// A web page got the focus. If the user pressed it, that was outside of
+    /// an open menu.
+    pub fn page_focused(&self) {
+        super::drawn_menu::page_focused(&self.shared);
+    }
+
+    /// Window `window`, if it is there and can be looked at now.
+    pub fn view(&self, window: WindowId) -> Option<View> {
+        let st = self.shared.state.try_borrow().ok()?;
+        let w = st.shell.windows.get(&window.0)?;
+        Some(View {
+            hwnd: w.hwnd,
+            dpi: w.dpi,
+            top: super::command_bar::content_top_px(&st, window),
+            palette: w.palette,
+        })
+    }
+
+    /// The window whose top-level handle `hwnd` is.
+    pub fn window_at(&self, hwnd: HWND) -> Option<WindowId> {
+        let st = self.shared.state.try_borrow().ok()?;
+        st.shell.window_ids.get(&key(hwnd)).copied()
+    }
+
+    /// End the session with `error`.
+    pub fn fail(&self, error: AluError) {
+        *self.shared.error.borrow_mut() = Some(error);
+        self.shared.quit.set(true);
+        super::procs::wake_loop(&self.shared);
+    }
+
+    /// Whether the session is ending: nothing is told any more.
+    pub fn is_ending(&self) -> bool {
+        self.shared.quit.get()
+    }
+}
+
+/// While one is there, events are queued and nothing is told: a field handles
+/// the loss of the focus, say, and Windows is in the middle of the change, so
+/// an app's handler that ran now, and moved the focus itself, would be
+/// overruled by what Windows has yet to do. When the last one goes the loop
+/// comes to what waits.
+pub struct Hold {
+    shared: Rc<Shared>,
+}
+
+impl Hold {
+    pub(super) fn enter(shared: &Rc<Shared>) -> Self {
+        shared.leaving.set(shared.leaving.get() + 1);
+        Hold {
+            shared: shared.clone(),
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.shared.leaving.set(self.shared.leaving.get() - 1);
+        super::dispatch::wake_for_pending(&self.shared);
+    }
+}
+
+/// The turn in which the queue is empty ([`Content::idle`]).
+pub struct Turn {
+    shared: Rc<Shared>,
+}
+
+impl Turn {
+    pub(super) fn new(shared: Rc<Shared>) -> Self {
+        Turn { shared }
+    }
+
+    /// Tell the core `event` and apply its answer, before anything else.
+    /// `false`: the session ends.
+    pub fn tell(&self, event: Event) -> bool {
+        super::dispatch::tell(&self.shared, event);
+        !self.shared.quit.get()
+    }
+}

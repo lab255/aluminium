@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
     ColorValue, Icon, MenuItemStyle, NativeMenu, NativeMenuEntry, NativeMenuItem, Rgba,
-    StatusItemId, ToolbarItemId, WidgetId, WidgetKind, WindowId,
+    StatusItemId, ToolbarItemId, WidgetId, WindowId,
 };
 use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace};
 
@@ -45,6 +45,7 @@ use super::appearance;
 use super::draw::{paint_marks, Mark};
 use super::driver::MenuPick;
 use super::fonts::{make_font, Font};
+use super::line::Lent;
 use super::palette::{self, composite, Palette};
 use super::state::Shared;
 use super::util::{colorref, key, signed_x, signed_y, wheel_delta, wide};
@@ -185,7 +186,7 @@ struct Open {
     /// What the pointer rests on, waiting for [`HOVER_TIMER`]: a level and
     /// a row of it, if any can be highlighted there.
     resting: Option<(usize, Option<usize>)>,
-    borrowed: Option<Borrowed>,
+    borrowed: Option<Lent>,
     /// How it is about to end, decided where it could not be closed
     /// ([`end_soon`]).
     ending: Option<End>,
@@ -227,13 +228,6 @@ impl Level {
             .row_area(row, &self.view())
             .offset(self.area.x, self.area.y)
     }
-}
-
-/// A web view's focus while a menu is open.
-#[derive(Clone, Copy)]
-struct Borrowed {
-    view: WidgetId,
-    host: HWND,
 }
 
 /// How the menu looks, and what the system's colours are there.
@@ -518,22 +512,15 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
     }
 }
 
-/// The web view in `owner` that has the keyboard focus.
-fn page_focus(shared: &Shared, owner: HWND) -> Option<Borrowed> {
+/// The web page in `owner` that has the keyboard focus.
+fn page_focus(shared: &Shared, owner: HWND) -> Option<Lent> {
+    let page = shared.content().lend()?;
     let mut st = shared.state.try_borrow_mut().ok()?;
-    // SAFETY: a plain query.
-    let focus = unsafe { GetFocus() };
-    let view = super::widget_focus::focus_owner(&st, focus)?;
-    let w = st.content.widgets.get(&view.0)?;
-    if w.kind != WidgetKind::WebView {
-        return None;
-    }
-    let host = w.hwnd;
     // If the window is left with the menu open, the page has the focus when
     // it is active again.
     let window = st.shell.window_ids.get(&key(owner)).copied()?;
-    st.shell.windows.get_mut(&window.0)?.last_focus = host;
-    Some(Borrowed { view, host })
+    st.shell.windows.get_mut(&window.0)?.last_focus = page.hwnd;
+    Some(page)
 }
 
 /// The work area the menu has, and the DPI it is drawn at: the monitor's
@@ -852,18 +839,16 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
 /// Give a page its focus back, if it is still there, nothing else took it
 /// and its window is still the active one. (Otherwise the window does when it
 /// is active again: `last_focus`.)
-fn give_back(shared: &Shared, owner: HWND, borrowed: Borrowed) {
-    let there = shared.state.try_borrow().is_ok_and(|st| {
-        let widget = st.content.widgets.get(&borrowed.view.0);
-        widget.is_some_and(|w| w.hwnd == borrowed.host)
-            && st.shell.window_ids.contains_key(&key(owner))
-    });
+fn give_back(shared: &Shared, owner: HWND, borrowed: Lent) {
+    let state = shared.state.try_borrow();
+    let there = state.is_ok_and(|st| st.shell.window_ids.contains_key(&key(owner)))
+        && shared.content().still_lent(&borrowed);
     // SAFETY: plain queries, and a focus change on a live window of this
     // thread, which hands the focus on to its page (`web_view.rs`).
     unsafe {
         let kept = GetActiveWindow() == owner && GetFocus() == owner;
-        if there && kept && IsWindowVisible(borrowed.host).as_bool() {
-            let _ = SetFocus(Some(borrowed.host));
+        if there && kept && IsWindowVisible(borrowed.hwnd).as_bool() {
+            let _ = SetFocus(Some(borrowed.hwnd));
         }
     }
 }
@@ -1041,13 +1026,7 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
         return;
     }
     // Not a report that comes late, of the focus the menu borrowed.
-    let in_page = shared.state.try_borrow().is_ok_and(|st| {
-        // SAFETY: a plain query.
-        let focus = super::widget_focus::focus_owner(&st, unsafe { GetFocus() });
-        let widget = focus.and_then(|id| st.content.widgets.get(&id.0));
-        widget.is_some_and(|w| w.kind == WidgetKind::WebView)
-    });
-    if in_page {
+    if shared.content().lend().is_some() {
         dismiss(shared);
     }
 }

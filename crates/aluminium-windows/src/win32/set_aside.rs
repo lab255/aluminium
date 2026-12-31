@@ -30,13 +30,13 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, ModalToolbar, PointerPhase, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::modals::Began;
 use super::state::{Shared, State};
 use super::util::key;
 use super::widget_focus::{can_take_focus, focus_owner, focus_window};
-use super::widget_keys::{behind_modal, over_toolbar, topmost_modal};
+use super::widget_keys::{behind_modal, topmost_modal};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -221,10 +221,6 @@ pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
         | Event::CellText { id, .. }
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
-        Event::ToolbarAction { window, .. } => {
-            !ModalToolbar::lets_through(over_toolbar(&st, *window), false)
-                || began.is_over_bar(shared, *window)
-        }
         _ => false,
     }
 }
@@ -408,7 +404,7 @@ fn leave(shared: &Shared, focus: HWND) {
     }
     // Before the focus goes, when the field would take the text. A field that
     // composes nothing is not touched: the user can undo in it after.
-    if super::keyboard::composing_focus(shared) {
+    if super::offer::composing(shared) || super::command_bar::composing_field(shared, focus) {
         super::input_method::cancel(focus);
     }
 }

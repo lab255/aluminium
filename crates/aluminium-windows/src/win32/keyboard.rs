@@ -4,63 +4,34 @@
 //! messages before the dialog manager sees them.
 //!
 //! * While the IME owns the key (`VK_PROCESSKEY`), nothing here runs.
-//! * The focused control handles its own keys as usual (the message goes
-//!   on to `IsDialogMessageW` and the control). Which keys it keeps is
-//!   decided by `logic::focused_key`, which mirrors the reference.
-//! * A focusable surface reports every key as `KeyDown`; plain Space then
-//!   clicks it if it is clickable and still focused.
+//! * What has the focus in the content takes its keys first
+//!   ([`Content::offer`](super::line::Content::offer)).
 //! * A key the focused widget passes on activates the first visible,
 //!   enabled button whose `KeyEquivalent` matches, else plain Return the
 //!   window's `Default` button and plain Escape its `Cancel` button. A
 //!   text input's Return reaches the `EDIT` first (it submits), then the
 //!   default button, in that order.
-//! * Where the focused control owns Return (`ReturnKey::FocusedControl`,
-//!   Windows' idiom), a focused push button or clickable surface takes
-//!   plain Return: it clicks, and the default button does not fire. The
-//!   focused push button carries the default emphasis (`BS_DEFPUSHBUTTON`)
-//!   while it has focus (`sync_default_emphasis`), as in dialogs.
 //! * Plain Return that nothing takes is dropped: the dialog manager would
 //!   otherwise click the focused push button, which the contract forbids.
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, TextTabPress, WidgetId, WidgetKind,
-};
-use aluminium_core::theme::ReturnKey;
+use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
 use super::dispatch::dispatch_event;
+use super::line::{Content, Deliver, InUse, KeyStep, Offered};
 use super::modals::Began;
-use super::state::Shared;
-use super::widget_focus::{can_take_focus, focus_owner};
-use super::widget_keys::{
-    click_matching_button, move_on, reach, root_matches, root_modal, topmost_modal,
-};
+use super::util::key;
 use super::window::{message_key, modifiers_now};
+use super::Shared;
 use crate::logic::{focused_key, FocusedKey};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Controls::EM_REPLACESEL;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_PROCESSKEY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageW, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSKEYDOWN,
+    DispatchMessageW, GetAncestor, TranslateMessage, GA_ROOT, MSG, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_SYSCHAR, WM_SYSKEYDOWN,
 };
-
-/// What the loop does with a key message after [`before_dispatch`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum KeyRoute {
-    /// Not a key this module handles: process it as usual.
-    Normal,
-    /// Handled here: do not process it further.
-    Consumed,
-    /// Process it as usual, then call [`after_dispatch`] with this key and
-    /// the modal surfaces as they were before it was processed.
-    ThenButtons(Key, Modifiers, Before),
-    /// The focused input is composing: the key belongs to the input method,
-    /// so it goes straight to the control (no dialog navigation, no key
-    /// dispatch to the core).
-    ToInputMethod,
-}
 
 /// The shortcut that key message `msg` is.
 pub(super) fn message_shortcut(msg: &MSG) -> Option<aluminium_core::protocol::Shortcut> {
@@ -71,272 +42,172 @@ pub(super) fn message_shortcut(msg: &MSG) -> Option<aluminium_core::protocol::Sh
     ))
 }
 
-/// Whether the control with keyboard focus belongs to an input that is
-/// composing (between `WM_IME_STARTCOMPOSITION` and its end).
-pub(super) fn composing_focus(shared: &Shared) -> bool {
-    let Ok(st) = shared.state.try_borrow() else {
-        return false;
-    };
-    // SAFETY: plain query.
-    let focus = unsafe { GetFocus() };
-    focus_owner(&st, focus)
-        .and_then(|id| st.content.widgets.get(&id.0))
-        .is_some_and(|w| w.composing)
-        // A command bar's search field (`command_bar.rs`).
-        || super::command_bar::composing_field(&st, focus)
+/// Whether an input method has marked text in what has the focus, of the
+/// content or the toolbar.
+pub(super) fn composing_focus(shared: &Shared, window: WindowId, msg: &MSG) -> bool {
+    // The content is asked each time: it follows the keys.
+    let content = shared.content().composing(window, msg);
+    // SAFETY: a plain query.
+    content || super::command_bar::composing_field(shared, unsafe { GetFocus() })
 }
 
-/// Route a key message of window `root` before the dialog manager.
-pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> KeyRoute {
-    if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
-        super::cell_grid::key_seen(shared, msg.hwnd);
+/// The window `msg` is for, and its handle: one of the session's, or a popup
+/// of the content's in one.
+fn window_of(shared: &Shared, msg: &MSG) -> Option<(WindowId, HWND)> {
+    if msg.hwnd.0.is_null() {
+        return None;
     }
-    if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && composing_focus(shared) {
-        return KeyRoute::ToInputMethod;
+    // SAFETY: plain window-manager query.
+    let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+    let ours = {
+        let st = shared.state.try_borrow().ok()?;
+        st.shell.window_ids.get(&key(root)).copied()
+    };
+    match ours {
+        Some(window) => Some((window, root)),
+        None => {
+            let window = shared.content().owns(root)?;
+            let st = shared.state.try_borrow().ok()?;
+            Some((window, st.shell.windows.get(&window.0)?.hwnd))
+        }
     }
+}
+
+/// Deliver `msg`, which no menu and no alert took: first by the contract's
+/// order for a key, else to the walk of the focus and the control it is for.
+pub(super) fn deliver(shared: &Rc<Shared>, msg: &MSG) {
+    let content = shared.content();
+    let Some((window, root)) = window_of(shared, msg) else {
+        if content.offer(None, msg, None) != Offered::Used {
+            pass_on(msg);
+        }
+        return;
+    };
+    if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && composing_focus(shared, window, msg) {
+        // It belongs to the input method: straight to the control, with no
+        // step of ours.
+        return pass_on(msg);
+    }
+    let press = pressed(msg);
+    let before = press.map(|_| Before::now(shared, window));
+    // The toolbar: its buttons, its search field (typed into as a text input
+    // is) and F6 between the bar and the content.
+    let bar = press.and_then(|(key, modifiers)| {
+        super::command_bar::route_key(shared, root, key, modifiers, || {
+            match focused_key(WidgetKind::TextInput, key, modifiers) {
+                FocusedKey::Consumed => Offered::Pass { walk: true },
+                FocusedKey::ThenContinue => Offered::NotTaken(Deliver::Before),
+                FocusedKey::Continue => Offered::left(key, modifiers),
+            }
+        })
+    });
+    let offered = bar.unwrap_or_else(|| content.offer(Some(window), msg, press));
+    let go = |walk: bool| {
+        // Alt and a letter on a window with a menu bar, itself focused
+        // (nothing inside it has the focus), is the bar's, not the dialog
+        // manager's: it would swallow it, and the window would never see
+        // the bar's key (`SC_KEYMENU`). A window with no bar keeps the
+        // dialog manager's handling.
+        let menu_has_it =
+            msg.hwnd == root && msg.message == WM_SYSCHAR && super::chrome::has_menu_bar(root);
+        if !(walk && content.walk(window, msg, menu_has_it)) {
+            pass_on(msg);
+        }
+    };
+    let steps = |(key, modifiers)| steps(shared, &*content, window, root, key, modifiers);
+    match (offered, press) {
+        (Offered::Used, _) => {}
+        (Offered::Pass { walk }, _) => go(walk),
+        // Only a key has steps.
+        (Offered::NotTaken(_), None) => go(true),
+        (Offered::NotTaken(Deliver::After), Some(press)) => {
+            if !steps(press) {
+                go(true);
+            }
+        }
+        (Offered::NotTaken(Deliver::Never), Some(press)) => {
+            steps(press);
+        }
+        // The control uses it too; what it opened or closed owns the key.
+        (Offered::NotTaken(Deliver::Before), Some(press)) => {
+            go(true);
+            if !before.is_some_and(|before| before.has_changed(shared, window)) {
+                steps(press);
+            }
+        }
+    }
+}
+
+/// Translate and dispatch `msg` as any loop does.
+fn pass_on(msg: &MSG) {
+    // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
+    unsafe {
+        let _ = TranslateMessage(msg);
+        DispatchMessageW(msg);
+    }
+}
+
+/// The key `msg` presses, with the modifiers held, unless the input method has
+/// it or the protocol has no name for it.
+fn pressed(msg: &MSG) -> Option<(Key, Modifiers)> {
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
-        return KeyRoute::Normal;
+        return None;
     }
     if msg.wParam.0 as u16 == VK_PROCESSKEY.0 {
-        return KeyRoute::Normal; // the input method has it
+        return None;
     }
-    let Some(key) = message_key(msg) else {
-        return KeyRoute::Normal;
-    };
-    let modifiers = modifiers_now();
-    // The command bar: its buttons, its search field (typed into as a text
-    // input is) and F6 between the bar and the content.
-    let bar = super::command_bar::route_key(shared, root, key, modifiers, || {
-        match focused_key(WidgetKind::TextInput, key, modifiers) {
-            FocusedKey::Consumed => KeyRoute::Normal,
-            FocusedKey::ThenContinue => {
-                KeyRoute::ThenButtons(key, modifiers, Before::now(shared, root))
-            }
-            FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
-        }
-    });
-    if let Some(route) = bar {
-        return route;
-    }
-    let behind_modal;
-    let focused = {
-        let Ok(st) = shared.state.try_borrow() else {
-            return KeyRoute::Normal;
-        };
-        // SAFETY: plain query.
-        let focus = unsafe { GetFocus() };
-        let owner = focus_owner(&st, focus);
-        // Behind a modal surface no control gets a key at all (not even as a
-        // native message). With the focus on the window itself
-        // (`set_aside.rs`) the dialog manager would take the arrows and the
-        // letters to the controls there. The system's own go on (Alt+F4).
-        let on_window = || {
-            let window = st.shell.window_ids.get(&super::util::key(root));
-            focus == root
-                && msg.message == WM_KEYDOWN
-                && window.is_some_and(|w| topmost_modal(&st, *w).is_some())
-        };
-        behind_modal = match owner {
-            Some(id) => st.content.widgets.get(&id.0).is_some_and(|w| {
-                root_matches(&st, w.window, root)
-                    && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
-            }),
-            None => on_window(),
-        };
-        owner
-            .filter(|id| {
-                st.content.widgets.get(&id.0).is_some_and(|w| {
-                    // A focused control behind a modal surface gets no key:
-                    // it goes on to the modal's roles.
-                    root_matches(&st, w.window, root)
-                        && reach(&st, w.window).is_none_or(|r| r.has(&st, *id))
-                })
-            })
-            .and_then(|id| {
-                st.content
-                    .widgets
-                    .get(&id.0)
-                    .map(|w| (id, w.kind, w.focusable, w.clickable))
-            })
-    };
-    // A handler that shows or closes a modal surface while the key is
-    // dispatched owns the key: it goes no further (one key, one owner).
-    let before = Before::now(shared, root);
-    match focused {
-        Some((id, WidgetKind::Surface, true, clickable)) => {
-            dispatch_event(shared, Event::KeyDown { id, key, modifiers });
-            if shared.core.key_consumed() {
-                super::cues::show(root);
-            }
-            // A key the surface's handler consumed goes no further: not a
-            // click, key equivalent or button role.
-            if shared.core.key_consumed() || before.has_changed(shared, root) {
-                return KeyRoute::Consumed;
-            }
-            // The KeyDown handler ran app code: activate only if the surface
-            // still has focus and can take it.
-            let still = shared.reported_focus.get() == Some(id)
-                && shared.state.try_borrow().is_ok_and(|st| {
-                    // A disabled role surface (`Prop::Enabled(false)`
-                    // reaches only its themed state) does not press.
-                    can_take_focus(&st, id)
-                        && st
-                            .content
-                            .widgets
-                            .get(&id.0)
-                            .is_some_and(|w| w.a11y.themed.enabled)
-                });
-            // Space presses it everywhere; plain Return too where the
-            // focused control owns Return (Windows: "Who owns Return").
-            let presses = key == Key::Space
-                || (key == Key::Enter && shared.core.return_key() == ReturnKey::FocusedControl);
-            if clickable && presses && modifiers.is_empty() && still {
-                dispatch_event(shared, Event::Clicked { id });
-                return KeyRoute::Consumed;
-            }
-            buttons_or_normal(shared, root, key, modifiers)
-        }
-        // Where the focused control owns Return, a focused push button
-        // takes plain Return: it clicks, and the default button does not
-        // fire (the dialog manager would otherwise send its own command).
-        Some((id, WidgetKind::Button, _, _))
-            if key == Key::Enter
-                && modifiers.is_empty()
-                && shared.core.return_key() == ReturnKey::FocusedControl =>
-        {
-            // In a dialog, Return runs no destructive action: Space does.
-            let usable = shared.state.try_borrow().is_ok_and(|st| {
-                let role = st.content.widgets.get(&id.0).map(|w| w.button_role);
-                can_take_focus(&st, id)
-                    && (before.modal.is_none() || role != Some(ButtonRole::Destructive))
-            });
-            if usable {
-                dispatch_event(shared, Event::Clicked { id });
-            }
-            KeyRoute::Consumed
-        }
-        // A cell grid (`cell_grid/keys.rs`): step 1, the layout's text and
-        // the IME; else the core, then the window's steps.
-        Some((id, WidgetKind::CellGrid, _, _)) => {
-            if let Some(route) = super::cell_grid::keys::step_one(shared, id, msg, modifiers) {
-                return route;
-            }
-            super::cell_grid::keys::to_core(shared, id, key, modifiers);
-            if shared.core.key_consumed() || before.has_changed(shared, root) {
-                return KeyRoute::Consumed;
-            }
-            buttons_or_normal(shared, root, key, modifiers)
-        }
-        // A drawn table (`table/input.rs`): its keys, then the rest.
-        Some((id, WidgetKind::Table, _, _)) => {
-            if super::table::input::key(shared, id, key, modifiers) {
-                KeyRoute::Consumed
-            } else {
-                buttons_or_normal(shared, root, key, modifiers)
-            }
-        }
-        // A character selects in a drop-down, unless something takes it.
-        Some((_, WidgetKind::Select, _, _))
-            if matches!(key, Key::Character(_))
-                && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT =>
-        {
-            let route = buttons_or_normal(shared, root, key, modifiers);
-            if route == KeyRoute::Normal {
-                super::cues::show(root);
-            }
-            route
-        }
-        // Tab in a text area, by its `TextTabKey`.
-        Some((id, WidgetKind::TextArea, _, _)) if key == Key::Tab => {
-            let press = shared.state.try_borrow().ok().and_then(|st| {
-                let w = st.content.widgets.get(&id.0)?;
-                w.tab_key.press(key, modifiers, can_take_focus(&st, id))
-            });
-            match press {
-                Some(TextTabPress::Types) => {
-                    // The EDIT would first ask a dialog that is not there.
-                    // Undoable, and reported (`EN_CHANGE`), as typing is.
-                    // SAFETY: a live window of this thread; the text
-                    // outlives the call.
-                    unsafe {
-                        let text = windows::core::w!("\t");
-                        let (undo, text) = (WPARAM(1), LPARAM(text.as_ptr() as isize));
-                        SendMessageW(GetFocus(), EM_REPLACESEL, Some(undo), Some(text));
-                    }
-                    KeyRoute::Consumed
-                }
-                Some(TextTabPress::Nothing) => KeyRoute::Consumed,
-                Some(TextTabPress::LeavesFirst { forward }) => {
-                    super::cues::show(root);
-                    move_on(shared, root, !forward);
-                    KeyRoute::Consumed
-                }
-                Some(TextTabPress::Leaves { .. }) | None => {
-                    buttons_or_normal(shared, root, key, modifiers)
-                }
-            }
-        }
-        Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
-            FocusedKey::Consumed => KeyRoute::Normal,
-            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, before),
-            FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
-        },
-        None => match buttons_or_normal(shared, root, key, modifiers) {
-            // Only Tab (which moves focus) still reaches the dialog
-            // manager; anything else would type into the control behind.
-            KeyRoute::Normal if behind_modal && key != Key::Tab => KeyRoute::Consumed,
-            route => route,
-        },
-    }
+    Some((message_key(msg)?, modifiers_now()))
 }
 
-/// Steps 3 and 4 for a key nothing focused consumed: click the matching
-/// button, or let the message go on (dropping a plain Return nothing took).
-fn buttons_or_normal(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) -> KeyRoute {
-    if click_matching_button(shared, root, key, modifiers) {
-        return KeyRoute::Consumed;
-    }
-    if key == Key::Enter && modifiers.is_empty() {
-        KeyRoute::Consumed
-    } else {
-        KeyRoute::Normal
-    }
-}
-
-/// After a `ThenButtons` key was processed by the focused control: the
-/// buttons step, unless processing it showed or closed a modal surface
-/// (since `before`), which then owns the key.
-pub(super) fn after_dispatch(
+/// Steps 3 to 4 for window `root`: click the button whose key equivalent
+/// is `key`, else let a menu item's shortcut take it (`menus.rs`), else
+/// click the button the key's role activates. Whether anything did.
+fn steps(
     shared: &Rc<Shared>,
+    content: &dyn Content,
+    window: WindowId,
     root: HWND,
     key: Key,
     modifiers: Modifiers,
-    before: Before,
-) {
-    if before.has_changed(shared, root) {
-        return;
+) -> bool {
+    let there = shared.state.try_borrow();
+    if !there.is_ok_and(|st| st.shell.windows.contains_key(&window.0)) {
+        return false;
     }
-    click_matching_button(shared, root, key, modifiers);
+    let hit = match content.key_target(window, key, modifiers, KeyStep::Equivalent) {
+        // It cannot be told what is behind a dialog: nothing.
+        Err(InUse) => return false,
+        Ok(Some(id)) => Some(id),
+        Ok(None) if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
+        Ok(None) => content
+            .key_target(window, key, modifiers, KeyStep::Role)
+            .unwrap_or(None),
+    };
+    if let Some(id) = hit {
+        dispatch_event(shared, Event::Clicked { id });
+    }
+    hit.is_some()
 }
 
 /// The modal surfaces of a window as a key came to it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Before {
+struct Before {
     /// The topmost one.
-    modal: Option<WidgetId>,
+    modal: Result<Option<WidgetId>, InUse>,
     began: Began,
 }
 
 impl Before {
-    fn now(shared: &Shared, root: HWND) -> Self {
+    fn now(shared: &Shared, window: WindowId) -> Self {
         Before {
-            modal: root_modal(shared, root),
+            modal: shared.content().modal(window).map(|modal| modal.topmost),
             began: Began::now(shared),
         }
     }
 
-    /// Whether one was shown or closed since in window `root`, or both.
-    fn has_changed(self, shared: &Shared, root: HWND) -> bool {
-        root_modal(shared, root) != self.modal || !self.began.goes_on(shared, root)
+    /// Whether one was shown or closed since in `window`, or both, or that
+    /// cannot be told: it owns the key then.
+    fn has_changed(&self, shared: &Shared, window: WindowId) -> bool {
+        let now = Before::now(shared, window);
+        now.modal.is_err() || now.modal != self.modal || self.began.is_over(shared, window)
     }
 }

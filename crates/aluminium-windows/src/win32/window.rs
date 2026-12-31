@@ -5,11 +5,16 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{Key, Modifiers};
+use aluminium_core::AluError;
 
 use super::util::hiword_w;
 use crate::logic::key_from_vk;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::Accessibility::UiaReturnRawElementProvider;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLL, EM_SETSEL, EM_UNDO, NMHDR, UDN_DELTAPOS,
@@ -19,14 +24,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetWindowLongW, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK,
-    CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, MSG, WM_CAPTURECHANGED, WM_CHAR,
-    WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS,
-    WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT,
-    WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL, WS_CHILD,
-    WS_VISIBLE,
+    GetAncestor, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
+    BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, IDC_ARROW, MSG,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX,
+    WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST,
+    WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY,
+    WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO,
+    WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
@@ -327,4 +332,38 @@ pub(super) fn message_key(msg: &MSG) -> Option<Key> {
     // Bit 31 marks a dead key; its character is still the key's.
     let mapped = char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| *c != '\0');
     key_from_vk(vk, mapped)
+}
+
+/// Register window class `name`; one that is there already is taken as it is.
+/// None redraws on resize (no `CS_HREDRAW`/`CS_VREDRAW`): children are moved
+/// explicitly and repaint themselves, so a full-window invalidation on every
+/// live-resize tick would only add flicker.
+pub(super) fn register_class(
+    hinstance: HINSTANCE,
+    name: PCWSTR,
+    wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    background: HBRUSH,
+) -> Result<(), AluError> {
+    // SAFETY: IDC_ARROW is a stock cursor resource id.
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }
+        .map_err(|e| AluError::Backend(format!("LoadCursorW failed: {e}")))?;
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinstance,
+        hCursor: cursor,
+        hbrBackground: background,
+        lpszClassName: name,
+        ..Default::default()
+    };
+    // SAFETY: wc is fully initialized and outlives the call.
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        // SAFETY: reads the calling thread's last-error slot.
+        if unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(AluError::Backend(format!(
+                "RegisterClassW failed: {}",
+                windows::core::Error::from_thread()
+            )));
+        }
+    }
+    Ok(())
 }

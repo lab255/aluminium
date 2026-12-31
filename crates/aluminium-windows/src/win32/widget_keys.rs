@@ -3,14 +3,13 @@
 //! the walk of Tab. In which order a key is offered is `keyboard.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, ModalToolbar, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
+    ButtonRole, Key, ModalToolbar, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 
-use super::dispatch::dispatch_event;
+use super::line::{InUse, KeyStep, Modal};
 use super::order::document_children;
 use super::state::{Shared, State};
 use super::util::key;
@@ -46,42 +45,36 @@ pub(super) fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
         .is_some_and(|w| w.hwnd == root)
 }
 
-/// Steps 3 to 4 for window `root`: click the button whose key equivalent
-/// is `key`, else let a menu item's shortcut take it (`menus.rs`), else
-/// click the button the key's role activates. Whether anything did.
-pub(super) fn click_matching_button(
-    shared: &Rc<Shared>,
-    root: HWND,
+/// What in `window` a key clicks at `step` (`keyboard.rs`), of what is in
+/// reach of its modal surfaces.
+pub(super) fn key_target(
+    shared: &Shared,
+    window: WindowId,
     key: Key,
     modifiers: Modifiers,
-) -> bool {
-    let buttons = {
-        let Ok(st) = shared.state.try_borrow() else {
-            return false;
-        };
-        let Some(window) = st
-            .shell
-            .windows
-            .iter()
-            .find(|(_, w)| w.hwnd == root)
-            .map(|(id, _)| WindowId(*id))
-        else {
-            return false;
-        };
-        let mut keyed = KeyTargets::default();
-        collect_key_targets(shared, &st, NativeParent::Window(window), &mut keyed);
-        // While a modal surface is shown, only what is in reach counts.
-        if let Some(reach) = reach(&st, window) {
-            for found in [
-                &mut keyed.buttons,
-                &mut keyed.equivalents,
-                &mut keyed.surfaces,
-            ] {
-                found.retain(|b| reach.has(&st, b.id));
-            }
+    step: KeyStep,
+) -> Result<Option<WidgetId>, InUse> {
+    // The others press no role.
+    let presses = modifiers.is_empty() && matches!(key, Key::Enter | Key::Escape);
+    if step == KeyStep::Role && !presses {
+        return Ok(None);
+    }
+    let st = shared.state.try_borrow().map_err(|_| InUse)?;
+    let mut buttons = KeyTargets::default();
+    collect_key_targets(shared, &st, NativeParent::Window(window), &mut buttons);
+    // While a modal surface is shown, only what is in reach counts.
+    if let Some(reach) = reach(&st, window) {
+        for found in [
+            &mut buttons.buttons,
+            &mut buttons.equivalents,
+            &mut buttons.surfaces,
+        ] {
+            found.retain(|b| reach.has(&st, b.id));
         }
-        keyed
-    };
+    }
+    if step == KeyStep::Equivalent {
+        return Ok(equivalent_button(&buttons.equivalents, key, modifiers));
+    }
     // Role surfaces (a popover's scrim) come before any button, the
     // topmost (last in document order) first.
     let by_role: Vec<KeyButton> = buttons
@@ -91,18 +84,7 @@ pub(super) fn click_matching_button(
         .chain(&buttons.buttons)
         .copied()
         .collect();
-    let hit = match equivalent_button(&buttons.equivalents, key, modifiers) {
-        Some(id) => Some(id),
-        None if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
-        None => role_button(&by_role, key, modifiers),
-    };
-    match hit {
-        Some(id) => {
-            dispatch_event(shared, Event::Clicked { id });
-            true
-        }
-        None => false,
-    }
+    Ok(role_button(&by_role, key, modifiers))
 }
 
 /// What keyboard dispatch can click in a window, in document order.
@@ -187,11 +169,15 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
     modals(st, window).pop()
 }
 
-/// What the modal surfaces shown in `window` leave of its command bar;
-/// `None` when none is shown.
-pub(super) fn over_toolbar(st: &State, window: WindowId) -> Option<ModalToolbar> {
-    let shown = modals(st, window).into_iter();
-    ModalToolbar::together(shown.map(|id| st.content.widgets[&id.0].modal_toolbar))
+/// The topmost modal surface shown in `window`, and what all of them leave of
+/// its command bar.
+pub(super) fn modal(st: &State, window: WindowId) -> Modal {
+    let shown = modals(st, window);
+    let toolbar = |id: &WidgetId| st.content.widgets[&id.0].modal_toolbar;
+    Modal {
+        topmost: shown.last().copied(),
+        toolbar: ModalToolbar::together(shown.iter().map(toolbar)),
+    }
 }
 
 /// The visible modal surfaces of `window`, in document order.

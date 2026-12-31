@@ -15,6 +15,7 @@ use aluminium_core::{AluError, UiCore};
 
 use super::dialogs::PendingDialog;
 use super::images::CachedImage;
+use super::line::Content;
 use super::palette::Palette;
 use crate::logic::WheelAccumulator;
 use crate::skipped::SkippedWidgets;
@@ -456,7 +457,7 @@ pub(super) struct Shared {
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
     /// Above zero while a field handles `WM_KILLFOCUS`
-    /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
+    /// ([`Hold`](super::line::Hold)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
     /// The events to deliver, each with when it was queued.
     pub(super) pending: RefCell<VecDeque<(super::modals::Began, Event)>>,
@@ -565,7 +566,18 @@ pub(super) struct Shared {
     /// The cell grids (`cell_grid/`).
     pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
     /// What the windows and the widgets both use. Dropped last.
+    /// See [`Shared::content`].
+    pub(super) content: RefCell<Option<Rc<dyn Content>>>,
     pub(super) kit: Rc<super::kit::Kit>,
+}
+
+impl Shared {
+    /// What is inside the windows. There from before the first window until
+    /// after the last.
+    pub(super) fn content(&self) -> Rc<dyn Content> {
+        let content = self.content.borrow().clone();
+        content.expect("the content is there as long as there are windows")
+    }
 }
 
 impl WidgetData {

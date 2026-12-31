@@ -26,7 +26,8 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
-use super::dispatch::{dispatch_event, queue_event, Leaving};
+use super::dispatch::{dispatch_event, queue_event};
+use super::line::Hold;
 use super::procs::{guarded, panicked};
 use super::set_aside::in_reach;
 use super::state::Shared;
@@ -61,7 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Whether text field `hwnd` does nothing at `msg`, which is not the backend's
 /// own: it takes no edit now, or a dialog is over it, and what the user has
 /// selected and sees there stays.
-pub(super) fn refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
+fn refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
     writes(msg) && refuses_edit(shared, hwnd) || moves_view(msg) && refuses_view(shared, hwnd)
 }
 
@@ -85,7 +86,6 @@ fn composes(shared: &Shared, hwnd: HWND) -> bool {
         let id = st.content.widget_ids.get(&key(hwnd));
         id.and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| w.composing)
-            || super::command_bar::composing_field(&st, hwnd)
     })
 }
 
@@ -206,7 +206,7 @@ unsafe fn edit_subclass(
             OnEnter::Stock => None,
         };
         // Nothing of the app's runs until this message is done with.
-        let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
+        let _leaving = (shared.as_ref().filter(|_| msg == WM_KILLFOCUS)).map(Hold::enter);
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled, or behind a dialog.

@@ -328,7 +328,7 @@ pub(super) fn create_widget(
                 window,
                 frame: Rect::default(),
                 selection: -1,
-                font_size: shared.kit.body_size,
+                font_size: shared.kit.body_size.get(),
                 weight: 400,
                 family: FontFamily::System,
                 figures: Figures::Proportional,

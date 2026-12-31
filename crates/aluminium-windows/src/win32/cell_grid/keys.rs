@@ -1,7 +1,7 @@
 //! A cell grid's keys: step 1 of §6.4's table (the keyboard layout's
 //! text, dead keys and the IME), then the core.
 //!
-//! The message loop's keyboard dispatch (`keyboard.rs`) hands each
+//! The message loop's keyboard dispatch (`offer.rs`) hands each
 //! `WM_KEYDOWN`/`WM_SYSKEYDOWN` of a focused grid to [`step_one`]:
 //!
 //! * **Text.** A press the keyboard layout turns into text (`ToUnicodeEx`
@@ -31,7 +31,6 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId};
 
-use super::super::keyboard::KeyRoute;
 use super::super::state::Shared;
 use super::{read, send, with};
 
@@ -164,24 +163,27 @@ fn forget_dead_key() {
     }
 }
 
-/// Step 1 for a key press in grid `id`: `Some` when the layout or the IME
+/// Step 1 for a key press in grid `id`: whether the layout or the IME
 /// takes it (it goes on to `TranslateMessage` and the grid, never to the
-/// core), `None` when it goes to the core as `KeyDown` ([`to_core`]).
+/// core); if not it goes to the core as `KeyDown` ([`to_core`]).
 pub(in super::super) fn step_one(
     shared: &Rc<Shared>,
     id: WidgetId,
     msg: &MSG,
     modifiers: Modifiers,
-) -> Option<KeyRoute> {
-    let (input, composing, dead) = read(shared, id, |g| {
+) -> bool {
+    let state = read(shared, id, |g| {
         (
             g.input && g.enabled,
             g.ime.composing,
             g.ime.dead && g.ime.marked.is_some(),
         )
-    })?;
+    });
+    let Some((input, composing, dead)) = state else {
+        return false;
+    };
     if composing {
-        return Some(KeyRoute::ToInputMethod);
+        return true;
     }
     // Control or Alt alone is a key; both together are AltGr, which
     // gives text on the layouts that have it.
@@ -189,9 +191,9 @@ pub(in super::super) fn step_one(
     let alt = modifiers.contains(Modifiers::ALT);
     if input && ctrl == alt {
         match layout_text(msg) {
-            LayoutText::Dead => return Some(KeyRoute::ToInputMethod),
+            LayoutText::Dead => return true,
             LayoutText::Text(text) if !text.chars().any(char::is_control) => {
-                return Some(KeyRoute::ToInputMethod);
+                return true;
             }
             _ => {}
         }
@@ -202,7 +204,7 @@ pub(in super::super) fn step_one(
         forget_dead_key();
         end_marked(shared, id);
     }
-    None
+    false
 }
 
 /// Step 2: the press goes to the core as `KeyDown`.

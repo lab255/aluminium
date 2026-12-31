@@ -55,7 +55,7 @@
 //!   press on it is released on it (anywhere outside its rectangle, it
 //!   does nothing). Icon-only commands, "…" and a collapsed search show
 //!   their names as tooltips; an item's own tooltip wins.
-//! * **Behind a modal surface** (`widget_keys::topmost_modal`) the bar is as
+//! * **Behind a modal surface** (`Content::modal`) the bar is as
 //!   the content there: no keys, no F6 into it, no clicks, no UI
 //!   Automation actions ([`blocked`], asked by every way in).
 //! * **Accessibility.** `command_bar_uia.rs`: a ToolBar with its items as
@@ -75,9 +75,9 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::ReturnKey;
 
-use super::dispatch::{dispatch_event, queue_event, Leaving};
+use super::dispatch::{dispatch_event, queue_event};
 use super::draw::Mark;
-use super::keyboard::KeyRoute;
+use super::line::{Enter, Hold, Modal, Offered};
 use super::palette::{composite, sys_color, Palette};
 use super::state::{Shared, State};
 use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
@@ -189,7 +189,7 @@ pub(super) struct CommandBar {
     edit_brushes: Vec<(Rgba, HBRUSH)>,
     /// The bar's size in pixels as last placed.
     pub(super) size_px: (i32, i32),
-    /// A modal surface covers the bar (`widget_keys::over_toolbar`, a core
+    /// A modal surface covers the bar (`Content::modal`, a core
     /// dialog): it is dimmed by the smoke the drawn alert dims the window
     /// with (R5-W17).
     pub(super) dimmed: bool,
@@ -540,7 +540,8 @@ pub(super) fn content_moved(
         }
     }
     // The widgets at the window's top level move by the bar's height.
-    super::widget_procs::refresh_window_widgets(shared, window);
+    super::dispatch::place_content(shared, window);
+    shared.content().refit(window);
     report_size(shared, window, hwnd);
     super::chrome::refresh(shared, hwnd);
     // SAFETY: plain invalidation of a live window.
@@ -1284,7 +1285,7 @@ fn leave_hidden_field(shared: &Rc<Shared>, window: WindowId) {
 
 /// The bar font at `dpi`, made when the DPI changes.
 fn ensure_font(shared: &Rc<Shared>, window: WindowId, dpi: u32) {
-    let (face, size) = (shared.kit.face, shared.kit.body_size);
+    let (face, size) = (shared.kit.face, shared.kit.body_size.get());
     let (old, font, edits) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
@@ -1517,22 +1518,31 @@ pub(super) fn raise_bars(shared: &Shared) {
     }
 }
 
+/// The modal surfaces of every window; `None` when they cannot be told now.
+pub(super) fn modals(shared: &Shared) -> Option<Vec<(WindowId, Modal)>> {
+    let windows: Vec<u32> = {
+        let st = shared.state.try_borrow().ok()?;
+        st.shell.windows.keys().copied().collect()
+    };
+    let content = shared.content();
+    let modal = |id| Some((WindowId(id), content.modal(WindowId(id)).ok()?));
+    windows.into_iter().map(modal).collect()
+}
+
 /// Dim or undim each bar as a modal surface comes and goes in its window,
 /// repainting the bar and its search fields when that changes.
 fn sync_scrims(shared: &Shared) {
     super::drawn_menu_bar::sync_scrims(shared);
+    let Some(over) = modals(shared) else {
+        return;
+    };
     let changed: Vec<HWND> = {
         let Ok(mut st) = shared.state.try_borrow_mut() else {
             return;
         };
-        let over: Vec<_> = st
-            .shell
-            .windows
-            .keys()
-            .map(|id| (*id, super::widget_keys::over_toolbar(&st, WindowId(*id))))
-            .collect();
         let mut changed = Vec::new();
-        for (id, over) in over {
+        for (WindowId(id), modal) in over {
+            let over = modal.toolbar;
             let covered = !ModalToolbar::lets_through(over, false);
             let fields = !ModalToolbar::lets_through(over, true);
             let Some(bar) = st.shell.windows.get_mut(&id).and_then(|w| w.bar.as_mut()) else {
@@ -2468,8 +2478,8 @@ fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
 }
 
 /// Whether the bar of window `window` takes no input: a modal surface
-/// covers the window (`widget_keys::topmost_modal`, as for the content behind
-/// it), or the window is disabled (an alert drawn in it, a task dialog, a
+/// covers the window ([`Content::modal`](super::line::Content::modal), as for the
+/// content behind it), or the window is disabled (an alert drawn in it, a task dialog, a
 /// file dialog: what keeps the content from input, `window::usable`).
 /// Keyboard, pointer and UI Automation activation, of the bar's items and
 /// its overflow, all ask it.
@@ -2477,13 +2487,14 @@ pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
     // Fails closed: with the state already borrowed mutably (a message
     // sent while the backend changes it) the modal cannot be checked, so
     // the bar takes nothing rather than run a command behind one.
-    shared.state.try_borrow().map_or(true, |st| {
-        let disabled = st.shell.windows.get(&window.0).is_none_or(|w| {
+    let disabled = shared.state.try_borrow().map_or(true, |st| {
+        st.shell.windows.get(&window.0).is_none_or(|w| {
             // SAFETY: a plain query on the window's handle.
             !unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
-        });
-        disabled || super::widget_keys::topmost_modal(&st, window).is_some()
-    })
+        })
+    });
+    let modal = shared.content().modal(window);
+    disabled || modal.map_or(true, |modal| modal.topmost.is_some())
 }
 
 /// Whether a press of `slot` in window `window`'s bar, by a click or by UI
@@ -2495,14 +2506,14 @@ pub(super) fn slot_blocked(shared: &Shared, window: WindowId, slot: Slot) -> boo
         return false;
     }
     let search = matches!(slot, Slot::Search { .. });
-    let alive = shared.state.try_borrow().is_ok_and(|st| {
-        let enabled = st.shell.windows.get(&window.0).is_some_and(|w| {
+    let enabled = shared.state.try_borrow().is_ok_and(|st| {
+        st.shell.windows.get(&window.0).is_some_and(|w| {
             // SAFETY: a plain query on the window's handle.
             unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
-        });
-        let over = super::widget_keys::over_toolbar(&st, window);
-        enabled && ModalToolbar::lets_through(over, search)
+        })
     });
+    let modal = shared.content().modal(window);
+    let alive = enabled && modal.is_ok_and(|m| ModalToolbar::lets_through(m.toolbar, search));
     !alive
 }
 
@@ -3140,8 +3151,8 @@ pub(super) fn route_key(
     root: HWND,
     key: Key,
     modifiers: Modifiers,
-    focus_text: impl FnOnce() -> KeyRoute,
-) -> Option<KeyRoute> {
+    focus_text: impl FnOnce() -> Offered,
+) -> Option<Offered> {
     let (window, bar_hwnd, in_field) = {
         let st = shared.state.try_borrow().ok()?;
         let window = *st.shell.window_ids.get(&super::util::key(root))?;
@@ -3155,46 +3166,70 @@ pub(super) fn route_key(
     let in_bar = focus == bar_hwnd || in_field.is_some();
     if blocked(shared, window) {
         return in_bar.then_some(if key == Key::Tab {
-            KeyRoute::Normal
+            Offered::Pass { walk: true }
         } else {
-            KeyRoute::Consumed
+            Offered::Used
         });
     }
     let plain = modifiers.is_empty();
     if key == Key::F(6) && (plain || modifiers == Modifiers::SHIFT) {
         f6(shared, window, root, focus);
-        return Some(KeyRoute::Consumed);
+        return Some(Offered::Used);
     }
     if focus == bar_hwnd {
-        return bar_key(shared, window, root, key, modifiers);
+        return bar_key(shared, window, key, modifiers);
     }
     if let Some(edit) = in_field {
-        return Some(search_key(
-            shared, window, root, edit, key, modifiers, focus_text,
-        ));
+        return Some(search_key(shared, window, edit, key, modifiers, focus_text));
     }
     None
 }
 
 /// Whether `hwnd` is a search field whose input method is composing: its
 /// keys then belong to the input method (Return and Escape included).
-pub(super) fn composing_field(st: &State, hwnd: HWND) -> bool {
-    st.shell.windows.values().any(|w| {
-        w.bar
-            .as_ref()
-            .and_then(|b| b.field_of_edit(hwnd))
-            .is_some_and(|f| f.composing)
+pub(super) fn composing_field(shared: &Shared, hwnd: HWND) -> bool {
+    shared.state.try_borrow().is_ok_and(|st| {
+        st.shell.windows.values().any(|w| {
+            w.bar
+                .as_ref()
+                .and_then(|b| b.field_of_edit(hwnd))
+                .is_some_and(|f| f.composing)
+        })
     })
+}
+
+/// The window whose bar `hwnd` is, or is in.
+pub(super) fn window_of(shared: &Shared, hwnd: HWND) -> Option<WindowId> {
+    let st = shared.state.try_borrow().ok()?;
+    let mut windows = st.shell.windows.iter();
+    let bar = windows.find(|(_, w)| w.bar.as_ref().is_some_and(|b| b.contains(hwnd)));
+    bar.map(|(id, _)| WindowId(*id))
+}
+
+/// Whether search field `hwnd` does nothing at `msg`, which is not the
+/// backend's own: a dialog is over it, and what the user has selected and sees
+/// there stays, or it takes no edit now. What an input method commits in a
+/// window an alert disabled is from before the alert.
+fn field_refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
+    let (writes, moves_view) = (super::window::writes(msg), super::window::moves_view(msg));
+    if shared.kit.suppress.get() != 0 || !(writes || moves_view) {
+        return false;
+    }
+    // What cannot be told is not in reach.
+    let in_reach = window_of(shared, hwnd).is_some_and(|window| {
+        let modal = shared.content().modal(window);
+        modal.is_ok_and(|modal| modal.topmost.is_none())
+    });
+    !in_reach || writes && !super::window::usable(hwnd) && !composing_field(shared, hwnd)
 }
 
 /// A key while the bar's buttons have the focus.
 fn bar_key(
     shared: &Rc<Shared>,
     window: WindowId,
-    root: HWND,
     key: Key,
     modifiers: Modifiers,
-) -> Option<KeyRoute> {
+) -> Option<Offered> {
     let plain = modifiers.is_empty();
     let step = match key {
         Key::ArrowLeft if plain => Some(Move::Previous),
@@ -3205,7 +3240,7 @@ fn bar_key(
     };
     if let Some(step) = step {
         move_focus(shared, window, step);
-        return Some(KeyRoute::Consumed);
+        return Some(Offered::Used);
     }
     let focused = bar_of(&shared.state.borrow(), window).and_then(|b| b.focus);
     let presses = plain
@@ -3215,7 +3250,7 @@ fn bar_key(
     if presses {
         if let Some(slot) = focused {
             activate(shared, window, slot, true);
-            return Some(KeyRoute::Consumed);
+            return Some(Offered::Used);
         }
     }
     match key {
@@ -3229,15 +3264,15 @@ fn bar_key(
                     unsafe {
                         let _ = SetFocus(Some(edit));
                     }
-                    Some(KeyRoute::Consumed)
+                    Some(Offered::Used)
                 }
-                None => Some(tab_out(shared, window, root, false)),
+                None => Some(tab_out(shared, window, false)),
             }
         }
-        Key::Tab if modifiers == Modifiers::SHIFT => Some(tab_out(shared, window, root, true)),
+        Key::Tab if modifiers == Modifiers::SHIFT => Some(tab_out(shared, window, true)),
         // Arrows that do not move stay in the bar; so does a Return the
         // bar does not take where the focused control owns it.
-        Key::ArrowUp | Key::ArrowDown if plain => Some(KeyRoute::Consumed),
+        Key::ArrowUp | Key::ArrowDown if plain => Some(Offered::Used),
         _ => None,
     }
 }
@@ -3246,20 +3281,19 @@ fn bar_key(
 fn search_key(
     shared: &Rc<Shared>,
     window: WindowId,
-    root: HWND,
     edit: HWND,
     key: Key,
     modifiers: Modifiers,
-    focus_text: impl FnOnce() -> KeyRoute,
-) -> KeyRoute {
+    focus_text: impl FnOnce() -> Offered,
+) -> Offered {
     let plain = modifiers.is_empty();
     let (item, opened, fields, has_items, bar_hwnd) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
-            return KeyRoute::Consumed;
+            return Offered::Used;
         };
         let Some(field) = bar.field_of_edit(edit) else {
-            return KeyRoute::Consumed;
+            return Offered::Used;
         };
         let enabled = bar
             .index_of(field.item)
@@ -3279,11 +3313,11 @@ fn search_key(
             if let Some(item) = item {
                 dispatch_event(shared, Event::ToolbarAction { window, item });
             }
-            KeyRoute::Consumed
+            Offered::Used
         }
         Key::Escape if plain && opened => {
             close_search(shared, window, true);
-            KeyRoute::Consumed
+            Offered::Used
         }
         // On to the next field, else out of the bar.
         Key::Tab if plain => match at.and_then(|at| fields.get(at + 1)) {
@@ -3292,9 +3326,9 @@ fn search_key(
                 unsafe {
                     let _ = SetFocus(Some(*next));
                 }
-                KeyRoute::Consumed
+                Offered::Used
             }
-            None => tab_out(shared, window, root, false),
+            None => tab_out(shared, window, false),
         },
         // Back to the field before, else to the bar's buttons, else out.
         Key::Tab if modifiers == Modifiers::SHIFT => {
@@ -3303,7 +3337,7 @@ fn search_key(
                 unsafe {
                     let _ = SetFocus(Some(previous));
                 }
-                KeyRoute::Consumed
+                Offered::Used
             } else if has_items {
                 if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
                     let order = bar.layout.focus_order(&bar.items);
@@ -3313,9 +3347,9 @@ fn search_key(
                 unsafe {
                     let _ = SetFocus(Some(bar_hwnd));
                 }
-                KeyRoute::Consumed
+                Offered::Used
             } else {
-                tab_out(shared, window, root, true)
+                tab_out(shared, window, true)
             }
         }
         _ => focus_text(),
@@ -3324,15 +3358,16 @@ fn search_key(
 
 /// Tab out of the bar, forwards to the content's first stop or backwards
 /// to its last (wrapping round as the dialog manager does).
-fn tab_out(shared: &Rc<Shared>, window: WindowId, root: HWND, backwards: bool) -> KeyRoute {
+fn tab_out(shared: &Rc<Shared>, window: WindowId, backwards: bool) -> Offered {
     let Some(bar_hwnd) = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd) else {
-        return KeyRoute::Consumed;
+        return Offered::Used;
     };
-    if let Some(next) = super::widget_keys::next_stop(shared, root, bar_hwnd, backwards) {
-        // SAFETY: a live window of this thread.
-        let _ = unsafe { SetFocus(Some(next)) };
-    }
-    KeyRoute::Consumed
+    let at = match backwards {
+        true => Enter::Last,
+        false => Enter::First,
+    };
+    shared.content().enter(window, at, bar_hwnd);
+    Offered::Used
 }
 
 /// Move the bar's focus by `step`.
@@ -3372,19 +3407,11 @@ fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
                 && GetAncestor(back_to, GA_ROOT) == root
                 && IsWindowVisible(back_to).as_bool()
                 && IsWindowEnabled(back_to).as_bool();
-            let target = if usable {
-                Some(back_to)
-            } else {
-                super::widget_keys::next_stop(shared, root, bar_hwnd, false)
-            };
-            match target {
-                Some(target) => {
-                    let _ = SetFocus(Some(target));
-                }
+            if usable {
+                let _ = SetFocus(Some(back_to));
+            } else if !shared.content().enter(window, Enter::First, bar_hwnd) {
                 // Nothing in the content takes focus: the window keeps it.
-                None => {
-                    let _ = SetFocus(Some(root));
-                }
+                let _ = SetFocus(Some(root));
             }
         } else if has_items {
             let _ = SetFocus(Some(bar_hwnd));
@@ -3458,7 +3485,7 @@ unsafe extern "system" fn field_proc(
                         .is_some_and(|b| b.field_of_edit(hwnd).is_some())
                 })
                 .map(|(id, _)| WindowId(*id)),
-            Err(_) if super::subclass::refuses(shared, hwnd, msg) => return LRESULT(0),
+            Err(_) if field_refuses(shared, hwnd, msg) => return LRESULT(0),
             Err(_) => None,
         };
         let Some(window) = window else {
@@ -3466,7 +3493,7 @@ unsafe extern "system" fn field_proc(
         };
         match msg {
             // What another program writes, or assistive technology.
-            _ if super::subclass::refuses(shared, hwnd, msg) => LRESULT(0),
+            _ if field_refuses(shared, hwnd, msg) => LRESULT(0),
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN
@@ -3509,7 +3536,7 @@ unsafe extern "system" fn field_proc(
             // method told this field (`subclass.rs`).
             WM_KILLFOCUS => {
                 // Nothing of the app's runs until this message is done with.
-                let _leaving = Leaving::enter(shared);
+                let _leaving = Hold::enter(shared);
                 let result = forward();
                 end_field_composition(shared, window, hwnd);
                 result

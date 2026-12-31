@@ -11,16 +11,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::Event;
+use aluminium_core::protocol::{Event, WindowId};
 
 use super::appearance::on_setting_change;
 use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::state::Shared;
-use super::util::{hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y};
-use super::widget_procs::{
-    control_message, erase_with_background, on_top_level_wheel, refresh_window_widgets,
-};
+use super::util::{hiword_l, hiword_w, key, loword_l, loword_w};
 use super::window::{is_live_child, is_shown_in, later_message, refuse_untold, still_so, usable};
 use crate::logic::to_px;
 
@@ -29,13 +26,12 @@ use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetWindowLongPtrW, PostMessageW, RegisterWindowMessageW, SetWindowLongPtrW,
-    SetWindowPos, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, MINMAXINFO, MSGF_MENU, SC_CLOSE,
-    SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE,
-    WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_GETMINMAXINFO, WM_MENUSELECT, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
-    WM_NCDESTROY, WM_NULL, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND,
-    WM_TIMER,
+    SetWindowPos, CREATESTRUCTW, GWLP_USERDATA, MINMAXINFO, MSGF_MENU, SC_CLOSE, SC_KEYMENU,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, WA_INACTIVE,
+    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO,
+    WM_MENUSELECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
 };
 
 // ---------------------------------------------------------------------------
@@ -328,14 +324,9 @@ pub(super) fn handle_top_level(
             super::drawn_menu_bar::menu_selected(wparam, lparam);
             None
         }
-        // The cursor of the widget under the pointer, passed up by the
-        // default procedure of each window from it to here.
         WM_SETCURSOR if super::drawn_menu::is_open(shared) => {
             super::drawn_menu::arrow();
             Some(LRESULT(1))
-        }
-        WM_SETCURSOR if loword_l(lparam) as u32 == HTCLIENT => {
-            super::pointer::set_cursor(shared, HWND(wparam.0 as *mut _))
         }
         // A menu bar item (lParam 0, notification code 0).
         WM_COMMAND if lparam.0 == 0 && hiword_w(wparam) == 0 => {
@@ -347,7 +338,7 @@ pub(super) fn handle_top_level(
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => {
-            let erased = erase_with_background(shared, hwnd, wparam);
+            let erased = shared.content().window_message(hwnd, msg, wparam, lparam);
             // SAFETY: plain query.
             let active = unsafe { GetActiveWindow() } == hwnd;
             super::chrome::paint_band(shared, hwnd, HDC(wparam.0 as *mut c_void), active);
@@ -361,8 +352,9 @@ pub(super) fn handle_top_level(
             None
         }
         WM_MOVE => {
-            // Web views in the window learn their new screen position.
-            super::web_view::moved(shared, hwnd);
+            if let Some(id) = window_id(shared, hwnd) {
+                shared.content().moved(id);
+            }
             // An alert drawn inside it moves with it; a menu goes.
             super::drawn_alert::owner_changed(shared, hwnd);
             super::drawn_menu::owner_changed(shared, hwnd);
@@ -422,14 +414,15 @@ pub(super) fn handle_top_level(
             if wparam.0 as u32 == SIZE_MINIMIZED {
                 return Some(LRESULT(0));
             }
+            let id = window_id(shared, hwnd)?;
+            super::dispatch::place_content(shared, id);
             // The content is the client area below the command bar.
-            let (id, (width, height)) = {
-                let st = shared.state.borrow();
-                let id = st.shell.window_ids.get(&key(hwnd)).copied()?;
-                let size =
-                    super::command_bar::content_size(&st, id, loword_l(lparam), hiword_l(lparam));
-                (id, size)
-            };
+            let (width, height) = super::command_bar::content_size(
+                &shared.state.borrow(),
+                id,
+                loword_l(lparam),
+                hiword_l(lparam),
+            );
             dispatch_event(
                 shared,
                 Event::WindowResized {
@@ -459,14 +452,6 @@ pub(super) fn handle_top_level(
         WM_SETFOCUS => on_set_focus(shared, hwnd),
         WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
         WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
-        WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
-        // Sideways: only a table scrolls that way.
-        WM_MOUSEHWHEEL => super::table::input::wheel_at(
-            shared,
-            (signed_x(lparam), signed_y(lparam)),
-            wparam,
-            true,
-        ),
         // A modal loop of Windows' (a menu, moving the window) delivers it too:
         // what is queued does not wait for that loop's end.
         m if m == wake_message() => {
@@ -480,7 +465,7 @@ pub(super) fn handle_top_level(
             }
             Some(LRESULT(0))
         }
-        _ => control_message(shared, hwnd, msg, wparam, lparam),
+        _ => shared.content().window_message(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -498,7 +483,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         .get(&key(hwnd))
         .copied()?;
     if loword_w(wparam) == WA_INACTIVE {
-        super::pointer::window_deactivated(shared, hwnd);
+        shared.content().active(id, false);
         super::tray::window_deactivated(shared, hwnd);
         super::drawn_menu::owner_changed(shared, hwnd);
         super::drawn_menu_bar::window_left(shared, hwnd);
@@ -515,6 +500,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         }
         return None;
     }
+    shared.content().active(id, true);
     let saved = shared
         .state
         .borrow()
@@ -522,8 +508,8 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
-    if super::set_aside::holds(shared, id) {
-        // It is behind a dialog (`set_aside.rs`), and `saved` older.
+    if shared.content().holds(id) {
+        // It is behind a dialog, and `saved` older.
         // SAFETY: a live window of this thread.
         unsafe {
             let _ = SetFocus(Some(hwnd));
@@ -555,6 +541,17 @@ fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
         return None; // the message-only timer window
     }
     Some(LRESULT(0))
+}
+
+/// The window whose top-level handle `hwnd` is.
+fn window_id(shared: &Shared, hwnd: HWND) -> Option<WindowId> {
+    shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(hwnd))
+        .copied()
 }
 
 /// What the user may do to top-level window `hwnd`, if it is one of
@@ -629,29 +626,13 @@ pub(super) fn on_dpi_changed(
         .get(&key(hwnd))
         .copied()?;
     let new_dpi = loword_w(wparam).max(1);
-    {
-        let mut st = shared.state.borrow_mut();
-        let old_dpi = st
-            .shell
-            .windows
-            .get(&id.0)
-            .map(|w| w.dpi)
-            .unwrap_or(96)
-            .max(1);
-        if let Some(w) = st.shell.windows.get_mut(&id.0) {
-            w.dpi = new_dpi;
-        }
-        // Keep scroll positions stable across the DPI switch.
-        for w in st.content.widgets.values_mut().filter(|w| w.window == id) {
-            if let Some(sc) = w.scroll.as_mut() {
-                sc.offset_px = (sc.offset_px as i64 * new_dpi as i64 / old_dpi as i64) as i32;
-            }
-        }
+    if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&id.0) {
+        w.dpi = new_dpi;
     }
-    // Publish the new measurement DPI before anything can lay out: the
+    // Text is measured at the new DPI before anything can lay out: the
     // SetWindowPos below synchronously delivers WM_SIZE, whose
     // WindowResized runs the core's layout, which measures text.
-    shared.kit.measure_dpi.set(new_dpi);
+    super::dispatch::place_content(shared, id);
     // Tell the core the new backing scale before the resize lays the window
     // out: it forgets the window's text measurements (stale at the old DPI
     // even where the logical layout does not change), lays it out again and
@@ -669,7 +650,7 @@ pub(super) fn on_dpi_changed(
         // window rectangle.
         let rect = unsafe { *(lparam.0 as *const RECT) };
         // SAFETY: hwnd is live. The nested WM_SIZE dispatches WindowResized
-        // at the new DPI (state and measure DPI already updated above).
+        // at the new DPI (the state and the content have it already).
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -682,7 +663,7 @@ pub(super) fn on_dpi_changed(
             );
         }
     }
-    refresh_window_widgets(shared, id);
+    shared.content().refit(id);
     super::chrome::refresh(shared, hwnd);
     super::command_bar::window_changed(shared, id);
     // A drawn alert's backdrop again, now that the widgets have their

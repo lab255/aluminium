@@ -57,7 +57,6 @@ use super::palette::{
 };
 use super::state::{Shared, State};
 use super::util::key;
-use super::widget_look::restyle;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
@@ -133,7 +132,7 @@ pub(super) fn update_window(
 /// `update_window`, restyling even when the palette is unchanged if
 /// `force` (the colours behind it may have changed).
 fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppearance>, force: bool) {
-    let (hwnd, requested, reported, old_palette) = {
+    let (requested, reported, old_palette) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.shell.windows.get_mut(&window.0) else {
             return;
@@ -141,7 +140,7 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
         if let Some(r) = requested {
             w.appearance = r;
         }
-        (w.hwnd, w.appearance, w.reported_appearance, w.palette)
+        (w.appearance, w.reported_appearance, w.palette)
     };
     let appearance = effective(shared, requested);
     let palette = palette_for(appearance);
@@ -149,7 +148,7 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
         if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
             w.palette = palette;
         }
-        restyle(shared, window, hwnd, palette);
+        shared.content().appearance(window);
     }
     if reported != Some(appearance) {
         if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {

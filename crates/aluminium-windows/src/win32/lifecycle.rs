@@ -40,9 +40,32 @@ use super::ALU_WINDOW_CLASS;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, KillTimer, PostMessageW, RegisterWindowMessageW, SetTimer, WINDOW_STYLE,
+    WM_ENDSESSION, WM_NULL, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+/// The animation timer's id on the broadcast window.
+const ANIMATION_TIMER: usize = 0xA17A;
+/// The animation frame interval, milliseconds.
+const FRAME_MS: u32 = 16;
+
+/// Start or stop the clock of the animations, a timer on the session's
+/// broadcast window ([`Content::tick`](super::line::Content::tick)).
+pub(super) fn animation_clock(shared: &Shared, runs: bool) {
+    let hwnd = shared.state.borrow().shell.broadcast_hwnd;
+    // SAFETY: a timer on the session's live broadcast window.
+    unsafe {
+        match runs {
+            true => {
+                SetTimer(Some(hwnd), ANIMATION_TIMER, FRAME_MS, None);
+            }
+            false => {
+                let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
+            }
+        }
+    }
+}
 
 /// The private message the waker posts.
 pub(super) fn posted_work_message() -> u32 {
@@ -136,8 +159,8 @@ pub(super) fn broadcast_message(
             }
             Some(LRESULT(0))
         }
-        WM_TIMER if wparam.0 == super::transactions::ANIMATION_TIMER => {
-            super::transactions::tick(shared);
+        WM_TIMER if wparam.0 == ANIMATION_TIMER => {
+            shared.content().tick();
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE => {

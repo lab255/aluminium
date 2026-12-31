@@ -39,13 +39,6 @@ use super::state::{Shared, State, WidgetData};
 use super::widgets::apply_prop;
 use crate::logic::{curve_progress, lerp, lerp_u8};
 
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
-
-/// The animation timer's id on the broadcast window.
-pub(super) const ANIMATION_TIMER: usize = 0xA17A;
-/// The animation frame interval, milliseconds.
-const FRAME_MS: u32 = 16;
-
 /// What can animate on a widget.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Channel {
@@ -128,11 +121,7 @@ pub(super) fn end_batch(shared: &Shared) {
         start
     };
     if start {
-        let hwnd = shared.state.borrow().shell.broadcast_hwnd;
-        // SAFETY: a timer on the session's live broadcast window.
-        unsafe {
-            SetTimer(Some(hwnd), ANIMATION_TIMER, FRAME_MS, None);
-        }
+        super::lifecycle::animation_clock(shared, true);
     }
 }
 
@@ -499,11 +488,7 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         stop
     };
     if stop_timer {
-        let hwnd = shared.state.borrow().shell.broadcast_hwnd;
-        // SAFETY: killing the session's own timer.
-        unsafe {
-            let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
-        }
+        super::lifecycle::animation_clock(shared, false);
     }
 }
 

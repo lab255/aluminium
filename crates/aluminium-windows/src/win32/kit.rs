@@ -8,6 +8,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use aluminium_core::{DefaultMetrics, PlatformMetrics};
+
 use super::palette;
 use super::util::{colorref, wide};
 
@@ -24,7 +26,7 @@ pub(super) struct Kit {
     pub(super) face: [u16; 32],
     /// The size of the font the core measures text with when a widget sets
     /// none: the installed metrics' body font. Widgets start with it.
-    pub(super) body_size: f32,
+    pub(super) body_size: Cell<f32>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the
     /// most recently created or rescaled window.
     pub(super) measure_dpi: Rc<Cell<u32>>,
@@ -51,19 +53,14 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    /// `face`, `body_size`, `measure_dpi`: what the measurer was made with.
-    pub(super) fn new(
-        hinstance: HINSTANCE,
-        face: [u16; 32],
-        body_size: f32,
-        measure_dpi: Rc<Cell<u32>>,
-    ) -> Self {
+    /// `face`: the text's font. `measure_dpi`: what the text is measured at.
+    pub(super) fn new(hinstance: HINSTANCE, face: [u16; 32], measure_dpi: Rc<Cell<u32>>) -> Self {
         // SAFETY: plain GDI object creation; owned by the kit.
         let brush = |color| unsafe { CreateSolidBrush(colorref(color)) };
         Kit {
             hinstance,
             face,
-            body_size,
+            body_size: Cell::new(DefaultMetrics.body_font().size),
             measure_dpi,
             suppress: Cell::new(0),
             light_face_brush: brush(palette::LIGHT_FACE),

@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    CornerRadii, MenuPresentation, NativeMenu, NativeMenuEntry, Rgba, WidgetKind, WindowId,
+    CornerRadii, MenuPresentation, NativeMenu, NativeMenuEntry, Rgba, WindowId,
 };
 use aluminium_core::theme::{ThemePlace, TypeStyle};
 
@@ -532,7 +532,12 @@ fn ensure_font(shared: &Shared, window: WindowId, dpi: u32) -> HFONT {
         let font = match style {
             Some(style) => super::fonts::make_font(&shared.kit, &style, dpi),
             None => super::fonts::Font {
-                font: super::text::create_font(&shared.kit.face, shared.kit.body_size, 400, dpi),
+                font: super::text::create_font(
+                    &shared.kit.face,
+                    shared.kit.body_size.get(),
+                    400,
+                    dpi,
+                ),
                 _face: None,
             },
         };
@@ -591,23 +596,18 @@ fn text_px(font: HFONT, text: &str) -> i32 {
 
 /// A modal surface came or went: strips smoke over or clear.
 pub(super) fn sync_scrims(shared: &Shared) {
+    let Some(modals) = super::command_bar::modals(shared) else {
+        return;
+    };
     let (changed, covered): (Vec<HWND>, Vec<HWND>) = {
         let Ok(mut st) = shared.state.try_borrow_mut() else {
             return;
         };
-        let covered: Vec<(u32, bool)> = st
-            .shell
-            .windows
-            .keys()
-            .map(|id| {
-                let modal = super::widget_keys::topmost_modal(&st, WindowId(*id)).is_some();
-                (*id, modal)
-            })
-            .collect();
         let mut now_covered = Vec::new();
-        let changed = covered
+        let changed = modals
             .into_iter()
-            .filter_map(|(id, covered)| {
+            .filter_map(|(WindowId(id), modal)| {
+                let covered = modal.topmost.is_some();
                 let s = st.shell.windows.get_mut(&id)?.strip.as_mut()?;
                 (s.dimmed != covered).then(|| {
                     s.dimmed = covered;
@@ -1698,13 +1698,7 @@ pub(super) fn window_left(shared: &Rc<Shared>, root: HWND) {
 /// A web page has the focus: while in bar mode the window holds it in the
 /// page's place, so that the keys come to this thread.
 fn borrow_page(shared: &Shared, window: WindowId, root: HWND) {
-    let page = shared.state.try_borrow().ok().and_then(|st| {
-        // SAFETY: a plain query.
-        let focus = unsafe { GetFocus() };
-        let id = super::widget_focus::focus_owner(&st, focus)?;
-        let w = st.content.widgets.get(&id.0)?;
-        (w.kind == WidgetKind::WebView).then_some(w.hwnd)
-    });
+    let page = shared.content().lend().map(|page| page.hwnd);
     let Some(page) = page else {
         return;
     };
