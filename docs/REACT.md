@@ -407,7 +407,10 @@ export function Tags({ names, remove }: { names: string[]; remove: (name: string
     When the role is taken away again, the box and what is in it are made anew.
 * **`<Scroll>`** shows one view and scrolls it up and down. It takes the space
   there is, unless it has a `height` or `grow={false}`. `scrollBars` is `'auto'`,
-  `'overlay'` or `'classic'`. A whole window that scrolls is a `<Page>`.
+  `'overlay'` or `'classic'`. Only Windows can draw both of the last two. On macOS
+  and GNOME the user's system setting decides, whichever you give, and the log line
+  "unhandled Prop `ScrollBars` ignored" is no fault. A whole window that scrolls is
+  a `<Page>`.
 * **`<Spacer>`** is the space that is left in a stack, or `size` points of it.
 
 ### Text areas, images and shapes
