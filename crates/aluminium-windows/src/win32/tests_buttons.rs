@@ -444,7 +444,7 @@ pub(super) fn use_contrast_theme(driver: &mut Win32TestDriver) {
     CONTRAST_THEME.with(|t| t.set(Some(&THEME)));
     let tops = [
         driver.window_hwnd(W).unwrap(),
-        driver.session().shared.state.borrow().shell.broadcast_hwnd,
+        driver.session().shared.shell_state().broadcast_hwnd,
     ];
     for top in tops {
         // SAFETY: a plain message to a live window of this thread.
@@ -595,8 +595,8 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
     let slot = |driver: &Win32TestDriver, title: &str| {
         let items = driver.toolbar_items(W);
         let index = items.iter().position(|i| i.title == title).unwrap();
-        let st = driver.session().shared.state.borrow();
-        let w = &st.shell.windows[&W.0];
+        let shell = driver.session().shared.shell_state();
+        let w = &shell.windows[&W.0];
         let bar = w.bar.as_ref().unwrap();
         rect_of(bar, Slot::Item(index), w.dpi)
     };
@@ -626,8 +626,8 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
         driver.pump(SETTLE);
         assert!(driver.toolbar_focus(W) != before, "{key:?} moves");
         let slot = {
-            let st = driver.session().shared.state.borrow();
-            let w = &st.shell.windows[&W.0];
+            let shell = driver.session().shared.shell_state();
+            let w = &shell.windows[&W.0];
             let bar = w.bar.as_ref().unwrap();
             rect_of(bar, bar.focus.unwrap(), w.dpi)
         };
@@ -679,7 +679,7 @@ fn the_keys_that_move_show_the_focus_visual() {
         .iter()
         .find(|id| {
             let st = driver.session().shared.state.borrow();
-            let w = &st.content.widgets[&id.0];
+            let w = &st.widgets[&id.0];
             w.kind == WidgetKind::Surface && w.focusable
         })
         .expect("the list");
@@ -897,8 +897,8 @@ fn a_bar_that_cannot_be_copied_is_not_left_blank() {
     let (driver, _log) = tests_drawn_menu_bar::launch(auto, auto);
     let strip = tests_drawn_menu_bar::strip(&driver).unwrap();
     let bar = {
-        let st = driver.session().shared.state.borrow();
-        st.shell.windows[&W.0].bar.as_ref().unwrap().hwnd
+        let st = driver.session().shared.shell_state();
+        st.windows[&W.0].bar.as_ref().unwrap().hwnd
     };
     for (what, hwnd) in [("toolbar", bar), ("menu bar", strip)] {
         repaint(hwnd);

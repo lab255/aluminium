@@ -3,7 +3,7 @@
 //! where the shell's calls come in ([`Content`]); each goes on to the module
 //! that does it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
@@ -16,13 +16,14 @@ use aluminium_core::AluError;
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::images::CachedImage;
 use super::line::{
-    Began, Bounds, Content, Edit, Enter, Focused, InUse, KeyStep, Lent, Measuring, Modal, Offered,
-    Place, Shell, Strips, Turn,
+    Began, Bounds, Content, Edit, Enter, Focused, Held, InUse, KeyStep, Lent, Measuring, Modal,
+    Offered, Place, Shell, Strips, Turn,
 };
 use super::metrics::Win32Metrics;
+use super::state::{held, ContentState};
 use super::surface_acc::NameChanges;
 use super::text::Win32Measurer;
-use super::util::{key, loword_l, signed_x, signed_y};
+use super::util::{loword_l, signed_x, signed_y};
 use super::widget_focus::{can_take_focus, focus_owner, focus_window, pointer_holds};
 use super::widget_procs::{group_proc, scroll_proc, surface_proc};
 use super::widgets::{apply_prop, create_widget, destroy_widget};
@@ -32,6 +33,7 @@ use super::{
     ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS,
 };
 use crate::logic;
+use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
@@ -47,6 +49,9 @@ pub(super) struct Win32Content {
     /// Itself, for what keeps it with a window it makes.
     me: Weak<Win32Content>,
     pub(super) shell: Shell,
+    /// The widgets, and what is kept of each. Asked with `try_state` where a
+    /// message may come in the middle of a change.
+    pub(super) state: RefCell<ContentState>,
     /// The DPI each window's content was last placed at.
     placed: RefCell<HashMap<u32, u32>>,
     batch: RefCell<Batch>,
@@ -98,6 +103,60 @@ pub(super) struct Win32Content {
     pub(super) logs: RefCell<super::log_view::Logs>,
 }
 
+impl Win32Content {
+    /// The content's half of the state, unless either half is being changed.
+    /// Both halves were one cell, and what a message does when it comes in the
+    /// middle of a change was settled then.
+    pub(super) fn try_state(&self) -> Result<Ref<'_, ContentState>, InUse> {
+        match held(&self.shell.shared.state) {
+            Held::Written => Err(InUse),
+            _ => self.state.try_borrow().map_err(|_| InUse),
+        }
+    }
+
+    /// The content's half to change it, unless either half is in use.
+    pub(super) fn try_state_mut(&self) -> Result<RefMut<'_, ContentState>, InUse> {
+        match held(&self.shell.shared.state) {
+            Held::Free => self.state.try_borrow_mut().map_err(|_| InUse),
+            _ => Err(InUse),
+        }
+    }
+
+    /// The shell's half, for the tests and the driver.
+    pub(super) fn shell_state(&self) -> Ref<'_, super::state::ShellState> {
+        self.shell.shared.state.borrow()
+    }
+
+    /// The shell's half to change it, for the tests.
+    #[cfg(test)]
+    pub(super) fn shell_state_mut(&self) -> RefMut<'_, super::state::ShellState> {
+        self.shell.shared.state.borrow_mut()
+    }
+}
+
+/// Which half of the state a test is in the middle of changing. What a message
+/// does then is the same for both.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Half {
+    Shell,
+    Content,
+}
+
+#[cfg(test)]
+impl Half {
+    pub(super) const BOTH: [Half; 2] = [Half::Shell, Half::Content];
+
+    /// `f` in the middle of a change of it.
+    pub(super) fn changing<R>(self, content: &Win32Content, f: impl FnOnce() -> R) -> R {
+        let _held = match self {
+            Half::Shell => (Some(content.shell_state_mut()), None),
+            Half::Content => (None, Some(content.state.borrow_mut())),
+        };
+        f()
+    }
+}
+
 impl std::ops::Deref for Win32Content {
     type Target = Shared;
     fn deref(&self) -> &Shared {
@@ -130,20 +189,39 @@ impl Win32Content {
     /// The content of a session that starts: its window classes, and what the
     /// core measures and places with.
     pub(super) fn make(shell: Shell, measuring: Measuring) -> Result<Rc<Self>, AluError> {
-        let shared = shell.shared.clone();
-        register_widget_classes(shared.kit.hinstance)?;
-        let core = &shared.core;
+        let (core, kit) = (&shell.shared.core, &shell.shared.kit);
+        register_widget_classes(kit.hinstance)?;
         // With the platform measurer the metrics come from the system font
         // and real controls; a driver with its own measurer keeps the core's
         // defaults so its frames match `HeadlessUi`.
         if measuring == Measuring::Platform {
-            let kit = &shared.kit;
             core.set_measurer(Win32Measurer::new(kit.face, kit.measure_dpi.clone())?);
             let metrics = Win32Metrics::measure(kit.hinstance, &kit.face, kit.measure_dpi.get());
             core.set_metrics(metrics);
         }
+        let state = ContentState {
+            shell: shell.clone(),
+            widgets: HashMap::new(),
+            widget_ids: HashMap::new(),
+            modals: Default::default(),
+            skipped: SkippedWidgets::default(),
+            pending_frames: Vec::new(),
+            backdrops: HashMap::new(),
+            reveal: Vec::new(),
+            lifted: Default::default(),
+            cuts: Default::default(),
+            top_order: Default::default(),
+            restack: Default::default(),
+            stack_passes: 0,
+            brushes: Default::default(),
+            shadowed: HashMap::new(),
+            snapshots: Default::default(),
+            tooltips: HashMap::new(),
+            cell_fills: HashMap::new(),
+        };
         let content = Rc::new_cyclic(|me| Win32Content {
             me: me.clone(),
+            state: RefCell::new(state),
             shell,
             placed: Default::default(),
             batch: Default::default(),
@@ -169,7 +247,9 @@ impl Win32Content {
         });
         // Where a scroll view shows its content, for the core's popover
         // and scroll-to-visible placement (`frames::Win32Geometry`).
-        core.set_native_geometry(super::frames::Win32Geometry(content.me.clone()));
+        content
+            .core
+            .set_native_geometry(super::frames::Win32Geometry(content.me.clone()));
         Ok(content)
     }
 
@@ -185,16 +265,20 @@ impl Win32Content {
 
     fn window_now(&self, id: WidgetId) -> Option<WindowId> {
         let st = self.state.borrow();
-        st.content.widgets.get(&id.0).map(|w| w.window)
+        st.widgets.get(&id.0).map(|w| w.window)
     }
 
     fn root(&self, window: WindowId) -> Option<HWND> {
-        let st = self.state.try_borrow().ok()?;
-        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+        let st = self.try_state().ok()?;
+        st.shell.root(window)
     }
 }
 
 impl Content for Win32Content {
+    fn held(&self) -> Held {
+        held(&self.state)
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         crate::capabilities::with_widgets(
             offered,
@@ -218,12 +302,7 @@ impl Content for Win32Content {
         let shared = &self.me();
         if let Some(old) = last {
             let mut st = shared.state.borrow_mut();
-            for w in st
-                .content
-                .widgets
-                .values_mut()
-                .filter(|w| w.window == window)
-            {
+            for w in st.widgets.values_mut().filter(|w| w.window == window) {
                 if let Some(sc) = w.scroll.as_mut() {
                     sc.offset_px = (sc.offset_px as i64 * place.dpi as i64 / old as i64) as i32;
                 }
@@ -238,8 +317,8 @@ impl Content for Win32Content {
 
     fn appearance(&self, window: WindowId) {
         let look = {
-            let st = self.state.borrow();
-            st.shell.windows.get(&window.0).map(|w| (w.hwnd, w.palette))
+            let root = self.shell.root(window);
+            root.map(|hwnd| (hwnd, self.shell.palette(window)))
         };
         if let Some((hwnd, palette)) = look {
             super::widget_look::restyle(&self.me(), window, hwnd, palette);
@@ -262,10 +341,10 @@ impl Content for Win32Content {
     fn close(&self, window: WindowId) {
         self.placed.borrow_mut().remove(&window.0);
         let mut st = self.state.borrow_mut();
-        st.content.tooltips.remove(&window.0);
+        st.tooltips.remove(&window.0);
         let parent = NativeParent::Window(window);
-        st.content.top_order.remove(&parent);
-        st.content.shadowed.remove(&parent);
+        st.top_order.remove(&parent);
+        st.shadowed.remove(&parent);
     }
 
     /// Web view controllers and the WebView2 environment, and the decoded
@@ -283,7 +362,7 @@ impl Content for Win32Content {
     fn end(&self) {
         let owned: Vec<HGDIOBJ> = {
             let mut st = self.state.borrow_mut();
-            let widgets = st.content.widgets.values_mut();
+            let widgets = st.widgets.values_mut();
             widgets
                 .flat_map(|w| {
                     let brush = std::mem::take(&mut w.surface_brush);
@@ -312,7 +391,7 @@ impl Content for Win32Content {
 
     fn apply(&self, mutation: Mutation) -> Result<(), AluError> {
         let shared = &self.me();
-        if !shared.state.borrow_mut().content.skipped.admit(&mutation) {
+        if !shared.state.borrow_mut().skipped.admit(&mutation) {
             return Ok(());
         }
         note_change(shared, &mutation);
@@ -344,7 +423,7 @@ impl Content for Win32Content {
         self.shell.strips_on_top(Strips::Bars);
         super::overlay_scroll::update_all(shared);
         self.shell.strips_on_top(Strips::Captions);
-        let reveal = std::mem::take(&mut shared.state.borrow_mut().content.reveal);
+        let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
         for id in reveal {
             super::frames::scroll_to_visible(shared, id);
         }
@@ -433,10 +512,10 @@ impl Content for Win32Content {
     }
 
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
-        let st = self.state.try_borrow().map_err(|_| InUse)?;
+        let st = self.try_state().map_err(|_| InUse)?;
         // SAFETY: a plain query.
         let focus = unsafe { GetFocus() };
-        let root = st.shell.windows.get(&window.0).map(|w| w.hwnd);
+        let root = st.shell.root(window);
         Ok(match root == Some(focus) {
             // None, or one behind a dialog, which keeps it for the core.
             true => set_aside::focused(&self.me(), &st, focus),
@@ -445,7 +524,7 @@ impl Content for Win32Content {
     }
 
     fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse> {
-        let st = self.state.try_borrow().map_err(|_| InUse)?;
+        let st = self.try_state().map_err(|_| InUse)?;
         Ok(can_take_focus(&st, widget))
     }
 
@@ -453,7 +532,7 @@ impl Content for Win32Content {
         let shared = &self.me();
         let hwnd = {
             let st = shared.state.borrow();
-            st.content.widgets.get(&widget.0).map(focus_window)
+            st.widgets.get(&widget.0).map(focus_window)
         };
         let Some(hwnd) = hwnd else {
             return Focused::Moved;
@@ -497,15 +576,15 @@ impl Content for Win32Content {
         // view, once the batch its report answers is applied. A press focuses
         // what is already under the pointer, and a held one goes on under it.
         if gained && !by_pointer && !pointer_holds(shared, widget) {
-            shared.state.borrow_mut().content.reveal.push(widget);
+            shared.state.borrow_mut().reveal.push(widget);
         }
     }
 
     fn lend(&self) -> Option<Lent> {
-        let st = self.state.try_borrow().ok()?;
+        let st = self.try_state().ok()?;
         // SAFETY: a plain query.
         let widget = focus_owner(&st, unsafe { GetFocus() })?;
-        let w = st.content.widgets.get(&widget.0)?;
+        let w = st.widgets.get(&widget.0)?;
         (w.kind == WidgetKind::WebView).then_some(Lent {
             widget,
             hwnd: w.hwnd,
@@ -513,15 +592,15 @@ impl Content for Win32Content {
     }
 
     fn still_lent(&self, page: &Lent) -> bool {
-        self.state.try_borrow().is_ok_and(|st| {
-            let widget = st.content.widgets.get(&page.widget.0);
+        self.try_state().is_ok_and(|st| {
+            let widget = st.widgets.get(&page.widget.0);
             widget.is_some_and(|w| w.hwnd == page.hwnd)
         })
     }
 
     fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {
-        let st = self.state.try_borrow().map_err(|_| InUse)?;
-        Ok(st.content.widgets.get(&widget.0).map(|w| w.window))
+        let st = self.try_state().map_err(|_| InUse)?;
+        Ok(st.widgets.get(&widget.0).map(|w| w.window))
     }
 
     /// The widgets have no top-level window.
@@ -530,13 +609,13 @@ impl Content for Win32Content {
     }
 
     fn modal(&self, window: WindowId) -> Result<Modal, InUse> {
-        let st = self.state.try_borrow().map_err(|_| InUse)?;
+        let st = self.try_state().map_err(|_| InUse)?;
         Ok(widget_keys::modal(&st, window))
     }
 
     fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse> {
-        let st = self.state.try_borrow().map_err(|_| InUse)?;
-        let Some(w) = st.content.widgets.get(&widget.0) else {
+        let st = self.try_state().map_err(|_| InUse)?;
+        let Some(w) = st.widgets.get(&widget.0) else {
             return Ok(None);
         };
         let mut rect = RECT::default();
@@ -560,9 +639,9 @@ impl Content for Win32Content {
             let focus = GetFocus();
             let ours = !focus.0.is_null() && {
                 let root = GetAncestor(focus, GA_ROOT);
-                self.state.try_borrow().is_ok_and(|st| {
+                self.try_state().is_ok_and(|st| {
                     let owner = focus_owner(&st, focus);
-                    st.shell.window_ids.contains_key(&key(root))
+                    st.shell.window_at(root).is_some()
                         && !owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
                 })
             };
@@ -683,7 +762,7 @@ fn apply_one(shared: &Rc<Win32Content>, mutation: Mutation) -> Result<(), AluErr
             transactions::destroyed(shared, id);
             destroy_widget(shared, id)
         }
-        Mutation::ScrollToVisible { id } => shared.state.borrow_mut().content.reveal.push(id),
+        Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
         // WS-5E: the Appliance kinds.
         Mutation::DecideNavigation {
             id,

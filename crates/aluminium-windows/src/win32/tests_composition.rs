@@ -124,7 +124,7 @@ fn has_focus(driver: &Win32TestDriver, id: WidgetId) -> bool {
 
 pub(super) fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
     let st = driver.session().shared.state.borrow();
-    st.content.widgets.get(&id.0).is_some_and(|w| w.composing)
+    st.widgets.get(&id.0).is_some_and(|w| w.composing)
 }
 
 struct Stage {

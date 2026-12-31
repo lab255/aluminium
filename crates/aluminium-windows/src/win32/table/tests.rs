@@ -346,7 +346,6 @@ fn notes(count: u32) -> App {
 fn hosted(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
     let st = driver.session().shared.state.borrow();
     let mut ids: Vec<u64> = st
-        .content
         .widgets
         .iter()
         .filter(|(_, w)| w.kind == kind)
@@ -358,7 +357,7 @@ fn hosted(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
 
 fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
     let st = driver.session().shared.state.borrow();
-    st.content.widgets.get(&id.0).is_some_and(|w| w.composing)
+    st.widgets.get(&id.0).is_some_and(|w| w.composing)
 }
 
 /// A hosted field keeps its text, its focus and its composition while its
@@ -498,7 +497,6 @@ fn a_hosted_view_lies_on_its_rows_fill() {
                 .shared
                 .state
                 .borrow()
-                .content
                 .cell_fills
                 .contains_key(&id.0)
         }),
@@ -597,7 +595,7 @@ fn thumb(driver: &Win32TestDriver, slider: WidgetId) -> (f32, f32) {
     use windows::Win32::Graphics::Gdi::MapWindowPoints;
     use windows::Win32::UI::Controls::TBM_GETTHUMBRECT;
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
-    let hwnd = driver.session().shared.state.borrow().content.widgets[&slider.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().widgets[&slider.0].hwnd;
     let root = driver.window_hwnd(W).unwrap();
     let scale = driver.window_scale(W);
     let mut thumb = RECT::default();
@@ -747,7 +745,7 @@ fn ui_automation_reaches_row_5000_of_a_table_through_the_grid() {
     let mut driver = start(machines(10_000, false));
     driver.a11y_tree().expect("UI Automation dump");
     let id = table_of(&driver);
-    let hwnd = driver.session().shared.state.borrow().content.widgets[&id.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().widgets[&id.0].hwnd;
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
     let (kind, count, name) = unsafe {
@@ -799,7 +797,7 @@ fn ui_automation_finds_and_realizes_row_5000_of_a_list() {
     );
     driver.a11y_tree().expect("UI Automation dump");
     let id = table_of(&driver);
-    let hwnd = driver.session().shared.state.borrow().content.widgets[&id.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().widgets[&id.0].hwnd;
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
     let (kind, name, place, size) = unsafe {

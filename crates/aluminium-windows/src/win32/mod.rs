@@ -256,15 +256,13 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, WindowId};
 use aluminium_core::{AluError, UiCore};
 
-use crate::skipped::SkippedWidgets;
-
 use batch::apply_batch;
 use comctl::VisualStyles;
 use content::Win32Content;
 use dispatch::{pump, Dispatching};
 use line::{Content, Measuring, Shell};
 use procs::{take_panic, window_proc};
-use state::{Shared, State};
+use state::{Shared, ShellState};
 use text::ui_font_face;
 use window::register_class;
 use windows::core::{w, PCWSTR};
@@ -394,35 +392,14 @@ impl Session {
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
         let shared = Rc::new(Shared {
             core: core.clone(),
-            state: RefCell::new(State {
-                shell: state::ShellState {
-                    windows: HashMap::new(),
-                    window_ids: HashMap::new(),
-                    timers: HashMap::new(),
-                    timer_hwnd: HWND::default(),
-                    broadcast_hwnd: HWND::default(),
-                    notes: Vec::new(),
-                    closed_windows: Default::default(),
-                },
-                content: state::ContentState {
-                    widgets: HashMap::new(),
-                    widget_ids: HashMap::new(),
-                    modals: Default::default(),
-                    skipped: SkippedWidgets::default(),
-                    pending_frames: Vec::new(),
-                    backdrops: HashMap::new(),
-                    reveal: Vec::new(),
-                    lifted: Default::default(),
-                    cuts: Default::default(),
-                    top_order: Default::default(),
-                    restack: Default::default(),
-                    stack_passes: 0,
-                    brushes: Default::default(),
-                    shadowed: HashMap::new(),
-                    snapshots: Default::default(),
-                    tooltips: HashMap::new(),
-                    cell_fills: HashMap::new(),
-                },
+            state: RefCell::new(ShellState {
+                windows: HashMap::new(),
+                window_ids: HashMap::new(),
+                timers: HashMap::new(),
+                timer_hwnd: HWND::default(),
+                broadcast_hwnd: HWND::default(),
+                notes: Vec::new(),
+                closed_windows: Default::default(),
             }),
             dispatching: Cell::new(false),
             leaving: Cell::new(0),
@@ -490,12 +467,12 @@ impl Session {
             )
         }
         .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
-        session.shared.state.borrow_mut().shell.timer_hwnd = timer_hwnd;
+        session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
         // UiHandle posts from other threads wake the loop through it.
         lifecycle::install_waker(&session.shared, timer_hwnd);
         // Logoff and shutdown requests, even with no app window open.
         if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
-            session.shared.state.borrow_mut().shell.broadcast_hwnd = hwnd;
+            session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
         }
 
         // A test driver's session stubs the clipboard and URLs (and answers
@@ -587,7 +564,6 @@ fn close_open_windows(shared: &Rc<Shared>) {
     let mut windows: Vec<WindowId> = shared
         .state
         .borrow()
-        .shell
         .windows
         .keys()
         .map(|id| WindowId(*id))
@@ -636,11 +612,10 @@ fn release_leftovers(shared: &Rc<Shared>) {
     shared.kit.com.borrow_mut().take();
     let hwnds: Vec<HWND> = {
         let st = shared.state.borrow();
-        st.shell
-            .windows
+        st.windows
             .values()
             .map(|w| w.hwnd)
-            .chain([st.shell.timer_hwnd, st.shell.broadcast_hwnd])
+            .chain([st.timer_hwnd, st.broadcast_hwnd])
             .filter(|h| !h.0.is_null())
             .collect()
     };

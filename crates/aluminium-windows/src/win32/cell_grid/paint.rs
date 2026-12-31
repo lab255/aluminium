@@ -529,7 +529,7 @@ pub(super) fn rows_at(
 ) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
     let hwnd = super::read(shared, id, |g| g.hwnd)?;
     let (palette, behind) = {
-        let st = shared.state.try_borrow().ok()?;
+        let st = shared.try_state().ok()?;
         (
             super::super::widget_procs::palette_at(&st, hwnd),
             super::super::behind::color_behind(&st, id),
@@ -570,7 +570,7 @@ pub(super) fn paint(shared: &Win32Content, id: WidgetId, hdc: HDC, window: bool)
         return;
     };
     let client = super::client(hwnd);
-    let (palette, behind) = match shared.state.try_borrow() {
+    let (palette, behind) = match shared.try_state() {
         Ok(st) => (
             super::super::widget_procs::palette_at(&st, hwnd),
             super::super::behind::behind_whole(&st, id),

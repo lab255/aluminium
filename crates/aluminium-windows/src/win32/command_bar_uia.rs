@@ -191,9 +191,9 @@ fn snapshot(bar: &CommandBar, dpi: u32) -> Snapshot {
 
 /// Run `work` on bar window `hwnd`'s bar, on the UI thread.
 fn with_bar<T>(shared: &Shared, hwnd: HWND, work: impl FnOnce(&CommandBar, u32) -> T) -> Option<T> {
-    let st = shared.state.try_borrow().ok()?;
+    let st = shared.try_state().ok()?;
     let (window, _) = window_of_bar(&st, hwnd)?;
-    let w = st.shell.windows.get(&window.0)?;
+    let w = st.windows.get(&window.0)?;
     w.bar.as_ref().map(|bar| work(bar, w.dpi))
 }
 
@@ -319,12 +319,7 @@ impl BarRef {
             .ok_or_else(gone)??;
             let had_focus = {
                 let mut st = shared.state.borrow_mut();
-                let Some(bar) = st
-                    .shell
-                    .windows
-                    .get_mut(&window.0)
-                    .and_then(|w| w.bar.as_mut())
-                else {
+                let Some(bar) = st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut()) else {
                     return Err(gone());
                 };
                 let had = bar.focus;
@@ -362,7 +357,7 @@ fn with_bar_window_of<T>(
     work: impl FnOnce(WindowId) -> T,
 ) -> Option<T> {
     let window = {
-        let st = shared.state.try_borrow().ok()?;
+        let st = shared.try_state().ok()?;
         window_of_bar(&st, hwnd)?.0
     };
     Some(work(window))
@@ -760,13 +755,8 @@ fn raise_property(
 }
 
 fn bar_hwnd(shared: &Shared, window: WindowId) -> Option<HWND> {
-    let st = shared.state.try_borrow().ok()?;
-    st.shell
-        .windows
-        .get(&window.0)?
-        .bar
-        .as_ref()
-        .map(|b| b.hwnd)
+    let st = shared.try_state().ok()?;
+    st.windows.get(&window.0)?.bar.as_ref().map(|b| b.hwnd)
 }
 
 /// The bar's items or layout changed: the elements a client holds are no
@@ -853,8 +843,8 @@ fn with_bar_window<T>(
     window: WindowId,
     work: impl FnOnce(&CommandBar) -> T,
 ) -> Option<T> {
-    let st = shared.state.try_borrow().ok()?;
-    st.shell.windows.get(&window.0)?.bar.as_ref().map(work)
+    let st = shared.try_state().ok()?;
+    st.windows.get(&window.0)?.bar.as_ref().map(work)
 }
 
 /// The keyboard moved within the bar (or into it).

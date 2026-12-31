@@ -485,8 +485,7 @@ fn set_menu_bar(
 ) {
     let windows: Vec<(u32, HWND, u32)> = {
         let st = shared.state.borrow();
-        st.shell
-            .windows
+        st.windows
             .iter()
             .map(|(id, w)| (*id, w.hwnd, w.dpi))
             .collect()
@@ -624,7 +623,6 @@ fn set_bar_item_state(shared: &Rc<Shared>, item: MenuItemId, enabled: bool, chec
     let windows: Vec<HWND> = shared
         .state
         .borrow()
-        .shell
         .windows
         .values()
         .map(|w| w.hwnd)
@@ -678,13 +676,7 @@ pub(super) fn bar_item(shared: &Shared, command: u16) -> Option<NativeMenuItem> 
 
 /// A bar item's `WM_COMMAND` (`lParam` 0, high word 0) to window `hwnd`.
 pub(super) fn bar_command(shared: &Rc<Shared>, hwnd: HWND, command: u16) -> bool {
-    let window = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(hwnd))
-        .copied();
+    let window = shared.state.borrow().window_ids.get(&key(hwnd)).copied();
     let item = {
         let state = shared.menus.borrow();
         let Some(bar) = state.bar.as_deref() else {
@@ -732,9 +724,7 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     };
     let window_hwnd = || {
         let st = shared.state.borrow();
-        window
-            .and_then(|w| st.shell.windows.get(&w.0))
-            .map(|w| w.hwnd)
+        window.and_then(|w| st.windows.get(&w.0)).map(|w| w.hwnd)
     };
     match role {
         MenuRole::Undo => edit(Edit::Undo),
@@ -805,13 +795,7 @@ pub(super) fn perform_shortcut(
     key_pressed: Key,
     modifiers: Modifiers,
 ) -> bool {
-    let window = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(root))
-        .copied();
+    let window = shared.state.borrow().window_ids.get(&key(root)).copied();
     let shortcut = Shortcut::new(key_pressed, modifiers);
     let (bar, standard) = {
         let menus = shared.menus.borrow();
@@ -908,7 +892,7 @@ fn post_context(shared: &Shared) {
 
 /// Whether the message is on its way.
 fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) -> bool {
-    let hwnd = shared.state.borrow().shell.timer_hwnd;
+    let hwnd = shared.state.borrow().timer_hwnd;
     // SAFETY: a private message to this session's message-only window.
     !hwnd.0.is_null()
         && unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }.is_ok()
@@ -1015,7 +999,7 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
     };
     let found = {
         let st = shared.state.borrow();
-        let w = st.shell.windows.get(&window.0).filter(|_| shows);
+        let w = st.windows.get(&window.0).filter(|_| shows);
         w.map(|w| (w.hwnd, w.dpi))
     };
     let Some((root, dpi)) = found else {
@@ -1298,7 +1282,6 @@ pub(super) fn bar_item_command(
     let hwnd = shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&window.0)
         .map(|w| w.hwnd)

@@ -742,9 +742,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there. An input begins before the app
-   hears anything of it, the focus it takes included, and lasts until the
-   last event it can cause is told, after the release too (a row's
+   input began, not whether one is there. On Windows an alert or a file dialog
+   that blocks the window counts as well, from the moment the app asks for it:
+   it comes on the screen only when all that was queued has been told. An
+   input begins before the app hears anything of it, the focus it takes
+   included, and lasts until the last event it can cause is told, after the
+   release too (a row's
    activation, a column's new place, a switch that turns once it has moved
    there, a button that clicks a while after its key went down). What a
    control has still to do by itself ends with the dialog whatever else is

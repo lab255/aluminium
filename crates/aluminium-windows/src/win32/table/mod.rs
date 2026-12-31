@@ -54,7 +54,7 @@ use aluminium_core::protocol::{
 use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
 
 use super::procs::class_proc;
-use super::state::State;
+use super::state::ContentState;
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
 use crate::win32::line::Turn;
@@ -271,8 +271,8 @@ pub(super) fn destroyed(shared: &Win32Content, id: WidgetId) {
         tables.by_hwnd.retain(|_, t| *t != id);
         removed
     };
-    if let Ok(mut st) = shared.state.try_borrow_mut() {
-        st.content.cell_fills.remove(&id.0);
+    if let Ok(mut st) = shared.try_state_mut() {
+        st.cell_fills.remove(&id.0);
     }
     if let Some(table) = removed {
         uia::disconnect(table.hwnd);
@@ -410,32 +410,26 @@ pub(super) fn layout(shared: &Rc<Win32Content>, id: WidgetId) {
 pub(super) fn table_dpi(shared: &Win32Content, id: WidgetId) -> u32 {
     let window = read(shared, id, |t| t.window);
     shared
-        .state
-        .try_borrow()
+        .try_state()
         .ok()
-        .and_then(|st| {
-            window
-                .and_then(|w| st.shell.windows.get(&w.0))
-                .map(|d| d.dpi)
-        })
-        .unwrap_or(96)
+        .zip(window)
+        .map_or(96, |(st, window)| st.shell.dpi(window))
 }
 
 /// The DPI of `hwnd`'s top-level window.
 pub(super) fn dpi_of(shared: &Win32Content, hwnd: HWND) -> u32 {
-    let Ok(st) = shared.state.try_borrow() else {
+    let Ok(st) = shared.try_state() else {
         // SAFETY: plain query.
         return unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
     };
     let window = st
-        .content
         .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .map(|w| w.window);
     window
-        .and_then(|w| st.shell.windows.get(&w.0))
-        .map(|d| d.dpi)
+        .and_then(|w| st.shell.view(w))
+        .map(|view| view.dpi)
         // SAFETY: plain query.
         .unwrap_or_else(|| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
 }
@@ -636,7 +630,11 @@ pub(super) fn host_origin(
 
 /// The widgets in the cells of table `id`, in reading order: those in the
 /// rows in view, if only in part.
-pub(super) fn hosted_in_view(shared: &Win32Content, st: &State, id: WidgetId) -> Vec<WidgetId> {
+pub(super) fn hosted_in_view(
+    shared: &Win32Content,
+    st: &ContentState,
+    id: WidgetId,
+) -> Vec<WidgetId> {
     let place = |t: &Table, key: &CellKey| {
         let view = t.state.visible()?;
         let row = t.state.index_of(key.row)?;
@@ -645,20 +643,16 @@ pub(super) fn hosted_in_view(shared: &Win32Content, st: &State, id: WidgetId) ->
         shown.then_some((row, column, key.mount))
     };
     let hosted = |t: &Table| {
-        let of_cells = st
-            .content
-            .widgets
-            .iter()
-            .filter_map(|(raw, w)| match w.parent {
-                NativeParent::TableCell(key) if key.table == id => {
-                    Some((place(t, &key)?, WidgetId(*raw), w.parent))
-                }
-                _ => None,
-            });
+        let of_cells = st.widgets.iter().filter_map(|(raw, w)| match w.parent {
+            NativeParent::TableCell(key) if key.table == id => {
+                Some((place(t, &key)?, WidgetId(*raw), w.parent))
+            }
+            _ => None,
+        });
         let mut hosted: Vec<_> = of_cells.collect();
         // One cell can have more than one, in the order they were placed.
         hosted.sort_by_key(|(at, id, parent)| {
-            let order = st.content.top_order.get(parent);
+            let order = st.top_order.get(parent);
             let among = order.and_then(|order| order.iter().position(|o| o == id));
             (*at, among, id.0)
         });
@@ -671,11 +665,10 @@ pub(super) fn hosted_in_view(shared: &Win32Content, st: &State, id: WidgetId) ->
 /// edit or a reply): queued as frames and flushed together.
 pub(super) fn place_hosts(shared: &Rc<Win32Content>, id: WidgetId) {
     let hosted: Vec<WidgetId> = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
-        st.content
-            .widgets
+        st.widgets
             .iter()
             .filter(|(_, w)| matches!(w.parent, NativeParent::TableCell(k) if k.table == id))
             .map(|(raw, _)| WidgetId(*raw))
@@ -685,12 +678,12 @@ pub(super) fn place_hosts(shared: &Rc<Win32Content>, id: WidgetId) {
         return;
     }
     {
-        let Ok(mut st) = shared.state.try_borrow_mut() else {
+        let Ok(mut st) = shared.try_state_mut() else {
             return;
         };
         for host in hosted {
-            if !st.content.pending_frames.contains(&host) {
-                st.content.pending_frames.push(host);
+            if !st.pending_frames.contains(&host) {
+                st.pending_frames.push(host);
             }
         }
     }
@@ -725,12 +718,12 @@ pub(super) fn since_start(shared: &Win32Content) -> Duration {
 /// The cell around widget `id`, at any depth: the cell of the nearest
 /// ancestor hosted in a table.
 fn cell_around(shared: &Win32Content, id: WidgetId) -> Option<CellKey> {
-    let st = shared.state.try_borrow().ok()?;
-    let mut parent = st.content.widgets.get(&id.0)?.parent;
+    let st = shared.try_state().ok()?;
+    let mut parent = st.widgets.get(&id.0)?.parent;
     loop {
         match parent {
             NativeParent::TableCell(cell) => return Some(cell),
-            other => parent = st.content.widgets.get(&other.container()?.0)?.parent,
+            other => parent = st.widgets.get(&other.container()?.0)?.parent,
         }
     }
 }

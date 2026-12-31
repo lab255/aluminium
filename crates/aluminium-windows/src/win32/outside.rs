@@ -84,10 +84,8 @@ pub(super) fn set(
         return forward();
     }
     let kind = {
-        let state = shared.state.try_borrow();
-        state
-            .map(|st| st.content.widgets.get(&id.0).map(|w| w.kind))
-            .map_err(drop)
+        let state = shared.try_state();
+        state.map(|st| st.widgets.get(&id.0).map(|w| w.kind))
     };
     let (query, code) = match (kind, msg) {
         (Ok(Some(WidgetKind::Checkbox | WidgetKind::Switch | WidgetKind::RadioGroup)), _) => {

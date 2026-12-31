@@ -140,8 +140,8 @@ fn run(field: Field, rewrite: fn(&str) -> Option<String>) -> Run {
         Field::Search => {
             let search = search_id(&driver);
             driver.focus_search(W, search).unwrap();
-            let st = driver.session().shared.state.borrow();
-            let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
+            let st = driver.session().shared.shell_state();
+            let bar = st.windows[&W.0].bar.as_ref().unwrap();
             bar.field(search).unwrap().edit
         }
         field => {
