@@ -12,10 +12,12 @@
 //!   model for every backend, with a [`TablePolicy`] for each.
 //! - `click`: what a click of a row is, for those tables and the composed
 //!   list alike.
+//! - `heights`: the heights measured, by position, for both.
 //! - [`step`] (from W6-A2): the native backends' row-step dispatcher.
 
 pub(crate) mod click;
 pub mod core;
+mod heights;
 pub(crate) mod hosted;
 pub mod keys;
 pub mod selection;

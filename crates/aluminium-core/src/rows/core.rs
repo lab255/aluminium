@@ -10,6 +10,7 @@
 //! component that owns it applies its [`Out`]put in order and runs the
 //! app's callbacks once the core is released.
 
+use super::heights::MeasuredHeights;
 use super::keys::RowKeys;
 use super::selection::{ActivationOutcome, EditLog, SelectionModel, SelectionOutcome};
 use super::{map_index, normalize, Mapped};
@@ -156,15 +157,12 @@ pub struct RowsCore<K> {
     /// The content last put, by row.
     sent: HashMap<RowId, TableRow>,
     /// Heights measured, kept after release: the exceptions to the
-    /// estimate.
-    heights: HashMap<RowId, f32>,
-    /// The sum of `heights`, kept as they change: the rows' total height
-    /// without a walk of every height measured.
-    heights_sum: f64,
+    /// estimate. By position, and moved with every edit of the keys.
+    heights: MeasuredHeights,
     /// Some of `heights` is of a released row whose views made it taller:
     /// it holds at the widths the columns had then.
     heights_by_width: bool,
-    /// An edit since the last [`RowsCore::prune_heights`] removed rows.
+    /// An edit since the last [`RowsCore::prune_grown`] removed rows.
     removed_rows: bool,
     pins: HashMap<RowId, Vec<Pin>>,
     /// Pinned rows whose hosted cells an items change would have built
@@ -234,8 +232,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             log: EditLog::new(),
             held: BTreeMap::new(),
             sent: HashMap::new(),
-            heights: HashMap::new(),
-            heights_sum: 0.0,
+            heights: MeasuredHeights::default(),
             heights_by_width: false,
             removed_rows: false,
             pins: HashMap::new(),
@@ -389,7 +386,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             let all: Vec<u32> = (0..self.len()).collect();
             self.put(&all, source, out);
         }
-        self.prune_heights();
+        self.prune_grown();
         self.sync_activates(source, out);
     }
 
@@ -432,6 +429,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     /// Record one edit made to the keys and tell the backend.
     fn record(&mut self, edit: RowEdit, anchor: AnchorRule, out: &mut Vec<Out>) {
+        self.shift_heights(&edit);
         let Some(id) = self.table else {
             let _ = self.log.record(edit);
             return;
@@ -444,6 +442,28 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             edit,
             anchor,
         }));
+    }
+
+    /// The heights measured go where `edit` took their rows, or with them.
+    fn shift_heights(&mut self, edit: &RowEdit) {
+        match *edit {
+            RowEdit::Splice {
+                at,
+                removed,
+                inserted,
+            } => self.heights.splice(at, removed, inserted),
+            RowEdit::Move { from, count, to } => self.heights.move_rows(from, count, to),
+            RowEdit::Reset { .. } => {
+                let ids = self.keys.take_before_reset();
+                let mut kept: Vec<(u32, f32)> = self
+                    .heights
+                    .iter()
+                    .filter_map(|(i, h)| Some((self.keys.position(*ids.get(i as usize)?)?, h)))
+                    .collect();
+                kept.sort_unstable_by_key(|(i, _)| *i);
+                self.heights = kept.into_iter().collect();
+            }
+        }
     }
 
     /// Shift what the core keeps by position across `edit`. Before it is
@@ -480,7 +500,6 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 }
                 for id in removed {
                     self.held.remove(&id);
-                    self.forget_height(id);
                     self.sent.remove(&id);
                 }
                 match *edit {
@@ -544,7 +563,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         // Every built row again: the ones whose content differs are sent.
         let built: Vec<u32> = self.held();
         self.refresh(&built, true, source, out);
-        self.prune_heights();
+        self.prune_grown();
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         if reset || pruned || before != now {
@@ -737,7 +756,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 .collect()
         };
         self.refresh(&rebuild, true, source, out);
-        self.prune_heights();
+        self.prune_grown();
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         let selection_changed = before != now;
@@ -899,7 +918,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if self.sent.get(&row.id) == Some(&row) {
             return;
         }
-        self.set_height(row.id, row.height);
+        self.heights.set(row.index, row.height);
         self.sent.insert(row.id, row.clone());
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows {
@@ -967,7 +986,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 out.extend(old.into_iter().map(Out::Unmount));
             }
             self.held.insert(row.id, row.index);
-            self.set_height(row.id, row.height);
+            self.heights.set(row.index, row.height);
             if self.hosts.contains_key(&row.id) {
                 self.stamp_mounts(row);
             } else {
@@ -1071,38 +1090,22 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         ))
     }
 
-    /// Forget the measured heights of rows that are gone (once a batch of
-    /// edits that removed rows): released rows keep theirs while they stay.
-    fn prune_heights(&mut self) {
+    /// Forget what rows that are gone needed for their views (once a batch
+    /// of edits that removed rows).
+    fn prune_grown(&mut self) {
         // The ids splices removed, without an index of every row; after a
-        // reset, every height is looked up.
+        // reset, every row is looked up.
         let removed = self.keys.take_removed();
-        if !std::mem::take(&mut self.removed_rows) || self.heights.is_empty() {
+        if !std::mem::take(&mut self.removed_rows) || self.grown.is_empty() {
             return;
         }
-        let mut gone = 0.0;
         match removed {
-            Some(ids) => {
-                for id in ids {
-                    if let Some(h) = self.heights.remove(&id) {
-                        gone += f64::from(h);
-                    }
-                    self.grown.remove(&id);
-                }
-            }
+            Some(ids) => ids.iter().for_each(|id| drop(self.grown.remove(id))),
             None => {
                 let keys = &self.keys;
-                self.heights.retain(|id, h| {
-                    let stays = keys.position(*id).is_some();
-                    if !stays {
-                        gone += f64::from(*h);
-                    }
-                    stays
-                });
                 self.grown.retain(|id, _| keys.position(*id).is_some());
             }
         }
-        self.heights_sum -= gone;
     }
 
     /// Put what is missing of the rows kept around the range in view.
@@ -1573,7 +1576,6 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             return;
         };
         self.heights.clear();
-        self.heights_sum = 0.0;
         self.heights_by_width = false;
         out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
         let rows = self.held();
@@ -1612,8 +1614,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
         }
         rows.sort_unstable_by_key(|row| row.index);
-        self.heights = rows.iter().map(|row| (row.id, row.height)).collect();
-        self.heights_sum = rows.iter().map(|row| f64::from(row.height)).sum();
+        self.heights = rows.iter().map(|row| (row.index, row.height)).collect();
         out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
         if !rows.is_empty() {
             self.stats.put_rows += 1;
@@ -1645,44 +1646,27 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.held.clear();
     }
 
-    fn set_height(&mut self, id: RowId, height: f32) {
-        let old = self.heights.insert(id, height).unwrap_or(0.0);
-        self.heights_sum += f64::from(height) - f64::from(old);
-    }
-
-    fn forget_height(&mut self, id: RowId) {
-        if let Some(old) = self.heights.remove(&id) {
-            self.heights_sum -= f64::from(old);
-        }
-    }
-
     /// The rows' total height, gaps between them, as the backend works it
-    /// out (`top_of` the end, less the last gap), without a walk of every
-    /// height measured.
+    /// out: `top_of` the end, less the last gap.
     pub fn total_height(&self, estimate: f32, gap: f32) -> f64 {
-        let n = self.len();
-        if n == 0 {
-            return 0.0;
+        match self.len() {
+            0 => 0.0,
+            n => self.top_of(n, estimate, gap) - f64::from(gap),
         }
-        let known = self.heights_sum - self.heights.len() as f64 * f64::from(estimate);
-        f64::from(n) * f64::from(estimate + gap) + known - f64::from(gap)
     }
 
     /// The height last measured for `id`.
     pub fn height_of(&self, id: RowId) -> Option<f32> {
-        self.heights.get(&id).copied()
+        self.heights.get(self.keys.position(id)?)
     }
 
     /// The top of row `index` from the top of the first row, as the
     /// backend works it out: `estimate` (the model's row height) and `gap`
-    /// for each row before, corrected by the heights it was given.
+    /// for each row before, corrected by the heights it was given. It costs
+    /// the same however many those are.
     pub fn top_of(&self, index: u32, estimate: f32, gap: f32) -> f64 {
-        let known: f64 = self
-            .heights
-            .iter()
-            .filter(|(id, _)| self.keys.position(**id).is_some_and(|i| i < index))
-            .map(|(_, h)| f64::from(*h) - f64::from(estimate))
-            .sum();
+        let known = self.heights.before(index);
+        let known = known.height - known.count as f64 * f64::from(estimate);
         f64::from(index) * f64::from(estimate + gap) + known
     }
 }
@@ -1865,5 +1849,186 @@ mod tests {
             &mut out,
         );
         check(&core);
+    }
+
+    /// Rows of random heights, others in every `round`.
+    struct Uneven {
+        round: std::cell::Cell<u64>,
+        whole: bool,
+    }
+
+    impl RowSource for Uneven {
+        fn build(&self, _index: u32, id: RowId) -> RowContent {
+            let mixed = (id.0 + self.round.get() * 7919).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let height = 18.0 + (mixed >> 59) as f32;
+            RowContent {
+                height: if self.whole { height } else { height + 0.3 },
+                ..Source.build(0, id)
+            }
+        }
+
+        fn info(&self, index: u32) -> Info {
+            Source.info(index)
+        }
+
+        fn identifier(&self, _index: u32) -> String {
+            String::new()
+        }
+    }
+
+    /// Where a row's top is, through random scrolling, edits, sorts, heights
+    /// that change and are forgotten, and estimates: as it was worked out
+    /// before, from the height of every row measured by its id.
+    #[test]
+    fn a_rows_top_is_the_sum_of_every_height_before_it() {
+        const ID: WidgetId = WidgetId(1);
+        let keep = |_: &RowEdit| AnchorRule::KeepTop;
+        for seed in 0..24 {
+            let mut rng = super::super::keys::tests::Rng::new(seed);
+            let source = Uneven {
+                round: std::cell::Cell::new(0),
+                whole: seed % 2 == 0,
+            };
+            let mut core: RowsCore<u32> =
+                RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+            let mut out = Vec::new();
+            core.mount(ID, (0..1_500).collect(), false, &source, &mut out);
+            let mut next = 1_500;
+            let mut known: HashMap<RowId, f32> = HashMap::new();
+            let mut most = 0;
+            for step in 0..300 {
+                let n = core.len() as usize;
+                let at = rng.below(n + 1);
+                let count = rng.below(40).min(n - at);
+                let (row, count_of) = (at as u32, count as u32);
+                match rng.below(12) {
+                    0 => {
+                        let keys: Vec<u32> = (0..rng.below(60) as u32).map(|k| next + k).collect();
+                        next += keys.len() as u32;
+                        let edit = StoreKeys::Splice {
+                            at: row,
+                            removed: count_of,
+                            keys,
+                        };
+                        core.store_edits(vec![edit], keep, keep, &source, &mut out);
+                    }
+                    1 => {
+                        let to = rng.below(n - count + 1) as u32;
+                        let edit = StoreKeys::Move {
+                            from: row,
+                            count: count_of,
+                            to,
+                        };
+                        // A move and a splice in one batch.
+                        let gone = StoreKeys::Splice {
+                            at: 0,
+                            removed: 1,
+                            keys: Vec::new(),
+                        };
+                        core.store_edits(vec![edit, gone], keep, keep, &source, &mut out);
+                    }
+                    2 => {
+                        // A few rows go here and there, and one comes.
+                        let mut keys = core.keys().keys().to_vec();
+                        keys.retain(|_| rng.below(300) > 0);
+                        keys.insert(rng.below(keys.len() + 1), next);
+                        next += 1;
+                        core.set_keys(keys, keep, &source, &mut out);
+                    }
+                    3 => {
+                        // A sort, and rows that go with it.
+                        let mut keys = core.keys().keys().to_vec();
+                        let by = rng.next() | 1;
+                        keys.sort_by_key(|k| u64::from(*k).wrapping_mul(by));
+                        keys.truncate(n - n / 50);
+                        core.set_keys(keys, keep, &source, &mut out);
+                    }
+                    4 => {
+                        source.round.set(step);
+                        let ids: Vec<RowId> = core.held.keys().copied().collect();
+                        core.rows_changed(&ids, false, &source, &mut out);
+                    }
+                    5 if rng.below(8) == 0 => core.forget_heights(&source, &mut out),
+                    6 if rng.below(8) == 0 => core.widths_changed(&mut out),
+                    5..=7 => {
+                        // A view in a row makes it taller, or no more so.
+                        let ids: Vec<RowId> = core.held.keys().copied().collect();
+                        if let Some(&id) = ids.get(rng.below(ids.len())) {
+                            let need = [(ColumnId(1), 10.0 + rng.below(60) as f32)];
+                            let height = core.height_with(id, Some(&need)).unwrap();
+                            core.cells_sized(id, height, &[], &mut out);
+                        }
+                    }
+                    _ => {
+                        let event = Event::RowsVisible {
+                            id: ID,
+                            revision: core.revision(),
+                            rows: RowRange::new(row, 30.min((n - at) as u32)).unwrap(),
+                        };
+                        core.event(&event, &source, &mut out);
+                    }
+                }
+                for change in out.drain(..) {
+                    match change {
+                        Out::Mutation(Mutation::ForgetRowHeights { .. }) => known.clear(),
+                        Out::Mutation(Mutation::PutRows { rows, .. }) => {
+                            known.extend(rows.iter().map(|r| (r.id, r.height)));
+                        }
+                        _ => {}
+                    }
+                }
+                known.retain(|id, _| core.keys().position(*id).is_some());
+                most = most.max(known.len());
+                let (estimate, gap) = ([24.0, 31.0, 22.0][rng.below(3)], rng.below(3) as f32);
+                for index in [0, row, core.len() / 2, rng.below(n) as u32, core.len()] {
+                    let index = index.min(core.len());
+                    let before: f64 = known
+                        .iter()
+                        .filter(|(id, _)| core.keys().position(**id).is_some_and(|i| i < index))
+                        .map(|(_, h)| f64::from(*h) - f64::from(estimate))
+                        .sum();
+                    let old = f64::from(index) * f64::from(estimate + gap) + before;
+                    let top = core.top_of(index, estimate, gap);
+                    assert!((top - old).abs() < 0.01, "{seed}, {step}: {top} not {old}");
+                    assert!(
+                        !source.whole || top == old,
+                        "{seed}, {step}: {top} not {old}"
+                    );
+                }
+                for (id, height) in &known {
+                    assert_eq!(core.height_of(*id), Some(*height));
+                }
+                assert_eq!(core.heights.iter().count(), known.len());
+            }
+            assert!(most > 500, "{most} rows measured");
+        }
+    }
+
+    /// A row's top costs no more for the rows measured: walking them all
+    /// takes 400 times as long for 400 times as many.
+    #[test]
+    fn a_rows_top_costs_the_same_however_many_rows_were_measured() {
+        let best = |measured: u32| {
+            let mut core: RowsCore<u32> =
+                RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+            core.mount(
+                WidgetId(1),
+                (0..measured).collect(),
+                false,
+                &Source,
+                &mut Vec::new(),
+            );
+            core.heights = (0..measured).map(|i| (i, 30.0)).collect();
+            let batch = |_| {
+                let start = std::time::Instant::now();
+                for i in 1..50 {
+                    std::hint::black_box(core.top_of(measured - i, 24.0, 0.0));
+                }
+                start.elapsed()
+            };
+            (0..40).map(batch).min().unwrap()
+        };
+        let (few, many) = (best(100), best(40_000));
+        assert!(many < few * 40, "{many:?} for 40,000 rows, {few:?} for 100");
     }
 }

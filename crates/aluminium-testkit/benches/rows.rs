@@ -6,7 +6,10 @@
 //! scripted stand-in): `mount_100k`, `core_scroll_step_1000` and
 //! `core_scroll_step_1000000` (must differ by less than 20%),
 //! `page_jump_1m`, `closure_update_100k`, `store_update_100k`,
-//! `core_select_all` and `core_select_all_holes`.
+//! `core_select_all` and `core_select_all_holes`; and
+//! `core_hosted_step_measured_100` and `core_hosted_step_measured_10000`, a
+//! step of a table with a view in every row after so many of its rows were
+//! measured (must differ by less than 20%).
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench.
@@ -14,7 +17,7 @@
 use aluminium_core::components::content::{Cell, RowInfo, RowStore, Table, TableColumn};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::protocol::{SelectIntent, WidgetId, WidgetKind};
-use aluminium_core::{signal, App, Signal, Window};
+use aluminium_core::{signal, App, Button, Signal, Window};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 use std::rc::Rc;
@@ -107,6 +110,29 @@ fn closure_table(items: Signal<Rc<Vec<u64>>>, holes: bool) -> HeadlessUi {
     }))
 }
 
+/// A table with a view in every row, whose first `measured` rows were on
+/// the screen: scrolled through, a page at a time.
+fn hosted_table(measured: u32) -> (HeadlessUi, WidgetId) {
+    let mut ui = HeadlessUi::new(window(|| {
+        let items = || (0..200_000u64).collect();
+        Table::new(items, |k: &u64| *k)
+            .column(TableColumn::new("key", "Key", |k: &u64| {
+                Cell::text(k.to_string())
+            }))
+            .column(TableColumn::new("view", "View", |k: &u64| {
+                let title = format!("Open {k}");
+                Cell::view(move || Button::new(title.clone()))
+            }))
+            .into()
+    }));
+    let table = the_table(&ui);
+    let page = ui.table(table).visible().map_or(10, |v| v.count);
+    for top in (0..measured).step_by(page as usize) {
+        ui.scroll_table_to(table, top);
+    }
+    (ui, table)
+}
+
 fn rows(c: &mut Criterion) {
     let n = slowdown();
     eprintln!(
@@ -148,6 +174,26 @@ fn rows(c: &mut Criterion) {
                         ui.scroll_table_to(table, base);
                         let start = Instant::now();
                         ui.scroll_table_to(table, base + 3);
+                        total += start.elapsed();
+                    }
+                }
+                total
+            })
+        });
+    }
+
+    // The same step, at the end of the rows measured: every view of the
+    // rows on the screen is placed by the heights of all rows before it.
+    for measured in [100u32, 10_000] {
+        let (mut ui, table) = hosted_table(measured);
+        group.bench_function(format!("core_hosted_step_measured_{measured}"), |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    for _ in 0..n {
+                        ui.scroll_table_to(table, measured - 40);
+                        let start = Instant::now();
+                        ui.scroll_table_to(table, measured - 37);
                         total += start.elapsed();
                     }
                 }
