@@ -381,10 +381,11 @@ from it.
   and `subtitleLines`, which are `Int`). A shortcut (a button's `shortcut`,
   the entries of a grid's `passThrough`) is modifiers and a key joined with
   `+`; the schema's `shortcuts` has the names, which count without their
-  hyphens and in letters of either size. The core leaves out one that names no
-  key, and says so in the log: refuse it where it was written. A `fontFamily`
-  in double quotes (`"Mono"`) is the app's own, also when a built-in one has
-  that name. `spacing`, `rowSpacing` and
+  hyphens and in letters of either size. Spaces, tabs and line ends around a
+  part do not count; any other white space is a wrong key. The core leaves out
+  one that names no key, and says so in the log: refuse it where it was
+  written. A `fontFamily` in double quotes (`"Mono"`) is the app's own, also
+  when a built-in one has that name. `spacing`, `rowSpacing` and
   `columnSpacing` are other names for `gap`, `rowGap` and `columnGap`: both
   write the same prop, so the last write wins. A prop marked `bound` drives a control in place
   (a switch's `on`, a field's `text`), and the user's changes are kept as

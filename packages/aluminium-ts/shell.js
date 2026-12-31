@@ -181,7 +181,7 @@ export function shortcut(value) {
   const parts = String(value).split('+');
   let key = parts.pop();
   // `primary++` is the plus key.
-  if (key.trim() === '' && parts.length && parts.at(-1).trim() === '') {
+  if (I.trimKeys(key) === '' && parts.length && I.trimKeys(parts.at(-1)) === '') {
     parts.pop();
     key = 'plus';
   }
@@ -189,7 +189,7 @@ export function shortcut(value) {
     new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: ${why} (write it as 'primary+shift+k', 'ctrl+F5' or 'alt+ArrowLeft')`);
   let modifiers = 0;
   for (const part of parts) {
-    const name = part.trim().toLowerCase();
+    const name = I.trimKeys(part).toLowerCase();
     if (!Object.hasOwn(bits, name)) throw invalid(`'${part}' is none of ${Object.keys(bits).join(', ')}`);
     modifiers |= bits[name] ?? I.primary();
   }

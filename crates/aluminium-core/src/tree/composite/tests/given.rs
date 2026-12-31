@@ -36,6 +36,11 @@ fn one(theme: &ThemeSpec, kind: &str) -> HeadlessUi {
                 Value::List(vec![text("Go"), text("Stay")]),
             )]
         }
+        // One that is pressed takes the focus.
+        "Surface" => vec![Op::Listen {
+            id: NodeId(1),
+            events: EventMask::INVOKED,
+        }],
         _ => vec![],
     });
     ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
@@ -185,7 +190,7 @@ fn a_text_has_a_line_height() {
     }
 }
 
-const POINTED: [&str; 13] = [
+const POINTED: [&str; 14] = [
     "Text",
     "Button",
     "TextInput",
@@ -199,6 +204,7 @@ const POINTED: [&str; 13] = [
     "Select",
     "ProgressBar",
     "Divider",
+    "Surface",
 ];
 
 /// How many widgets have the pointer `cursor`.
@@ -209,7 +215,8 @@ fn pointers(ui: &HeadlessUi, cursor: CursorKind) -> usize {
 #[test]
 fn a_cursor_is_given_and_taken_back() {
     for theme in themes() {
-        for kind in POINTED {
+        // A surface has no pointer to give.
+        for kind in POINTED.into_iter().filter(|kind| *kind != "Surface") {
             let mut ui = one(&theme, kind);
             let at = format!("{kind} under {}", tier(&theme));
             assert_eq!(pointers(&ui, CursorKind::Grab), 0, "{at}");
@@ -257,7 +264,7 @@ fn a_menu_opens_on_every_control_that_takes_one() {
         .filter(|s| POINTED.contains(&s.name) && s.context_menu)
         .map(|s| s.name)
         .collect();
-    assert_eq!(with.len(), 9, "{with:?}");
+    assert_eq!(with.len(), 10, "{with:?}");
 }
 
 #[test]
@@ -303,7 +310,7 @@ fn a_control_reports_the_focus_that_comes_and_goes() {
 /// Nothing is looked up for a client that listens to no focus, and a listener
 /// may come and go while the control is shown.
 #[test]
-fn focus_costs_nothing_without_a_listener() {
+fn focus_looks_nothing_up_without_a_listener() {
     let lookups = || host::FOCUS_LOOKUPS.with(|n| n.replace(0));
     for theme in themes() {
         for kind in POINTED {

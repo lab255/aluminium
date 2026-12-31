@@ -311,12 +311,20 @@ const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
 /** The bit of the platform's main modifier: Command on a Mac, or Control. */
 const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
+/** Without the spaces, tabs and line ends around it: no other white space
+ *  goes from a shortcut (`trim()` would take more than the core does). */
+const trimKeys = (text) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+
 /** A key by the core's rule (`tree/composite/keys.rs`), with its tables. */
 function wireKey(key) {
-  const name = String(key).toLowerCase();
-  if (name !== '' && name.trim() === '') return 'Space';
-  const text = name.trim();
-  if ([...text].length === 1) return { Character: text };
+  const given = String(key);
+  const name = trimKeys(given);
+  if (given !== '' && name === '') return 'Space';
+  const text = name.toLowerCase();
+  if ([...name].length === 1) {
+    // As the core has it: in its small form, if that is one character too.
+    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text].length === 1 ? text : name };
+  }
   const f = /^f(\d+)$/.exec(text);
   if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };
   const bare = text.replace(/-/g, '');
@@ -4095,6 +4103,7 @@ export const __internals = {
   wireButtons,
   wireEnum,
   wireKey,
+  trimKeys,
   unowned,
   windowOf,
   windowOptions,

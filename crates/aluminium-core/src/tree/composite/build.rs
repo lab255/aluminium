@@ -630,7 +630,7 @@ impl Composite {
 
     /// The handler of a control's focus. Most clients listen to none, and
     /// the focus goes over every control on its way: without a listener it
-    /// asks for nothing else.
+    /// looks nothing up in the core.
     pub(crate) fn focus_emitter(&self) -> impl Fn(bool) + 'static {
         let listening = self.state.listening.clone();
         let (core, id) = (self.core.clone(), self.state.id);

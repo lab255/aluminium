@@ -1727,7 +1727,7 @@ fn misuse_says_what_is_wrong() {
 fn a_shortcut_is_the_keys_the_core_makes_of_it() {
     use aluminium_core::tree::composite::keys;
     let mut names: Vec<String> = ('!'..='~').map(String::from).collect();
-    names.extend(["é", "ß", "İ", "日", "😀", " "].map(String::from));
+    names.extend(["é", "É", "ß", "İ", "日", "😀", " ", "\t", "\r\n"].map(String::from));
     for (name, key) in keys::KEYS {
         // `arrowleft`, `ArrowLeft`, `arrow-left`.
         names.push(name.to_string());
@@ -1744,6 +1744,13 @@ fn a_shortcut_is_the_keys_the_core_makes_of_it() {
         names.push(variant);
     }
     names.extend((0..=30).flat_map(|n| [format!("F{n}"), format!("f{n}"), format!("F0{n}")]));
+    // Only spaces, tabs and line ends count for nothing.
+    let others = [
+        "\u{feff}", "\u{85}", "\u{a0}", "\u{b}", "\u{2003}", "\u{3000}",
+    ];
+    names.extend(others.map(String::from));
+    names.extend(others.map(|other| format!("{other}s")));
+    names.extend(others.map(|other| format!("s{other}")));
     names.extend(["", "nope", "F", "f-5", "F1x", "F999", "constructor", "--"].map(String::from));
     let mut texts = names.clone();
     for (modifier, _) in keys::MODIFIERS {
@@ -1764,6 +1771,27 @@ fn a_shortcut_is_the_keys_the_core_makes_of_it() {
            ];\n\
          }})"
     ));
+    // Not only the same: these keys, and none of those.
+    let read_as = |text: &str| {
+        let at = texts.iter().position(|t| t == text).unwrap();
+        list(&read)[at].clone()
+    };
+    for (text, key) in [
+        ("primary+İ", "İ"),
+        ("primary+É", "é"),
+        ("primary+S", "s"),
+        ("primary+ß", "ß"),
+    ] {
+        let read = read_as(text);
+        assert_eq!(read[0]["key"], json!({ "Character": key }), "{text}");
+        assert_eq!((&read[1], &read[2]), (&json!(true), &json!(true)), "{text}");
+    }
+    assert_eq!(read_as("primary+\t")[0]["key"], json!("Space"));
+    for other in others {
+        for text in [format!("primary+{other}"), format!("primary+{other}s")] {
+            assert!(read_as(&text)[0].is_string(), "{text:?} is no key");
+        }
+    }
     let mut refused = 0;
     for (text, read) in texts.iter().zip(list(&read)) {
         let core = keys::shortcut(text).map(|s| serde_json::to_value(s).unwrap());

@@ -47,12 +47,16 @@ pub const FUNCTION_KEYS: u8 = 24;
 /// a character, a function key or one of [`KEYS`], in letters of either size,
 /// with hyphens or without; a second `+` (`primary++`) is the plus key. `None`
 /// for anything else.
+///
+/// Spaces, tabs and line ends around a part do not count, and are the space
+/// key where a key should be. No other white space is one, nor a control
+/// character. A character is in its small form, if that is one character too.
 pub fn shortcut(text: &str) -> Option<Shortcut> {
     let mut parts: Vec<&str> = text.split('+').collect();
     let last = parts.pop()?;
-    let mut name = last.trim();
+    let mut name = trim(last);
     if name.is_empty() {
-        if parts.last().is_some_and(|p| p.trim().is_empty()) {
+        if parts.last().is_some_and(|p| trim(p).is_empty()) {
             parts.pop();
             name = "plus";
         } else if !last.is_empty() {
@@ -61,17 +65,30 @@ pub fn shortcut(text: &str) -> Option<Shortcut> {
     }
     let mut modifiers = Modifiers::NONE;
     for part in parts {
-        let part = part.trim().to_ascii_lowercase();
+        let part = trim(part).to_ascii_lowercase();
         modifiers |= MODIFIERS.iter().find(|(n, _)| *n == part)?.1;
     }
     Some(Shortcut::new(key(name)?, modifiers))
 }
 
+fn trim(part: &str) -> &str {
+    part.trim_matches([' ', '\t', '\r', '\n'])
+}
+
 fn key(name: &str) -> Option<Key> {
+    let mut chars = name.chars();
+    if let (Some(c), "") = (chars.next(), chars.as_str()) {
+        let none = c.is_whitespace() || c.is_control() || c == '\u{feff}';
+        let mut small = c.to_lowercase();
+        let small = match (small.next(), small.next()) {
+            (Some(small), None) => small,
+            _ => c,
+        };
+        return (!none).then_some(Key::Character(small));
+    }
     let lower = name.to_lowercase();
     let mut chars = lower.chars();
     match (chars.next(), chars.as_str()) {
-        (Some(c), "") => Some(Key::Character(c)),
         (Some('f'), n) if n.bytes().all(|b| b.is_ascii_digit()) => {
             let n = n.parse().ok()?;
             (1..=FUNCTION_KEYS).contains(&n).then_some(Key::F(n))
@@ -83,20 +100,30 @@ fn key(name: &str) -> Option<Key> {
     }
 }
 
+/// How many wrong texts are remembered, so that each is said once.
+const SAID_AT_MOST: usize = 64;
+
+thread_local! {
+    static SAID: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::default();
+}
+
 /// [`shortcut`] of a text a client gave as `what`. One that names no key is
-/// said once, and is none.
+/// said once, and is none; after [`SAID_AT_MOST`] of them it may be said again.
 pub(crate) fn shortcut_given(text: &str, what: &str) -> Option<Shortcut> {
     let shortcut = shortcut(text);
     if shortcut.is_none() {
-        thread_local! {
-            static SAID: std::cell::RefCell<std::collections::HashSet<String>> =
-                std::cell::RefCell::default();
-        }
         let line = format!(
             "aluminium: {what} {text:?} names no key: write it as \"primary+shift+k\", \
              \"ctrl+F5\" or \"alt+ArrowLeft\""
         );
-        if SAID.with_borrow_mut(|said| said.insert(line.clone())) {
+        let new = SAID.with_borrow_mut(|said| {
+            if said.len() >= SAID_AT_MOST && !said.contains(&line) {
+                said.clear();
+            }
+            said.insert(line.clone())
+        });
+        if new {
             eprintln!("{line}");
             #[cfg(test)]
             LINES.with_borrow_mut(|lines| lines.push(line));
@@ -139,6 +166,15 @@ mod tests {
         is("meta+ArrowLeft", Key::ArrowLeft, Modifiers::META);
         is("Meta + arrow-left", Key::ArrowLeft, Modifiers::META);
         is("page-up", Key::PageUp, Modifiers::NONE);
+        is(
+            "\tprimary\r\n+ s\n",
+            Key::Character('s'),
+            Modifiers::PRIMARY,
+        );
+        is("primary+\t", Key::Space, Modifiers::PRIMARY);
+        is("primary+É", Key::Character('é'), Modifiers::PRIMARY);
+        // Its small form is two characters.
+        is("primary+İ", Key::Character('İ'), Modifiers::PRIMARY);
         for none in [
             "",
             "ctrl+",
@@ -148,6 +184,12 @@ mod tests {
             "ctrl+F25",
             "ctrl+nope",
             "f-5",
+            "primary+\u{feff}s",
+            "primary+\u{feff}",
+            "\u{a0}primary+s",
+            "primary+\u{a0}",
+            "primary+\u{85}",
+            "primary+\u{b}",
         ] {
             assert_eq!(shortcut(none), None, "{none:?}");
         }
@@ -198,5 +240,10 @@ mod tests {
         ] {
             assert!(said[0].contains(part), "{}", said[0]);
         }
+        for n in 0..SAID_AT_MOST * 3 {
+            shortcut_given(&format!("ctrl+nope{n}"), "a Button's shortcut");
+        }
+        assert_eq!(LINES.take().len(), SAID_AT_MOST * 3);
+        assert!(SAID.with_borrow(|said| said.len()) <= SAID_AT_MOST);
     }
 }
