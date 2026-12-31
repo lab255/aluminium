@@ -97,9 +97,11 @@ fn may_change(
         && (!blocked(shared, widget) || composing())
 }
 
-/// Whether input to widget `id` is refused ([`may_change`]).
+/// Whether input to widget `id` is refused ([`may_change`]), or is what is
+/// left of a drag that a modal surface ended.
 pub(super) fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
-    root(shared, id).is_some_and(|root| !may_change(shared, &root, || false))
+    shared.held.ending()
+        || root(shared, id).is_some_and(|root| !may_change(shared, &root, || false))
 }
 
 fn root(shared: &Shared, id: WidgetId) -> Option<gtk4::Widget> {
@@ -148,9 +150,7 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::RowSelectionChanged { id, .. }
         | Event::RowsActivated { id, .. }
         | Event::RowMenuRequested { id, .. }
-        | Event::SortRequested { id, .. }
-        // (What ends such a drag puts it down where it is.)
-        | Event::ColumnMoved { id, .. } => widget_refused(shared, id),
+        | Event::SortRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
         | Event::SelectionChanged { id, .. }

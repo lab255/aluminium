@@ -703,18 +703,19 @@ consumes it ends dispatch. "Plain" means no modifiers.
    without the focus: a value or an action from assistive technology, or a
    paste the clipboard answers once the dialog is up. The app's own changes
    go through, and a number typed before the dialog came is taken. (On
-   Win32 assistive technology still writes there.)
+   Win32 assistive technology still reaches the content of a web page there.)
    One input can do two things: a step takes the number that was typed first,
    a click selects a row and then activates it, a press takes the focus from a
    field, which commits, and then clicks. Ask again before each event: when
-   the app's answer to the first shows a dialog, the second does not come.
-   (A row of a list the core composes selects and activates in one event,
-   before the app shows anything.) A press or a drag that began before the
-   dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
-   native control's (a button, a slider, a split view's divider, a column's
-   edge or place) without a further event, showing what the app last heard.
-   On macOS a scroll bar that is being dragged follows the pointer to the
-   release: AppKit owns that drag, and it changes nothing of the app's.
+   the app's answer to the first shows a dialog, the second does not come,
+   nor when that dialog is gone again by then: ask whether one came since the
+   input began, not whether one is there. A press or a drag that began before
+   the dialog ends as it comes, in the batch that shows it, and stays ended
+   until the release: a surface's and a cell grid's with `Cancel`, a native
+   control's (a button, a slider, a split view's divider, a column's edge or
+   place) without a further event, showing what the app last heard. On macOS a
+   scroll bar that is being dragged follows the pointer to the release: AppKit
+   owns that drag, and it changes nothing of the app's.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and

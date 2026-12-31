@@ -596,6 +596,48 @@ fn a_dialog_over_the_capturing_widget_cancels_the_capture() {
     assert_eq!(clicks.get_untracked(), 0);
 }
 
+/// A single click selects a table's row, which shows a dialog: it does not
+/// activate the row behind that. Clicked, or pressed and let go.
+#[test]
+fn a_dialog_from_a_rows_selection_keeps_it_from_activating() {
+    use aluminium_core::components::content::{Activation, Cell as TableCell, Table, TableColumn};
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    for by_pointer in [false, true] {
+        for quiet in [false, true] {
+            let selected = signal(None::<u32>);
+            let activated = signal(0);
+            let mut ui = app(move || {
+                effect(move || {
+                    if selected.get().is_some() && !quiet {
+                        show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
+                    }
+                });
+                let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+                Table::new(|| vec![1, 2], |i: &u32| *i)
+                    .column(TableColumn::new("name", "Name", cell))
+                    .selection(selected)
+                    .activation(Activation::SingleClick)
+                    .on_activate(move |_| activated.update(|n| *n += 1))
+                    .into()
+            });
+            let table = ui.only(WidgetKind::Table);
+            if by_pointer {
+                let f = ui.absolute_frame(table);
+                let at = |ui: &HeadlessUi, y| ui.hit_test(WindowId(1), f.x + 9.0, f.y + y);
+                assert_eq!(at(&ui, 40.0), Some(table));
+                let (w, primary) = (WindowId(1), PointerButton::Primary);
+                ui.pointer_down(w, f.x + 9.0, f.y + 40.0, primary);
+                ui.pointer_up(w, f.x + 9.0, f.y + 40.0, primary);
+            } else {
+                ui.click_row(table, 1);
+            }
+            assert!(selected.get_untracked().is_some(), "{by_pointer}");
+            let expected = if quiet { 1 } else { 0 };
+            assert_eq!(activated.get_untracked(), expected, "{by_pointer}, {quiet}");
+        }
+    }
+}
+
 #[test]
 fn destroying_the_capturing_widget_ends_the_capture_silently() {
     let events: Pointer = Rc::default();

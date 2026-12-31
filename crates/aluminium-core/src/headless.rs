@@ -489,6 +489,8 @@ pub struct HeadlessUi {
     press_target: Option<WidgetId>,
     /// The row under a pressed button, when `press_target` is a table.
     press_row: Option<table::RowPress>,
+    /// The table whose row is being clicked, until something comes over it.
+    clicking: Option<WidgetId>,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
     /// Status items, the clipboard, opened URLs and navigation decisions
@@ -744,6 +746,7 @@ impl HeadlessUi {
             capture: None,
             press_target: None,
             press_row: None,
+            clicking: None,
             buttons_down: Vec::new(),
             chrome: AppChrome::default(),
             scroll_offsets,
@@ -1405,6 +1408,13 @@ impl HeadlessUi {
         {
             self.press_target = None;
             self.press_row = None;
+        }
+        // So does the click of a row that is being told, before it activates.
+        if self
+            .clicking
+            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_out_of_reach(id))
+        {
+            self.clicking = None;
         }
         // So does a capture, with `Cancel`.
         if let Some(capture) = self.capture {

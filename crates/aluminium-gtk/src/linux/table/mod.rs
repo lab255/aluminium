@@ -88,6 +88,33 @@ const FRAME_TIMES_KEPT: usize = 8192;
 /// height is shorter).
 const PUSH_TRIES: u8 = 6;
 
+/// The tables a modal surface came over: a row pressed in one is no click
+/// when the button is let go.
+pub(super) fn end_covered(shared: &Rc<Shared>) {
+    let tables: Vec<_> = shared.tables.borrow().by_id.values().cloned().collect();
+    for table in tables {
+        let held = table.inner.borrow().held.is_some();
+        if held && super::behind::is_covered(shared, table.root.upcast_ref()) {
+            table.inner.borrow_mut().held = None;
+        }
+    }
+}
+
+/// The column that was dragged to make `shown` of the order `model`, and its
+/// place there: the one without which the two are the same.
+fn dragged_column(model: &[ColumnId], shown: &[ColumnId]) -> Option<(ColumnId, u32)> {
+    if model.len() != shown.len() || model == shown {
+        return None;
+    }
+    model.iter().find_map(|dragged| {
+        let others = |order: &[ColumnId]| -> Vec<ColumnId> {
+            order.iter().copied().filter(|id| id != dragged).collect()
+        };
+        let to = shown.iter().position(|id| id == dragged)?;
+        (others(model) == others(shown)).then_some((*dragged, to as u32))
+    })
+}
+
 /// Every table of a backend, in [`Shared`].
 pub(crate) struct Tables {
     by_id: HashMap<WidgetId, Rc<Table>>,
@@ -1984,29 +2011,41 @@ impl Table {
         }
     }
 
-    /// The user dragged a column to another place.
+    /// The columns, as GTK has them in its view; `None` in a list.
+    fn native_order(&self) -> Option<Vec<ColumnId>> {
+        let view = self.view.borrow();
+        let v = view.as_ref()?;
+        let (shown, ours) = (v.column_view()?.columns(), v.columns.as_ref()?);
+        let shown = (0..shown.n_items()).filter_map(|i| shown.item(i));
+        let id = |shown: glib::Object| {
+            let mut ours = ours.iter();
+            ours.find(|(_, c)| c.upcast_ref::<glib::Object>() == &shown)
+                .map(|(id, _)| *id)
+        };
+        shown.map(id).collect()
+    }
+
+    /// The columns' order in the model.
+    fn model_order(&self) -> Vec<ColumnId> {
+        let inner = self.inner.borrow();
+        let model = inner.state.model.as_ref();
+        model.map_or_else(Vec::new, |m| m.columns.iter().map(|c| c.id).collect())
+    }
+
+    /// The user dragged a column to another place. Whether that counts is
+    /// settled here: a drag that a modal surface ended puts the column down
+    /// where it is, and that does not.
     fn native_columns_moved(self: &Rc<Self>) {
         if self.pushing.get() {
             return;
         }
-        let moved = {
-            let view = self.view.borrow();
-            let Some(v) = view.as_ref() else { return };
-            let (Some(cv), Some(cols)) = (v.column_view(), v.columns.as_ref()) else {
-                return;
-            };
-            let order: Vec<gtk4::ColumnViewColumn> = (0..cv.columns().n_items())
-                .filter_map(|i| cv.columns().item(i).and_downcast())
-                .collect();
-            if order.len() != cols.len() {
-                return;
-            }
-            cols.iter().enumerate().find_map(|(i, (id, c))| {
-                let to = order.iter().position(|o| o == c)?;
-                (to != i).then_some((*id, to as u32))
-            })
+        let Some(shared) = self.shared() else { return };
+        let Some(shown) = self.native_order() else {
+            return;
         };
-        let Some((column, to)) = moved else { return };
+        let model = self.model_order();
+        let moved = dragged_column(&model, &shown);
+        let moved = moved.filter(|_| !super::refuse::widget_refused(&shared, self.id));
         // Once GTK is done: the answer builds the columns anew, and it is in
         // the middle of moving one.
         let weak = Rc::downgrade(self);
@@ -2014,14 +2053,12 @@ impl Table {
             let Some(table) = weak.upgrade() else { return };
             let Some(shared) = table.shared() else { return };
             table.inner.borrow_mut().pending.columns = true;
-            super::dispatch(
-                &shared,
-                Event::ColumnMoved {
-                    id: table.id,
-                    column,
-                    to,
-                },
-            );
+            // Not if the app has other columns by now.
+            let still = table.model_order() == model;
+            if let Some((column, to)) = moved.filter(|_| still) {
+                let id = table.id;
+                super::dispatch(&shared, Event::ColumnMoved { id, column, to });
+            }
             table.flush();
         });
     }

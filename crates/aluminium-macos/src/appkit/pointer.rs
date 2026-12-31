@@ -339,6 +339,7 @@ impl Shared {
             None => {}
         }
         self.end_covered_cells();
+        self.end_covered_press();
     }
 
     /// `window` resigned key: the system took the pointer away from it.

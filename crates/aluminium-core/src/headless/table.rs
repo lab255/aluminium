@@ -753,9 +753,11 @@ impl HeadlessUi {
             held |= table.policy.primary;
         }
         let selected = table.click_selection(id, index, held);
+        self.clicking = Some(id);
         self.event(selected);
+        let goes_on = self.clicking.take() == Some(id);
         let stays = |t: &HeadlessTable| t.clicked_now().is_some();
-        if activates && self.tables.get(&id).is_some_and(stays) {
+        if goes_on && activates && self.tables.get(&id).is_some_and(stays) {
             self.event(Event::RowsActivated {
                 id,
                 revision,

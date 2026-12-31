@@ -925,7 +925,7 @@ define_class!(
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
                 shared.route_pointer(self, event);
-                native();
+                shared.while_pressed(self, event, native);
             }
             shared.event_done();
         }

@@ -245,8 +245,12 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
     let on_update = follow.clone();
     drag.connect_drag_update(move |_, dx, _| on_update(dx));
     let end_state = state.clone();
+    let weak = Rc::downgrade(shared);
     drag.connect_drag_end(move |_, dx, _| {
-        follow(dx);
+        // Not when a modal surface ended it.
+        if weak.upgrade().is_some_and(|shared| !shared.held.ending()) {
+            follow(dx);
+        }
         end_state.borrow_mut().drag = None;
     });
     canvas.add_controller(drag);

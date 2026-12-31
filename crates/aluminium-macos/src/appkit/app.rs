@@ -475,6 +475,8 @@ pub(super) struct Shared {
     /// What had the focus is losing it to a modal surface now: what was typed
     /// or composed in it before is taken still.
     pub(super) setting_aside: Cell<bool>,
+    /// The press of the primary button that AppKit is handling.
+    pub(super) press: RefCell<Option<super::behind::Press>>,
 }
 
 impl Drop for Shared {
@@ -604,6 +606,7 @@ impl Shared {
             modals: RefCell::default(),
             set_aside: RefCell::default(),
             setting_aside: Cell::new(false),
+            press: RefCell::default(),
         });
         shared
             .core

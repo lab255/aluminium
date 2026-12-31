@@ -431,7 +431,7 @@ impl AluSplitView {
                 )
             };
             let Some(event) = next else { break };
-            // A modal surface may have come over it: the drag is over.
+            // Over, if a modal surface has come over it since the press.
             let shared = self.ivars().shared.upgrade();
             if shared.is_none_or(|shared| shared.refuse_change(self)) {
                 break;

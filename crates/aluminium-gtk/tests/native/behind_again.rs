@@ -47,6 +47,14 @@ pub const CASES: &[Case] = &[
         "behind_again_a_dragged_column_stays",
         a_dragged_column_stays,
     ),
+    (
+        "behind_again_a_dropped_column_is_the_one_that_was_dragged",
+        a_dropped_column_is_the_one_that_was_dragged,
+    ),
+    (
+        "behind_again_a_press_on_cells_that_takes_a_number_is_none",
+        a_press_on_cells_that_takes_a_number_is_none,
+    ),
     ("behind_again_a_slider_stays", a_slider_stays),
     ("behind_again_a_divider_stays", a_divider_stays),
     ("behind_again_a_scroll_thumb_stays", a_scroll_thumb_stays),
@@ -59,6 +67,8 @@ const STEP: Duration = Duration::from_millis(40);
 thread_local! {
     /// No dialog is to come.
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// A dialog came and went by itself.
+    static FLASHED: Cell<bool> = const { Cell::new(false) };
     static NOTICE: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
 }
 
@@ -70,6 +80,23 @@ fn notice() {
     }
 }
 
+/// [`notice`] with a field that closes it as it gets the focus: come and gone
+/// before the user's next step.
+fn flash() {
+    if QUIET.replace(true) {
+        return;
+    }
+    let gone = |has: bool| {
+        if let Some(shown) = NOTICE.take().filter(|_| has) {
+            shown.close();
+            FLASHED.set(true);
+        }
+    };
+    let content = move || TextInput::new().on_focus(gone).into();
+    let shown = show_modal_overlay(OverlayPlacement::Center, content);
+    NOTICE.set(Some(shown));
+}
+
 fn close(driver: &mut GtkTestDriver) {
     NOTICE.take().expect("a dialog").close();
     driver.flush();
@@ -79,6 +106,7 @@ fn close(driver: &mut GtkTestDriver) {
 fn boot(content: impl Fn() -> View + 'static) -> GtkTestDriver {
     NOTICE.take();
     QUIET.set(false);
+    FLASHED.set(false);
     let window = Window::new("Behind", content).size(500.0, 400.0);
     let mut driver = GtkTestDriver::new(App::new().window(window)).expect("GTK test driver");
     driver.pump(SETTLE);
@@ -229,20 +257,14 @@ fn a_click_that_selects_does_not_activate_too() {
         driver.pump(SETTLE);
         assert_eq!(selected.get_untracked(), Some(2));
         assert!(shown(), "no dialog");
-        // A composed row does both in one event, before the dialog.
-        let before: &[bool] = if composed { &[false] } else { &[] };
-        assert_eq!(*opened.borrow(), before, "composed: {composed}");
+        assert!(opened.borrow().is_empty(), "composed: {composed}");
         // Another click, once it has closed, does both.
         close(&mut driver);
         QUIET.set(true);
         click(&mut driver, 3);
         driver.pump(SETTLE);
         assert_ne!(selected.get_untracked(), Some(2));
-        assert_eq!(
-            opened.borrow().len(),
-            before.len() + 1,
-            "composed: {composed}"
-        );
+        assert_eq!(opened.borrow().len(), 1, "composed: {composed}");
     }
 }
 
@@ -324,7 +346,8 @@ fn a_press_ends_with_cancel() {
 /// A dialog comes by itself and goes while a button is held on something
 /// clickable: the release is not a click.
 fn a_press_from_before_clicks_nothing_after() {
-    for under in ["surface", "beneath a text", "button"] {
+    let all = ["surface", "beneath a text", "button", "two buttons", "row"];
+    for under in all {
         let clicks = Rc::new(Cell::new(0));
         let clicked = clicks.clone();
         let mut driver = boot(move || {
@@ -338,7 +361,14 @@ fn a_press_from_before_clicks_nothing_after() {
             };
             let all = Column::new().child(open);
             let all = match under {
-                "button" => all.child(Button::new("Pad").on_click(click)),
+                "button" | "two buttons" => all.child(Button::new("Pad").on_click(click)),
+                "row" => {
+                    let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+                    let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i);
+                    let table = table.column(TableColumn::new("name", "Name", cell));
+                    let table = table.selection(signal(None)).on_activate(move |_| click());
+                    all.child(table.activation(Activation::SingleClick))
+                }
                 "surface" => all.child(pad().on_click(click)),
                 // (A tooltip makes GTK pick it.)
                 _ => all
@@ -349,12 +379,29 @@ fn a_press_from_before_clicks_nothing_after() {
         });
         let open = nth(&driver, WidgetKind::Button, 0);
         let pad = match under {
-            "button" => nth(&driver, WidgetKind::Button, 1),
+            "button" | "two buttons" => nth(&driver, WidgetKind::Button, 1),
+            "row" => nth(&driver, WidgetKind::Table, 0),
             _ => nth(&driver, WidgetKind::Surface, 0),
         };
-        let pad = driver.native_widget(pad).unwrap();
+        let mut pad = driver.native_widget(pad).unwrap();
+        if under == "row" {
+            let text = |w: &gtk4::Widget| {
+                let label = w.downcast_ref::<gtk4::Label>();
+                label.is_some_and(|label| label.text() == "Row 2")
+            };
+            pad = super::behind::find(&pad, &text).expect("the row's text");
+        }
         let at = middle(&pad);
-        begin(&mut driver, &pad, at);
+        if under == "two buttons" {
+            // The one that was down first is let go first.
+            go_on(&mut driver, &pad, at);
+            driver.pointer_button(3, true).unwrap();
+            begin(&mut driver, &pad, at);
+            driver.pointer_button(3, false).unwrap();
+            driver.pump(STEP);
+        } else {
+            begin(&mut driver, &pad, at);
+        }
         driver.perform(open, NativeAction::Click);
         driver.pump(SETTLE);
         assert!(shown(), "no dialog");
@@ -398,6 +445,52 @@ fn a_drag_over_cells_ends() {
     let phases: Vec<_> = phases.collect();
     assert_eq!(phases, [PointerPhase::Down, PointerPhase::Cancel]);
     assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
+}
+
+/// A number is typed, and a cell grid pressed: the grid takes the focus, and
+/// so the field its number, which has a dialog come before the press counts.
+fn a_press_on_cells_that_takes_a_number_is_none() {
+    let heard: Heard<f64> = Rc::default();
+    let hears = heard.clone();
+    let mut driver = boot(move || {
+        let hears = hears.clone();
+        let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
+        let field = field.on_change(move |v| {
+            hears.borrow_mut().push(v);
+            notice();
+        });
+        let size = GridSize::Fixed {
+            columns: 20,
+            rows: 4,
+        };
+        let grid = CellGrid::new(&CellGridHandle::new()).size(size);
+        let grid = grid.mouse(CellMouse::Report).on_input(|_| {});
+        Column::new().child(field).child(grid).into()
+    });
+    driver.perform(
+        nth(&driver, WidgetKind::NumberInput, 0),
+        NativeAction::Focus,
+    );
+    driver.pump(SETTLE);
+    let spin = native(&driver, WidgetKind::NumberInput);
+    let spin = spin.downcast::<gtk4::SpinButton>().expect("a spin button");
+    spin.select_region(0, -1);
+    driver.type_text(MAIN, "7");
+    driver.pump(SETTLE);
+    let grid = native(&driver, WidgetKind::CellGrid);
+    let at = middle(&grid);
+    let presses = |driver: &GtkTestDriver| {
+        let events = driver.events().into_iter();
+        events.filter(|e| matches!(e, Event::Pointer(_))).count()
+    };
+    driver.clear_events();
+    drag(&mut driver, &grid, at, &[(at.0 + 30.0, at.1)]);
+    assert_eq!(*heard.borrow(), [7.0]);
+    assert!(shown(), "no dialog");
+    assert_eq!(presses(&driver), 0);
+    close(&mut driver);
+    drag(&mut driver, &grid, at, &[]);
+    assert_eq!(presses(&driver), 2);
 }
 
 /// The first change of a column's width has a dialog come.
@@ -484,58 +577,124 @@ fn a_dragged_column_stays() {
     }
 }
 
-fn a_slider_stays() {
-    let value = signal(0.0);
+/// The user puts the last of three columns first: that one moved, and not the
+/// two that made room. The app's own order wins if it comes meanwhile, and a
+/// drag that a dialog ended counts for nothing, also when the dialog has gone
+/// before GTK's own work is done.
+fn a_dropped_column_is_the_one_that_was_dragged() {
+    let layout = signal(TableLayout::default());
     let mut driver = boot(move || {
-        effect(move || {
-            if value.get() > 0.0 {
-                notice();
-            }
-        });
+        let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+        let open = Button::new("Open").on_click(notice);
+        let mut table = Table::new(|| (0..5u32).collect(), |i: &u32| *i).label("Rows");
+        for name in ["a", "b", "c"] {
+            let column = TableColumn::new(name, name, cell);
+            table = table.column(column.width(TableColumnWidth::Fixed(80.0.into())));
+        }
         Column::new()
-            .child(Slider::new(0.0, 100.0).bind(value))
+            .child(open)
+            .child(table.layout(layout).reorderable_columns(true))
             .into()
     });
-    let view = native(&driver, WidgetKind::Slider);
-    let scale = super::behind::find(&view, &|w| w.is::<gtk4::Scale>()).expect("a scale");
-    let scale = scale.downcast::<gtk4::Scale>().unwrap();
-    let (w, y) = (view.width() as f32, view.height() as f32 / 2.0);
-    let to = [0.4, 0.6, 0.8].map(|part| (w * part, y));
-    drag(&mut driver, &view, (w * 0.2, y), &to);
-    let (has, shows) = (value.get_untracked(), scale.value());
-    assert!(shown(), "no dialog");
-    assert!(has < 40.0, "{has}");
-    assert_eq!(shows, has);
+    let open = nth(&driver, WidgetKind::Button, 0);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let view = driver.table_view(table).unwrap();
+    let view = view.downcast::<gtk4::ColumnView>().unwrap();
+    let column = |at| {
+        let column = view.columns().item(at);
+        column.and_downcast::<gtk4::ColumnViewColumn>().unwrap()
+    };
+    let titles = || [0, 1, 2].map(|at| column(at).title().unwrap_or_default().to_string());
+    let order = || layout.with_untracked(|l| l.order.clone());
+    // Ended by a dialog, which goes at once.
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    view.insert_column(0, &column(2));
+    close(&mut driver);
+    assert!(order().is_empty(), "{:?}", order());
+    assert_eq!(titles(), ["a", "b", "c"]);
+    // The app changes the columns before it hears of the drop.
+    view.insert_column(0, &column(2));
+    let own = ["b", "c", "a"].map(String::from);
+    layout.update(|l| l.order = own.to_vec());
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(order(), own);
+    assert_eq!(titles(), own);
+    layout.update(|l| l.order.clear());
+    driver.flush();
+    driver.pump(SETTLE);
+    view.insert_column(0, &column(2));
+    driver.pump(SETTLE);
+    assert_eq!(order(), ["c", "a", "b"]);
+    assert_eq!(titles(), ["c", "a", "b"]);
+}
+
+fn a_slider_stays() {
+    for flashes in [false, true] {
+        let value = signal(0.0);
+        let mut driver = boot(move || {
+            effect(move || {
+                if value.get() > 0.0 {
+                    if flashes {
+                        flash()
+                    } else {
+                        notice()
+                    }
+                }
+            });
+            Column::new()
+                .child(Slider::new(0.0, 100.0).bind(value))
+                .into()
+        });
+        let view = native(&driver, WidgetKind::Slider);
+        let scale = super::behind::find(&view, &|w| w.is::<gtk4::Scale>()).expect("a scale");
+        let scale = scale.downcast::<gtk4::Scale>().unwrap();
+        let (w, y) = (view.width() as f32, view.height() as f32 / 2.0);
+        let to = [0.4, 0.6, 0.8].map(|part| (w * part, y));
+        drag(&mut driver, &view, (w * 0.2, y), &to);
+        let (has, shows) = (value.get_untracked(), scale.value());
+        assert_eq!((shown(), FLASHED.get()), (!flashes, flashes), "no dialog");
+        assert!(has < 40.0, "{has}");
+        assert_eq!(shows, has);
+    }
 }
 
 fn a_divider_stays() {
-    let heard: Heard<f32> = Rc::default();
-    let hears = heard.clone();
-    let mut driver = boot(move || {
-        let hears = hears.clone();
-        let pane = |name| Pane::new(Text::new(name)).limits(50.0, 450.0);
-        let split = SplitView::new()
-            .pane(pane("One").size(200.0))
-            .pane(pane("Two"));
-        let split = split.on_change(move |change| {
-            hears.borrow_mut().push(change.sizes[0]);
-            notice();
+    for flashes in [false, true] {
+        let heard: Heard<f32> = Rc::default();
+        let hears = heard.clone();
+        let mut driver = boot(move || {
+            let hears = hears.clone();
+            let pane = |name| Pane::new(Text::new(name)).limits(50.0, 450.0);
+            let split = SplitView::new()
+                .pane(pane("One").size(200.0))
+                .pane(pane("Two"));
+            let split = split.on_change(move |change| {
+                hears.borrow_mut().push(change.sizes[0]);
+                if flashes {
+                    flash()
+                } else {
+                    notice()
+                }
+            });
+            split.into()
         });
-        split.into()
-    });
-    let id = nth(&driver, WidgetKind::SplitView, 0);
-    let view = native(&driver, WidgetKind::SplitView);
-    let divider = |driver: &GtkTestDriver| {
-        let (_, dividers) = driver.split_frames(id).expect("a split view");
-        let frame = dividers[0].expect("a divider");
-        frame.x + frame.width / 2.0
-    };
-    let to = [230.0, 260.0, 290.0].map(|x| (x, 100.0));
-    let at = divider(&driver);
-    drag(&mut driver, &view, (at, 100.0), &to);
-    let shown = divider(&driver);
-    assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
-    assert_eq!(shown, heard.borrow()[0] + 0.5);
+        let id = nth(&driver, WidgetKind::SplitView, 0);
+        let view = native(&driver, WidgetKind::SplitView);
+        let divider = |driver: &GtkTestDriver| {
+            let (_, dividers) = driver.split_frames(id).expect("a split view");
+            let frame = dividers[0].expect("a divider");
+            frame.x + frame.width / 2.0
+        };
+        let to = [230.0, 260.0, 290.0].map(|x| (x, 100.0));
+        let at = divider(&driver);
+        drag(&mut driver, &view, (at, 100.0), &to);
+        assert_eq!((shown(), FLASHED.get()), (!flashes, flashes), "no dialog");
+        let shown = divider(&driver);
+        assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
+        assert_eq!(shown, heard.borrow()[0] + 0.5);
+    }
 }
 
 /// A dialog that comes by itself in the middle of a drag of a scroll bar.

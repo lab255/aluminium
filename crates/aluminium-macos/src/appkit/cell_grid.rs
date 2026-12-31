@@ -599,11 +599,20 @@ define_class!(
             if let Some(window) = self.window() {
                 window.makeFirstResponder(Some(self));
             }
+            // What lost the focus may have told the app something, and that
+            // may have shown a dialog, which ends the press.
+            if self.shared().is_none_or(|shared| shared.refuse_change(self)) {
+                return;
+            }
             self.pointer(event, PointerPhase::Down);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
+            // The rest of a drag that is over.
+            if self.st().held.is_none() {
+                return;
+            }
             // Dragging past an edge scrolls, natively.
             self.autoscroll(event);
             self.pointer(event, PointerPhase::Move);

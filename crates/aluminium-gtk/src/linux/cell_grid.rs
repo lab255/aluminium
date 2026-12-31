@@ -410,6 +410,8 @@ pub(crate) struct GridState {
     last_press: Option<(u32, f64, f64, u32, u32)>,
     /// The button a press is held with, and its click count.
     pressed: Option<(u32, u32)>,
+    /// Whether that press was reported.
+    reported: bool,
     /// Where the pointer was last reported.
     pointer_at: (f64, f64),
     /// The bar's hide timer.
@@ -446,6 +448,7 @@ impl Default for GridState {
             a11y: None,
             last_press: None,
             pressed: None,
+            reported: false,
             pointer_at: (0.0, 0.0),
             bar_timer: None,
         }
@@ -1109,9 +1112,19 @@ impl CellView {
                 let Some((x, y)) = self.viewport_point(controller, event) else {
                     return glib::Propagation::Proceed;
                 };
-                self.grab_focus();
                 let clicks = self.count_click(event.time(), x, y, button);
-                self.st().pressed = Some((button, clicks));
+                {
+                    let mut st = self.st();
+                    st.pressed = Some((button, clicks));
+                    st.reported = false;
+                }
+                // What loses the focus may tell the app something, and that
+                // may show a dialog, which ends the press.
+                self.grab_focus();
+                if self.st().pressed.is_none() {
+                    return glib::Propagation::Stop;
+                }
+                self.st().reported = true;
                 self.send_pointer(PointerPhase::Down, (x, y), Some(protocol), mods, clicks);
                 glib::Propagation::Stop
             }
@@ -1159,7 +1172,8 @@ impl CellView {
     fn cancel_press(&self) {
         let (pressed, at) = {
             let mut st = self.st();
-            (st.pressed.take(), st.pointer_at)
+            let pressed = st.pressed.take();
+            (pressed.filter(|_| st.reported), st.pointer_at)
         };
         if let Some((button, _)) = pressed {
             let button = protocol_button(button);
