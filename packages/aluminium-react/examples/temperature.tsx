@@ -7,8 +7,7 @@
 // other field as it was.
 //
 // On Bun:   bun ../aluminium-bun/bin/alu-bun.js run examples/temperature.tsx
-// On Node:  npm run build:examples
-//           node ../aluminium-node/bin/alu-node.js run dist/temperature.js
+// On Node:  node ../aluminium-node/bin/alu-node.js run examples/temperature.tsx
 // Without a window: the same, with --headless.
 
 import { useState } from 'react';
