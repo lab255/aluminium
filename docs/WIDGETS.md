@@ -759,8 +759,8 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
 ```
 
 AppKit measures the switch after applying its control size. The headless
-reference uses the same footprints of 44×20 for Small, 54×24 for Regular
-and 64×28 for Large. If the app gives it a different frame, AppKit centers
+reference uses macOS 26's footprints: 44×20 for Small, 54×24 for Regular
+and 64×28 for Large. On macOS 15 a regular switch is 42×25. If the app gives it a different frame, AppKit centers
 the switch at its natural size because stretching it distorts the drawing.
 A themed switch is as wide as the track its design kit draws, at least 24 tall.
 
