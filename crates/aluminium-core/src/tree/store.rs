@@ -1151,6 +1151,11 @@ impl Tree {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }
 
+    pub(crate) fn native_parent(&self, widget: WidgetId) -> Option<NativeParent> {
+        let key = self.widget_lookup.get(&widget)?;
+        self.nodes.get(*key)?.native_parent
+    }
+
     pub(crate) fn kind(&self, id: NodeId) -> Option<ElementKind> {
         self.ids.get(&id).map(|k| self.nodes[*k].kind)
     }

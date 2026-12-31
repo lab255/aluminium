@@ -45,5 +45,6 @@ export const Icon = host('Icon');
 export const Surface = host('Surface');
 export const Text = host('Text');
 export const NavigationSplit = host('NavigationSplit');
+export const Sidebar = host('Sidebar');
 export const Tabs = host('Tabs');
 export const StatusBar = host('StatusBar');
