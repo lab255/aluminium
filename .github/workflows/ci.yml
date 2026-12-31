@@ -119,6 +119,7 @@ jobs:
       selftest: ${{ steps.plan.outputs.selftest }}
       captures: ${{ steps.plan.outputs.captures }}
       winui: ${{ steps.plan.outputs.winui }}
+      winui_content: ${{ steps.plan.outputs.winui_content }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1279,11 +1280,56 @@ jobs:
         shell: bash
         run: rm -rf target
 
+  # The preview's lints, unit tests and docs are in `check` and `test`; this is
+  # what needs WinUI's files and a desktop. No cache and no artifact here:
+  # `target` has Microsoft's files.
+  winui-content:
+    name: WinUI content
+    needs: plan
+    if: needs.plan.outputs.winui_content == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Runner self-test
+        shell: bash
+        run: .github/scripts/test-run-winui-content.sh
+      - name: Build the programs
+        shell: bash
+        run: |
+          cargo build --locked -p aluminium-winui-sdk -p aluminium-winui \
+            --bins --example content_probe --example kinds_probe
+      - name: Put them beside WinUI's files, with its manifest
+        shell: bash
+        run: |
+          stage=target/winui-content
+          target/debug/winui-sdk.exe stage "$stage" x64 en-us
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          for name in content_probe kinds_probe; do
+            cp "target/debug/examples/$name.exe" "$stage/"
+            MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo \
+              -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' \
+              "-outputresource:target\\winui-content\\$name.exe;1"
+          done
+      - name: Minimise the runner's own windows
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+      - name: Run the cases
+        shell: bash
+        env:
+          RUST_BACKTRACE: 1
+        run: .github/scripts/run-winui-content.sh target/winui-content
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target
+
   # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]
+    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui, winui-content]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
