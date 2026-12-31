@@ -1,6 +1,6 @@
-// @aluminium/react: React for Aluminium apps. docs/REACT.md is its guide.
+// @able.online/aluminium-react: React for Aluminium apps. docs/REACT.md is its guide.
 import type { Key, ReactElement, ReactNode, ReactPortal } from 'react';
-import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Theme, WindowHandle } from 'aluminium';
+import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Theme, WindowHandle } from '@able.online/aluminium';
 
 export * from './ui.js';
 export { List } from './rows.js';
@@ -23,10 +23,10 @@ export {
   showAlert,
   showToast,
   signal,
-} from 'aluminium';
+} from '@able.online/aluminium';
 export type {
   AlertButton, AlertOptions, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, Theme, ToastOptions, WindowHandle,
-} from 'aluminium';
+} from '@able.online/aluminium';
 
 /** Options for {@link run}. */
 export interface ReactRunOptions extends RunOptions {

@@ -1,7 +1,7 @@
 // A text area, an image and a shape in a real window, for test/native.mjs. The
 // app answers each edit with another text, and the font changes with it.
 import { createElement as h, useState } from 'react';
-import { Image, run, Shape, TextArea, VStack } from '@aluminium/react';
+import { Image, run, Shape, TextArea, VStack } from '@able.online/aluminium-react';
 
 function App() {
   const [text, setText] = useState('first');

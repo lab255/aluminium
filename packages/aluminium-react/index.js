@@ -1,14 +1,14 @@
-// @aluminium/react: React for Aluminium apps. docs/REACT.md is its guide.
+// @able.online/aluminium-react: React for Aluminium apps. docs/REACT.md is its guide.
 import { Children, createContext, createElement, Fragment, StrictMode, use, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import * as aluminium from 'aluminium';
-import { createScope, effect, untrack } from 'aluminium/reactive.js';
+import * as aluminium from '@able.online/aluminium';
+import { createScope, effect, untrack } from '@able.online/aluminium/reactive.js';
 import { host, ThemeContext } from './host.js';
 import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Root, slotOf } from './renderer.js';
 import { Text } from './ui.js';
 
 export * from './ui.js';
 export { List, Sidebar } from './rows.js';
-/** Builders in the `aluminium` package, and components here (views.d.ts). */
+/** Builders in the `@able.online/aluminium` package, and components here (views.d.ts). */
 export const TextArea = host('TextArea');
 export const Image = host('Image');
 export const Shape = host('Shape');
@@ -28,11 +28,11 @@ export {
   showAlert,
   showToast,
   signal,
-} from 'aluminium';
+} from '@able.online/aluminium';
 
 const seam = aluminium.__renderer;
 
-/** The window that a component is in, as the `aluminium` package keeps it. */
+/** The window that a component is in, as the `@able.online/aluminium` package keeps it. */
 const WindowContext = createContext(null);
 
 function needWindow(what) {

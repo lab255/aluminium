@@ -1,4 +1,4 @@
-// The text area, images and shapes, which are builders in the `aluminium` package.
+// The text area, images and shapes, which are builders in the `@able.online/aluminium` package.
 // What each prop sends is in parity.test.mjs, their first values in values.test.mjs,
 // typing in inputs.test.mjs, lost ops in repair.test.mjs.
 import { assert, labelled, open, queued, sound, test, type, widgets } from './kit.mjs';

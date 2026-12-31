@@ -1,6 +1,6 @@
 // What the cells on screen cost, and scrolling: the same list with React and
 // with signals, `rows-cost.mjs?with=react` or `ui`. For test/rows-cost.mjs.
-import { __coverage, run, signal, ui } from 'aluminium';
+import { __coverage, run, signal, ui } from '@able.online/aluminium';
 import { offer, params } from './tools.mjs';
 
 const items = Array.from({ length: 10_000 }, (_, id) => ({ id, name: `Row ${id}` }));
@@ -18,7 +18,7 @@ __coverage.watchSent(() => {
 let again;
 if (params.get('with') === 'react') {
   const { createElement: h, useState } = await import('react');
-  const { Button, HStack, List, Page, run, Text } = await import('@aluminium/react');
+  const { Button, HStack, List, Page, run, Text } = await import('@able.online/aluminium-react');
   function Actions({ item }) {
     const [n, setN] = useState(0);
     return h(HStack, null, h(Text, null, `${n} of ${item.id}`), h(Button, { label: `+${item.id}`, onInvoke: () => setN(n + 1) }));

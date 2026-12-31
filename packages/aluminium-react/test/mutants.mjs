@@ -3,7 +3,7 @@
 // By hand, not in CI: after a change to the renderer, or to a test named here.
 // Each runs in a copy of the packages, in a temporary directory.
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,8 @@ const mutants = {
   'every cell renders at each change': [LISTS, 'cell.made === cell.entry.made', 'false', 'rows', 'an edit of a RowStore'],
   'the functions of the first render stay': [LISTS, '    this.accessory = accessory;', '    this.accessory ??= accessory;', 'rows', 'a theme, several views'],
   'a cell shows an item that its row could not': [LISTS, 'cell.entry.failed || ', '', 'rows', '`row` or `accessory` that throws'],
+  'rows of a store follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'rows', 'rows of a RowStore go on'],
+  'all rows of a store are made again': [ROWS, 'for (const entry of this.stale) if', 'for (const entry of this.shown) if', 'rows', 'only those of 10,000 rows of a RowStore'],
   'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0))', 'rows', 'a render of the parent with new functions'],
   'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.accessory?.(entry.item)))', 'if (cells?.accessory)', 'rows', 'a row without an accessory'],
   'what was on its way to a row that left is a fault': [RENDERER, '  if (batch <= taken.get(error.UnknownNode)) return true;\n', '', 'rows', 'what was on its way'],
@@ -137,14 +139,15 @@ const env = {
 };
 const dir = mkdtempSync(join(realpathSync(tmpdir()), 'react-mutants-'));
 
-/** A copy of the packages, with their own `aluminium`; npm's others are linked. */
+/** A copy of the packages, with their own `@able.online/aluminium`; npm's others are linked. */
 function copy(name) {
   const to = join(dir, name);
   for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-bun', 'aluminium-react']) {
     cpSync(join(packages, p), join(to, p), { recursive: true, filter: (from) => !/[\\/](node_modules|npm|dist)$/.test(from) });
   }
-  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](aluminium|typescript|@typescript)$/.test(from) });
-  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/aluminium'), 'junction');
+  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](@able\.online|typescript|@typescript)$/.test(from) });
+  mkdirSync(join(to, 'aluminium-react/node_modules/@able.online'));
+  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/@able.online/aluminium'), 'junction');
   return to;
 }
 const run = (at, file, words) =>

@@ -422,7 +422,7 @@ it from ...") or a line naming no scenario. `other` (a malformed
 accessibility dump, a locator that matches nothing) cannot be listed. Each
 backend's PR deletes its own entries as it implements the features.
 `tests/conformance_targets.rs` checks every list's format, owners and names
-(scenarios and scenes) on every OS. In headless mode (the `check` job) the lists do not apply: the
+(scenarios and scenes) on every OS. In headless mode (the `test` job) the lists do not apply: the
 reference must pass every scenario.
 
 Each child runs in its own process group (a job object on Windows), which
@@ -823,7 +823,7 @@ the report; one whose process failed or wrote nothing is `NOT CAPTURED`.
 A **headless** run gates: a layout that differs from its baseline, a scene
 with no baseline (`new` is not a pass), a baseline of no scene (`ORPHAN
 BASELINE`) and a run in which nothing was compared all fail it, so
-`cargo test` fails on each of the three `check` jobs. A **native** run
+`cargo test` fails in the `test` job of each platform. A **native** run
 reports differences without failing (decision D6) unless told to gate; CI
 gates it on macOS, Linux and Windows (WS-7 Phase E, "Changing a native golden";
 Windows since 2026-12-23),
@@ -870,7 +870,7 @@ only: an image there is an `ORPHAN BASELINE` too. Each
 OS has its own baselines, and only that OS can produce them, so a change
 made on one machine takes the other two from CI:
 
-1. Push. Each `check` job fails on the differences, lists them in its log
+1. Push. Each platform's `test` job (on Linux its part `rest`) fails on the differences, lists them in its log
    and uploads its captures as `visual-headless-<image>`, whether it passed
    or not.
 2. `tests/visual/bless-headless.sh <run id>` downloads the three reports and
@@ -1110,7 +1110,9 @@ A benchmark regresses when it is more than 50% slower with 95% confidence
 (the lower bound of criterion's interval for the median's change,
 `.github/scripts/bench-compare.sh`). `bench-check.sh` reruns up to three
 times and passes on the first attempt with no regression: a real
-regression fails every attempt, a noisy neighbour rarely does.
+regression fails every attempt, a noisy neighbour rarely does. In CI the
+base is measured again before the second and third attempts
+(`MEASURE_BASE`), so each compares two measurements close in time.
 `ALUMINIUM_BENCH_SLOWDOWN=n` repeats each iteration's work n times. CI's
 self-test runs the same `bench-check.sh` at 2 against an unchanged
 baseline, which must fail all three attempts.
@@ -1158,16 +1160,17 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `plan` | Ubuntu | yes | decides what the run builds (`.github/scripts/ci-plan.sh`, on the pull request's state read from the API; after labelling a draft, re-run its CI), after the self-test of `ci-ok.sh` and `ci-plan.sh` (`.github/scripts/test-ci-ok.sh`). A **draft** pull request runs `check` on **Linux only**, with no native jobs and no benchmarks, until it has the **`full-ci`** label: push work in progress freely and add `full-ci` for the evidence run. A pull request that changes only `docs/` or top-level `*.md` files builds nothing. The `ios-simulator` label never expands the matrix. A ready pull request, a draft with `full-ci`, and a push to main run `check` and `native` on all three platforms. `bench` runs only when code changes (`crates/`, `examples/`, `Cargo.*`, `.github/`), and its 2x self-test only when the benchmarks or their scripts change, and on main. A `workflow_dispatch` takes `platforms` (`all`, `windows`, `macos`, `linux`): a Windows probe dispatches `windows` only. With `captures_only` as well, a dispatch is no gate but the short way to new goldens: `check` only builds the visual runner, `native` only takes the captures (uploaded as `visual-<image>`, differences and missing goldens included), and `ci-ok` fails on purpose, since nothing was tested. macOS bills ten times Linux, and a full run costs about 45 macOS minutes. |
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule; on macOS also check, clippy and rustdoc for the iOS backend |
+| `plan` | Ubuntu | yes | decides what the run builds (`.github/scripts/ci-plan.sh`, on the pull request's state read from the API; after labelling a draft, re-run its CI), after the self-tests of `ci-ok.sh` and `ci-plan.sh` (`.github/scripts/test-ci-ok.sh`) and of `apt-install.sh`. A **draft** pull request runs `check` and `test` on **Linux only**, with no native jobs and no benchmarks, until it has the **`full-ci`** label: push work in progress freely and add `full-ci` for the evidence run. A pull request that changes only `docs/` or top-level `*.md` files builds nothing. The `ios-simulator` label never expands the matrix. A ready pull request, a draft with `full-ci`, and a push to main run `check`, `test` and `native` on all three platforms. `bench` runs only when code changes (`crates/`, `examples/`, `Cargo.*`, `.github/`), and its 2x self-test only when the benchmarks or their scripts change, and on main. A `workflow_dispatch` takes `platforms` (`all`, `windows`, `macos`, `linux`): a Windows probe dispatches `windows` only. With `captures_only` as well, a dispatch is no gate but the short way to new goldens: `check` only builds the visual runner, `native` only takes the captures (uploaded as `visual-<image>`, differences and missing goldens included), and `ci-ok` fails on purpose, since nothing was tested. macOS bills ten times Linux, and a full run costs about 45 macOS minutes. |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too), `@able.online/aluminium-react`'s own tests and examples on both, the Node addon with the native test driver for `native`; on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule, and `test-parts.sh`, which fails when a part of `test` builds one of our crates with other features than the whole workspace does; on macOS also check, clippy and rustdoc for the iOS backend |
+| `test (os, part)` | macOS, Ubuntu, Windows | yes | beside `check`, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`); the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run. macOS and Windows have one part, `all`. Linux has three: `gtk` (aluminium-gtk, with libadwaita and without), `core` (aluminium-core, also with `--features wire`, that is the binary encoding and its tag table; and the build without dev mode) and `rest` (every other crate, a new one too). `ci-plan.sh` lists the parts |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then two apps in JavaScript, of the signals API and of React, typed in and pressed under Node; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
-| `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
+| `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts, the base measured again before each repeat; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
 | `rebaseline rule` | Ubuntu | yes | on a pull request, `.github/scripts/rebaseline-check.sh` on its labels and description as they are now (a re-run sees an edit): a native golden changes only with the `rebaseline` label and a `## Rebaseline` section that links a run holding the visual reports and names every changed scene ("Changing a native golden"); its table tests run in `check (ubuntu)` (`test-rebaseline-check.sh`) |
 | `WinUI packaging` | Windows | yes | on every push to main, and on a pull request that changes `alu`, the WinUI crates or scripts, or `ci.yml`: the stage of `aluminium-winui-setup` against MSBuild's output of a reference project, two apps that share one Cargo profile, then a launch with the network off and no Windows App Runtime installed, and launches with a file missing ([WINUI.md](WINUI.md)). Microsoft's files are deleted at its end and never uploaded or cached. `winui-pin.yml` compares the pinned version with nuget.org every week and only reports |
-| `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except that `native` may be skipped when `check` succeeded and decided it should not run (`.github/scripts/ci-ok.sh`), and never for a `captures_only` dispatch; the single check to require in branch protection |
+| `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except for those `plan` left out (`.github/scripts/ci-ok.sh`), and never for a `captures_only` dispatch; the single check to require in branch protection |
 
 Exceptions in blocking checks, and what removes each:
 
@@ -1189,12 +1192,18 @@ having merged Phase A), and `ci-ok` fails if any of them does. On Linux the `Tes
 `ALUMINIUM_GTK_REQUIRE_DISPLAY=1`, so aluminium-gtk's native suite fails
 rather than skips if it cannot start Xvfb.
 
-**Speed and caching.** Each OS does all of its Rust work in one job, with
-one checkout, toolchain install and cache restore. The smoke jobs download
-that job's binaries instead of compiling again. `Swatinem/rust-cache` keys
+**Speed and caching.** `check` builds each OS's binaries once, and
+`native` runs them without compiling. The tests take longest, so they run
+beside `check`, and a failing test does not keep `native` from running.
+Each `test` job compiles the workspace again, on dependencies from the
+cache. `Swatinem/rust-cache` keys
 the cache per job, OS and `Cargo.lock`, and only `main` saves it; a pull
 request restores main's cache (or the nearest by prefix) and writes
-nothing, so parallel PRs do not evict main's caches. The npm cache works
+nothing, so parallel PRs do not evict main's caches. `check` and `test`
+share one cache per OS, which `check` saves with the tests' dependencies in
+it: GitHub keeps 10 GB for a repository, and one set of ours is 4 GB.
+Packages for Ubuntu come through `.github/scripts/apt-install.sh`, which
+gives a download three minutes and then tries another mirror. The npm cache works
 the same way (`actions/cache/restore` everywhere, `actions/cache/save` on
 `main` only). Pull request runs cancel superseded runs of the same branch.
 

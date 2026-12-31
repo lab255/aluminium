@@ -12,7 +12,7 @@
 // Without a window: the same, with --headless.
 
 import { useState } from 'react';
-import { Button, Field, Form, HStack, Page, run, TextInput } from '@aluminium/react';
+import { Button, Field, Form, HStack, Page, run, TextInput } from '@able.online/aluminium-react';
 
 type Scale = 'Celsius' | 'Fahrenheit';
 const other = (scale: Scale): Scale => (scale === 'Celsius' ? 'Fahrenheit' : 'Celsius');

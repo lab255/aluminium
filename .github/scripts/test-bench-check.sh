@@ -106,6 +106,82 @@ else
   PREP='chmod a-r rows/select_all_holes' case_ unreadable 2 "$both"
 fi
 
+# A runner whose speed changes. The fake command takes, for its n-th run,
+# the n-th number of $SPEED as the time of a benchmark, of head $HEAD_COST
+# times that. The first run is the base's, the second the first attempt.
+cat >"$work/timed" <<'FAKE'
+#!/usr/bin/env bash
+count=$(($(cat "$COUNTER") + 1))
+echo "$count" >"$COUNTER"
+time=$(cut -d' ' -f"$count" <<<"$SPEED")
+for name in rows/select_all rows/select_all_holes; do
+  dir=$CRITERION_HOME/$name
+  id="{\"group_id\":\"${name%%/*}\",\"function_id\":\"${name#*/}\",\"value_str\":null}"
+  if [[ " $* " == *" --save-baseline "* ]]; then
+    [[ $name == "${BASE_WITHOUT:-}" ]] && continue
+    # Criterion reports an error for a baseline that is there in part.
+    [[ -d $dir/base && ! -f $dir/base/estimates.json ]] && exit 101
+    mkdir -p "$dir/base"
+    echo "$time" >"$dir/base/estimates.json"
+    echo "$id" >"$dir/base/benchmark.json"
+    # Criterion writes these too when it saves over a baseline.
+    mkdir -p "$dir/new" "$dir/change"
+    echo "$id" >"$dir/new/benchmark.json"
+    echo '{"median":{"point_estimate":0,"confidence_interval":{"lower_bound":0,"upper_bound":0}}}' \
+      >"$dir/change/estimates.json"
+  elif ((count <= ${HEAD_UNTIL:-9})); then
+    mkdir -p "$dir/new" "$dir/change"
+    echo "$id" >"$dir/new/benchmark.json"
+    change=$(jq -n "$time * $HEAD_COST / $(cat "$dir/base/estimates.json") - 1")
+    echo "{\"median\":{\"point_estimate\":$change,\"confidence_interval\":{\"lower_bound\":$change,\"upper_bound\":$change}}}" \
+      >"$dir/change/estimates.json"
+  fi
+done
+FAKE
+chmod +x "$work/timed"
+# timed <name> <expected exit> <expected runs> <head's cost> <speeds>:
+# $AGAIN is the command that measures the base again.
+timed() {
+  local name=$1 want=$2 runs=$3
+  export CRITERION_HOME="$work/$name" COUNTER="$work/$name.count" HEAD_COST=$4 SPEED=$5
+  mkdir -p "$CRITERION_HOME"
+  echo 0 >"$COUNTER"
+  export HEAD_UNTIL=${HEAD_UNTIL:-9}
+  BASE_WITHOUT='' "$work/timed" --save-baseline base
+  MEASURE_BASE="${AGAIN-$work/timed --save-baseline base}" BENCH="$work/timed" \
+    "$script" base 3 >"$work/$name.log" 2>&1
+  local code=$? ran
+  ran=$(cat "$COUNTER")
+  if ((code != want || ran != runs)); then
+    echo "FAIL: $name exited $code after $ran runs, not $want after $runs" >&2
+    sed 's/^/  /' "$work/$name.log" >&2
+    failures=$((failures + 1))
+  fi
+  unset CRITERION_HOME COUNTER HEAD_COST SPEED HEAD_UNTIL
+}
+slowing="1 1.6 1.9 2.2 2.5 2.8"
+# A first attempt that passes costs one run, as without MEASURE_BASE.
+timed steady 0 2 1 "1 1 1 1 1 1"
+timed slowing 0 4 1 "$slowing"
+# What the base measured again is for.
+AGAIN='' timed slowing_one_base 1 4 1 "$slowing"
+# A regression of 2x fails every attempt, whichever way the speed goes.
+timed slowing_regressed 1 6 2 "$slowing"
+timed regressed 1 6 2 "1 1 1 1 1 1"
+timed speeding_up_regressed 1 6 2 "1.5 1.4 1.3 1.2 1.1 1"
+# One lucky base does not decide the other attempts.
+timed lucky_base 0 4 1 "0.6 1 1 1 1 1"
+# The base measured again has to be whole, and measured.
+BASE_WITHOUT=rows/select_all_holes
+export BASE_WITHOUT
+timed base_lost_one 2 3 1 "$slowing"
+unset BASE_WITHOUT
+# The base's own run is no result of head's.
+HEAD_UNTIL=2 timed head_stopped 2 4 1 "$slowing"
+AGAIN=false timed base_crashed 2 2 1 "$slowing"
+AGAIN="$work/timed --save-baseline base; false" timed base_failed_late 2 3 1 "$slowing"
+AGAIN=true timed base_not_measured 2 2 1 "$slowing"
+
 # No baseline at all.
 mkdir -p "$work/empty"
 CRITERION_HOME="$work/empty" SCENARIO=/dev/null COUNTER="$work/empty.count" BENCH="$work/bench" \

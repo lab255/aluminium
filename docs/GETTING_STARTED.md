@@ -136,12 +136,12 @@ and `list`; see [reactivity](REACTIVITY.md) for the full model.
 
 ## The same counter in TypeScript
 
-No Node, no npm, no bundler: the `aluminium` module is embedded in the `alu`
+No Node, no npm, no bundler: the `@able.online/aluminium` module is embedded in the `alu`
 binary, and `alu run` type-strips your file and executes it on QuickJS
 against the same core. Create `app.ts`:
 
 ```ts
-import { signal, Column, Row, Text, Button, run } from 'aluminium';
+import { signal, Column, Row, Text, Button, run } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
@@ -196,7 +196,7 @@ never reads this file — it's for your editor and `tsc --noEmit` only):
     "noEmit": true,
     "lib": ["ES2022"],
     "types": [],
-    "paths": { "aluminium": ["../aluminium/packages/aluminium-ts/index.d.ts"] }
+    "paths": { "@able.online/aluminium": ["../aluminium/packages/aluminium-ts/index.d.ts"] }
   },
   "include": ["*.ts"]
 }

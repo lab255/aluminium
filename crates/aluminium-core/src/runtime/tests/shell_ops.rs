@@ -228,7 +228,8 @@ fn a_window_that_is_a_composite_shows_dialogs_and_toasts() {
 
     let mut ops = text(10, "asked").to_vec();
     let go_on = crate::protocol::AlertButton::new("Go on");
-    let dialog = DialogSpec::new("Really?", vec![go_on]);
+    let mut dialog = DialogSpec::new("Really?", vec![go_on]);
+    dialog.toolbar = crate::protocol::ModalToolbar::Active;
     ops.push(Op::ShowDialog {
         id: 1,
         window,
@@ -244,6 +245,10 @@ fn a_window_that_is_a_composite_shows_dialogs_and_toasts() {
     let shown = ["content", "asked", "Go on", "Saved"];
     let all = |ui: &HeadlessUi| shown.iter().all(|t| ui.has_text(t));
     assert!(all(&ui));
+    assert_eq!(
+        ui.over_toolbar(window),
+        Some(crate::protocol::ModalToolbar::Active)
+    );
     assert_eq!(
         ui.absolute_frame(ui.find_by_text("content").unwrap()),
         bare,

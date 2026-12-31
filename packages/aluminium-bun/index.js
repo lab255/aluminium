@@ -1,8 +1,8 @@
-// @aluminium/bun: run Aluminium apps on Bun, with the UI on the main thread
+// @able.online/aluminium-bun: run Aluminium apps on Bun, with the UI on the main thread
 // and the app's JavaScript in a worker (the worker model,
 // docs/TYPESCRIPT.md), over the C ABI through bun:ffi.
 //
-//   import { run } from '@aluminium/bun';
+//   import { run } from '@able.online/aluminium-bun';
 //   process.exitCode = await run('app.ts');
 
 import { runEntry, openEntry } from './host.js';

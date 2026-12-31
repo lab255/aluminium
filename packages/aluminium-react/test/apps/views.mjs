@@ -1,7 +1,7 @@
 // The text area, images and shapes: `views.mjs?scene=<name>`.
 import { createElement as h, StrictMode, useRef, useState } from 'react';
-import { __coverage } from 'aluminium';
-import * as ui from '@aluminium/react';
+import { __coverage } from '@able.online/aluminium';
+import * as ui from '@able.online/aluminium-react';
 import { log, offer, params, untilCollected } from './tools.mjs';
 
 const { flushSync, run, signal } = ui;

@@ -50,7 +50,7 @@ for (const build of ['development', 'production']) {
 test('the versions are the pinned ones', () => {
   const pinned = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const all = { ...pinned.dependencies, ...pinned.peerDependencies, ...pinned.devDependencies };
-  delete all.aluminium;
+  delete all['@able.online/aluminium'];
   for (const [name, version] of Object.entries(all)) {
     assert.match(version, /^\d/, `${name} is pinned exactly`);
     assert.equal(JSON.parse(readFileSync(new URL(`../node_modules/${name}/package.json`, import.meta.url), 'utf8')).version, version);

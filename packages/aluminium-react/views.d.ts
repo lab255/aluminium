@@ -1,10 +1,10 @@
-// The text area, images and shapes for React. In the `aluminium` package these
+// The text area, images and shapes for React. In the `@able.online/aluminium` package these
 // are builders (`TextArea()`, `Image()`, `Shape()`), whose methods are the props here.
 import type { ReactElement } from 'react';
 import type {
   AccessibilityRole, Color, ControlSize, Cursor, Dynamic, Figures, FontFamily, Handle, ImageFit, LinearGradient, MenuEntry,
   PointerEvent, PointerEvents, ReadonlySignal, ScrollBars, ShapeOutline, Stroke, TextTabKey, ui,
-} from 'aluminium';
+} from '@able.online/aluminium';
 import type { Leaf, ReactProps } from './types.js';
 
 /** What each of them takes. */

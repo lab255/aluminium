@@ -661,7 +661,9 @@ impl MacosTestDriver {
     /// programmatically, so under the driver open panels are a subclass
     /// whose `URLs` returns the armed paths, and the backend reads them
     /// back from `URLs` as it does in an app; a save panel gets the
-    /// directory and name of the first path, read back from `URL`. A panel
+    /// directory and name of the first path, read back from `URL`, and is
+    /// answered once it is in that directory (cancelled if it does not go
+    /// there within two seconds). A panel
     /// opened with no answer armed is cancelled, so it cannot block the
     /// test.
     pub fn respond_to_next_file_dialog(
