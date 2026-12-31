@@ -40,9 +40,6 @@ pub(super) struct WindowData {
     /// The descendant that had keyboard focus when the window was last
     /// deactivated; focus returns to it on reactivation.
     pub(super) last_focus: HWND,
-    /// The window's tooltip control (`tooltip.rs`), created on first use;
-    /// null until then.
-    pub(super) tooltip: HWND,
     /// The requested appearance (`CreateWindow`, then `SetWindowAppearance`).
     pub(super) appearance: WindowAppearance,
     /// The effective appearance last reported; `None` before the first.
@@ -413,6 +410,8 @@ pub(super) struct ContentState {
     pub(super) shadowed: HashMap<NativeParent, BTreeSet<u64>>,
     /// What the surfaces shown over other content cover (`behind.rs`).
     pub(super) snapshots: super::behind::Snapshots,
+    /// Each window's tooltip control (`tooltip.rs`), made on first use.
+    pub(super) tooltips: HashMap<u32, HWND>,
     /// What each drawn table paints behind its hosted cells, by table
     /// (`behind.rs`): written as its body paints.
     pub(super) cell_fills: HashMap<u64, CellFills>,

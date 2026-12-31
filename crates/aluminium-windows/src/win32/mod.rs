@@ -396,6 +396,7 @@ impl Session {
                     brushes: Default::default(),
                     shadowed: HashMap::new(),
                     snapshots: Default::default(),
+                    tooltips: HashMap::new(),
                     cell_fills: HashMap::new(),
                 },
             }),

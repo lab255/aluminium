@@ -45,11 +45,10 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
     let (window, top) = {
         let st = shared.state.borrow();
         let w = st.content.widgets.get(&id.0)?;
-        let data = st.shell.windows.get(&w.window.0)?;
-        if !data.tooltip.0.is_null() {
-            return Some(data.tooltip);
+        if let Some(&made) = st.content.tooltips.get(&w.window.0) {
+            return Some(made);
         }
-        (w.window, data.hwnd)
+        (w.window, st.shell.windows.get(&w.window.0)?.hwnd)
     };
     // SAFETY: stock comctl32 class (registered by InitCommonControlsEx);
     // owned by the top-level window, so it is destroyed with it.
@@ -86,9 +85,8 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
             Some(LPARAM(crate::logic::to_px(MAX_TIP_WIDTH_PT, dpi) as isize)),
         );
     }
-    if let Some(data) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
-        data.tooltip = created;
-    }
+    let mut st = shared.state.borrow_mut();
+    st.content.tooltips.insert(window.0, created);
     Some(created)
 }
 
@@ -163,12 +161,9 @@ pub(super) fn tooltip_text(shared: &Rc<Shared>, id: WidgetId) -> Option<String> 
     let (tip, tool) = {
         let st = shared.state.borrow();
         let w = st.content.widgets.get(&id.0)?;
-        let tip = st.shell.windows.get(&w.window.0)?.tooltip;
+        let tip = *st.content.tooltips.get(&w.window.0)?;
         (tip, w.hwnd)
     };
-    if tip.0.is_null() {
-        return None;
-    }
     // SAFETY: plain window-manager query.
     let owner = unsafe { GetParent(tool) }.unwrap_or_default();
     let mut buf = vec![0u16; 1024];

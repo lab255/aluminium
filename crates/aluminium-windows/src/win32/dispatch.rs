@@ -934,7 +934,6 @@ pub(super) fn create_window(
                 min_height,
                 dpi,
                 last_focus: HWND::default(),
-                tooltip: HWND::default(),
                 appearance,
                 reported_appearance: None,
                 palette: Palette::Light,
@@ -1136,6 +1135,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             Some(w) => {
                 st.shell.window_ids.remove(&key(w.hwnd));
                 st.shell.closed_windows.insert(id.0);
+                st.content.tooltips.remove(&id.0);
                 st.content
                     .top_order
                     .remove(&aluminium_core::protocol::NativeParent::Window(id));
