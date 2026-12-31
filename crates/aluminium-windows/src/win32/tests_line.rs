@@ -15,7 +15,7 @@ use aluminium_core::protocol::{
     WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
-use aluminium_core::{AluError, UiCore};
+use aluminium_core::{AluError, PlatformMetrics, UiCore};
 
 use super::content::Win32Content;
 use super::driver::{pump_loop, Win32TestDriver};
@@ -993,6 +993,29 @@ fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
         assert_eq!(repaints, changes, "the repaint, {appearance:?}");
     }
     assert_ne!(themes[0], themes[1], "the field's theme: {themes:?}");
+}
+
+/// The shell measures the size of its own text. The driver's tests have the
+/// core's defaults, where the two agree.
+#[test]
+fn the_text_of_the_strips_has_the_systems_size_whatever_the_content() {
+    let _serial = serial();
+    let body = |measuring| {
+        let make = |shell, _| -> Result<Rc<dyn Content>, AluError> { Ok(Recorder::make(shell)?) };
+        let core = UiCore::new(counter());
+        let session = Session::start(core, make, measuring, true, true).expect("a session");
+        let kit = session.shared.kit.clone();
+        (
+            kit.body_size.get(),
+            super::metrics::body_font_size(kit.measure_dpi.get()),
+        )
+    };
+    let default = aluminium_core::DefaultMetrics.body_font().size;
+    let (size, system) = body(Measuring::Given);
+    assert_eq!(size, default);
+    assert_ne!(system, default, "this test sees nothing here");
+    let (size, system) = body(Measuring::Platform);
+    assert_eq!(size, system);
 }
 
 /// `press`, with Shift held as this thread sees it.

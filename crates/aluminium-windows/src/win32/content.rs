@@ -140,7 +140,6 @@ impl Win32Content {
             let kit = &shared.kit;
             core.set_measurer(Win32Measurer::new(kit.face, kit.measure_dpi.clone())?);
             let metrics = Win32Metrics::measure(kit.hinstance, &kit.face, kit.measure_dpi.get());
-            kit.body_size.set(metrics.body_font().size);
             core.set_metrics(metrics);
         }
         let content = Rc::new_cyclic(|me| Win32Content {

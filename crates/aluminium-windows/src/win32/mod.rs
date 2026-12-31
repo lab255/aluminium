@@ -448,6 +448,11 @@ impl Session {
             content: RefCell::new(None),
             kit: Rc::new(kit::Kit::new(hinstance, face, measure_dpi)),
         });
+        if measuring == Measuring::Platform {
+            let kit = &shared.kit;
+            let size = metrics::body_font_size(kit.measure_dpi.get());
+            kit.body_size.set(size);
+        }
         // No window is there yet: after an error nothing is left to clean up.
         let content = start(Shell::new(shared.clone()), measuring)?;
         let offered = crate::capabilities::of_the_shell(alerts::supported());
