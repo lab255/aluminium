@@ -8,8 +8,8 @@ import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;
-// A list is of data: rows.test.mjs.
-const kinds = schema.composites.filter((c) => c.name in kit && c.name !== 'List');
+// Lists and tables are of data: rows.test.mjs and table.test.mjs.
+const kinds = schema.composites.filter((c) => c.name in kit && !['List', 'Table'].includes(c.name));
 
 // Those that are builders there, with two values of each prop. `anew`: one that
 // cannot be taken back.

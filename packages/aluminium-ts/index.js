@@ -3988,9 +3988,10 @@ export const __renderer = Object.freeze({
   has: (kind) => kind in ui || Object.hasOwn(BUILDERS, kind),
   /**
    * The component `kind` with `props`, checked. Its children are not given. Of a
-   * list, `cells` renders the views in its rows: `accessory(item)` gives what one
-   * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
-   * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
+   * list or a table, `cells` renders the views in its rows: `views` has, by slot (0
+   * for a list's accessory, else the column's id), the function of the item that
+   * gives what one shows, or nothing. `host.show(entry, id, slot)` gives the view that
+   * holds it, once the row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
    * that is there. `host.settled(cells, isRow, ask, later)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says
@@ -3998,8 +3999,9 @@ export const __renderer = Object.freeze({
    * `ask()` gives a number: `host.answered` runs with that one, or a higher one,
    * once the core has had all that was queued, and what it says to that has arrived.
    * `later(then)` runs `then` with the next one asked for, or when the list goes.
-   * `cells.rowsAre(isRow)` hears that other rows may be there, before the batch with
-   * them goes and before the selection is read: `isRow(key)` says of a key.
+   * `cells.rowsAre(isRow)` hears that other rows may be there, or enabled, before the
+   * batch with them goes and before the selection is read: `isRow(key)` says whether
+   * the core takes a key as selected.
    */
   component(kind, props, cells) {
     try {

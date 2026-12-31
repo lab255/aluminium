@@ -7,7 +7,7 @@ import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Roo
 import { Text } from './ui.js';
 
 export * from './ui.js';
-export { List, Sidebar } from './rows.js';
+export { List, Sidebar, Table } from './rows.js';
 /** Builders in the `@able.online/aluminium` package, and components here (views.d.ts). */
 export const TextArea = host('TextArea');
 export const Image = host('Image');

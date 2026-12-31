@@ -157,7 +157,7 @@ elements such as `<button>`.
   changes. An error boundary catches it; without one the window is left empty and
   the error is reported.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
-  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List`). `autoFocus` gives the
+  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`). `autoFocus` gives the
   component the keyboard when it is first shown.
   Once the component is gone, a call on a handle that the app still has does
   nothing.
@@ -290,7 +290,8 @@ for these:
   goes, `onSelect` is told once what is left, `null` or the other keys. If you
   do not take that, the row is selected again when it comes back. A first value
   waits for its row too, until the user selects something. A signal is written
-  to, as in the signals API: there the key is gone.
+  to, as in the signals API: there the key is gone. In a `<Table>` a `disabled`
+  row cannot be selected, so its key waits in the same way until it is enabled.
 * **A row can be empty.** If `row` or `accessory` throws for an item, the error
   is reported and that row shows nothing. With a `RowStore` it stays as it was.
 * **A list of another record's rows needs a key** (`<List key={folder.id} … />`),
@@ -355,6 +356,56 @@ field in a row its `text`, not a `defaultText`.
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
 `defaultSelected` and `onSelect` are as with other inputs. A key without a row
 waits for it, as in a list; when a filter hides the selected row, `onSelect` is not told.
+
+### Tables
+
+`<Table>` shows rows from data under column headers. All that is said of lists
+above holds for it too: the rows' keys, the selection, `RowStore`, and what a
+component in a row keeps.
+
+```tsx
+import { useState } from 'react';
+import { ProgressView, Table, type TableColumn, type TableSort } from '@able.online/aluminium-react';
+
+interface Download { url: string; name: string; bytes: number; done: number }
+
+const COLUMNS: readonly TableColumn<Download>[] = [
+  { id: 'name', title: 'Name', cell: (d) => d.name, sortBy: (a, b) => a.name.localeCompare(b.name) },
+  { id: 'size', title: 'Size', cell: (d) => ({ number: `${d.bytes} B` }), sortBy: (a, b) => a.bytes - b.bytes, width: 90 },
+  { id: 'done', title: 'Done', view: (d) => d.done < 1 && <ProgressView value={d.done} /> },
+];
+
+export function Downloads({ downloads }: { downloads: readonly Download[] }) {
+  const [sort, setSort] = useState<TableSort | null>({ column: 'name', direction: 'ascending' });
+  return (
+    <Table label="Downloads" items={downloads} rowKey={(d) => d.url} columns={COLUMNS} sort={sort} onSort={setSort} />
+  );
+}
+```
+
+| Signals | React |
+|---|---|
+| `view` in what `cell` returns | the column's `view`: `(item) => <ProgressView … />` |
+| `sort`: a signal | the value, or a signal; also `defaultSort` |
+| `layout`: a signal | the value, or a signal; also `defaultLayout` |
+
+* **`cell` is data, `view` is components.** A cell shows the text, the icon and
+  the view that it has. For a cell without a view return `null`, `undefined` or
+  `false`; a column that has only views needs no `cell`. The text is also what a
+  search by typing and a screen reader find, so give one where there is one.
+* **The sort is controlled or left alone.** Without a word from the app, a click on
+  the header of a column with a `sortBy` sorts by it. With `sort={sort}` the table
+  shows that, whatever the user does: take what `onSort` says. `null` is the order
+  of the items. A column without a `sortBy` is the app's to sort: its header
+  tells `onSort`, and the table shows the arrow.
+* **`layout`** is the columns' order and widths. To keep the user's, save what
+  `onColumnsChange` says and give it back as `defaultLayout` at the next start.
+  As with every first value, one that comes after the table is there counts for
+  nothing: render the table when it is loaded, or say it as `layout`.
+* **A column's `id` is its name.** Columns may come, go and change places: what is
+  in the cells of one that stays keeps its state.
+* **`columns` may be written in place**, as functions may. Defined outside the
+  component they cost nothing when it renders.
 
 ### Text areas, images and shapes
 
@@ -477,7 +528,7 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **Tables and the cell grid** (`Table`, `CellGrid`).
+* **The cell grid** (`CellGrid`).
 * **`alu run`**, and with it apps in one file without Node or Bun.
 * **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API.
 * **Speed.** A change costs more time and memory than with signals. It has been
