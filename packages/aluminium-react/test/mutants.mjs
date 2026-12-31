@@ -13,8 +13,45 @@ const SEAM = 'aluminium-ts/index.js';
 const INDEX = 'aluminium-react/index.js';
 const LISTS = 'aluminium-react/rows.js';
 const ROWS = 'aluminium-ts/rows.js';
+const REFRESH = 'aluminium-react/refresh.js';
+const DEV = 'aluminium-ts/dev.js';
+const JSX = 'aluminium-ts/host/jsx.js';
+const LOADER = 'aluminium-ts/host/dev.js';
 const CELLS = 'aluminium-ts/cells.js';
+const SHELL = 'aluminium-ts/shell.js';
 const mutants = {
+  'a new version is not rendered apart first': [DEV, 'for (const { view, win } of all) view.outside.trial(win);', '', 'refresh', 'a version that throws as it renders'],
+  'that has effects': [RENDERER, 'React.createElement(React.Fragment, null, root._element, React.createElement(Never))', 'root._element', 'refresh', 'all effects run again'],
+  'what a refused version told stays': [REFRESH, 'if (by === mark) runtime', 'runtime', 'refresh', 'a version that failed counts for nothing'],
+  'the new code gets the old props first': [REFRESH, '        next(root);\n        if (update', '        if (update', 'refresh', 'each of several windows'],
+  'a window that goes is rendered once more': [DEV, "      for (const { rootNode } of ends) I.guard('error while closing a view', () => rootNode.view.outside.close());\n", '', 'refresh', 'each of several windows'],
+  'what began anew is not named': [REFRESH, 'findStale(root.current, update.staleFamilies)', '0', 'refresh', 'a component whose hooks changed'],
+  'a clean-up may do nothing any more': [DEV, '    ending = old;\n', '', 'refresh', 'all effects run again'],
+  'a context is another one': [REFRESH, '  seam.lasting(\n    () => React.createContext(value),', '  ((make) => make())(\n    () => React.createContext(value),', 'refresh', 'what is below a context'],
+  'its default stays the first': [DEV, '    for (const swap of generation.swaps.splice(0)) swap();\n', '', 'refresh', 'what is below a context'],
+  'what React shows ends with the window\'s code': [SEAM, 'if (dev !== null) win.kept ??= __detached(createReactiveScope);', '', 'refresh', 'rows, dialogs, refs'],
+  'a dialog closes': [SEAM, 'shell.showDialog(options, true)', 'shell.showDialog(options)', 'refresh', 'rows, dialogs, refs'],
+  'a ref is the old code\'s': [SEAM, 'makeHandle: (kind) => nobodys(() => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true })),', 'makeHandle: (kind) => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true }),', 'refresh', 'rows, dialogs, refs'],
+  'state stays where none is to': [RENDERER, '(anew ? 1 : 0)', '0', 'refresh', 'where dev mode is to keep no state'],
+  'a timer of what is tried out never comes': [DEV, "if (generation.state === 'over' || generation.state === 'dropped') return set", "if (generation.state === 'over' || generation.state === 'dropped' || (generation.starting && I.rendering())) return set", 'refresh', 'a timer that a component starts'],
+  'a timer of what is tried out does not wait': [DEV, "        if (generation === null) return set(callback, ...rest);", "        if (generation === null || (generation.starting && I.rendering())) return set(callback, ...rest);", 'refresh', 'a timer that a component starts'],
+  'rows are not tried out': [RENDERER, 'if (trying === null) return null;', 'return null;', 'refresh', 'a version whose rows throw'],
+  'what is in rows is not tried out': [RENDERER, 'return portalInto(cells, new Container());', 'return [];', 'refresh', 'a version whose rows throw'],
+  'the mark of what is tried out is for all roots': [RENDERER, "  for (const shown of [React.createElement(Trying, { value: trying }, element), null]) {", "  Trying._currentValue = trying;\n  queueMicrotask(() => (Trying._currentValue = null));\n  for (const shown of [element, null]) {", 'refresh', 'the List of the running version'],
+  'what the running version asks for in a trial is the new one\'s': [DEV, '    if (acting?.starting && inApp === live && least(known) === live && I.rendering()) return live;\n', '', 'refresh', 'the Table of the running version'],
+  'what the new version asks for in a trial is the running one\'s': [DEV, 'inApp === live && least(known) === live && I.rendering()', 'I.rendering()', 'refresh', 'what a new version asks for as it renders'],
+  'nothing says that a row was tried': [RENDERER, 'if (!trying.byRows.has(error) || ', 'if (true || ', 'refresh', 'a version whose rows throw'],
+  'rows are tried out as they are not sorted': [ROWS, '    if (by) items.sort(by);\n    const first', '    const first', 'refresh', 'a version whose rows throw'],
+  'effects that are due run as those of the new version': [DEV, 'win.rootNode?.view.outside?.settle?.()', 'undefined', 'refresh', 'an effect of the version that runs'],
+  'a computed value ends before the clean-ups': [DEV, "kind === 'computed' ? 'late' : 'scope'", "'scope'", 'refresh', 'a clean-up of old code reads'],
+  'what a clean-up asks for is shown': [DEV, 'const late = shell.endRequests((by) => by === old);', 'const late = { requests: 1, dialogs: 1 };', 'refresh', 'a clean-up of old code reads'],
+  'what was answered is asked': [SHELL, '(requests.has(id) ? (request.op = make(id)) : null)', '(request.op = make(id))', 'refresh', 'a clean-up of old code reads'],
+  'an effect of a clean-up stays': [DEV, 'if (ending !== null && keeping === 0 && makerIn(here()) === ending) return', 'if (false) return', 'refresh', 'a clean-up of old code reads'],
+  'a clean-up of old code keeps something new': [DEV, 'if (!generation || generation === ending) return slot?.value;', 'if (!generation) return slot?.value;', 'refresh', 'a clean-up of old code reads'],
+  'nothing says that null was thrown': [DEV, 'if (error === LATE) described', 'if (error === LATE || error === null) described', 'refresh', 'what is thrown is no error'],
+  'the timers of React are the app\'s': [DEV, 'return !markIn(line) && host.engines.some(begins(place));', 'return false;', 'refresh', 'a save while React waits'],
+  'a hook in a .ts file is not told of': [JSX, '  if (!names && !isJsx(file) && !CALLS_A_HOOK.test(text)) return null;', '  if (!isJsx(file)) return null;', 'refresh', 'what is below a context'],
+  'a place is that in what was compiled': [LOADER, '  return found?.originalLine === undefined ? { line, column }', '  return true ? { line, column }', 'refresh', 'a mistake in a file'],
   'a row that gets another cell has new components': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'what is in the rows keeps its state'],
   'a cell that is released stays': [LISTS, 'if (this.visible) cell.goes = this.ask();', '', 'rows', '4: nothing is held after 10,000 rows'],
   'it goes before the core may ask again': [LISTS, 'cell.goes = this.ask();\n    });', 'cell.goes = this.ask() - 1;\n      this.answered(cell.goes);\n    });', 'hidden', 'core holds: VStack'],

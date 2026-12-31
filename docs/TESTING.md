@@ -75,7 +75,6 @@ stage a library that has it:
 cargo build -p aluminium-node && cp target/debug/libaluminium_node.dylib target/debug/plain.node
 cargo build -p aluminium-node --features native-driver
 npm ci --prefix packages/aluminium-react
-npm run build:examples --prefix packages/aluminium-react
 ALUMINIUM_NODE_ADDON=$PWD/target/debug/plain.node \
 ALUMINIUM_NATIVE_DRIVER=target/debug/libaluminium_node.dylib \
   node packages/aluminium-react/test/native.mjs

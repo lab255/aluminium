@@ -17,11 +17,17 @@ const { pathToFileURL, fileURLToPath } = url;
 url.pathToFileURL = (file) => pathToFileURL(file, { windows: true });
 url.fileURLToPath = (href) => fileURLToPath(href, { windows: true });
 path.sep = '\\';
+path.dirname = path.win32.dirname;
 let from;
 let answer = compiled;
+let react = false; // whether the app has our package for it
 module.createRequire = (file) => {
   from = file;
-  return Object.assign(() => ({ transformSync: () => answer }), { resolve: () => 'oxc-transform' });
+  const resolve = (name) => {
+    if (name === 'oxc-transform' || react) return `${plain}\\node_modules\\${name.replaceAll('/', '\\')}`;
+    throw new Error(`no ${name}`);
+  };
+  return Object.assign(() => ({ transformSync: () => answer }), { resolve });
 };
 syncBuiltinESMExports();
 
@@ -42,3 +48,14 @@ assert.ok(host.mapStack(error.stack).includes(`${base}/alu%20d%C3%A9v/src/app.ts
 answer = broken;
 const syntax = await host.load(2).catch((e) => e);
 assert.deepEqual(host.failure(syntax).at, { path: 'src/app.tsx', line: 3, column: 17 });
+
+// With React the module is told to refresh.js by its name with `/`, and the files of
+// React are known by both of the ways that a stack may name them.
+react = true;
+answer = compiled;
+const { compileForRefresh, enginesOf } = await import('../host/jsx.js');
+const file = `${plain}\\src\\app.tsx`;
+const { code } = compileForRefresh(file, 'src/app.tsx', 3, TEXT);
+assert.ok(code.startsWith(compiled.code) && code.includes('(type, "src/app.tsx " + id, 3)'), code);
+const at = '\\node_modules\\@able.online\\aluminium-react\\';
+assert.deepEqual(enginesOf(file).slice(0, 2), [plain + at, `${base}/alu%20d%C3%A9v${at.replaceAll('\\', '/')}`]);

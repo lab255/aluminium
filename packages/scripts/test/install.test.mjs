@@ -313,34 +313,52 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     const { code, out } = await sh(dir, cli, []);
     assert.equal(code, 2, out);
     assert.match(out, new RegExp(`usage: alu-${host} run`));
+    await develops('app.ts', (event, data, line) => {
+      if (event === 'status' && data.state === 'running') writeFileSync(join(dir, 'app.ts'), SIGNALS.replace('count is', 'now it is'));
+      return line.includes('"applied"');
+    });
+  });
+
+  // React's own part of dev mode is found by name: `react-refresh`, and what the app's `react` becomes.
+  test(`${tool}: a React app reloads in dev mode, with the compiler`, async () => {
+    const compiler = join(dir, 'node_modules', 'oxc-transform');
+    if (!existsSync(compiler)) {
+      await develops('react.tsx', (event, data, line) => line.includes(`npm install --save-dev ${COMPILER}`));
+      await ok(dir, tool, [...add, dev, COMPILER]);
+    }
+    let result;
+    await develops('react.tsx', (event, data, line) => {
+      if (event === 'status' && data.state === 'running') writeFileSync(join(dir, 'react.tsx'), REACT.replace('count is', 'now it is'));
+      if (line.includes('"applied"')) result = data;
+      return result !== undefined;
+    });
+    writeFileSync(join(dir, 'react.tsx'), REACT);
+    assert.deepEqual([result.runtimeErrors, result.lost.remounted], [[], []], JSON.stringify(result));
+  });
+
+  /** Run `app` in dev mode until `until(event, data, line)` says so, of what it prints. */
+  async function develops(app, until) {
     // Without the command's own wrapper, so that the end of it is the end.
     const script = join(dir, 'node_modules', '@able.online', `aluminium-${host}`, 'bin', `alu-${host}.js`);
-    const child = spawn(runtime, [script, 'dev', '--headless', '--json', '--poll', '20', 'app.ts'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(runtime, [script, 'dev', '--headless', '--json', '--poll', '20', app], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
     const ended = new Promise((done) => child.on('exit', done));
     const lines = [];
     const late = setTimeout(() => child.kill(), 60_000);
+    let seen = false;
     try {
-      let saved = false;
-      let applied = false;
       child.stderr.on('data', (text) => lines.push(String(text)));
       for await (const line of createInterface({ input: child.stdout })) {
         lines.push(line);
         const { event, data } = JSON.parse(line);
-        if (!saved && event === 'status' && data.state === 'running') {
-          saved = true;
-          writeFileSync(join(dir, 'app.ts'), SIGNALS.replace('count is', 'now it is'));
-        } else if (saved && line.includes('"applied"')) {
-          applied = true;
-          break;
-        }
+        if ((seen = until(event, data, line))) break;
       }
-      assert.ok(applied, `no reload:\n${lines.join('\n')}`);
+      assert.ok(seen, `${app} in dev mode said only:\n${lines.join('\n')}`);
     } finally {
       clearTimeout(late);
       child.kill();
       await ended;
     }
-  });
+  }
 
   test(`${tool}: without its library a host says which package is missing`, async () => {
     const bare = join(scratch, `project ${tool} without`);

@@ -8,7 +8,7 @@
 import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createScope, effect, signal, untrack, __renderer as seam } from '@able.online/aluminium';
 import { host, ThemeContext } from './host.js';
-import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
+import { CellContainer, CELLS, Container, containerView, handled, portalInto, rowsTried } from './renderer.js';
 
 /** The cells with a view of one list or table that are on screen.
  *
@@ -350,7 +350,9 @@ function useRows(kind, props, given, views) {
   const { onActivate } = props;
   if (typeof onActivate === 'function') given.onActivate = (keys) => handled(() => latest.current.onActivate?.(keys));
   given[CELLS] = { views, host: cells, rowsAre: (isRow) => selection.commit(selected, isRow) };
-  return createElement(Fragment, null, createElement(HOSTS[kind], given), createElement(ThemeContext, { value: null }, createElement(CellViews, { cells })));
+  // Dev mode looks whether the rows can be rendered.
+  const inRows = rowsTried(kind, given, views) ?? createElement(CellViews, { cells });
+  return createElement(Fragment, null, createElement(HOSTS[kind], given), createElement(ThemeContext, { value: null }, inRows));
 }
 
 /** Rows of a title and more, from data. */

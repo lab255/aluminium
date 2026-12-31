@@ -28,12 +28,16 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
+    "./refresh.js": "./refresh.js",
+    "./react-dev.js": "./react-dev.js",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "index.d.ts",
     "host.js",
+    "react-dev.js",
+    "refresh.js",
     "renderer.js",
     "rows.js",
     "rows.d.ts",
@@ -53,6 +57,7 @@
   },
   "dependencies": {
     "react-reconciler": "0.34.0",
+    "react-refresh": "0.19.0",
     "scheduler": "0.28.0"
   },
   "peerDependencies": {

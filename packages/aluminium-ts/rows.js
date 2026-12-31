@@ -344,6 +344,44 @@ const isShown = (view) => view !== null && view !== undefined && typeof view !==
 // ---------------------------------------------------------------------------
 // The rows of one list or table.
 
+function comparatorOf({ sort: by, columns }) {
+  const sort = by?.get();
+  const column = sort && columns.find((c) => c.id === sort.column);
+  if (!column?.sortBy) return { id: null, by: null };
+  const { sortBy } = column;
+  const down = sort.direction === 'descending';
+  return { id: `${sort.column} ${down}`, by: down ? (a, b) => sortBy(b, a) : sortBy };
+}
+
+function arrayOf(items) {
+  if (items === null || items === undefined || typeof items[Symbol.iterator] !== 'function') {
+    throw new I.ViewError(`items must be an array, a RowStore, or a signal or closure of one, got ${q(items)}`);
+  }
+  return Array.isArray(items) ? items : Array.from(items);
+}
+
+/** The items of the first `n` rows that the list or table `view` would show in `win`.
+ *  Throws what the app's functions for these rows throw. Nothing is shown or kept. */
+export function firstRows(view, win, n) {
+  const { props: how, record } = view.rows;
+  return untrack(() => {
+    const given = how.items instanceof RowStore ? how.items : I.withWindow(win, () => I.read(how.items));
+    const items = given instanceof RowStore ? given._rows.slice() : arrayOf(given).slice();
+    const { by } = comparatorOf(how);
+    if (by) items.sort(by);
+    const first = items.slice(0, n);
+    first.forEach((item, i) => {
+      const entry = { m: null, era: 0, item, key: String(how.key(item, i)), views: null, core: null, next: null };
+      try {
+        record(entry, how);
+      } finally {
+        dropUnsent(entry, entry.next);
+      }
+    });
+    return first;
+  });
+}
+
 /** Past this many places that changed, new rows go to the end and one
  *  `order` puts every row where it belongs. */
 const MAX_SPLICES = 64;
@@ -519,10 +557,7 @@ class Rows {
     }
     this.reader?.close();
     this.reader = null;
-    if (items === null || items === undefined || typeof items[Symbol.iterator] !== 'function') {
-      throw new I.ViewError(`items must be an array, a RowStore, or a signal or closure of one, got ${q(items)}`);
-    }
-    return Array.isArray(items) ? items : Array.from(items);
+    return arrayOf(items);
   }
 
   /** Whether `key` may name a row by where it is: an edit of one row can then
@@ -533,12 +568,7 @@ class Rows {
 
   /** How the rows are sorted now: `by` compares two items. */
   comparator() {
-    const sort = this.how.sort?.get();
-    const column = sort && this.how.columns.find((c) => c.id === sort.column);
-    if (!column?.sortBy) return { id: null, by: null };
-    const { sortBy } = column;
-    const down = sort.direction === 'descending';
-    return { id: `${sort.column} ${down}`, by: down ? (a, b) => sortBy(b, a) : sortBy };
+    return comparatorOf(this.how);
   }
 
   /** The key of `item`, as text the core can have it by. */
