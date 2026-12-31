@@ -589,7 +589,11 @@ has (`DriverHooks::unified_input`): AppKit's `choose_menu_item(path)`,
 `context_click` and `pointer_down_with`; Win32's `(x, y)` pointer methods
 and `cancel_pointer`; GTK's window-and-path `choose_menu_item`,
 `secondary_click(id)` (at the widget's centre), and its widget-relative
-`pointer_move` and `pointer_button`. GTK's context menus and alerts are
+`pointer_move` and `pointer_button`. GTK alone has fingers:
+`GtkTestDriver::touch(window, finger, step, at)` gives GDK a touch screen's
+events, which the virtual X server cannot. X has none for a finger the
+system takes away: `touch_cancelled(window, finger)` does what the backend
+does on one, below GDK. GTK's context menus and alerts are
 answered by the test kit as they open, from the armed answers, through
 `choose_context_menu_item`, `dismiss_context_menu` and `respond_to_alert`.
 `respond_to_next_file_panel` goes to `respond_to_next_file_dialog`, which

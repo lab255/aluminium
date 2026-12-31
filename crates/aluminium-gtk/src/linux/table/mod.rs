@@ -215,6 +215,8 @@ struct Inner {
     press: Option<Press>,
     /// The press, until its release.
     held: Option<Press>,
+    /// The sliders in its rows that are dragged, and what by.
+    dragged: Vec<(Rc<Input>, WidgetId)>,
     /// The last row a click landed on (the lead GTK selected).
     clicked_lead: Option<u32>,
     /// Whether the view had the focus as a press asked for a context menu
@@ -311,6 +313,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
             work_began: None,
             press: None,
             held: None,
+            dragged: Vec::new(),
             clicked_lead: None,
             focus_before_menu: None,
             menu_watched: None,
@@ -344,7 +347,22 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
 /// Widget `id` goes. If it is a slider that is dragged in a cell, this is
 /// what to report after the batch: the release may never reach the table.
 pub(crate) fn slider_goes(shared: &Shared, id: WidgetId) -> Option<Event> {
-    shared.tables.try_borrow_mut().ok()?.drags.end(id)
+    let mut tables = shared.tables.try_borrow_mut().ok()?;
+    for table in tables.by_id.values() {
+        let mut inner = table.inner.borrow_mut();
+        inner.dragged.retain(|(_, slider)| *slider != id);
+    }
+    tables.drags.end(id)
+}
+
+/// How many sliders in tables are dragged (for the test driver).
+pub(crate) fn dragged_sliders(shared: &Shared) -> usize {
+    let tables = shared.tables.borrow();
+    let dragged = tables
+        .by_id
+        .values()
+        .map(|t| t.inner.borrow().dragged.len());
+    dragged.sum()
 }
 
 /// `table` was destroyed.
@@ -1635,17 +1653,23 @@ impl Table {
                 return glib::Propagation::Proceed;
             };
             match event.event_type() {
-                gtk4::gdk::EventType::ButtonPress => {
+                gtk4::gdk::EventType::ButtonPress | gtk4::gdk::EventType::TouchBegin => {
                     if let (Some((x, y)), Some(widget)) = (event.position(), controller.widget()) {
                         table.host_pressed(&widget, x, y);
                     }
                 }
                 gtk4::gdk::EventType::ButtonRelease => {
-                    table.host_released();
+                    table.host_released(event);
                     table.released(controller.widget(), event);
                 }
-                gtk4::gdk::EventType::TouchEnd => table.released(controller.widget(), event),
-                gtk4::gdk::EventType::TouchCancel => drop(table.let_go(event)),
+                gtk4::gdk::EventType::TouchEnd => {
+                    table.host_released(event);
+                    table.released(controller.widget(), event);
+                }
+                gtk4::gdk::EventType::TouchCancel => {
+                    table.host_released(event);
+                    drop(table.let_go(event));
+                }
                 _ => {}
             }
             glib::Propagation::Proceed
@@ -1700,6 +1724,17 @@ impl Table {
             })
         };
         let Some(slider) = slider else { return };
+        if self
+            .inner
+            .borrow()
+            .dragged
+            .iter()
+            .any(|(_, s)| *s == slider)
+        {
+            return;
+        }
+        let input = shared.held.input(&picked);
+        self.inner.borrow_mut().dragged.push((input, slider));
         let began = shared
             .tables
             .borrow_mut()
@@ -1710,11 +1745,19 @@ impl Table {
         }
     }
 
-    fn host_released(&self) {
+    /// The slider that the button or the finger of `event` held is let go.
+    fn host_released(&self, event: &gtk4::gdk::Event) {
         let Some(shared) = self.shared() else { return };
-        let ended = shared.tables.borrow_mut().drags.end_in(self.id);
-        for event in ended {
-            super::dispatch(&shared, event);
+        let its: Vec<WidgetId> = {
+            let dragged = &mut self.inner.borrow_mut().dragged;
+            let its = dragged.extract_if(.., |(input, _)| input.is_of(event));
+            its.map(|(_, slider)| slider).collect()
+        };
+        for slider in its {
+            let ended = shared.tables.borrow_mut().drags.end(slider);
+            if let Some(event) = ended {
+                super::dispatch(&shared, event);
+            }
         }
     }
 
@@ -1732,6 +1775,50 @@ impl Table {
             }
         });
         view.add_controller(click);
+        // The menu of the row under a finger, as of a secondary click's.
+        let press = gtk4::GestureLongPress::new();
+        press.set_touch_only(true);
+        press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        press.connect_pressed(move |gesture, x, y| {
+            let table = weak.upgrade();
+            let menu = |t: &Rc<Self>| super::props::has_context_menu(t.root.upcast_ref());
+            if let Some(table) = table.filter(menu) {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                table.inner.borrow_mut().held = None;
+                table.ask_for_menu(x, y);
+            }
+        });
+        view.add_controller(press);
+    }
+
+    /// Ask the core for the menu of the row at `(x, y)` of the view.
+    fn ask_for_menu(&self, x: f64, y: f64) {
+        let Some(shared) = self.shared() else { return };
+        let index = self.row_at(x, y);
+        let view = view_widget(self);
+        let (revision, row) = {
+            let inner = self.inner.borrow();
+            (
+                inner.state.revision,
+                index.map(|i| RowRef::new(i, inner.state.row(i).map(|r| r.id))),
+            )
+        };
+        let point = view
+            .compute_point(&self.root, &gtk4::graphene::Point::new(x as f32, y as f32))
+            .unwrap_or_else(|| gtk4::graphene::Point::new(x as f32, y as f32));
+        let focused = view.has_focus() || view.focus_child().is_some();
+        self.inner.borrow_mut().focus_before_menu = Some(focused);
+        super::dispatch(
+            &shared,
+            Event::RowMenuRequested {
+                id: self.id,
+                revision,
+                row,
+                x: point.x(),
+                y: point.y(),
+            },
+        );
     }
 
     /// The row under `(x, y)` in the view's coordinates: its index, if a
@@ -1766,28 +1853,7 @@ impl Table {
         let index = self.row_at(x, y);
         let view = view_widget(self);
         if button == gtk4::gdk::BUTTON_SECONDARY {
-            let (revision, row) = {
-                let inner = self.inner.borrow();
-                (
-                    inner.state.revision,
-                    index.map(|i| RowRef::new(i, inner.state.row(i).map(|r| r.id))),
-                )
-            };
-            let point = view
-                .compute_point(&self.root, &gtk4::graphene::Point::new(x as f32, y as f32))
-                .unwrap_or_else(|| gtk4::graphene::Point::new(x as f32, y as f32));
-            let focused = view.has_focus() || view.focus_child().is_some();
-            self.inner.borrow_mut().focus_before_menu = Some(focused);
-            super::dispatch(
-                &shared,
-                Event::RowMenuRequested {
-                    id: self.id,
-                    revision,
-                    row,
-                    x: point.x(),
-                    y: point.y(),
-                },
-            );
+            self.ask_for_menu(x, y);
             return;
         }
         if button != gtk4::gdk::BUTTON_PRIMARY {

@@ -96,6 +96,9 @@ mod themed_d;
 #[path = "native/toolbar.rs"]
 mod toolbar;
 #[cfg(target_os = "linux")]
+#[path = "native/touch.rs"]
+mod touch;
+#[cfg(target_os = "linux")]
 #[path = "native/tray.rs"]
 mod tray;
 #[cfg(target_os = "linux")]
@@ -135,6 +138,7 @@ fn main() {
                 cell_grid::CASES,
                 table::CASES,
                 toolbar::CASES,
+                touch::CASES,
                 polish::CASES,
             ]
             .concat(),

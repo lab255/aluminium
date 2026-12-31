@@ -98,6 +98,7 @@ mod status_item;
 mod status_popover;
 mod table;
 mod test_im;
+mod touch;
 mod waker;
 mod web_view;
 mod xtest;
@@ -191,6 +192,10 @@ pub(crate) struct Shared {
     set_aside: RefCell<Vec<behind::SetAside>>,
     /// The pointer button, or finger, that is down.
     held: pointer::Held,
+    /// The first finger on each window.
+    fingers: RefCell<Vec<Rc<touch::Finger>>>,
+    /// The fingers that are down and GTK hears nothing of.
+    unheard: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, pointer::By)>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -649,6 +654,8 @@ impl Shared {
             syncing_focus: Cell::new(false),
             set_aside: RefCell::default(),
             held: pointer::Held::default(),
+            fingers: RefCell::default(),
+            unheard: RefCell::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
@@ -1143,7 +1150,11 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 // `close-request`, which the contract reserves for the
                 // user. Child widgets were already destroyed by the
                 // preceding leaf-first `Destroy` mutations.
-                Some(entry) => entry.window.destroy(),
+                Some(entry) => {
+                    touch::forget_window(shared, entry.window.upcast_ref());
+                    pointer::forget_window(shared, entry.window.upcast_ref());
+                    entry.window.destroy();
+                }
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
             // Its bar's menu may have been open.
@@ -1391,6 +1402,9 @@ fn create_window(
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
     pointer::watch_grab(shared, &window);
+    // (GTK asks the controller added last first: `pointer` begins the record of
+    // each input, which `touch` holds.)
+    touch::watch(shared, &window);
     pointer::watch_window(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);

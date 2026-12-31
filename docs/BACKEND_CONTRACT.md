@@ -1968,7 +1968,16 @@ that widget until the `Up` of the same button:
 * If the capturing widget is hidden (itself or an ancestor), or the system
   takes the pointer away (the window loses key status, a system gesture
   begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
-  last reported position, and end the capture. No `Up` follows.
+  last reported position, and end the capture. No `Up` follows. The same if
+  it is disabled where the system sends nothing more to what is (GTK), or if
+  `PRESS` is taken out of its mask: every `Down` ends once, with an `Up` or a
+  `Cancel`. What a batch of the app's ends so is told once the batch is
+  applied, also if that batch undoes it again. (`Clickable(false)` leaves a
+  press that is reported to its `Up`, and no `Clicked` follows it, whatever
+  `Clickable` is by then.)
+  (Not yet everywhere: on AppKit and in `HeadlessUi`, `Clicked` still comes
+  where `Clickable` is off and on again before the release, and there and on
+  Win32 a press whose `PRESS` is taken out ends with its `Up`.)
 * If a modal surface (`Prop::Modal`) comes over the capturing widget, its
   capture ends in the same way, in the batch that shows the surface. The
   release reports nothing, not even once the surface has gone. A cell grid's
@@ -1979,6 +1988,46 @@ that widget until the `Up` of the same button:
   cancelled, or whose surface was hidden or destroyed while it was held,
   never reports `Clicked`, even if the surface is shown again before the
   release.
+
+**Touch.** A finger on what the backend takes presses for itself (surfaces,
+shapes, cell grids, and with them the lists, tables and sliders the core
+composes) follows one rule. A native control handles its own.
+
+* A *tap* is a press and a release of the primary button: `Down`, `Up` and
+  `Clicked`, by the same hit testing.
+* A *pan* that scrolls what the widget is in scrolls it, and is no press.
+  Where something scrolls, a press therefore waits until the finger has shown
+  what it does. It is reported, at the point where the finger came down, when
+  the finger lifts; when it moves in a direction nothing scrolls in, if the
+  widget takes drags (`DRAG`, a cell grid); or when it has been held still
+  for the platform's long press time and no context menu is there. Where
+  nothing scrolls, `Down` comes at once.
+* A *long press* opens the context menu where there is one, and is no press:
+  nothing is selected, activated or clicked when the finger lifts.
+* A press that was reported before a scroll or a menu takes the finger ends
+  with `Cancel`.
+* What the press is for may be hidden or disabled, or take no more presses,
+  while it waits: then nothing comes of the finger, no menu either, also if
+  that is back by the time it lifts.
+* There is one press at a time in a window, and the first input to come down
+  on such a widget has it: a finger from that moment on, also while its press
+  waits. Another that comes down on one meanwhile, a finger or the mouse, does
+  nothing for as long as it is down. A finger gives the window back when it
+  lifts, when a scroll or a menu takes it, and when its press ends. Each input
+  moves, ends and cancels its own press only.
+* Of the fingers the first counts until it lifts, also once a scroll has it.
+  While it is on such a widget, another on a native control *inside* that
+  widget does nothing either, and the platform's gestures hear nothing of it:
+  a second finger there would end the first one's long press. On a control
+  elsewhere in the window it works as always, its long press too.
+* Where the system has several seats, a finger is its seat's: what one seat's
+  fingers do ends nothing of another's.
+* A window that closes takes its fingers and its press with it.
+
+GTK sends fingers as events of their own, and the backend follows this rule
+(`touch.rs`). Windows turns a finger and a pen into mouse messages for a
+window that does not ask for them, a long press into a secondary click; the
+Win32 backend relies on that. A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
