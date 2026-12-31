@@ -8,6 +8,7 @@
 // and has no text of it fails, unless licenses/ has the text (TEXT_OF).
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,72 @@ const TEXT_OF = [
   [/^serde-reflection$/, 'serde-reflection.txt'],
   [/^(webkit6|javascriptcore6)(-sys)?$/, 'webkit6.txt'],
   [/^webview2-com(-sys)?$/, 'webview2-com.txt'],
+  // These are in `alu` only.
+  [/^oxc([_-](?!browserslist).*)?$/, 'oxc.txt'],
+  [/^oxc-browserslist$/, 'oxc-browserslist.txt'],
+  [/^rquickjs(-.*)?$/, 'rquickjs.txt'],
+  [/^(base64-simd|vsimd)$/, 'simd.txt'],
+  [/^json-escape-simd$/, 'json-escape-simd.txt'],
 ];
+
+/**
+ * Compiled libraries in the source of a crate, which are linked in: they have a
+ * licence of their own, that neither the crate's manifest nor `cargo deny`
+ * tells. With the hash of the one that the texts are for, by the triple.
+ */
+const BUNDLED = [
+  {
+    crate: 'webview2-com-sys',
+    // As of webview2-com-sys 0.39.1; its files are those of the SDK, byte for byte.
+    name: "Microsoft's WebView2 loader (WebView2LoaderStatic.lib of Microsoft.Web.WebView2 1.0.3800.47)",
+    files: {
+      'x86_64-pc-windows-msvc': ['x64/WebView2LoaderStatic.lib', '89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8'],
+      'aarch64-pc-windows-msvc': ['arm64/WebView2LoaderStatic.lib', '4a1ca4b518337c508aa0d778b220c6e59558fce21f4fd0d79a6ea944dd9d5208'],
+    },
+    texts: ['webview2-sdk-LICENSE.txt', 'webview2-sdk-NOTICE.txt'],
+  },
+];
+
+/** Compiled files in the source of a crate that are not in any library of ours, and why. */
+const NOT_LINKED = {
+  'rquickjs-sys': ['vendor/wasi-libc/lib/libc.a'], // for wasm32-unknown-unknown (its build.rs)
+};
+
+/** The source of another project in a crate's: its name, and its text in the crate or in licenses/. */
+const WITHIN = {
+  'rquickjs-sys': ['QuickJS-ng (MIT)', (dir) => join(dir, 'quickjs/LICENSE')], // in `alu`
+  'json-escape-simd': ['sonic-rs, in json-escape-simd (Apache-2.0)', () => join(root, 'packages/scripts/licenses/sonic-rs.txt')], // in `alu`
+};
+
+/** The compiled libraries below `dir`. */
+export function compiled(dir) {
+  return readdirSync(dir, { recursive: true }).map((path) => path.replaceAll('\\', '/')).filter((path) => /\.(lib|a|dll|dylib|so(\.\d+)*|o|obj)$/i.test(path));
+}
+
+/** What `BUNDLED` says of the crate in `dir`, once it is certain that it still says it of these files. */
+export function bundled(crate, dir, triple) {
+  const known = BUNDLED.find((b) => b.crate === crate);
+  if (!known) {
+    const found = compiled(dir).filter((file) => !NOT_LINKED[crate]?.includes(file));
+    if (found.length) throw new Error(`${crate} has compiled libraries in its source (${found.join(', ')}): find out their licence, and add them to BUNDLED in packages/scripts/notices.mjs`);
+    return null;
+  }
+  const [file, hash] = known.files[triple] ?? [];
+  if (!file) throw new Error(`nobody has looked at what ${crate} links for ${triple} (BUNDLED in packages/scripts/notices.mjs)`);
+  if (createHash('sha256').update(readFileSync(join(dir, file))).digest('hex') !== hash) {
+    throw new Error(`${file} of ${crate} is another one than ${known.name}: take the licence and the notices of its version (BUNDLED in packages/scripts/notices.mjs)`);
+  }
+  return { name: known.name, texts: known.texts.map((name) => read(join(root, 'packages/scripts/licenses', name))) };
+}
+
+/** What the notices of a library for `os` have to have, and `text` has not. */
+export function noticesFault(text, os) {
+  const wanted = os === 'win32' ? BUNDLED[0].texts.map((name) => [name, read(join(root, 'packages/scripts/licenses', name))]) : [];
+  for (const [name, part] of [['the Rust standard library', RUST], ...wanted]) {
+    if (!text.replace(/\r\n/g, '\n').includes(part)) return `its notices are without ${name}`;
+  }
+  return null;
+}
 
 /** Of the licences to choose from, the first of these. */
 const CHOICE = ['MIT', 'Apache', 'BSD', 'ISC', 'ZLIB'];
@@ -109,6 +175,12 @@ export function notices(crate, triple) {
     if (!found.length && kept) found = [read(join(root, 'packages/scripts/licenses', kept))];
     if (!found.length) without.push(`${id} (${p.license})`);
     for (const text of found) byText.set(text, [...(byText.get(text) ?? []), `${id} (${p.license ?? 'see below'})`]);
+    if (WITHIN[p.name]) {
+      const [name, file] = WITHIN[p.name];
+      byText.set(read(file(dir)), [name]);
+    }
+    const more = bundled(p.name, dir, triple);
+    for (const text of more?.texts ?? []) byText.set(text, [more.name]);
   }
   if (without.length) throw new Error(`no licence text in the source of: ${without.join(', ')}`);
   const parts = [...byText].map(([text, whose]) => `${whose.join('\n')}\n\n${text}`);

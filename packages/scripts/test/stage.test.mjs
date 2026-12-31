@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { bundled, noticesFault, notices } from '../notices.mjs';
 import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
@@ -171,6 +172,33 @@ test('an installed host without its library says why, and what to do', () => {
   const target = PLATFORMS.find((p) => p.key === 'linux-x64-gnu');
   assert.match(notInstalled({ scope, env: 'E', target, version: '1', musl: true }), /musl, such as Alpine/);
   assert.match(notInstalled({ scope, env: 'E', target: undefined, version: '1', platform: 'freebsd', arch: 'x64' }), /no library for freebsd-x64.*linux-x64-gnu/);
+});
+
+test('the notices of a Windows library have those of the WebView2 loader, and only they', () => {
+  // `cargo metadata` needs the crates of every system: where they are not all there, CI's stage step has them.
+  const text = notices('aluminium-capi', 'x86_64-pc-windows-msvc');
+  assert.equal(noticesFault(text, 'win32'), null);
+  assert.match(text, /WebView2LoaderStatic\.lib of Microsoft\.Web\.WebView2 1\.0\.\d+\.\d+/);
+  assert.match(text, /The name of Microsoft Corporation/);
+  const mac = notices('aluminium-capi', 'aarch64-apple-darwin');
+  assert.ok(!mac.includes('Microsoft.Web.WebView2'));
+  assert.equal(noticesFault(mac, 'darwin'), null);
+  assert.match(noticesFault(mac, 'win32'), /without webview2-sdk-LICENSE/);
+});
+
+test('the notices of alu are whole, with QuickJS', () => {
+  assert.match(notices('alu', 'x86_64-pc-windows-msvc'), /QuickJS-ng \(MIT\)\n\nThe MIT License/);
+});
+
+test('a compiled library that nobody has looked at stops the notices', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  checkouts.push(dir);
+  mkdirSync(join(dir, 'x64'));
+  assert.equal(bundled('some-sys', dir, 'x86_64-pc-windows-msvc'), null);
+  writeFileSync(join(dir, 'x64', 'WebView2LoaderStatic.lib'), 'another version');
+  assert.throws(() => bundled('some-sys', dir, 'x86_64-pc-windows-msvc'), /some-sys has compiled libraries in its source \(x64\/WebView2LoaderStatic\.lib\)/);
+  assert.throws(() => bundled('webview2-com-sys', dir, 'x86_64-pc-windows-msvc'), /is another one than/);
+  assert.throws(() => bundled('webview2-com-sys', dir, 'i686-pc-windows-msvc'), /nobody has looked/);
 });
 
 test('a library that does not load keeps the reason', () => {

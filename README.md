@@ -155,6 +155,8 @@ the contract's invariants on every batch.
   and Bun.
 * [docs/WINUI.md](docs/WINUI.md) — packaging WinUI's runtime beside an app
   (the backend that will use it is not released).
+* [docs/NOTICES.md](docs/NOTICES.md) — the licences an app has to pass on when
+  you ship it.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
@@ -228,7 +230,7 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 
 ## License
 
-MIT.
+MIT. An app also has code of other projects in it: [docs/NOTICES.md](docs/NOTICES.md).
 # Visual layer roadmap
 
 The Rust API includes renderable Surface containers (RGBA paint, borders,

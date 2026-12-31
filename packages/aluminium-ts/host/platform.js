@@ -116,7 +116,11 @@ export function notInstalled({ scope, env, target, version, musl, platform = pro
 }
 
 /** What Aluminium needs of Linux beside the C library. */
-const LINUX_NEEDS = 'GTK 4, libadwaita and WebKitGTK 6.0 (on Debian and Ubuntu: libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4)';
+const LINUX_NEEDS = 'GTK 4.14, libadwaita 1.5 and WebKitGTK 6.0, or later';
+const LINUX_PACKAGES =
+  'Debian and Ubuntu have them in libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4, Fedora in gtk4 libadwaita webkitgtk6.0.';
+/** The oldest release of each that has all of it. */
+const LINUX_RELEASES = 'Ubuntu 24.04, Debian 13 and Fedora 40 are the oldest that are new enough.';
 
 /** The error for a library that is there and does not load, from what the runtime threw. */
 export function loadFailure(error, path, musl = hasMusl()) {
@@ -124,8 +128,8 @@ export function loadFailure(error, path, musl = hasMusl()) {
   let hint = '';
   if (process.platform === 'linux') {
     if (musl) hint = '\nThe library is for a Linux with glibc; this one has musl.';
-    else if (/GLIBC(XX)?_\d/.test(why)) hint = '\nThis Linux is older than the library needs.';
-    else if (/cannot open shared object file|undefined symbol/.test(why)) hint = `\nIt needs ${LINUX_NEEDS}.`;
+    else if (/GLIBC(XX)?_\d/.test(why)) hint = `\nThis Linux is older than the library needs. ${LINUX_RELEASES}`;
+    else if (/cannot open shared object file|undefined symbol/.test(why)) hint = `\nIt needs ${LINUX_NEEDS}. ${LINUX_PACKAGES} ${LINUX_RELEASES}`;
   }
   return new Error(`cannot load Aluminium's native library ${path}: ${why}${hint}`, { cause: error });
 }

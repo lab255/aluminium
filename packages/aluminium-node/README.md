@@ -47,11 +47,13 @@ await app.close();
 
 ## Systems
 
-macOS, Windows, and Linux with glibc, on x64 and arm64. Linux also needs GTK 4,
-libadwaita and WebKitGTK 6.0. On Debian and Ubuntu:
+macOS, Windows, and Linux with glibc, on x64 and arm64. On Linux: Ubuntu 24.04,
+Debian 13, Fedora 40, or later, or another one with GTK 4.14, libadwaita 1.5 and
+WebKitGTK 6.0. They have to be installed:
 
 ```sh
-sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4
+sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4   # Debian, Ubuntu
+sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 ```
 
 The library for your system is a package of its own, `@able.online/aluminium-node-<system>`,

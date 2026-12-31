@@ -165,3 +165,26 @@ jobs:
           path: npm-release
       - name: Install and use the packages
         run: node packages/scripts/test/install.test.mjs --release npm-release
+
+  # The oldest release of each distribution that the documentation names.
+  linux:
+    needs: pack
+    name: load (${{ matrix.image }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13", "fedora:40"]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-${{ inputs.version }}
+          path: npm-release
+      - run: .github/scripts/npm-linux-load.sh ${{ matrix.image }} npm-release

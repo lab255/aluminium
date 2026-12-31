@@ -36,7 +36,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PLATFORMS, cdylibName, currentPlatform } from '../aluminium-ts/host/platform.js';
-import { notices } from './notices.mjs';
+import { notices, noticesFault } from './notices.mjs';
 
 const packagesDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -237,6 +237,10 @@ export async function pack(out, { version, open = false } = {}) {
       for (const file of given.files) {
         if (!existsSync(join(from, file))) throw new Error(`${dir}: ${file} is in its files and is not there`);
         cpSync(join(from, file), join(to, file), { recursive: true });
+      }
+      if (given.os) {
+        const fault = noticesFault(readFileSync(join(from, 'THIRD_PARTY_NOTICES.txt'), 'utf8'), given.os[0]);
+        if (fault) throw new Error(`${given.name}: ${fault}`);
       }
       const manifest = atVersion(given, version ?? given.version);
       // Neither means anything outside this repository.
