@@ -43,7 +43,10 @@
 #   EVENT      the event name (pull_request, push, workflow_dispatch, ...)
 #   DRAFT      true when the pull request is a draft
 #   LABELS     its label names, one per line
-#   CHANGED    the paths it changes, one per line
+#   CHANGED    the paths it changes, one per line; on a push, those since
+#              main's last green run (ci-changed.sh)
+#   CHANGED_UNKNOWN  true when ci-changed.sh cannot tell: whatever is decided
+#              by files then runs
 #   PLATFORMS  workflow_dispatch's platforms input
 #   CAPTURES_ONLY  its captures_only input, true or false
 set -uo pipefail
@@ -65,7 +68,7 @@ tests() { # oses
     | {os: $os} + .)' <<<"$1"
 }
 
-changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
+changes() { [[ ${CHANGED_UNKNOWN:-} == true ]] || grep -qE "$1" <<<"${CHANGED:-}"; }
 # Code a benchmark measures, or the benchmark machinery.
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }

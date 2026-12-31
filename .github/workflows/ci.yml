@@ -123,11 +123,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The pull request's merge commit and its base, for the change
-          # list below.
-          fetch-depth: 2
+          # For the change list below: the pull request's merge commit and
+          # its base; for a push the history, without the files.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          filter: ${{ github.event_name == 'push' && 'blob:none' || '' }}
       - name: ci-ok and ci-plan self-test
         run: .github/scripts/test-ci-ok.sh
+      - name: ci-changed self-test
+        run: .github/scripts/test-ci-changed.sh
       - name: apt-install self-test
         run: .github/scripts/test-apt-install.sh
       - name: Plan the run
@@ -154,8 +157,13 @@ jobs:
             DRAFT=$(jq -r .isDraft <<<"$state")
             LABELS=$(jq -r '.labels[].name' <<<"$state")
           fi
-          CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export EVENT DRAFT LABELS CHANGED PLATFORMS CAPTURES_ONLY
+          CHANGED_UNKNOWN=false
+          if [[ "$EVENT" == push ]]; then
+            if ! CHANGED=$(.github/scripts/ci-changed.sh); then CHANGED_UNKNOWN=true; fi
+          else
+            CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          fi
+          export EVENT DRAFT LABELS CHANGED CHANGED_UNKNOWN PLATFORMS CAPTURES_ONLY
           .github/scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
 
   check:
