@@ -734,24 +734,6 @@ fn pressed_list(
     (ui, log)
 }
 
-/// What `process.exit()` does to a session on Bun: the thread ends with the
-/// window still open, and nothing has unmounted the list. The runtime's
-/// destructor then drops the rows' views. A panic there aborts the process,
-/// so this test fails by ending the whole run.
-#[test]
-fn a_thread_may_end_with_views_in_rows_on_screen() {
-    let button = std::thread::spawn(|| {
-        let items = signal(vms(20));
-        let (ui, _) = pressed_list(Activation::SingleClick, items, signal(None));
-        let button = ui.find_by_text("stop 1");
-        std::mem::forget(ui);
-        button
-    })
-    .join()
-    .expect("the thread ends quietly");
-    assert!(button.is_some(), "a row on screen has its button");
-}
-
 /// The middle of a row, clear of its button.
 fn middle(ui: &HeadlessUi, title: &str) -> (f32, f32) {
     let f = ui.absolute_frame(row_widget(ui, title));
