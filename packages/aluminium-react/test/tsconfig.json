@@ -1,0 +1,16 @@
+{
+  // `npm run typecheck`: test/types.test.tsx and the examples, against the
+  // package's own declarations.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "include": ["*.tsx", "../examples/*.tsx", "../../aluminium-ts/globals.d.ts"]
+}

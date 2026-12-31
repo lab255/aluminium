@@ -1210,6 +1210,9 @@ pub(super) fn released(view: &AluTableView, _event: &NSEvent) {
 /// AppKit's selection changed (a click or a drag): kept and reported.
 pub(super) fn native_selection_changed(view: &AluTableView) {
     let Some(shared) = view.shared() else { return };
+    if shared.refuse_change(view) {
+        return sync_selection(view);
+    }
     let ranges = view.native_ranges();
     let clicked = view.clickedRow();
     let lead = if clicked >= 0 {

@@ -914,7 +914,8 @@ fn the_menu_edits_nothing_behind_a_dialog() {
                 let notice = close.borrow_mut().take();
                 notice.unwrap().close();
             });
-            let edit = Menu::new("Edit").item(close);
+            let key = Shortcut::new(Key::F(6), Modifiers::NONE);
+            let edit = Menu::new("Edit").item(close.shortcut(key));
             let edit = edit.item(MenuItem::role(MenuRole::SelectAll));
             MenuBar::new().menu(edit.item(MenuItem::role(MenuRole::Delete)))
         });
@@ -934,10 +935,28 @@ fn the_menu_edits_nothing_behind_a_dialog() {
     driver.pump(SETTLE);
     assert!(shown.borrow().is_some(), "no dialog");
     assert_eq!(driver.focused(), Some(field));
-    edit(&mut driver);
+    if cfg!(feature = "libadwaita") {
+        // The menu is in the header bar, and does not open; its keys work.
+        for item in ["Select All", "Delete", "Close"] {
+            let chosen = driver.choose_menu_item(MAIN, &["Edit", item]);
+            assert!(chosen.is_err(), "{item} of the primary menu");
+        }
+        let control = |key| (Key::Character(key), Modifiers::CONTROL);
+        for (key, modifiers) in [control('a'), (Key::Delete, Modifiers::NONE)] {
+            driver.key_press(MAIN, key, modifiers);
+            driver.pump(SETTLE);
+        }
+        assert!(shown.borrow().is_some(), "the dialog went");
+    } else {
+        edit(&mut driver);
+    }
     assert_eq!(text_of(&driver, field), "kept", "behind the dialog");
-    let close = driver.choose_menu_item(MAIN, &["Edit", "Close"]);
-    close.unwrap();
+    if cfg!(feature = "libadwaita") {
+        driver.key_press(MAIN, Key::F(6), Modifiers::NONE);
+    } else {
+        let close = driver.choose_menu_item(MAIN, &["Edit", "Close"]);
+        close.unwrap();
+    }
     driver.pump(SETTLE);
     assert!(shown.borrow().is_none(), "the dialog stays");
     edit(&mut driver);

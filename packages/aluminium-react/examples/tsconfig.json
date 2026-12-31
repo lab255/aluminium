@@ -1,0 +1,11 @@
+{
+  // `npm run build:examples`: what a `.tsx` app needs to run on Node, which
+  // reads TypeScript but no JSX. Bun runs the `.tsx` files as they are.
+  "extends": "../test/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": ".",
+    "outDir": "../dist"
+  },
+  "include": ["*.tsx", "../../aluminium-ts/globals.d.ts"]
+}

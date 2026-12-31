@@ -49,7 +49,7 @@ globalThis[Symbol.for('aluminium.host')] = {
   teardown() {},
   platform: 'macos',
 };
-const { run, signal, showAlert, showDialog, showToast, useWindow, Dyn, Text, ui, RowStore, __coverage, __internals } = await import('../index.js');
+const { createHandle, run, signal, showAlert, showDialog, showToast, useWindow, Dyn, Text, ui, RowStore, __coverage, __internals } = await import('../index.js');
 
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The core's answers arrive, and what the package does about them goes out. */
@@ -67,6 +67,7 @@ const labels = Array.from({ length: 4 }, (_, i) => signal(`label ${i}`));
 const store = new RowStore(['ada', 'bea']);
 const menu = signal('Open');
 const shown = signal(true);
+const fields = signal([]);
 let window;
 run({ title: 'Batches' }, () => {
   window = useWindow();
@@ -75,6 +76,7 @@ run({ title: 'Batches' }, () => {
     ...labels.map((label) => Text(() => label.get())),
     ui.List({ items: store, key: (key) => key, row: (title) => ({ title }) }),
     Dyn(() => shown.get() && ui.List({ items: ['one'], key: (key) => key, row: (title) => ({ title }), onSelect() {}, contextMenu: () => [{ title: menu.get(), onInvoke() {} }] })),
+    Dyn(() => ui.VStack({}, ...fields.get().map(({ label, handle }) => ui.TextInput({ key: label, a11yLabel: label, handle })))),
   );
 });
 runtime.start();
@@ -379,6 +381,19 @@ test('commands in the batch of a repair may come after it', async () => {
   assert.equal(whole(free).length, from + 1);
 });
 
+/** Wait until nothing keeps what `held` tells of. */
+async function collected(held) {
+  if (!globalThis.gc && !globalThis.Bun) {
+    const { setFlagsFromString } = await import('node:v8');
+    setFlagsFromString('--expose-gc');
+    globalThis.gc = (await import('node:vm')).runInNewContext('gc');
+  }
+  for (let i = 0; i < 10 && held(); i++) {
+    await turn();
+    globalThis.Bun ? Bun.gc(true) : globalThis.gc();
+  }
+}
+
 test('a widget that is gone is held by nothing', async () => {
   await another();
   refuse({ error: 'NoRoot', node: free, stale: [free] });
@@ -390,16 +405,54 @@ test('a widget that is gone is held by nothing', async () => {
   // The core keeps what a command runs until it has let go of it.
   const callbacks = sent.flatMap(({ ops }) => JSON.stringify(ops).match(/(?<="callback":)\d+/g) ?? []).map(Number);
   runtime.dispatch([{ CallbacksRetired: { callbacks } }]);
-  if (!globalThis.gc && !globalThis.Bun) {
-    const { setFlagsFromString } = await import('node:v8');
-    setFlagsFromString('--expose-gc');
-    globalThis.gc = (await import('node:vm')).runInNewContext('gc');
-  }
-  for (let i = 0; i < 10 && gone.deref(); i++) {
-    await turn();
-    globalThis.Bun ? Bun.gc(true) : globalThis.gc();
-  }
+  await collected(() => gone.deref());
   assert.equal(gone.deref(), undefined);
+});
+
+test('a handle without a component is held by nothing, whatever was asked of it', async () => {
+  const kinds = [createHandle, ui.List.handle, ui.CellGrid.handle];
+  const refs = [];
+  for (let i = 0; i < 100; i++) {
+    const [field, list, grid] = kinds.map((make) => make());
+    fields.set([{ handle: field, label: 'one' }]);
+    await answer();
+    fields.set([]);
+    await answer();
+    for (const handle of [field, list, grid]) handle.focus();
+    list.scrollTo('a');
+    grid.update((frame) => frame.put(0, 0, 'x'));
+    grid.requestFrame(() => {});
+    refs.push(...[field, list, grid].map((handle) => new WeakRef(handle)));
+  }
+  await answer();
+  const held = () => refs.filter((ref) => ref.deref()).length;
+  await collected(held);
+  // An engine may still have the last ones in a register.
+  assert.ok(held() <= kinds.length, `${held()} of ${refs.length}`);
+});
+
+test('a handle asked for the keyboard gives it to the component that gets it next, the last one asked last', async () => {
+  const [first, second] = [createHandle(), createHandle()];
+  const show = async (...labels) => {
+    const from = begin();
+    fields.set(labels.map((label) => ({ label, handle: { first, second }[label] })));
+    await answer();
+    const ops = sent.slice(from).flatMap((batch) => batch.ops);
+    const label = ({ Focus: { id } }) => labels.find((label) => ops.some((op) => writes(op)[0]?.id === id && JSON.stringify(op).includes(`"${label}"`)));
+    return ops.filter((op) => op.Focus).map(label);
+  };
+  second.focus();
+  first.focus();
+  assert.deepEqual(await show('first', 'second'), ['second', 'first']);
+  assert.deepEqual(await show(), []);
+  first.focus();
+  second.focus();
+  first.focus();
+  assert.deepEqual(await show('first', 'second'), ['second', 'first']);
+  // One that went before it was sent is not the next one's.
+  second.focus();
+  await show();
+  assert.deepEqual(await show('second'), []);
 });
 
 await runTests('batches');

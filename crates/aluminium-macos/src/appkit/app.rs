@@ -472,6 +472,9 @@ pub(super) struct Shared {
     /// (`behind.rs`).
     pub(super) modals: RefCell<Vec<WidgetId>>,
     pub(super) set_aside: RefCell<Vec<super::behind::SetAside>>,
+    /// What had the focus is losing it to a modal surface now: what was typed
+    /// or composed in it before is taken still.
+    pub(super) setting_aside: Cell<bool>,
 }
 
 impl Drop for Shared {
@@ -600,6 +603,7 @@ impl Shared {
             tables: RefCell::default(),
             modals: RefCell::default(),
             set_aside: RefCell::default(),
+            setting_aside: Cell::new(false),
         });
         shared
             .core
@@ -635,7 +639,7 @@ impl Shared {
     /// resulting batch. Never re-entered: AppKit delivers callbacks one at a
     /// time on the main thread, and `applying` filters programmatic echoes.
     pub(super) fn dispatch(self: &Rc<Self>, event: Event) {
-        if self.state.borrow().applying {
+        if self.state.borrow().applying || self.refuses(&event) {
             return;
         }
         self.state.borrow_mut().dispatches += 1;
@@ -702,7 +706,11 @@ impl Shared {
         if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
             self.rebuild_key_loops();
         }
+        // The toolbar can take the focus again before it is given back, and
+        // is disabled once it is set aside.
+        self.sync_toolbars_behind(false);
         self.finish_focus();
+        self.sync_toolbars_behind(true);
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }

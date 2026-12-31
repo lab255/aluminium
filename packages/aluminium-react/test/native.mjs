@@ -1,0 +1,132 @@
+// An app in a real window, on AppKit, GTK or Win32: a text is typed in it and a
+// button pressed, through the backend's test driver. First the example of the
+// signals API, then its React twin: what fails in both is no fault of React.
+// Then each runs once as `alu-node run` runs it, in the backend's own loop.
+//
+//   cargo build -p aluminium-node --features native-driver --target-dir <dir>
+//   npm run build:examples
+//   ALUMINIUM_NATIVE_DRIVER=<its library> node test/native.mjs
+//
+// It opens windows, so it needs a display. ALUMINIUM_NODE_ADDON, or the staged
+// package, is the library of the second part.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setImmediate as turn } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { hasTestDriver } from '../../scripts/stage.mjs';
+
+const DEADLINE = 60_000;
+const examples = {
+  signals: fileURLToPath(new URL('../../../examples/temperature.ts', import.meta.url)),
+  React: fileURLToPath(new URL('../dist/temperature.js', import.meta.url)),
+};
+const cli = fileURLToPath(new URL('../../aluminium-node/bin/alu-node.js', import.meta.url));
+
+const built = process.env.ALUMINIUM_NATIVE_DRIVER;
+assert.ok(built, 'ALUMINIUM_NATIVE_DRIVER names the library with the test driver');
+assert.ok(hasTestDriver(readFileSync(built)), 'stage.mjs knows a library with the test driver');
+// The run has the library of the package; the driven app has this one.
+const { ALUMINIUM_NATIVE_DRIVER, ALUMINIUM_HEADLESS, ...plain } = process.env;
+delete process.env.ALUMINIUM_HEADLESS;
+const folder = mkdtempSync(join(tmpdir(), 'aluminium-native-'));
+// Node loads only what ends in `.node`.
+const addon = join(folder, 'driver.node');
+copyFileSync(resolve(built), addon);
+process.env.ALUMINIUM_NODE_ADDON = addon;
+const { openEntry } = await import('../../aluminium-node/host.js');
+const { default: native } = await import('../../aluminium-node/main-native.js');
+const { loadNative } = await import('../../aluminium-node/native.js');
+const lib = loadNative();
+const inWindow = {
+  ...native,
+  capabilities: () => native.capabilities(false),
+  drive(app) {
+    const driver = lib.__driveNative(app);
+    return { command: (json) => lib.__nativeCommand(driver, json), free: () => lib.__freeNativeDriver(driver) };
+  },
+};
+
+async function drive(entry) {
+  const s = await openEntry(inWindow, entry);
+  try {
+    /** Run the native loop, and let the worker's answers in, until `check` gives something. */
+    const until = async (what, check) => {
+      const end = Date.now() + DEADLINE;
+      for (;;) {
+        const seen = s.command({ cmd: 'dump' });
+        const found = check(seen);
+        if (found) return found;
+        assert.ok(Date.now() < end, `waited too long: ${what}\n${JSON.stringify(seen, null, 1)}`);
+        s.command({ cmd: 'flush' });
+        await turn();
+      }
+    };
+    const fields = ({ widgets }) => widgets.filter((w) => w.kind === 'TextInput');
+    const show = (celsius, fahrenheit) =>
+      until(`the fields show ${celsius} and ${fahrenheit}`, (seen) => {
+        const texts = fields(seen).map((w) => w.text);
+        return texts.length === 2 && texts[0] === celsius && texts[1] === fahrenheit;
+      });
+    /** The window's pixels, once they are others than `before`. */
+    const drawn = (window, before) =>
+      until('the window is drawn', () => {
+        const now = s.command({ cmd: 'pixels', window });
+        // One colour, or two, is a window with nothing in it.
+        return now && now.colours > 8 && now.hash !== before && now;
+      });
+
+    const { id: window } = await until('the window opens', ({ windows }) => windows.find((w) => w.open && w.title === 'Temperature'));
+    await show('', '');
+    const empty = await drawn(window);
+
+    const { widgets } = s.command({ cmd: 'dump' });
+    s.command({ cmd: 'type', id: fields({ widgets })[0].id, text: '100' });
+    await show('100', '212');
+    const typed = await drawn(window, empty.hash);
+
+    // The platform's own, or (on Windows) a drawn one: a label on a surface.
+    const button = widgets.find((w) => w.text === '0 °C');
+    assert.ok(button, `no button in ${JSON.stringify(widgets, null, 1)}`);
+    s.command({ cmd: 'click', id: button.surface ?? button.id });
+    await show('0', '32');
+    await drawn(window, typed.hash);
+
+    s.command({ cmd: 'close', window });
+    await until('the window closes', ({ windows }) => windows.length === 0);
+    assert.equal(s.errors, 0, 'errors of the app');
+  } finally {
+    await s.close();
+  }
+}
+
+/** As a user starts it, in the library of the package. */
+function start(entry) {
+  const env = { ...plain, ALUMINIUM_SMOKE_MS: '1500' };
+  const { status, signal, stdout, stderr } = spawnSync(process.execPath, [cli, 'run', entry], { env, encoding: 'utf8', timeout: DEADLINE });
+  assert.equal(status, 0, `exit ${status} ${signal ?? ''}\n${stdout}\n${stderr}`);
+  assert.match(stderr, /ALUMINIUM_SMOKE_ELAPSED_MS=\d+/, 'its loop ran');
+}
+
+let failed = 0;
+for (const [how, run] of [['is typed in and pressed', drive], ['runs until it is told to quit', start]]) {
+  for (const [api, entry] of Object.entries(examples)) {
+    const began = performance.now();
+    try {
+      await run(entry);
+      console.log(`ok   ${process.platform}: the ${api} example in a window ${how} (${Math.round(performance.now() - began)} ms)`);
+    } catch (e) {
+      failed++;
+      console.log(`FAIL ${process.platform}: the ${api} example in a window ${how}\n${e.stack ?? e}`);
+    }
+  }
+}
+try {
+  rmSync(folder, { recursive: true, force: true });
+} catch {
+  // Windows keeps a library that is loaded.
+}
+console.log(`${4 - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

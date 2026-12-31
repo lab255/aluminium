@@ -701,24 +701,29 @@ consumes it ends dispatch. "Plain" means no modifiers.
    for the focus does. A control behind the dialog also refuses what comes
    without the focus: a value or an action from assistive technology, or a
    paste the clipboard answers once the dialog is up. The app's own changes
-   go through, and a number typed before the dialog came is taken. (So on
-   GTK and Win32; on Win32 assistive technology still reaches the content of a
-   web page there. On macOS it still reaches all content behind a dialog. A
-   toolbar button behind one takes a click, and an
-   assistive tool's press, on macOS and GTK, and neither on Win32.)
+   go through, and a number typed before the dialog came is taken. (On
+   Win32 assistive technology still reaches the content of a web page there.)
    What the user is in the middle of as the dialog comes ends there: a drag
    with `Cancel`, and of an input that would tell two things (a release and
    its click, a typed number and the step after it) the app hears only what
    came before the dialog. Nothing behind it scrolls under the user. (So on
-   Win32; not yet checked elsewhere.) Undo and Redo, whoever sends them, change nothing
-   behind the dialog, and their menu items are disabled where the dialog has
-   nothing to undo. After it closes, what could be undone in a text area
-   still can be. (On macOS each text area and each web page has an undo
-   history of its own, not the window's; a single-line field's ends when it
-   loses the focus.) A change an Undo makes to a text is reported as an edit,
-   focused or not. A text the app sets has no earlier edits to undo. Where nothing in the dialog has the focus, what the user
-   types goes on macOS to the dialog's first text field, after what is there,
-   and Tab to its first control; without a field the key does nothing.
+   Win32; not yet checked elsewhere.)
+   The toolbar is behind the dialog too, GTK's primary menu included:
+   nothing in it takes a click, a key or an assistive tool's press, on any
+   platform, whatever `enabled` the app gives its items meanwhile. macOS and
+   GTK show it disabled for as long, as under a dialog of their own. The
+   window's own buttons (close, minimise, zoom) and its title bar work, and
+   so do the app's menu and its shortcuts.
+   Undo and Redo, whoever sends them, change nothing behind the dialog, and
+   their menu items are disabled where the dialog has nothing to undo. After it
+   closes, what could be undone in a text area still can be. (On macOS each
+   text area and each web page has an undo history of its own, not the
+   window's; a single-line field's ends when it loses the focus.) A change an
+   Undo makes to a text is reported as an edit, focused or not. A text the app
+   sets has no earlier edits to undo. Where nothing in the dialog has the
+   focus, what the user types goes on macOS to the dialog's first text field,
+   after what is there, and Tab to its first control; without a field the key
+   does nothing.
    One key has one owner: if a handler
    run for the key (a field's `Submitted`, a surface's `KeyDown`) shows or
    closes a modal surface, dispatch of that key ends there, so it neither
