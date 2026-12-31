@@ -100,8 +100,8 @@ fn may_change(
 /// Whether input to widget `id` is refused ([`may_change`]), or is what is
 /// left of a drag that a modal surface ended.
 pub(super) fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
-    shared.held.ending()
-        || root(shared, id).is_some_and(|root| !may_change(shared, &root, || false))
+    root(shared, id)
+        .is_some_and(|root| shared.held.is_over(&root) || !may_change(shared, &root, || false))
 }
 
 fn root(shared: &Shared, id: WidgetId) -> Option<gtk4::Widget> {

@@ -645,10 +645,14 @@ impl HeadlessUi {
         if !self.widgets[&id].enabled {
             return;
         }
-        // Before the focus: its handler may edit the rows.
+        // Before the focus: its handler may edit the rows, or show a dialog.
         self.set_clicked(id, index);
+        self.clicking = Some(id);
         self.focus(id);
-        self.click_row_counted(id, modifiers, count);
+        if self.clicking == Some(id) {
+            self.click_row_counted(id, modifiers, count);
+        }
+        self.clicking = None;
     }
 
     fn set_clicked(&mut self, id: WidgetId, index: u32) {
@@ -753,6 +757,7 @@ impl HeadlessUi {
             held |= table.policy.primary;
         }
         let selected = table.click_selection(id, index, held);
+        // (`click_named_row` may have begun it: it has not been ended.)
         self.clicking = Some(id);
         self.event(selected);
         let goes_on = self.clicking.take() == Some(id);

@@ -101,6 +101,7 @@ mod test_im;
 mod waker;
 mod web_view;
 mod xtest;
+mod xtouch;
 
 pub use a11y::atspi::NodeInfo as AtspiNode;
 pub use cell_grid::{CellsAtspiClient, ScriptedIm};
@@ -114,6 +115,7 @@ pub use layout::adw::Sources as LayoutSources;
 pub use status_popover::StatusPopoverPlacement;
 pub use table::driver::TextColumn as TableTextColumn;
 pub use xtest::WmRequest;
+pub use xtouch::TouchStep;
 
 use aluminium_core::protocol::{
     AccessibilityRole, AnnouncementPriority, Appearance, ButtonRole, ButtonStyle, Capabilities,
@@ -888,10 +890,12 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         refuse::sync(shared);
     }
 
-    run_after_batch(shared);
     if modals {
-        pointer::end_covered(shared);
+        pointer::mark_covered(shared);
     }
+
+    run_after_batch(shared);
+    pointer::end_covered(shared);
     table::after_batch(shared);
     number::measure_changed(shared);
     // Exactly one completion per request, even when its window closed.

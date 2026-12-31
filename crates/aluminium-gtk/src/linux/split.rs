@@ -246,9 +246,10 @@ fn attach_drag(canvas: &Canvas, shared: &Rc<Shared>, id: WidgetId, state: &Rc<Re
     drag.connect_drag_update(move |_, dx, _| on_update(dx));
     let end_state = state.clone();
     let weak = Rc::downgrade(shared);
-    drag.connect_drag_end(move |_, dx, _| {
+    drag.connect_drag_end(move |drag, dx, _| {
         // Not when a modal surface ended it.
-        if weak.upgrade().is_some_and(|shared| !shared.held.ending()) {
+        let there = weak.upgrade().zip(drag.widget());
+        if there.is_some_and(|(shared, on)| !shared.held.is_over(&on)) {
             follow(dx);
         }
         end_state.borrow_mut().drag = None;

@@ -475,8 +475,15 @@ pub(super) struct Shared {
     /// What had the focus is losing it to a modal surface now: what was typed
     /// or composed in it before is taken still.
     pub(super) setting_aside: Cell<bool>,
-    /// The press of the primary button that AppKit is handling.
-    pub(super) press: RefCell<Option<super::behind::Press>>,
+    /// The presses of the pointer's buttons, until AppKit is done with their
+    /// releases.
+    pub(super) presses: RefCell<Vec<super::behind::Press>>,
+    /// The number of the button whose event is being handled.
+    pub(super) handling: Cell<Option<super::behind::Handling>>,
+    /// The widgets of the presses that were over as their window lost the
+    /// keyboard, until the next press: a drag still going on shows what the
+    /// app last heard.
+    pub(super) forgotten: RefCell<Vec<WidgetId>>,
 }
 
 impl Drop for Shared {
@@ -606,7 +613,9 @@ impl Shared {
             modals: RefCell::default(),
             set_aside: RefCell::default(),
             setting_aside: Cell::new(false),
-            press: RefCell::default(),
+            presses: RefCell::default(),
+            handling: Cell::new(None),
+            forgotten: RefCell::default(),
         });
         shared
             .core
@@ -685,6 +694,8 @@ impl Shared {
                 st.mtm,
             )
         };
+        // Before the app is told anything.
+        self.mark_covered_presses();
         // First of all: until the core hears it, it holds the app's writes.
         self.settle_ended_compositions();
         // The row step (WAVE6.md §2.1): after the batch's layout, before

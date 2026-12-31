@@ -290,6 +290,7 @@ impl Shared {
         let Some(capture) = self.state.borrow_mut().pointer_capture.take() else {
             return;
         };
+        self.end_press(capture.button);
         let (x, y) = capture.last;
         self.dispatch_pointer(
             PointerEvent::new(capture.id, PointerPhase::Cancel, x, y)
@@ -308,26 +309,21 @@ impl Shared {
     }
 
     /// After a batch: a destroyed capturing widget ends the capture
-    /// silently; a hidden one cancels it, and one a modal surface has come
-    /// over. Such a pressed surface loses its press.
+    /// silently; a hidden one cancels it, and so does a modal surface that
+    /// has come over the press (`mark_covered_presses`). Such a pressed
+    /// surface loses its press.
     pub(super) fn check_pointer(self: &Rc<Self>) {
-        let held = {
-            let st = self.state.borrow();
-            let capture = st.pointer_capture.map(|c| c.id);
-            capture.into_iter().chain(st.pressed_surface).collect()
-        };
-        let in_reach = self.not_covered(Vec::clone(&held));
-        let covered = |id| held.contains(&id) && !in_reach.contains(&id);
         let (capture, pressed) = {
             let st = self.state.borrow();
-            let state_of = |id: WidgetId| match st.widgets.get(&id) {
+            let state_of = |id: WidgetId, button| match st.widgets.get(&id) {
                 None => Some(false),
                 Some(entry) if entry.view().isHiddenOrHasHiddenAncestor() => Some(true),
-                Some(_) => covered(id).then_some(true),
+                Some(_) => self.is_press_over(button).then_some(true),
             };
             (
-                st.pointer_capture.and_then(|c| state_of(c.id)),
-                st.pressed_surface.and_then(state_of),
+                st.pointer_capture.and_then(|c| state_of(c.id, c.button)),
+                st.pressed_surface
+                    .and_then(|id| state_of(id, PointerButton::Primary)),
             )
         };
         if pressed.is_some() {
@@ -339,7 +335,6 @@ impl Shared {
             None => {}
         }
         self.end_covered_cells();
-        self.end_covered_press();
     }
 
     /// `window` resigned key: the system took the pointer away from it.
@@ -357,6 +352,7 @@ impl Shared {
         } else if ours(pressed) {
             self.drop_press();
         }
+        self.forget_presses(window);
     }
 
     /// The widget `id` is being destroyed: its capture or press ends

@@ -8,10 +8,10 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, PointerEvent, PointerMask, PointerPhase};
+use aluminium_core::protocol::{Date, Event, PointerEvent, PointerMask, PointerPhase};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
-use aluminium_gtk::GtkTestDriver;
+use aluminium_gtk::{GtkTestDriver, TouchStep};
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,6 +33,22 @@ pub const CASES: &[Case] = &[
     (
         "behind_again_a_press_ends_with_cancel",
         a_press_ends_with_cancel,
+    ),
+    (
+        "behind_again_a_dialog_the_cancel_closes_ends_every_press",
+        a_dialog_the_cancel_closes_ends_every_press,
+    ),
+    (
+        "behind_again_each_finger_has_its_own_row",
+        each_finger_has_its_own_row,
+    ),
+    (
+        "behind_again_a_dialog_after_the_release_ends_it_too",
+        a_dialog_after_the_release_ends_it_too,
+    ),
+    (
+        "behind_again_a_dialog_while_a_switch_moves_ends_it_too",
+        a_dialog_while_a_switch_moves_ends_it_too,
     ),
     (
         "behind_again_a_press_from_before_clicks_nothing_after",
@@ -95,6 +111,25 @@ fn flash() {
     let content = move || TextInput::new().on_focus(gone).into();
     let shown = show_modal_overlay(OverlayPlacement::Center, content);
     NOTICE.set(Some(shown));
+}
+
+/// Has a dialog come, for a moment or to stay.
+fn come(flashes: bool) {
+    if flashes {
+        flash();
+    } else {
+        notice();
+    }
+}
+
+/// The dialog has come, and is there still if it was not a flash. Nothing
+/// more comes.
+fn came(driver: &mut GtkTestDriver, flashes: bool) {
+    assert_eq!((FLASHED.get(), shown()), (flashes, !flashes), "the dialog");
+    if !flashes {
+        close(driver);
+    }
+    QUIET.set(true);
 }
 
 fn close(driver: &mut GtkTestDriver) {
@@ -170,7 +205,7 @@ fn release(driver: &mut GtkTestDriver) {
 /// "7" typed over a 1, then a step up, by the key or the button: the step
 /// takes the 7 first, which has a dialog come.
 fn a_step_after_the_number_it_took() {
-    for by_key in [true, false] {
+    for (by_key, flashes) in [(true, false), (false, false), (true, true), (false, true)] {
         let heard: Heard<f64> = Rc::default();
         let hears = heard.clone();
         let mut driver = boot(move || {
@@ -178,7 +213,7 @@ fn a_step_after_the_number_it_took() {
             let field = NumberInput::new(0.0, 100.0).value(|| 1.0).step(1.0);
             let field = field.on_change(move |v| {
                 hears.borrow_mut().push(v);
-                notice();
+                come(flashes);
             });
             field.into()
         });
@@ -195,26 +230,30 @@ fn a_step_after_the_number_it_took() {
         } else {
             let more = spin.last_child().expect("its button");
             let at = middle(&more);
-            drag(&mut driver, &more, at, &[]);
+            begin(&mut driver, &more, at);
+            // (Held, it steps again and again.)
+            driver.run_for(Duration::from_secs(1));
+            release(&mut driver);
         }
         driver.pump(SETTLE);
-        assert!(shown(), "no dialog");
-        assert_eq!(*heard.borrow(), [7.0]);
-        assert_eq!(spin.text(), "7");
+        let case = format!("by key: {by_key}, flashes: {flashes}");
+        assert_eq!(*heard.borrow(), [7.0], "{case}");
+        assert_eq!(spin.text(), "7", "{case}");
+        came(&mut driver, flashes);
     }
 }
 
 /// One click selects a row and activates it: never with a dialog there, which
 /// the selection has come. What activated is told whether it was.
 fn a_click_that_selects_does_not_activate_too() {
-    for composed in [true, false] {
+    for (composed, flashes) in [(true, false), (false, false), (true, true), (false, true)] {
         let selected = signal(None::<u32>);
         let opened: Heard<bool> = Rc::default();
         let opens = opened.clone();
         let mut driver = boot(move || {
             effect(move || {
                 if selected.get().is_some() {
-                    notice();
+                    come(flashes);
                 }
             });
             let opens = opens.clone();
@@ -256,22 +295,28 @@ fn a_click_that_selects_does_not_activate_too() {
         click(&mut driver, 2);
         driver.pump(SETTLE);
         assert_eq!(selected.get_untracked(), Some(2));
-        assert!(shown(), "no dialog");
-        assert!(opened.borrow().is_empty(), "composed: {composed}");
+        let case = format!("composed: {composed}, flashes: {flashes}");
+        assert!(opened.borrow().is_empty(), "{case}");
         // Another click, once it has closed, does both.
-        close(&mut driver);
-        QUIET.set(true);
+        came(&mut driver, flashes);
         click(&mut driver, 3);
         driver.pump(SETTLE);
         assert_ne!(selected.get_untracked(), Some(2));
-        assert_eq!(opened.borrow().len(), 1, "composed: {composed}");
+        assert_eq!(opened.borrow().len(), 1, "{case}");
     }
 }
 
 /// A number is typed, and another control clicked: the press takes the
 /// number, which has a dialog come. A click after it has closed presses.
 fn a_click_that_takes_a_number_does_not_press_too() {
-    for kind in [WidgetKind::Button, WidgetKind::Checkbox] {
+    let kinds = [
+        WidgetKind::Button,
+        WidgetKind::Checkbox,
+        WidgetKind::Table,
+        WidgetKind::DatePicker,
+    ];
+    let cases = kinds.into_iter();
+    for (kind, flashes) in cases.flat_map(|kind| [(kind, false), (kind, true)]) {
         let heard: Heard<String> = Rc::default();
         let hears = heard.clone();
         let mut driver = boot(move || {
@@ -279,11 +324,29 @@ fn a_click_that_takes_a_number_does_not_press_too() {
             let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
             let field = field.on_change(move |v| {
                 hears.borrow_mut().push(format!("{v}"));
-                notice();
+                come(flashes);
             });
             let press = move || presses.borrow_mut().push("pressed".into());
             let pad: View = match kind {
                 WidgetKind::Button => Button::new("Press").on_click(press).into(),
+                WidgetKind::Table => {
+                    let selected = signal(None::<u32>);
+                    effect(move || {
+                        if selected.get().is_some() {
+                            press();
+                        }
+                    });
+                    let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+                    let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i);
+                    let table = table.column(TableColumn::new("name", "Name", cell));
+                    table.selection(selected).into()
+                }
+                WidgetKind::DatePicker => {
+                    let day = Date::new(2026, 3, 10).unwrap();
+                    let date = DatePicker::new(signal(day));
+                    let date = date.style(DatePickerStyle::Calendar);
+                    date.on_change(move |_| press()).into()
+                }
                 _ => Checkbox::new("Check").on_toggle(move |_| press()).into(),
             };
             Column::new().child(field).child(pad).into()
@@ -295,11 +358,21 @@ fn a_click_that_takes_a_number_does_not_press_too() {
         let spin = spin.downcast::<gtk4::SpinButton>().expect("a spin button");
         spin.select_region(0, -1);
         driver.type_text(MAIN, "7");
-        let pad = native(&driver, kind);
+        let mut pad = native(&driver, kind);
+        if kind == WidgetKind::Table {
+            pad = row(&pad, 2);
+        }
+        if kind == WidgetKind::DatePicker {
+            let day = |w: &gtk4::Widget| {
+                let label = w.downcast_ref::<gtk4::Label>();
+                w.has_css_class("day-number") && label.is_some_and(|l| l.text() == "17")
+            };
+            pad = super::behind::find(&pad, &day).expect("the 17th");
+        }
         let at = middle(&pad);
         drag(&mut driver, &pad, at, &[]);
-        assert_eq!(*heard.borrow(), ["7"], "{kind:?}");
-        close(&mut driver);
+        assert_eq!(*heard.borrow(), ["7"], "{kind:?}, flashes: {flashes}");
+        came(&mut driver, flashes);
         drag(&mut driver, &pad, at, &[]);
         assert_eq!(*heard.borrow(), ["7", "pressed"], "{kind:?}");
     }
@@ -308,7 +381,12 @@ fn a_click_that_takes_a_number_does_not_press_too() {
 /// A surface that is pressed, or dragged, has a dialog come: that ends what
 /// the user does to it, where it was last heard of.
 fn a_press_ends_with_cancel() {
-    for on in [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up] {
+    use PointerPhase::{Cancel, Down, Move, Up};
+    let steps = [Down, Move, Up].into_iter();
+    let cases = steps.flat_map(|on| [(on, false), (on, true)]);
+    // Beneath a text the window handles the press (a tooltip makes GTK pick
+    // the text).
+    for (beneath, (on, flashes)) in cases.flat_map(|case| [(false, case), (true, case)]) {
         let heard: Heard<(PointerPhase, f32)> = Rc::default();
         let clicks = Rc::new(Cell::new(0));
         let (hears, clicked) = (heard.clone(), clicks.clone());
@@ -320,27 +398,244 @@ fn a_press_ends_with_cancel() {
             let pad = pad.on_pointer_events(mask, move |e: PointerEvent| {
                 hears.borrow_mut().push((e.phase, e.x));
                 if e.phase == on {
-                    notice();
+                    come(flashes);
                 }
             });
-            Column::new().child(pad).into()
+            let up = Edges {
+                top: -40.0,
+                ..Edges::default()
+            };
+            let over = Surface::new().width(200.0).height(40.0).margin(up);
+            let over = beneath.then(|| over.tooltip("Over"));
+            let all = Column::new().child(pad);
+            match over {
+                Some(over) => all.child(over).into(),
+                None => all.into(),
+            }
         });
-        let pad = native(&driver, WidgetKind::Surface);
+        let id = nth(&driver, WidgetKind::Surface, 0);
+        let pad = driver.native_widget(id).unwrap();
         let (x, y) = middle(&pad);
         drag(&mut driver, &pad, (x, y), &[(x + 10.0, y), (x + 20.0, y)]);
-        use PointerPhase::{Cancel, Down, Move, Up};
+        let case = format!("on {on:?}, flashes: {flashes}, beneath: {beneath}");
         let expected = match on {
             Down => vec![(Down, 100.0), (Cancel, 100.0)],
             Move => vec![(Down, 100.0), (Move, 110.0), (Cancel, 110.0)],
             _ => vec![(Down, 100.0), (Move, 110.0), (Move, 120.0), (Up, 120.0)],
         };
-        assert_eq!(*heard.borrow(), expected, "on {on:?}");
-        assert_eq!(clicks.get(), 0, "clicked, on {on:?}");
-        close(&mut driver);
-        QUIET.set(true);
+        assert_eq!(*heard.borrow(), expected, "{case}");
+        assert_eq!(clicks.get(), 0, "clicked, {case}");
+        came(&mut driver, flashes);
+        // Assistive technology is no part of that press.
+        driver.perform(id, NativeAction::Click);
+        assert_eq!(clicks.get(), 1, "{case}");
         drag(&mut driver, &pad, (x, y), &[]);
-        assert_eq!(clicks.get(), 1);
+        assert_eq!(clicks.get(), 2, "{case}");
     }
+}
+
+/// The text of row `n` of `table`.
+fn row(table: &gtk4::Widget, n: u32) -> gtk4::Widget {
+    let text = |w: &gtk4::Widget| {
+        let label = w.downcast_ref::<gtk4::Label>();
+        label.is_some_and(|label| label.text() == format!("Row {n}"))
+    };
+    super::behind::find(table, &text).expect("the row's text")
+}
+
+/// A surface's press has a dialog come, and the end of that press has it go.
+/// It ends what is under a finger all the same, which nobody has told yet:
+/// neither the button there nor the row is clicked.
+fn a_dialog_the_cancel_closes_ends_every_press() {
+    for under in ["nothing", "button", "row"] {
+        let clicks = Rc::new(Cell::new(0));
+        let heard: Heard<PointerPhase> = Rc::default();
+        let (hears, clicked) = (heard.clone(), clicks.clone());
+        let mut driver = boot(move || {
+            let (hears, clicked) = (hears.clone(), clicked.clone());
+            let click = move || clicked.set(clicked.get() + 1);
+            let pad = Surface::new().width(200.0).height(40.0);
+            let mask = PointerMask::PRESS | PointerMask::DRAG;
+            let pad = pad.on_click(click.clone());
+            let pad = pad.on_pointer_events(mask, move |e: PointerEvent| {
+                hears.borrow_mut().push(e.phase);
+                match e.phase {
+                    PointerPhase::Down => notice(),
+                    PointerPhase::Cancel => {
+                        NOTICE.take().expect("a dialog").close();
+                        QUIET.set(true);
+                    }
+                    _ => {}
+                }
+            });
+            let button = Button::new("Press").on_click(click.clone());
+            let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+            let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i);
+            let table = table.column(TableColumn::new("name", "Name", cell));
+            let table = table.selection(signal(None)).on_activate(move |_| click());
+            let table = table.activation(Activation::SingleClick);
+            Column::new().child(pad).child(button).child(table).into()
+        });
+        let under_it = match under {
+            "nothing" => None,
+            "button" => Some(native(&driver, WidgetKind::Button)),
+            _ => Some(row(&native(&driver, WidgetKind::Table), 2)),
+        };
+        let touch = |driver: &mut GtkTestDriver, step| {
+            let Some(on) = &under_it else { return };
+            driver.touch_widget(on, 1, step, middle(on)).unwrap();
+            driver.pump(STEP);
+        };
+        touch(&mut driver, TouchStep::Begin);
+        let pad = native(&driver, WidgetKind::Surface);
+        let at = middle(&pad);
+        begin(&mut driver, &pad, at);
+        touch(&mut driver, TouchStep::End);
+        release(&mut driver);
+        assert_eq!(*heard.borrow(), [PointerPhase::Down, PointerPhase::Cancel]);
+        assert_eq!(clicks.get(), 0, "{under}");
+        touch(&mut driver, TouchStep::Begin);
+        touch(&mut driver, TouchStep::End);
+        drag(&mut driver, &pad, at, &[]);
+        let both = 1 + i32::from(under != "nothing");
+        assert_eq!(clicks.get(), both, "{under}");
+    }
+}
+
+/// A finger holds a row, and another comes and goes in the same table: the
+/// row is clicked as the first one is let go, once.
+fn each_finger_has_its_own_row() {
+    for other in [4, 2] {
+        let opened: Heard<Vec<u32>> = Rc::default();
+        let opens = opened.clone();
+        let mut driver = boot(move || {
+            let opens = opens.clone();
+            let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+            let table = Table::new(|| (0..6u32).collect(), |i: &u32| *i);
+            let table = table.column(TableColumn::new("name", "Name", cell));
+            let table = table.selection(signal(None));
+            let table = table.on_activate(move |rows| opens.borrow_mut().push(rows));
+            table.activation(Activation::SingleClick).into()
+        });
+        let table = native(&driver, WidgetKind::Table);
+        let (one, two) = (row(&table, 2), row(&table, other));
+        let touch = |driver: &mut GtkTestDriver, finger, step| {
+            let on = if finger == 1 { &one } else { &two };
+            driver.touch_widget(on, finger, step, middle(on)).unwrap();
+            driver.pump(STEP);
+        };
+        touch(&mut driver, 1, TouchStep::Begin);
+        touch(&mut driver, 2, TouchStep::Begin);
+        touch(&mut driver, 2, TouchStep::End);
+        driver.pump(SETTLE);
+        assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+        touch(&mut driver, 1, TouchStep::End);
+        driver.pump(SETTLE);
+        assert_eq!(*opened.borrow(), [[2]], "the other on {other}");
+    }
+}
+
+/// A row's click is told once GTK is done with the release, and a column's
+/// drop once it has moved it: not if a dialog came by then, gone or not.
+fn a_dialog_after_the_release_ends_it_too() {
+    for flashes in [false, true] {
+        let opened: Heard<Vec<u32>> = Rc::default();
+        let opens = opened.clone();
+        let layout = signal(TableLayout::default());
+        let mut driver = boot(move || {
+            let opens = opens.clone();
+            let open = Button::new("Open").on_click(move || come(flashes));
+            let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+            let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i);
+            let table = table.column(TableColumn::new("name", "Name", cell));
+            let table = table.column(TableColumn::new("other", "Other", |_: &u32| {
+                TableCell::text("-")
+            }));
+            let table = table.layout(layout).reorderable_columns(true);
+            let table = table.selection(signal(None));
+            let table = table.on_activate(move |rows| opens.borrow_mut().push(rows));
+            let table = table.activation(Activation::SingleClick);
+            Column::new().child(open).child(table).into()
+        });
+        let open = native(&driver, WidgetKind::Button);
+        let open = open.downcast::<gtk4::Button>().expect("a button");
+        let table = native(&driver, WidgetKind::Table);
+        // The window hears of the release last.
+        let window = table.root().expect("its window");
+        let last = gtk4::EventControllerLegacy::new();
+        let opens = open.clone();
+        last.connect_event(move |_, event| {
+            if event.event_type() == gtk4::gdk::EventType::ButtonRelease {
+                opens.emit_clicked();
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        window.add_controller(last.clone());
+        let on = row(&table, 2);
+        let at = middle(&on);
+        drag(&mut driver, &on, at, &[]);
+        assert!(opened.borrow().is_empty(), "flashes: {flashes}");
+        came(&mut driver, flashes);
+        // (On the same row it might be a double click.)
+        drag(&mut driver, &row(&table, 3), at, &[]);
+        assert_eq!(*opened.borrow(), [[3]], "flashes: {flashes}");
+        window.remove_controller(&last);
+
+        let view = driver
+            .table_view(nth(&driver, WidgetKind::Table, 0))
+            .unwrap();
+        let view = view.downcast::<gtk4::ColumnView>().unwrap();
+        let drop = || {
+            let column = view.columns().item(1);
+            view.insert_column(0, &column.and_downcast().unwrap());
+        };
+        let order = || layout.with_untracked(|l| l.order.clone());
+        QUIET.set(false);
+        FLASHED.set(false);
+        drop();
+        open.emit_clicked();
+        driver.pump(SETTLE);
+        assert!(order().is_empty(), "flashes: {flashes}, {:?}", order());
+        came(&mut driver, flashes);
+        drop();
+        driver.pump(SETTLE);
+        assert_eq!(order(), ["other", "name"]);
+    }
+}
+
+/// A switch turns once it has moved there: not if a dialog came meanwhile.
+fn a_dialog_while_a_switch_moves_ends_it_too() {
+    let settings = gtk4::Settings::default().expect("GTK settings");
+    let was = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    for flashes in [false, true] {
+        let on = signal(false);
+        let mut driver = boot(move || {
+            let open = Button::new("Open").on_click(move || come(flashes));
+            Column::new()
+                .child(open)
+                .child(Switch::new().bind(on))
+                .into()
+        });
+        let open = native(&driver, WidgetKind::Button);
+        let open = open.downcast::<gtk4::Button>().expect("a button");
+        let pad = native(&driver, WidgetKind::Switch);
+        let pad = super::behind::find(&pad, &|w| w.is::<gtk4::Switch>()).expect("a switch");
+        let pad = pad.downcast::<gtk4::Switch>().unwrap();
+        let at = middle(pad.upcast_ref());
+        begin(&mut driver, pad.upcast_ref(), at);
+        driver.pointer_button(1, false).unwrap();
+        assert!(!pad.is_active(), "it turned at once");
+        open.emit_clicked();
+        driver.run_for(SETTLE);
+        assert!(!on.get_untracked(), "flashes: {flashes}");
+        came(&mut driver, flashes);
+        assert!(!pad.is_active(), "flashes: {flashes}");
+        drag(&mut driver, pad.upcast_ref(), at, &[]);
+        driver.run_for(SETTLE);
+        assert!(on.get_untracked(), "flashes: {flashes}");
+    }
+    settings.set_gtk_enable_animations(was);
 }
 
 /// A dialog comes by itself and goes while a button is held on something
@@ -385,11 +680,7 @@ fn a_press_from_before_clicks_nothing_after() {
         };
         let mut pad = driver.native_widget(pad).unwrap();
         if under == "row" {
-            let text = |w: &gtk4::Widget| {
-                let label = w.downcast_ref::<gtk4::Label>();
-                label.is_some_and(|label| label.text() == "Row 2")
-            };
-            pad = super::behind::find(&pad, &text).expect("the row's text");
+            pad = row(&pad, 2);
         }
         let at = middle(&pad);
         if under == "two buttons" {
@@ -450,47 +741,48 @@ fn a_drag_over_cells_ends() {
 /// A number is typed, and a cell grid pressed: the grid takes the focus, and
 /// so the field its number, which has a dialog come before the press counts.
 fn a_press_on_cells_that_takes_a_number_is_none() {
-    let heard: Heard<f64> = Rc::default();
-    let hears = heard.clone();
-    let mut driver = boot(move || {
-        let hears = hears.clone();
-        let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
-        let field = field.on_change(move |v| {
-            hears.borrow_mut().push(v);
-            notice();
+    for flashes in [false, true] {
+        let heard: Heard<f64> = Rc::default();
+        let hears = heard.clone();
+        let mut driver = boot(move || {
+            let hears = hears.clone();
+            let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
+            let field = field.on_change(move |v| {
+                hears.borrow_mut().push(v);
+                come(flashes);
+            });
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            let grid = CellGrid::new(&CellGridHandle::new()).size(size);
+            let grid = grid.mouse(CellMouse::Report).on_input(|_| {});
+            Column::new().child(field).child(grid).into()
         });
-        let size = GridSize::Fixed {
-            columns: 20,
-            rows: 4,
+        driver.perform(
+            nth(&driver, WidgetKind::NumberInput, 0),
+            NativeAction::Focus,
+        );
+        driver.pump(SETTLE);
+        let spin = native(&driver, WidgetKind::NumberInput);
+        let spin = spin.downcast::<gtk4::SpinButton>().expect("a spin button");
+        spin.select_region(0, -1);
+        driver.type_text(MAIN, "7");
+        driver.pump(SETTLE);
+        let grid = native(&driver, WidgetKind::CellGrid);
+        let at = middle(&grid);
+        let presses = |driver: &GtkTestDriver| {
+            let events = driver.events().into_iter();
+            events.filter(|e| matches!(e, Event::Pointer(_))).count()
         };
-        let grid = CellGrid::new(&CellGridHandle::new()).size(size);
-        let grid = grid.mouse(CellMouse::Report).on_input(|_| {});
-        Column::new().child(field).child(grid).into()
-    });
-    driver.perform(
-        nth(&driver, WidgetKind::NumberInput, 0),
-        NativeAction::Focus,
-    );
-    driver.pump(SETTLE);
-    let spin = native(&driver, WidgetKind::NumberInput);
-    let spin = spin.downcast::<gtk4::SpinButton>().expect("a spin button");
-    spin.select_region(0, -1);
-    driver.type_text(MAIN, "7");
-    driver.pump(SETTLE);
-    let grid = native(&driver, WidgetKind::CellGrid);
-    let at = middle(&grid);
-    let presses = |driver: &GtkTestDriver| {
-        let events = driver.events().into_iter();
-        events.filter(|e| matches!(e, Event::Pointer(_))).count()
-    };
-    driver.clear_events();
-    drag(&mut driver, &grid, at, &[(at.0 + 30.0, at.1)]);
-    assert_eq!(*heard.borrow(), [7.0]);
-    assert!(shown(), "no dialog");
-    assert_eq!(presses(&driver), 0);
-    close(&mut driver);
-    drag(&mut driver, &grid, at, &[]);
-    assert_eq!(presses(&driver), 2);
+        driver.clear_events();
+        drag(&mut driver, &grid, at, &[(at.0 + 30.0, at.1)]);
+        assert_eq!(*heard.borrow(), [7.0]);
+        assert_eq!(presses(&driver), 0);
+        came(&mut driver, flashes);
+        drag(&mut driver, &grid, at, &[]);
+        assert_eq!(presses(&driver), 2);
+    }
 }
 
 /// The first change of a column's width has a dialog come.

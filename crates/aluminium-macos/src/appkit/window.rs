@@ -917,6 +917,7 @@ define_class!(
                 return;
             };
             shared.state.borrow_mut().in_event += 1;
+            let before = shared.begin_input(self, event);
             // WebKit sends a key the page left unhandled back here: the
             // same event, dispatched again on purpose.
             if event.r#type() == NSEventType::KeyDown
@@ -925,8 +926,9 @@ define_class!(
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
                 shared.route_pointer(self, event);
-                shared.while_pressed(self, event, native);
+                native();
             }
+            shared.finish_input(self, event, before);
             shared.event_done();
         }
 

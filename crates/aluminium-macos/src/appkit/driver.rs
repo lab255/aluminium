@@ -2236,6 +2236,11 @@ impl MacosTestDriver {
         self.shared.toolbar_delegate(window)?.native_item(item)
     }
 
+    /// How many of the pointer's presses the backend holds a record of.
+    pub fn presses_held(&self) -> usize {
+        self.shared.presses_held()
+    }
+
     /// The toolbar model items `window`'s toolbar shows, with their
     /// current state.
     pub fn toolbar_model(

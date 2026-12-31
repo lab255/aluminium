@@ -709,9 +709,13 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there. A press or a drag that began before
-   the dialog ends as it comes, in the batch that shows it, and stays ended
-   until the release: a surface's and a cell grid's with `Cancel`, a native
+   input began, not whether one is there. An input begins before the app hears
+   anything of it, the focus it takes included, and lasts until the last event
+   it can cause is told, after the release too (a row's activation, a column's
+   new place). The batch that shows a dialog settles which inputs it ends, all
+   of them, before the app is told of the first: that answer may take the
+   dialog away. What is over never begins again, only another press does. A
+   press or a drag that began before the dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a native
    control's (a button, a slider, a split view's divider, a column's edge or
    place) without a further event, showing what the app last heard. On macOS a
    scroll bar that is being dragged follows the pointer to the release: AppKit

@@ -15,10 +15,10 @@ use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSStepper, NSTableHeaderView,
-    NSTableView, NSView, NSWindow,
+    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSStepper,
+    NSTableHeaderView, NSTableView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
 
@@ -42,6 +42,18 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "behind_again::a_press_ends_with_cancel",
         a_press_ends_with_cancel,
+    ),
+    (
+        "behind_again::a_dialog_the_cancel_closes_ends_the_press",
+        a_dialog_the_cancel_closes_ends_the_press,
+    ),
+    (
+        "behind_again::a_press_that_hides_its_surface_is_over",
+        a_press_that_hides_its_surface_is_over,
+    ),
+    (
+        "behind_again::a_press_is_forgotten_with_the_key_window",
+        a_press_is_forgotten_with_the_key_window,
     ),
     (
         "behind_again::a_press_from_before_clicks_nothing_after",
@@ -69,6 +81,7 @@ pub const TESTS: &[(&str, fn())] = &[
         a_drag_over_cells_that_is_over_scrolls_nothing,
     ),
     ("behind_again::a_slider_stays", a_slider_stays),
+    ("behind_again::a_colour_stays", a_colour_stays),
     ("behind_again::a_divider_stays", a_divider_stays),
 ];
 
@@ -77,6 +90,12 @@ const MAIN: WindowId = WindowId(1);
 thread_local! {
     /// No dialog is to come.
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// What has a dialog come (`a_press_on_the_toolbar_is_over_too`).
+    static OPEN: RefCell<Option<Retained<NSButton>>> = const { RefCell::new(None) };
+    /// The window loses the keyboard in the middle of a drag.
+    static LOSES: Cell<bool> = const { Cell::new(false) };
+    /// [`flash`] showed its dialog, and it has gone.
+    static FLASHED: Cell<bool> = const { Cell::new(false) };
     static NOTICE: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
 }
 
@@ -85,6 +104,42 @@ fn notice() {
     if !QUIET.get() && NOTICE.with(|n| n.borrow().is_none()) {
         let shown = show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
         NOTICE.set(Some(shown));
+    }
+}
+
+/// [`notice`] with a field that closes it as it gets the focus: come and gone
+/// before the event that is being told is over.
+fn flash() {
+    if QUIET.replace(true) {
+        return;
+    }
+    let gone = |has: bool| {
+        if let Some(shown) = NOTICE.take().filter(|_| has) {
+            shown.close();
+            FLASHED.set(true);
+        }
+    };
+    let content = move || TextInput::new().autofocus().on_focus(gone).into();
+    let shown = show_modal_overlay(OverlayPlacement::Center, content);
+    NOTICE.set(Some(shown));
+}
+
+/// The dialog has come, and is there still if it was not a flash. Nothing
+/// more comes.
+fn came(driver: &mut MacosTestDriver, flashes: bool) {
+    assert_eq!((FLASHED.get(), shown()), (flashes, !flashes), "the dialog");
+    if !flashes {
+        close(driver);
+    }
+    QUIET.set(true);
+}
+
+/// Has a dialog come, for a moment or to stay.
+fn come(flashes: bool) {
+    if flashes {
+        flash();
+    } else {
+        notice();
     }
 }
 
@@ -103,6 +158,7 @@ fn close(driver: &mut MacosTestDriver) {
 fn boot(content: impl Fn() -> View + 'static) -> (MacosTestDriver, Retained<NSWindow>) {
     NOTICE.take();
     QUIET.set(false);
+    FLASHED.set(false);
     let window = Window::new("Behind", content).size(500.0, 400.0);
     let mut driver = driver(App::new().window(window));
     let window = make_key(&mut driver, MAIN);
@@ -162,6 +218,10 @@ fn drag_with_a_rest(driver: &mut MacosTestDriver, view: &NSView, from: NSPoint, 
                 shown.close();
                 QUIET.set(true);
             }
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            if let Some(window) = app.keyWindow().filter(|_| LOSES.get()) {
+                window.resignKeyWindow();
+            }
         });
         went.expect("the app runs");
         for (kind, at) in steps {
@@ -199,41 +259,78 @@ fn mouse(kind: NSEventType, at: NSPoint, number: isize) -> Retained<NSEvent> {
 /// "7" typed over a 1, then a click on the stepper: whichever of the two the
 /// app hears of has a dialog come, and it hears of no other.
 fn a_step_after_the_number_it_took() {
-    let heard: Heard<f64> = Rc::default();
-    let hears = heard.clone();
-    let (mut driver, window) = boot(move || {
-        let hears = hears.clone();
-        let field = NumberInput::new(0.0, 100.0).value(|| 1.0).step(1.0);
-        let field = field.on_change(move |v| {
-            hears.borrow_mut().push(v);
-            notice();
+    for flashes in [false, true] {
+        let heard: Heard<f64> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, window) = boot(move || {
+            let hears = hears.clone();
+            let field = NumberInput::new(0.0, 100.0).value(|| 1.0).step(1.0);
+            let field = field.on_change(move |v| {
+                hears.borrow_mut().push(v);
+                come(flashes);
+            });
+            field.into()
         });
-        field.into()
-    });
-    let id = only(&driver, WidgetKind::NumberInput);
-    let view = driver.input_view(id).expect("its view");
-    window.makeFirstResponder(Some(&view));
-    driver.pump(SETTLE);
-    press(&mut driver, &window, "7", 26, PLAIN);
-    let whole = driver.view(id).expect("its view");
-    let stepper = inside::<NSStepper>(&whole).expect("its stepper");
-    super::common::click_native(&mut driver, &stepper);
-    driver.pump(SETTLE);
-    assert!(shown(), "no dialog");
-    assert_eq!(heard.borrow().len(), 1);
+        let id = only(&driver, WidgetKind::NumberInput);
+        let view = driver.input_view(id).expect("its view");
+        window.makeFirstResponder(Some(&view));
+        driver.pump(SETTLE);
+        press(&mut driver, &window, "7", 26, PLAIN);
+        let whole = driver.view(id).expect("its view");
+        let stepper = inside::<NSStepper>(&whole).expect("its stepper");
+        super::common::click_native(&mut driver, &stepper);
+        driver.pump(SETTLE);
+        assert_eq!(heard.borrow().len(), 1, "flashes: {flashes}");
+        came(&mut driver, flashes);
+    }
+}
+
+/// A colour that is dragged in the panel has a dialog come: the rest of that
+/// drag is not heard of, nor a final colour.
+fn a_colour_stays() {
+    use aluminium_core::protocol::{ColorUpdate, Rgba};
+    for flashes in [false, true] {
+        let heard: Heard<Rgba> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, _) = boot(move || {
+            let hears = hears.clone();
+            let color = signal(Rgba::rgb(1, 2, 3));
+            let well = ColorPicker::new(color).update(ColorUpdate::Live);
+            let well = well.on_change(move |c| {
+                hears.borrow_mut().push(c);
+                come(flashes);
+            });
+            well.into()
+        });
+        let id = only(&driver, WidgetKind::ColorWell);
+        let choose = |driver: &mut MacosTestDriver, red, committed| {
+            let color = Rgba::rgb(red, 2, 3);
+            driver.perform(id, NativeAction::SetColor { color, committed });
+            driver.run_for(SETTLE);
+        };
+        choose(&mut driver, 10, false);
+        assert_eq!(*heard.borrow(), [Rgba::rgb(10, 2, 3)]);
+        choose(&mut driver, 20, false);
+        choose(&mut driver, 30, true);
+        assert_eq!(heard.borrow().len(), 1, "flashes: {flashes}");
+        came(&mut driver, flashes);
+        choose(&mut driver, 40, true);
+        let last = heard.borrow().last().copied();
+        assert_eq!(last, Some(Rgba::rgb(40, 2, 3)), "flashes: {flashes}");
+    }
 }
 
 /// One click selects a row and activates it: never with a dialog there, which
 /// the selection has come. What activated is told whether it was.
 fn a_click_that_selects_does_not_activate_too() {
-    for composed in [true, false] {
+    for (composed, flashes) in [(true, false), (false, false), (true, true), (false, true)] {
         let selected = signal(None::<u32>);
         let opened: Heard<bool> = Rc::default();
         let opens = opened.clone();
         let (mut driver, _) = boot(move || {
             effect(move || {
                 if selected.get().is_some() {
-                    notice();
+                    come(flashes);
                 }
             });
             let opens = opens.clone();
@@ -269,14 +366,13 @@ fn a_click_that_selects_does_not_activate_too() {
         };
         click(&mut driver, at);
         assert_eq!(selected.get_untracked(), Some(2));
-        assert!(shown(), "no dialog");
-        assert!(opened.borrow().is_empty(), "composed: {composed}");
+        let case = format!("composed: {composed}, flashes: {flashes}");
+        assert!(opened.borrow().is_empty(), "{case}");
         // Another click, once it has closed, does both.
-        close(&mut driver);
-        QUIET.set(true);
+        came(&mut driver, flashes);
         click(&mut driver, (at.0, at.1 + 30.0));
         assert_ne!(selected.get_untracked(), Some(2));
-        assert_eq!(opened.borrow().len(), 1, "composed: {composed}");
+        assert_eq!(opened.borrow().len(), 1, "{case}");
     }
 }
 
@@ -312,42 +408,47 @@ fn table_view(driver: &MacosTestDriver, id: WidgetId) -> Retained<NSTableView> {
 /// and so the field its number, which has a dialog come. Nothing is selected
 /// until a click after it has closed.
 fn a_click_that_takes_a_number_does_not_select_too() {
-    let selected = signal(None::<u32>);
-    let heard: Heard<f64> = Rc::default();
-    let hears = heard.clone();
-    let (mut driver, window) = boot(move || {
-        let hears = hears.clone();
-        let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
-        let field = field.on_change(move |v| {
-            hears.borrow_mut().push(v);
-            notice();
+    for flashes in [false, true] {
+        let selected = signal(None::<u32>);
+        let heard: Heard<f64> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, window) = boot(move || {
+            let hears = hears.clone();
+            let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
+            let field = field.on_change(move |v| {
+                hears.borrow_mut().push(v);
+                come(flashes);
+            });
+            let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+            let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i).label("Rows");
+            let table = table.column(TableColumn::new("name", "Name", cell));
+            Column::new()
+                .child(field)
+                .child(table.selection(selected))
+                .into()
         });
-        let cell = |i: &u32| TableCell::text(format!("Row {i}"));
-        let table = Table::new(|| (0..5u32).collect(), |i: &u32| *i).label("Rows");
-        let table = table.column(TableColumn::new("name", "Name", cell));
-        Column::new()
-            .child(field)
-            .child(table.selection(selected))
-            .into()
-    });
-    let field = only(&driver, WidgetKind::NumberInput);
-    let at = row(&driver, only(&driver, WidgetKind::Table), 2);
-    let view = driver.input_view(field).expect("its view");
-    window.makeFirstResponder(Some(&view));
-    driver.pump(SETTLE);
-    press(&mut driver, &window, "7", 26, PLAIN);
-    click(&mut driver, at);
-    assert_eq!(*heard.borrow(), [7.0]);
-    assert_eq!(selected.get_untracked(), None);
-    close(&mut driver);
-    click(&mut driver, at);
-    assert_eq!(selected.get_untracked(), Some(2));
+        let field = only(&driver, WidgetKind::NumberInput);
+        let at = row(&driver, only(&driver, WidgetKind::Table), 2);
+        let view = driver.input_view(field).expect("its view");
+        window.makeFirstResponder(Some(&view));
+        driver.pump(SETTLE);
+        press(&mut driver, &window, "7", 26, PLAIN);
+        click(&mut driver, at);
+        assert_eq!(*heard.borrow(), [7.0]);
+        assert_eq!(selected.get_untracked(), None);
+        came(&mut driver, flashes);
+        click(&mut driver, at);
+        assert_eq!(selected.get_untracked(), Some(2));
+    }
 }
 
 /// A surface that is pressed, or dragged, has a dialog come: that ends what
 /// the user does to it, where it was last heard of.
 fn a_press_ends_with_cancel() {
-    for on in [PointerPhase::Down, PointerPhase::Move, PointerPhase::Up] {
+    use PointerPhase::{Cancel, Down, Move, Up};
+    let steps = [Down, Move, Up];
+    let cases = steps.into_iter().flat_map(|on| [(on, false), (on, true)]);
+    for (on, flashes) in cases {
         let heard: Heard<(PointerPhase, f32)> = Rc::default();
         let clicks = Rc::new(Cell::new(0));
         let (hears, clicked) = (heard.clone(), clicks.clone());
@@ -359,7 +460,7 @@ fn a_press_ends_with_cancel() {
             let pad = pad.on_pointer_events(mask, move |e: PointerEvent| {
                 hears.borrow_mut().push((e.phase, e.x));
                 if e.phase == on {
-                    notice();
+                    come(flashes);
                 }
             });
             Column::new().child(pad).into()
@@ -376,16 +477,14 @@ fn a_press_ends_with_cancel() {
             .pointer_up(MAIN, x + 20.0, y, PointerButton::Primary)
             .unwrap();
         driver.pump(SETTLE);
-        use PointerPhase::{Cancel, Down, Move, Up};
         let expected = match on {
             Down => vec![(Down, 100.0), (Cancel, 100.0)],
             Move => vec![(Down, 100.0), (Move, 110.0), (Cancel, 110.0)],
             _ => vec![(Down, 100.0), (Move, 110.0), (Move, 120.0), (Up, 120.0)],
         };
-        assert_eq!(*heard.borrow(), expected, "on {on:?}");
-        assert_eq!(clicks.get(), 0, "clicked, on {on:?}");
-        close(&mut driver);
-        QUIET.set(true);
+        assert_eq!(*heard.borrow(), expected, "on {on:?}, flashes: {flashes}");
+        assert_eq!(clicks.get(), 0, "clicked, on {on:?}, flashes: {flashes}");
+        came(&mut driver, flashes);
         driver
             .pointer_down(MAIN, x, y, PointerButton::Primary)
             .unwrap();
@@ -394,6 +493,92 @@ fn a_press_ends_with_cancel() {
             .unwrap();
         assert_eq!(clicks.get(), 1);
     }
+}
+
+/// A surface's press has a dialog come, and the end of that press has it go:
+/// the release is not a click.
+fn a_dialog_the_cancel_closes_ends_the_press() {
+    let heard: Heard<PointerPhase> = Rc::default();
+    let clicks = Rc::new(Cell::new(0));
+    let (hears, clicked) = (heard.clone(), clicks.clone());
+    let (mut driver, _) = boot(move || {
+        let (hears, clicked) = (hears.clone(), clicked.clone());
+        let pad = Surface::new().width(200.0).height(40.0);
+        let pad = pad.on_click(move || clicked.set(clicked.get() + 1));
+        let mask = PointerMask::PRESS | PointerMask::DRAG;
+        let pad = pad.on_pointer_events(mask, move |e: PointerEvent| {
+            hears.borrow_mut().push(e.phase);
+            match e.phase {
+                PointerPhase::Down => notice(),
+                PointerPhase::Cancel => {
+                    NOTICE.take().expect("a dialog").close();
+                    QUIET.set(true);
+                }
+                _ => {}
+            }
+        });
+        Column::new().child(pad).into()
+    });
+    let at = middle(&driver, only(&driver, WidgetKind::Surface));
+    click(&mut driver, at);
+    assert_eq!(*heard.borrow(), [PointerPhase::Down, PointerPhase::Cancel]);
+    assert_eq!(clicks.get(), 0);
+    click(&mut driver, at);
+    assert_eq!(clicks.get(), 1);
+}
+
+/// A surface that its own press hides, and the end of that press shows
+/// again: the press is over, no dialog needed.
+fn a_press_that_hides_its_surface_is_over() {
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = clicks.clone();
+    let (mut driver, _) = boot(move || {
+        let clicked = clicked.clone();
+        let hidden = signal(false);
+        let pad = Surface::new().width(200.0).height(40.0);
+        let pad = pad.on_click(move || clicked.set(clicked.get() + 1));
+        let pad = pad.on_pointer_events(PointerMask::PRESS, move |e: PointerEvent| match e.phase {
+            PointerPhase::Down if !QUIET.replace(true) => hidden.set(true),
+            PointerPhase::Cancel => hidden.set(false),
+            _ => {}
+        });
+        Column::new().child(pad.hidden(move || hidden.get())).into()
+    });
+    let at = middle(&driver, only(&driver, WidgetKind::Surface));
+    click(&mut driver, at);
+    assert_eq!(clicks.get(), 0);
+    click(&mut driver, at);
+    assert_eq!(clicks.get(), 1);
+}
+
+/// A press that a dialog ended, and whose release never comes as the window
+/// lost the keyboard, is no part of the next one.
+fn a_press_is_forgotten_with_the_key_window() {
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = clicks.clone();
+    let (mut driver, window) = boot(move || {
+        let clicked = clicked.clone();
+        let pad = Surface::new().width(200.0).height(40.0);
+        let pad = pad.on_click(move || clicked.set(clicked.get() + 1));
+        let open = Button::new("Open").on_click(notice);
+        Column::new().child(open).child(pad).into()
+    });
+    let at = middle(&driver, only(&driver, WidgetKind::Surface));
+    let primary = PointerButton::Primary;
+    driver.pointer_down(MAIN, at.0, at.1, primary).unwrap();
+    driver.perform(only(&driver, WidgetKind::Button), NativeAction::Click);
+    driver.pump(SETTLE);
+    close(&mut driver);
+    assert_eq!(driver.presses_held(), 1);
+    window.resignKeyWindow();
+    driver.pump(SETTLE);
+    assert_eq!(driver.presses_held(), 0);
+    // Should the release come after all, it is none.
+    driver.pointer_up(MAIN, at.0, at.1, primary).unwrap();
+    assert_eq!(clicks.get(), 0);
+    window.becomeKeyWindow();
+    click(&mut driver, at);
+    assert_eq!(clicks.get(), 1);
 }
 
 /// A dialog comes by itself and goes while the button is held on something
@@ -466,32 +651,35 @@ fn a_drag_over_cells_ends() {
 /// What AppKit follows itself is over for good once a dialog came: it does
 /// not go on when the dialog goes before the button is let go.
 fn a_drag_is_over_when_the_dialog_goes_too() {
-    let value = signal(0.0);
-    let (mut driver, _) = boot(move || {
-        effect(move || {
-            if value.get() > 0.0 {
-                notice();
-            }
+    for loses in [false, true] {
+        let value = signal(0.0);
+        let (mut driver, _) = boot(move || {
+            effect(move || {
+                if value.get() > 0.0 {
+                    notice();
+                }
+            });
+            Column::new()
+                .child(Slider::new(0.0, 100.0).bind(value))
+                .into()
         });
-        Column::new()
-            .child(Slider::new(0.0, 100.0).bind(value))
-            .into()
-    });
-    let view = driver.view(only(&driver, WidgetKind::Slider)).unwrap();
-    let slider = view.clone().downcast::<objc2_app_kit::NSSlider>();
-    let slider = slider.expect("a slider");
-    let (w, y) = (view.bounds().size.width, view.bounds().size.height / 2.0);
-    let to = [0.4, 0.6, 0.8].map(|part| NSPoint::new(w * part, y));
-    drag_with_a_rest(&mut driver, &view, NSPoint::new(w * 0.2, y), &to);
-    let has = value.get_untracked();
-    assert!(QUIET.get(), "no dialog came");
-    assert!(has > 0.0 && has < 45.0, "{has}");
-    assert!((slider.doubleValue() - has).abs() < 0.01, "it shows {has}");
-    // The next drag is one.
-    drag(&mut driver, &view, NSPoint::new(w * 0.4, y), &to);
-    assert!(value.get_untracked() > 60.0);
+        let view = driver.view(only(&driver, WidgetKind::Slider)).unwrap();
+        let slider = view.clone().downcast::<objc2_app_kit::NSSlider>();
+        let slider = slider.expect("a slider");
+        let (w, y) = (view.bounds().size.width, view.bounds().size.height / 2.0);
+        let to = [0.4, 0.6, 0.8].map(|part| NSPoint::new(w * part, y));
+        LOSES.set(loses);
+        drag_with_a_rest(&mut driver, &view, NSPoint::new(w * 0.2, y), &to);
+        let has = value.get_untracked();
+        LOSES.set(false);
+        assert!(QUIET.get(), "no dialog came");
+        assert!(has > 0.0 && has < 45.0, "{has}, loses: {loses}");
+        assert!((slider.doubleValue() - has).abs() < 0.01, "it shows {has}");
+        // The next drag is one.
+        drag(&mut driver, &view, NSPoint::new(w * 0.4, y), &to);
+        assert!(value.get_untracked() > 60.0);
+    }
 
-    drop(driver);
     let sizes: Heard<f32> = Rc::default();
     let hears = sizes.clone();
     let (mut driver, _) = boot(move || {
@@ -526,32 +714,48 @@ fn a_press_on_the_toolbar_is_over_too() {
     let window = Window::new("Behind", content).size(500.0, 400.0);
     let window = window.toolbar(move || {
         let clicked = clicked.clone();
-        let item = ToolbarItem::button("Delete");
-        Toolbar::new().item(item.on_action(move || clicked.set(clicked.get() + 1)))
+        // A toggle: a button of ours, which can be pressed.
+        let bold = ToolbarItem::button("Bold").checked(false);
+        Toolbar::new().item(bold.on_action(move || clicked.set(clicked.get() + 1)))
     });
     let mut driver = driver(App::new().window(window));
     make_key(&mut driver, MAIN);
+    let open = driver.view(only(&driver, WidgetKind::Button));
+    OPEN.set(inside::<NSButton>(&open.expect("its view")));
     let item = driver.toolbar_model(MAIN)[0].id;
-    // Above the content.
-    let primary = PointerButton::Primary;
-    driver.pointer_down(MAIN, 250.0, -10.0, primary).unwrap();
-    driver.perform(only(&driver, WidgetKind::Button), NativeAction::Click);
-    driver.pump(SETTLE);
-    assert!(shown(), "no dialog");
-    close(&mut driver);
     let native = driver.toolbar_item(MAIN, item).expect("the item");
-    let target = native.target();
-    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-    let run = || {
-        // SAFETY: the item's own action, with the item as its sender.
-        unsafe { app.sendAction_to_from(sel!(aluToolbarItem:), target.as_deref(), Some(&native)) }
+    let button = native.view().expect("a toggle's button");
+    let hold = |driver: &mut MacosTestDriver, comes: bool| {
+        let size = button.bounds().size;
+        let middle = NSPoint::new(size.width / 2.0, size.height / 2.0);
+        let at = button.convertPoint_toView(middle, None);
+        let number = button.window().expect("its window").windowNumber();
+        let handle = driver.core().handle();
+        let others = std::thread::spawn(move || {
+            let step = |step: Box<dyn FnOnce() + Send>| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                handle.run_on_ui(step).expect("the app runs");
+            };
+            if comes {
+                let click = |open: &NSButton| unsafe { open.performClick(None) };
+                step(Box::new(move || {
+                    OPEN.with(|o| click(o.borrow().as_ref().unwrap()))
+                }));
+                step(Box::new(|| NOTICE.take().expect("a dialog").close()));
+            }
+            step(Box::new(move || {
+                let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+                app.postEvent_atStart(&mouse(NSEventType::LeftMouseUp, at, number), false);
+            }));
+        });
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        app.sendEvent(&mouse(NSEventType::LeftMouseDown, at, number));
+        others.join().unwrap();
+        driver.pump(SETTLE);
     };
-    run();
-    driver.pump(SETTLE);
+    hold(&mut driver, true);
     assert_eq!(clicks.get(), 0);
-    driver.pointer_up(MAIN, 250.0, -10.0, primary).unwrap();
-    run();
-    driver.pump(SETTLE);
+    hold(&mut driver, false);
     assert_eq!(clicks.get(), 1);
 }
 
@@ -609,41 +813,42 @@ fn a_drag_over_cells_that_is_over_scrolls_nothing() {
 /// A number is typed, and a cell grid pressed: the grid takes the focus, and
 /// so the field its number, which has a dialog come before the press counts.
 fn a_press_on_cells_that_takes_a_number_is_none() {
-    let heard: Heard<f64> = Rc::default();
-    let hears = heard.clone();
-    let (mut driver, window) = boot(move || {
-        let hears = hears.clone();
-        let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
-        let field = field.on_change(move |v| {
-            hears.borrow_mut().push(v);
-            notice();
+    for flashes in [false, true] {
+        let heard: Heard<f64> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, window) = boot(move || {
+            let hears = hears.clone();
+            let field = NumberInput::new(0.0, 100.0).value(|| 1.0);
+            let field = field.on_change(move |v| {
+                hears.borrow_mut().push(v);
+                come(flashes);
+            });
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            let grid = CellGrid::new(&CellGridHandle::new()).size(size);
+            let grid = grid.mouse(CellMouse::Report).on_input(|_| {});
+            Column::new().child(field).child(grid).into()
         });
-        let size = GridSize::Fixed {
-            columns: 20,
-            rows: 4,
+        let grid = only(&driver, WidgetKind::CellGrid);
+        let field = driver.input_view(only(&driver, WidgetKind::NumberInput));
+        window.makeFirstResponder(Some(&field.expect("its view")));
+        driver.pump(SETTLE);
+        press(&mut driver, &window, "7", 26, PLAIN);
+        driver.record_cells_events(grid).unwrap();
+        let at = middle(&driver, grid);
+        click(&mut driver, at);
+        assert_eq!(*heard.borrow(), [7.0]);
+        let presses = |driver: &mut MacosTestDriver| {
+            let events = driver.take_cells_events(grid).unwrap().into_iter();
+            events.filter(|e| matches!(e, Event::Pointer(_))).count()
         };
-        let grid = CellGrid::new(&CellGridHandle::new()).size(size);
-        let grid = grid.mouse(CellMouse::Report).on_input(|_| {});
-        Column::new().child(field).child(grid).into()
-    });
-    let grid = only(&driver, WidgetKind::CellGrid);
-    let field = driver.input_view(only(&driver, WidgetKind::NumberInput));
-    window.makeFirstResponder(Some(&field.expect("its view")));
-    driver.pump(SETTLE);
-    press(&mut driver, &window, "7", 26, PLAIN);
-    driver.record_cells_events(grid).unwrap();
-    let at = middle(&driver, grid);
-    click(&mut driver, at);
-    assert_eq!(*heard.borrow(), [7.0]);
-    assert!(shown(), "no dialog");
-    let presses = |driver: &mut MacosTestDriver| {
-        let events = driver.take_cells_events(grid).unwrap().into_iter();
-        events.filter(|e| matches!(e, Event::Pointer(_))).count()
-    };
-    assert_eq!(presses(&mut driver), 0);
-    close(&mut driver);
-    click(&mut driver, at);
-    assert_eq!(presses(&mut driver), 2);
+        assert_eq!(presses(&mut driver), 0);
+        came(&mut driver, flashes);
+        click(&mut driver, at);
+        assert_eq!(presses(&mut driver), 2);
+    }
 }
 
 /// The first change of a column's width has a dialog come.

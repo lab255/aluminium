@@ -392,6 +392,8 @@ struct Capture {
     click_count: u32,
     /// The last position reported, relative to the widget.
     last: (f32, f32),
+    /// It ended, and is still to be told.
+    over: bool,
 }
 
 #[derive(Debug)]
@@ -489,7 +491,8 @@ pub struct HeadlessUi {
     press_target: Option<WidgetId>,
     /// The row under a pressed button, when `press_target` is a table.
     press_row: Option<table::RowPress>,
-    /// The table whose row is being clicked, until something comes over it.
+    /// The table whose row is being clicked, from before the first thing the
+    /// app is told of it to the last, or until something comes over it.
     clicking: Option<WidgetId>,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
@@ -1372,6 +1375,9 @@ impl HeadlessUi {
             }
         }
         self.assert_document_order();
+        // Before anything of this batch is told: what is told may take a
+        // modal surface away again.
+        self.end_inputs();
         // A context menu appears after the batch, if its widget is still
         // there and visible; a newer one replaces the one on screen.
         // One for a widget hidden by now is not shown, and is reported
@@ -1400,32 +1406,13 @@ impl HeadlessUi {
         for (id, opening) in closed {
             self.event(Event::ContextMenuClosed { id, opening });
         }
-        // A press on a widget that is now hidden or gone, or behind a modal
-        // surface, ends without a click.
-        if self
-            .press_target
-            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_out_of_reach(id))
-        {
-            self.press_target = None;
-            self.press_row = None;
-        }
-        // So does the click of a row that is being told, before it activates.
-        if self
-            .clicking
-            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_out_of_reach(id))
-        {
-            self.clicking = None;
-        }
-        // So does a capture, with `Cancel`.
-        if let Some(capture) = self.capture {
-            if self.is_out_of_reach(capture.widget) {
-                self.capture = None;
-                let (x, y) = capture.last;
-                self.event(Event::Pointer(
-                    PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
-                        .button(Some(capture.button)),
-                ));
-            }
+        // A capture among them hears of it.
+        if let Some(capture) = self.capture.take_if(|capture| capture.over) {
+            let (x, y) = capture.last;
+            self.event(Event::Pointer(
+                PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
+                    .button(Some(capture.button)),
+            ));
         }
         // A focused widget that became hidden or disabled loses focus.
         if let Some(id) = self.focused {
@@ -1453,6 +1440,28 @@ impl HeadlessUi {
         self.retry_reloads();
         self.present_alerts();
         self.report_insets();
+    }
+
+    /// End what the user is doing on a widget that is now hidden or gone, or
+    /// behind a modal surface: a press, without a click, and the click of a
+    /// row. A capture is told of it after the batch. They stay ended when the
+    /// surface goes.
+    fn end_inputs(&mut self) {
+        let gone =
+            |ui: &Self, id: WidgetId| !ui.widgets.contains_key(&id) || ui.is_out_of_reach(id);
+        if self.press_target.is_some_and(|id| gone(self, id)) {
+            self.press_target = None;
+            self.press_row = None;
+        }
+        if self.clicking.is_some_and(|id| gone(self, id)) {
+            self.clicking = None;
+        }
+        let held = self.capture.map(|capture| capture.widget);
+        if held.is_some_and(|id| self.is_out_of_reach(id)) {
+            if let Some(capture) = self.capture.as_mut() {
+                capture.over = true;
+            }
+        }
     }
 
     /// Apply the mutations caused by signal writes made outside an event
@@ -3586,6 +3595,7 @@ impl HeadlessUi {
             button,
             click_count,
             last: (lx, ly),
+            over: false,
         });
         self.event(Event::Pointer(
             PointerEvent::new(target, PointerPhase::Down, lx, ly)

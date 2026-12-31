@@ -641,6 +641,9 @@ pub(super) struct WellIvars {
     /// The core heard of a colour that was not final, and of no final one
     /// since.
     owed: Cell<bool>,
+    /// A modal surface came over the well during the drag going on: the rest
+    /// of that is no choice, also when the surface has gone again.
+    over: Cell<bool>,
     /// The well's colour is being set from here: no choice of the user's.
     writing: Cell<bool>,
     /// The panel may still be in its own action: what the well should show
@@ -762,6 +765,7 @@ impl AluColorWell {
             chosen: Cell::new(None),
             going: Cell::new(false),
             owed: Cell::new(false),
+            over: Cell::new(false),
             writing: Cell::new(false),
             handling: Cell::new(false),
             release: RefCell::new(None),
@@ -830,6 +834,9 @@ impl AluColorWell {
             return None;
         }
         self.write_later();
+        if self.is_over() {
+            return None;
+        }
         if !self.in_drag() {
             self.drop_timer();
             self.forget_choice();
@@ -895,6 +902,29 @@ impl AluColorWell {
             color,
             committed,
         }
+    }
+
+    /// A modal surface has come over the well: a drag in the panel ends.
+    pub(super) fn end_choice(&self) {
+        if self.ivars().release.borrow().is_some() {
+            self.ivars().over.set(true);
+            self.drop_timer();
+            self.forget_choice();
+        }
+    }
+
+    /// Whether the colour the panel has now is of a drag that is over: until
+    /// another press, or once the button is up and the drag's last event done.
+    fn is_over(&self) -> bool {
+        use NSEventType as T;
+        let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+        let goes_on = match event.map(|event| event.r#type()) {
+            Some(T::LeftMouseDown) => false,
+            Some(T::LeftMouseDragged | T::LeftMouseUp) => true,
+            _ => self.is_held(),
+        };
+        self.ivars().over.set(self.ivars().over.get() && goes_on);
+        self.ivars().over.get()
     }
 
     /// Whether the user is choosing: the pointer is down in the panel. That
@@ -1088,10 +1118,14 @@ impl AluColorWell {
         if !self.isActive() {
             self.activate(true);
         }
-        self.ivars().held.set(!committed);
+        // (The last colour of a drag that is over comes before its release.)
+        let over = self.ivars().over.get();
+        self.ivars().held.set(!committed || over);
         NSColorPanel::sharedColorPanel(self.mtm()).setColor(&super::color::srgb(color));
+        self.ivars().held.set(!committed);
         if committed {
             self.settle();
+            self.ivars().over.set(false);
         }
     }
 }

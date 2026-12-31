@@ -2566,22 +2566,23 @@ impl Shared {
 
     /// End the drags in the grids that a modal surface has come over.
     pub(super) fn end_covered_cells(self: &Rc<Self>) {
-        if !self.may_have_modal() {
+        if self.widgets_of_presses_over().is_empty() {
             return;
         }
-        let held: Vec<(WidgetId, Retained<CellView>)> = {
+        let held: Vec<Retained<CellView>> = {
             let st = self.state.borrow();
-            let grids = st.widgets.iter().filter_map(|(id, e)| match &e.widget {
-                NativeWidget::CellGrid(grid) => Some((*id, grid.view.clone())),
+            let grids = st.widgets.values().filter_map(|e| match &e.widget {
+                NativeWidget::CellGrid(grid) => Some(grid.view.clone()),
                 _ => None,
             });
-            grids.filter(|(_, view)| view.st().held.is_some()).collect()
+            let over = |view: &Retained<CellView>| {
+                let held = view.st().held;
+                held.is_some_and(|(button, _)| self.is_press_over(button))
+            };
+            grids.filter(over).collect()
         };
-        let in_reach = self.not_covered(held.iter().map(|(id, _)| *id).collect());
-        for (id, view) in held {
-            if !in_reach.contains(&id) {
-                view.cancel_press();
-            }
+        for view in held {
+            view.cancel_press();
         }
     }
 

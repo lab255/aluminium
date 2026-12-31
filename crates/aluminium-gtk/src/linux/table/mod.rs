@@ -67,6 +67,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use super::canvas::Canvas;
+use super::pointer::Input;
 use super::Shared;
 use cells::{CellView, Paint};
 use layer::HostLayer;
@@ -87,18 +88,6 @@ const FRAME_TIMES_KEPT: usize = 8192;
 /// cannot scroll as far as the model thinks: its estimate of the rows'
 /// height is shorter).
 const PUSH_TRIES: u8 = 6;
-
-/// The tables a modal surface came over: a row pressed in one is no click
-/// when the button is let go.
-pub(super) fn end_covered(shared: &Rc<Shared>) {
-    let tables: Vec<_> = shared.tables.borrow().by_id.values().cloned().collect();
-    for table in tables {
-        let held = table.inner.borrow().held.is_some();
-        if held && super::behind::is_covered(shared, table.root.upcast_ref()) {
-            table.inner.borrow_mut().held = None;
-        }
-    }
-}
 
 /// The column that was dragged to make `shown` of the order `model`, and its
 /// place there: the one without which the two are the same.
@@ -194,7 +183,7 @@ struct Pending {
 }
 
 /// A primary press on a row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Press {
     index: u32,
     /// Which click of a series on this row it is; 0 for none.
@@ -202,6 +191,8 @@ struct Press {
     modifiers: Modifiers,
     /// How far down the table was scrolled, points.
     offset: f64,
+    /// Which button or finger pressed it.
+    input: Rc<Input>,
 }
 
 struct Inner {
@@ -1651,13 +1642,10 @@ impl Table {
                 }
                 gtk4::gdk::EventType::ButtonRelease => {
                     table.host_released();
-                    let button = event.downcast_ref::<gtk4::gdk::ButtonEvent>();
-                    if button.is_some_and(|e| e.button() == gtk4::gdk::BUTTON_PRIMARY) {
-                        table.released(controller.widget(), event);
-                    }
+                    table.released(controller.widget(), event);
                 }
                 gtk4::gdk::EventType::TouchEnd => table.released(controller.widget(), event),
-                gtk4::gdk::EventType::TouchCancel => table.inner.borrow_mut().held = None,
+                gtk4::gdk::EventType::TouchCancel => drop(table.let_go(event)),
                 _ => {}
             }
             glib::Propagation::Proceed
@@ -1819,9 +1807,10 @@ impl Table {
                 count,
                 modifiers,
                 offset: inner.state.offset(),
+                input: shared.held.input(self.root.upcast_ref()),
             };
             let disabled = inner.state.row(index).is_some_and(|r| !r.enabled);
-            inner.press = Some(press);
+            inner.press = Some(press.clone());
             inner.held = Some(press);
             inner.clicked_lead = Some(index);
             (disabled, inner.state.selects())
@@ -1856,11 +1845,18 @@ impl Table {
         }
     }
 
+    /// The press on a row that `event`, a release, is of: held no more. (GTK
+    /// follows one finger at a time; another comes and goes meanwhile.)
+    fn let_go(&self, event: &gtk4::gdk::Event) -> Option<Press> {
+        let held = &mut self.inner.borrow_mut().held;
+        held.take_if(|press| press.input.is_of(event))
+    }
+
     /// The primary button, or the finger, was let go. On the row that was
     /// pressed it is a click, and activates the row if the model says this
     /// click does.
     fn released(self: &Rc<Self>, widget: Option<gtk4::Widget>, event: &gtk4::gdk::Event) {
-        let Some(press) = self.inner.borrow_mut().held.take() else {
+        let Some(press) = self.let_go(event) else {
             return;
         };
         let row = widget.zip(event.position()).and_then(|(widget, (x, y))| {
@@ -1897,7 +1893,7 @@ impl Table {
             let Some(table) = weak.upgrade() else { return };
             let Some(shared) = table.shared() else { return };
             let stays = table.inner.borrow().state.clicked_now().is_some();
-            if stays {
+            if stays && !press.input.is_over() {
                 super::dispatch(&shared, activation);
             }
         });
@@ -1930,7 +1926,9 @@ impl Table {
             let press = inner.press.take();
             // A change with no press of its own (a drag goes on) leaves the
             // anchor, as GTK leaves its own.
-            let extends = press.is_none_or(|p| p.modifiers.contains(Modifiers::SHIFT));
+            let extends = press
+                .as_ref()
+                .is_none_or(|p| p.modifiers.contains(Modifiers::SHIFT));
             let lead = press
                 .map(|p| p.index)
                 .or(inner.clicked_lead)
@@ -2049,10 +2047,12 @@ impl Table {
         // Once GTK is done: the answer builds the columns anew, and it is in
         // the middle of moving one.
         let weak = Rc::downgrade(self);
+        let input = shared.held.input(self.root.upcast_ref());
         glib::idle_add_local_once(move || {
             let Some(table) = weak.upgrade() else { return };
             let Some(shared) = table.shared() else { return };
             table.inner.borrow_mut().pending.columns = true;
+            let moved = moved.filter(|_| !input.is_over());
             // Not if the app has other columns by now.
             let still = table.model_order() == model;
             if let Some((column, to)) = moved.filter(|_| still) {
