@@ -258,11 +258,18 @@ impl Page {
         assert!(asked, "the app was not asked about {name}");
     }
 
-    fn run(&mut self, f: impl FnMut() + 'static) {
-        *self.action.borrow_mut() = Some(Box::new(f));
+    fn run(&mut self, mut f: impl FnMut() + 'static) {
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let done = ran.clone();
+        *self.action.borrow_mut() = Some(Box::new(move || {
+            done.set(true);
+            f();
+        }));
         let button = nth(&self.driver, WidgetKind::Button, 0);
         self.driver.perform(button, NativeAction::Click);
         self.driver.pump(Duration::from_millis(50));
+        // Otherwise what comes of it is waited for in vain.
+        assert!(ran.get(), "the press of the button came to nothing");
     }
 
     /// Click `#element` (again, as a user would) until `done` holds.
