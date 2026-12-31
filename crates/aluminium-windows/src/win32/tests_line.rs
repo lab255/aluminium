@@ -26,9 +26,11 @@ use super::tests::{native, nth, serial, start, SETTLE};
 use super::window::register_class;
 use super::{run_with, Session};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect, HBRUSH};
+use windows::Win32::UI::Controls::GetWindowTheme;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_F5, VK_F6, VK_SHIFT, VK_TAB,
 };
@@ -939,6 +941,58 @@ fn the_focus_goes_to_the_toolbar_and_comes_back() {
     let calls = with_shift(|| run.press_in(focus(), VK_TAB.0));
     assert_eq!(calls, ["composing", "enter 1 Last from Some(1)"]);
     assert_eq!(focus(), run.content.window(W));
+}
+
+/// The title bar, the toolbar and the repaint of a window whose appearance
+/// changes are the shell's: this content does nothing about them.
+#[test]
+fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
+    let _serial = serial();
+    let run = Run::quiet(native(
+        App::new().window(
+            Window::new("Bar", || Text::new("Body").into())
+                .toolbar(|| Toolbar::new().item(ToolbarItem::search("Find"))),
+        ),
+    ));
+    let shared = &run.session.shared;
+    let root = run.root();
+    let field = {
+        let st = shared.state.borrow();
+        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a toolbar");
+        bar.searches[0].edit
+    };
+    let mut themes = Vec::new();
+    for (appearance, dark) in [
+        (WindowAppearance::Light, false),
+        (WindowAppearance::Dark, true),
+        (WindowAppearance::Light, false),
+    ] {
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = ValidateRect(Some(root), None);
+        }
+        let batch = vec![Mutation::SetWindowAppearance {
+            window: W,
+            appearance,
+        }];
+        super::batch::apply_batch(shared, batch).expect("apply");
+        let mut title = BOOL::default();
+        // SAFETY: plain queries of live windows; `title` has the size given.
+        let (theme, repaints) = unsafe {
+            let size = std::mem::size_of::<BOOL>() as u32;
+            let out = &mut title as *mut BOOL as *mut _;
+            DwmGetWindowAttribute(root, DWMWA_USE_IMMERSIVE_DARK_MODE, out, size)
+                .expect("the title bar's look");
+            let repaints = GetUpdateRect(root, None, false).as_bool();
+            (GetWindowTheme(field), repaints)
+        };
+        assert_eq!(title.as_bool(), dark, "the title bar, {appearance:?}");
+        themes.push(theme);
+        // The window was light at the start.
+        let changes = themes.len() > 1;
+        assert_eq!(repaints, changes, "the repaint, {appearance:?}");
+    }
+    assert_ne!(themes[0], themes[1], "the field's theme: {themes:?}");
 }
 
 /// `press`, with Shift held as this thread sees it.

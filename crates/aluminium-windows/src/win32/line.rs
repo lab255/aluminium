@@ -59,7 +59,8 @@ pub trait Content {
     fn refit(&self, window: WindowId);
 
     /// `window` looks different now: its palette ([`Shell::view`]), or the
-    /// system's colours.
+    /// system's colours. The shell has done its title bar and its toolbar,
+    /// and repaints all of it after this.
     fn appearance(&self, window: WindowId);
 
     /// `window` was activated, or deactivated: what the pointer holds in it
