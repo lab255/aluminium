@@ -209,9 +209,10 @@ pub(super) struct SearchField {
     /// What the app wrote while it was composing, written when the
     /// composition is cancelled (a commit's text wins).
     pending: Option<String>,
-    /// The end of the composition is in `Shared::pending`, committed or not:
-    /// until the core hears it, what the app writes waits as well.
-    end_queued: Option<bool>,
+    /// What the user did in it that is in `Shared::pending`, in order, each
+    /// with whether it is a cancelled composition: until the core has heard
+    /// it all, what the app writes waits as well.
+    untold: VecDeque<bool>,
 }
 
 impl CommandBar {
@@ -710,7 +711,7 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) -> Vec<(ToolbarItemId, HWN
                         composing: false,
                         ime_result: false,
                         pending: None,
-                        end_queued: None,
+                        untold: VecDeque::new(),
                     });
                 }
                 edit
@@ -891,7 +892,7 @@ pub(super) fn set_search_text(
         let Some(field) = bar_mut(&mut st, window).and_then(|bar| bar.field_mut(item)) else {
             return;
         };
-        if field.composing || field.end_queued.is_some() {
+        if field.composing || !field.untold.is_empty() {
             field.pending = Some(text.to_owned());
             return;
         }
@@ -2627,6 +2628,7 @@ fn on_focus(shared: &Rc<Shared>, window: WindowId, previous: HWND) {
 /// composition ends).
 fn search_changed(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
     if let Some(event) = search_report(shared, window, edit, false) {
+        set_field_ime(shared, window, edit, |f| f.untold.push_back(false));
         dispatch_event(shared, event);
     }
 }
@@ -3611,6 +3613,11 @@ fn end_field_composition(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
     set_field_ime(shared, window, edit, |f| {
         if std::mem::replace(&mut f.composing, false) {
             let committed = std::mem::replace(&mut f.ime_result, false);
+            if !committed && f.pending.is_some() && !f.untold.is_empty() {
+                // The field shows again what the core has yet to hear, after
+                // which it is decided what comes of the write.
+                return;
+            }
             ended = Some((f.pending.take(), committed));
         }
     });
@@ -3619,7 +3626,7 @@ fn end_field_composition(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
         Some((Some(text), false)) => write_field(shared, edit, &text),
         Some((_, committed)) => {
             if let Some(event) = search_report(shared, window, edit, committed) {
-                set_field_ime(shared, window, edit, |f| f.end_queued = Some(committed));
+                set_field_ime(shared, window, edit, |f| f.untold.push_back(!committed));
                 // The input method may be in the middle of a call of its own.
                 queue_event(shared, event);
             }
@@ -3627,21 +3634,29 @@ fn end_field_composition(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
     }
 }
 
-/// The core is about to hear of search item `item`'s text. Whether it is to:
-/// a composition was cancelled, and what the app wrote before its end was
-/// told shows instead, as if written during it.
+/// The core is about to hear of search item `item`'s text. Whether it is to.
+/// What the app wrote before it is older than what the user did, and goes. But
+/// a cancelled composition is nothing the user did: what the app wrote before
+/// its end was told shows instead, as if written during it, unless more of the
+/// user's is queued, which wins over both.
 pub(super) fn search_told(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) -> bool {
     let waited = {
         let mut st = shared.state.borrow_mut();
         let field = bar_mut(&mut st, window).and_then(|bar| bar.field_mut(item));
         field.and_then(|f| {
-            let committed = f.end_queued.take()?;
-            // What is held now is the next composition's.
-            let text = if f.composing { None } else { f.pending.take() }?;
-            (!committed).then_some((f.edit, text))
+            let cancelled = f.untold.pop_front()?;
+            if !cancelled {
+                f.pending = None;
+                return None;
+            }
+            // What is held now is the next composition's, or gives way to the
+            // edit behind this one.
+            f.pending.as_ref()?;
+            let last = !f.composing && f.untold.is_empty();
+            Some((f.edit, f.pending.take_if(|_| last)))
         })
     };
-    if let Some((edit, text)) = &waited {
+    if let Some((edit, Some(text))) = &waited {
         write_field(shared, *edit, text);
     }
     waited.is_none()

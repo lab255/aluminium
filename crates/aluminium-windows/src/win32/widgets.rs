@@ -405,7 +405,6 @@ pub(super) fn create_widget(
                 held_text: None,
                 ime_result: false,
                 ime_ending: false,
-                end_queued: false,
             },
         );
         st.content.widget_ids.insert(key(hwnd), id);
@@ -677,8 +676,7 @@ pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
             // The marked-text guard: a programmatic Text never lands while
             // the input method is composing. It is held (the latest
             // replaces an earlier one) and discarded when the composition
-            // ends, which reports `discarded_text` (`subclass.rs`). So is one
-            // that comes before the core has heard of that end.
+            // ends, which reports `discarded_text` (`subclass.rs`).
             K::TextInput | K::SecureInput | K::TextArea if holds_text(shared, id) => {
                 if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.held_text = Some(text);
@@ -2269,10 +2267,11 @@ pub(super) fn destroy_widget(shared: &Rc<Win32Content>, id: WidgetId) {
 }
 
 /// Whether a programmatic `Text` waits: the input method is composing in the
-/// text input (`subclass.rs`), or the core has not heard yet how that ended.
+/// text input (`subclass.rs`). None comes here while the core has yet to hear
+/// of an edit (`batch.rs`).
 fn holds_text(shared: &Win32Content, id: WidgetId) -> bool {
     let st = shared.state.borrow();
-    (st.content.widgets.get(&id.0)).is_some_and(|w| w.composing || w.end_queued)
+    (st.content.widgets.get(&id.0)).is_some_and(|w| w.composing)
 }
 
 /// Set or clear one `GWL_STYLE` bit on a live window.

@@ -1,8 +1,8 @@
-//! The user's values that a backend has queued and not told the core yet, and
-//! what the core wrote to the same controls meanwhile.
+//! The user's values and texts that a backend has queued and not told the core
+//! yet, and what the core wrote to the same controls meanwhile.
 
-use super::{Event, Mutation, Prop, WidgetId};
-use std::mem::{discriminant, take};
+use super::{Event, Mutation, Prop, TextEdit, WidgetId};
+use std::mem::{discriminant, take, Discriminant};
 
 impl Event {
     /// The control that the user gave a value with this event, and that value
@@ -18,16 +18,48 @@ impl Event {
             _ => return None,
         })
     }
+
+    /// Whether the user gave a control a value or a text with this event: one
+    /// that [`UntoldValues`] keeps account of.
+    pub fn is_users(&self) -> bool {
+        self.given().is_some()
+    }
+
+    /// What the control shows with this event.
+    fn shown(&self) -> Option<Prop> {
+        match self {
+            Event::TextEdited(TextEdit { text, .. }) | Event::TextChanged { text, .. } => {
+                Some(Prop::Text(text.clone()))
+            }
+            event => event.user_value().map(|(_, prop)| prop),
+        }
+    }
+
+    /// The control whose value or text the user changed with this event, and
+    /// which prop shows it.
+    fn given(&self) -> Option<(WidgetId, Discriminant<Prop>)> {
+        match self {
+            Event::TextEdited(TextEdit { id, .. }) | Event::TextChanged { id, .. } => {
+                Some((*id, discriminant(&Prop::Text(String::new()))))
+            }
+            event => {
+                let (id, prop) = event.user_value()?;
+                Some((id, discriminant(&prop)))
+            }
+        }
+    }
 }
 
-/// For a backend that queues events: a value the user gave a control wins over
-/// a write of the core's that was made before the core heard of it
-/// (docs/BACKEND_CONTRACT.md, "A queued value of the user's").
+/// For a backend that queues events: a value or a text the user gave a control
+/// wins over a write of the core's that was made before the core heard of it
+/// (docs/BACKEND_CONTRACT.md, "A queued value of the user's" and "A queued
+/// edit").
 ///
 /// Call [`queued`](Self::queued) with each event that is queued,
 /// [`holds_back`](Self::holds_back) with each mutation before it is applied,
-/// and [`taken`](Self::taken) with each event whose turn has come. With no
-/// value queued each is a look at an empty list.
+/// and with each event whose turn has come [`told`](Self::told), or
+/// [`dropped`](Self::dropped) if the core is not to hear it. With nothing
+/// queued each is a look at an empty list.
 #[derive(Debug, Default)]
 pub struct UntoldValues {
     controls: Vec<Untold>,
@@ -36,14 +68,16 @@ pub struct UntoldValues {
 #[derive(Debug)]
 struct Untold {
     id: WidgetId,
-    /// The last value queued: which prop it is.
-    prop: Prop,
+    /// Which prop shows it.
+    shown_by: Discriminant<Prop>,
     /// How many are queued, and before them how many of a widget that had
     /// this id and is gone.
     values: usize,
     of_gone: usize,
     /// What the core takes the control to show, where a write was held back.
     owed: Option<Prop>,
+    /// That is a `Text` of which no edit has said yet that it was discarded.
+    unsaid: bool,
     /// What bounds the value changed, so the control may show another one.
     bounds: bool,
 }
@@ -51,26 +85,26 @@ struct Untold {
 impl UntoldValues {
     /// `event` goes into the queue.
     pub fn queued(&mut self, event: &Event) {
-        let Some((id, prop)) = event.user_value() else {
+        let Some((id, shown_by)) = event.given() else {
             return;
         };
         if let Some(control) = self.control(id) {
-            control.prop = prop;
             control.values += 1;
             return;
         }
         self.controls.push(Untold {
             id,
-            prop,
+            shown_by,
             values: 1,
             of_gone: 0,
             owed: None,
+            unsaid: false,
             bounds: false,
         });
     }
 
     /// Whether `mutation`, whose turn it is, must not be applied: a write of a
-    /// value to a control for which one of the user's is queued.
+    /// value or text to a control for which one of the user's is queued.
     pub fn holds_back(&mut self, mutation: &Mutation) -> bool {
         if self.controls.is_empty() {
             return false;
@@ -80,8 +114,9 @@ impl UntoldValues {
                 let Some(control) = self.control(*id).filter(|c| c.values > 0) else {
                     return false;
                 };
-                if discriminant(&control.prop) == discriminant(prop) {
+                if control.shown_by == discriminant(prop) {
                     control.owed = Some(prop.clone());
+                    control.unsaid = matches!(prop, Prop::Text(_));
                     return true;
                 }
                 control.bounds |= matches!(
@@ -93,6 +128,7 @@ impl UntoldValues {
                 if let Some(control) = self.control(*id) {
                     control.of_gone += take(&mut control.values);
                     control.owed = None;
+                    control.unsaid = false;
                     control.bounds = false;
                 }
             }
@@ -101,42 +137,91 @@ impl UntoldValues {
         false
     }
 
-    /// The turn of `event` has come, and the core hears it now if `told`.
-    /// Returns what has to be applied first, silently: the user's last value
-    /// once more where its bounds changed, or the write held back for one that
-    /// is not told.
-    pub fn taken(&mut self, event: &Event, told: bool) -> Option<Mutation> {
+    /// The turn of `event` has come, and the core hears it now. Returns what
+    /// has to be applied first, silently: the user's last value once more
+    /// where its bounds changed.
+    ///
+    /// A final edit of a text says from here on that a write was discarded, if
+    /// one was held back: the core decides what the field shows. A provisional
+    /// one says nothing. If it is the last, the write is returned: the input
+    /// method is still composing, and who applies props holds it until the end.
+    pub fn told(&mut self, event: &mut Event) -> Option<Mutation> {
         if self.controls.is_empty() {
             return None;
         }
-        let (id, value) = event.user_value()?;
+        let (id, _) = event.given()?;
+        let (at, last) = self.turn(id)?;
+        let control = &mut self.controls[at];
+        let provisional = matches!(event, Event::TextEdited(edit) if edit.composing);
+        if provisional && control.unsaid {
+            return if last { self.end(at).owed } else { None }.map(|prop| set(id, prop));
+        }
+        if take(&mut control.unsaid) {
+            say_discarded(event);
+        }
+        if control.owed.is_some() {
+            // From here on that is what the core takes it to show.
+            control.owed = event.shown();
+        }
+        if !last {
+            return None;
+        }
+        let bounds = self.end(at).bounds;
+        let shown = if bounds { event.shown() } else { None };
+        shown.map(|prop| set(id, prop))
+    }
+
+    /// The turn of an event of `id`'s has come, and the core does not hear it.
+    /// Returns what has to be applied, silently: the write that was held back
+    /// for it, or what the user gave that the core heard since.
+    pub fn dropped(&mut self, event: &Event) -> Option<Mutation> {
+        if self.controls.is_empty() {
+            return None;
+        }
+        let (id, _) = event.given()?;
+        let (at, last) = self.turn(id)?;
+        let owed = if last { self.end(at).owed } else { None };
+        owed.map(|prop| set(id, prop))
+    }
+
+    /// Takes one event of `id`'s out of the count: where its control is, and
+    /// whether that was the last. `None` if it was of a widget that is gone.
+    fn turn(&mut self, id: WidgetId) -> Option<(usize, bool)> {
         let at = self.controls.iter().position(|c| c.id == id)?;
         let control = &mut self.controls[at];
         if control.of_gone > 0 {
             control.of_gone -= 1;
             if control.of_gone + control.values == 0 {
-                self.controls.swap_remove(at);
+                self.end(at);
             }
             return None;
         }
         control.values -= 1;
-        if told && control.owed.is_some() {
-            // From here on that is what the core takes it to show.
-            control.owed = Some(value.clone());
-        }
-        if control.values > 0 {
-            return None;
-        }
-        let control = self.controls.swap_remove(at);
-        let shown = match told {
-            true => control.bounds.then_some(value),
-            false => control.owed,
-        };
-        shown.map(|prop| Mutation::SetProp { id, prop })
+        Some((at, control.values == 0))
+    }
+
+    fn end(&mut self, at: usize) -> Untold {
+        self.controls.swap_remove(at)
     }
 
     fn control(&mut self, id: WidgetId) -> Option<&mut Untold> {
         self.controls.iter_mut().find(|c| c.id == id)
+    }
+}
+
+fn set(id: WidgetId, prop: Prop) -> Mutation {
+    Mutation::SetProp { id, prop }
+}
+
+/// The edit in `event` says that a `Text` was discarded.
+fn say_discarded(event: &mut Event) {
+    match event {
+        Event::TextEdited(edit) => edit.discarded_text = true,
+        Event::TextChanged { id, text } => {
+            let edit = TextEdit::new(*id, take(text)).discarded_text(true);
+            *event = Event::TextEdited(edit);
+        }
+        _ => {}
     }
 }
 
@@ -165,13 +250,17 @@ mod tests {
         untold
     }
 
+    fn told(untold: &mut UntoldValues, v: f64) -> Option<Mutation> {
+        untold.told(&mut value(v))
+    }
+
     #[test]
     fn with_nothing_queued_every_write_goes_through() {
         let mut untold = queue(&[]);
         assert!(!untold.holds_back(&write(50.0)));
-        assert_eq!(untold.taken(&value(1.0), true), None);
+        assert_eq!(told(&mut untold, 1.0), None);
         let mut untold = queue(&[1.0]);
-        assert_eq!(untold.taken(&value(1.0), true), None);
+        assert_eq!(told(&mut untold, 1.0), None);
         assert!(!untold.holds_back(&write(50.0)));
         assert!(untold.controls.is_empty());
     }
@@ -180,9 +269,9 @@ mod tests {
     fn a_write_is_held_back_until_the_last_value_is_told() {
         let mut untold = queue(&[12.0, 13.0]);
         assert!(untold.holds_back(&write(50.0)));
-        assert_eq!(untold.taken(&value(12.0), true), None);
+        assert_eq!(told(&mut untold, 12.0), None);
         assert!(untold.holds_back(&write(60.0)));
-        assert_eq!(untold.taken(&value(13.0), true), None);
+        assert_eq!(told(&mut untold, 13.0), None);
         assert!(!untold.holds_back(&write(70.0)));
     }
 
@@ -207,23 +296,23 @@ mod tests {
         let mut untold = queue(&[12.0]);
         assert!(untold.holds_back(&write(50.0)));
         assert!(untold.holds_back(&write(60.0)));
-        assert_eq!(untold.taken(&value(12.0), false), Some(write(60.0)));
+        assert_eq!(untold.dropped(&value(12.0)), Some(write(60.0)));
 
         // The first of two is dropped: the last still wins.
         let mut untold = queue(&[12.0, 13.0]);
         assert!(untold.holds_back(&write(50.0)));
-        assert_eq!(untold.taken(&value(12.0), false), None);
-        assert_eq!(untold.taken(&value(13.0), true), None);
+        assert_eq!(untold.dropped(&value(12.0)), None);
+        assert_eq!(told(&mut untold, 13.0), None);
 
         // The first is told: the core takes the control to show that.
         let mut untold = queue(&[12.0, 13.0]);
         assert!(untold.holds_back(&write(50.0)));
-        assert_eq!(untold.taken(&value(12.0), true), None);
-        assert_eq!(untold.taken(&value(13.0), false), Some(write(12.0)));
+        assert_eq!(told(&mut untold, 12.0), None);
+        assert_eq!(untold.dropped(&value(13.0)), Some(write(12.0)));
 
         // Nothing was held back: nothing is owed.
         let mut untold = queue(&[12.0]);
-        assert_eq!(untold.taken(&value(12.0), false), None);
+        assert_eq!(untold.dropped(&value(12.0)), None);
     }
 
     #[test]
@@ -231,8 +320,8 @@ mod tests {
         let mut untold = queue(&[12.0, 13.0]);
         assert!(!untold.holds_back(&range(10.0)));
         assert!(untold.holds_back(&write(5.0)));
-        assert_eq!(untold.taken(&value(12.0), true), None);
-        assert_eq!(untold.taken(&value(13.0), true), Some(write(13.0)));
+        assert_eq!(told(&mut untold, 12.0), None);
+        assert_eq!(told(&mut untold, 13.0), Some(write(13.0)));
     }
 
     #[test]
@@ -243,28 +332,110 @@ mod tests {
         assert!(untold.holds_back(&write(50.0)));
         assert!(!untold.holds_back(&gone));
         assert!(!untold.holds_back(&write(60.0)));
-        assert_eq!(untold.taken(&value(12.0), false), None);
+        assert_eq!(untold.dropped(&value(12.0)), None);
         // The new one has a value of its own behind the old one's.
         untold.queued(&value(1.0));
         assert!(untold.holds_back(&write(70.0)));
-        assert_eq!(untold.taken(&value(13.0), false), None);
-        assert_eq!(untold.taken(&value(1.0), false), Some(write(70.0)));
+        assert_eq!(untold.dropped(&value(13.0)), None);
+        assert_eq!(untold.dropped(&value(1.0)), Some(write(70.0)));
         assert!(untold.controls.is_empty());
 
         // The new one is owed nothing, and its bounds are as they were.
-        for told in [false, true] {
+        for was_told in [false, true] {
             let mut untold = queue(&[12.0]);
             assert!(!untold.holds_back(&range(10.0)));
             assert!(untold.holds_back(&write(50.0)));
             assert!(!untold.holds_back(&gone));
             untold.queued(&value(1.0));
-            assert_eq!(untold.taken(&value(12.0), false), None);
-            assert_eq!(untold.taken(&value(1.0), told), None);
+            assert_eq!(untold.dropped(&value(12.0)), None);
+            let shows = match was_told {
+                true => told(&mut untold, 1.0),
+                false => untold.dropped(&value(1.0)),
+            };
+            assert_eq!(shows, None);
         }
 
         let mut untold = queue(&[12.0]);
         assert!(!untold.holds_back(&gone));
-        assert_eq!(untold.taken(&value(12.0), true), None);
+        assert_eq!(told(&mut untold, 12.0), None);
         assert!(untold.controls.is_empty());
+    }
+
+    fn edit(text: &str) -> TextEdit {
+        TextEdit::new(ID, text)
+    }
+    fn text(text: &str) -> Mutation {
+        set(ID, Prop::Text(text.into()))
+    }
+    /// The edit as the core hears it, and what is applied first.
+    fn hears(untold: &mut UntoldValues, edit: TextEdit) -> (TextEdit, Option<Mutation>) {
+        let mut event = Event::TextEdited(edit);
+        let shows = untold.told(&mut event);
+        match event {
+            Event::TextEdited(edit) => (edit, shows),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn typed(edits: &[TextEdit]) -> UntoldValues {
+        let mut untold = UntoldValues::default();
+        let edits = edits.iter().cloned();
+        edits.for_each(|edit| untold.queued(&Event::TextEdited(edit)));
+        untold
+    }
+
+    #[test]
+    fn the_next_edit_says_that_a_write_was_discarded() {
+        let mut untold = typed(&[edit("a"), edit("ab"), edit("abc")]);
+        assert_eq!(hears(&mut untold, edit("a")), (edit("a"), None));
+        assert!(untold.holds_back(&text("own")));
+        let said = edit("ab").discarded_text(true);
+        assert_eq!(hears(&mut untold, edit("ab")), (said, None));
+        // Once for each write.
+        assert_eq!(hears(&mut untold, edit("abc")), (edit("abc"), None));
+        assert!(!untold.holds_back(&text("ABC")));
+
+        // The older form of the event.
+        let mut untold = UntoldValues::default();
+        let changed = |text: &str| {
+            let text = text.into();
+            Event::TextChanged { id: ID, text }
+        };
+        untold.queued(&changed("a"));
+        assert!(untold.holds_back(&text("own")));
+        let mut event = changed("a");
+        assert_eq!(untold.told(&mut event), None);
+        assert_eq!(event, Event::TextEdited(edit("a").discarded_text(true)));
+    }
+
+    #[test]
+    fn a_provisional_edit_leaves_it_to_the_final_one() {
+        let (first, last) = (edit("か").composing(true), edit("").cancelled(true));
+        let mut untold = typed(&[first.clone(), last.clone()]);
+        assert!(untold.holds_back(&text("own")));
+        assert_eq!(hears(&mut untold, first.clone()), (first.clone(), None));
+        let said = last.clone().discarded_text(true);
+        assert_eq!(hears(&mut untold, last), (said, None));
+        // The final one is not queued yet: who applies the props has it.
+        let mut untold = typed(std::slice::from_ref(&first));
+        assert!(untold.holds_back(&text("own")));
+        assert_eq!(
+            hears(&mut untold, first.clone()),
+            (first, Some(text("own")))
+        );
+        assert!(untold.controls.is_empty());
+    }
+
+    #[test]
+    fn a_text_that_is_not_told_gives_way_to_what_the_core_has() {
+        let mut untold = typed(&[edit("a"), edit("ab")]);
+        assert!(untold.holds_back(&text("own")));
+        assert_eq!(untold.dropped(&Event::TextEdited(edit("a"))), None);
+        let shows = untold.dropped(&Event::TextEdited(edit("ab")));
+        assert_eq!(shows, Some(text("own")));
+        let mut untold = typed(&[edit("a"), edit("ab")]);
+        assert!(untold.holds_back(&text("own")));
+        hears(&mut untold, edit("a"));
+        let shows = untold.dropped(&Event::TextEdited(edit("ab")));
+        assert_eq!(shows, Some(text("a")));
     }
 }

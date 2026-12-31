@@ -204,6 +204,8 @@ mod tests_polish;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
+mod tests_queued_text;
+#[cfg(test)]
 mod tests_refused_changes;
 #[cfg(test)]
 mod tests_ring;

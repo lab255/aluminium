@@ -265,9 +265,6 @@ pub(super) struct WidgetData {
     /// the composition string cleared by a cancel): the edit that follows
     /// is the final text, which the end reports, not a provisional one.
     pub(super) ime_ending: bool,
-    /// The end of the composition is in `Shared::pending`: until the core
-    /// hears it, a programmatic `Text` waits in `held_text`.
-    pub(super) end_queued: bool,
 }
 
 /// The accessibility props of one widget, as applied.
@@ -454,7 +451,7 @@ pub(super) struct Shared {
     /// The events to deliver, each with when it was queued, and the keys
     /// that wait among them.
     pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
-    /// The user's values among them, which win over what the core writes to
+    /// The user's values and texts among them, which win over what the core writes to
     /// the same controls meanwhile.
     pub(super) untold: RefCell<UntoldValues>,
     /// Windows created by the batch currently being applied. They are

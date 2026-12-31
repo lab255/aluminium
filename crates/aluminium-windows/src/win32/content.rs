@@ -740,27 +740,13 @@ fn note_change(shared: &Win32Content, mutation: &Mutation) {
     }
 }
 
-/// `event` as the core gets it, now that its turn has come. What the app wrote
-/// into a field while the field's last word was still in the queue has waited
-/// for it (`widgets.rs`), as it does during a composition: the user's
-/// committed text wins, and a cancelled composition leaves the
-/// app's. `None` when that is all there is to it.
-///
-/// Nor is anything told of what a dialog has come over in the meantime
-/// (`set_aside.rs`).
+/// `event` as the core gets it, now that its turn has come. Nothing is told of
+/// what a dialog has come over in the meantime (`set_aside.rs`).
 fn telling(shared: &Rc<Win32Content>, began: Began, event: Event) -> Option<Event> {
     if set_aside::too_late(shared, began, &event) {
         return None;
     }
     match event {
-        Event::TextEdited(edit) if !edit.composing => {
-            let mut st = shared.state.borrow_mut();
-            let held = st.content.widgets.get_mut(&edit.id.0).is_some_and(|w| {
-                std::mem::take(&mut w.end_queued) && !w.composing && w.held_text.take().is_some()
-            });
-            let discarded = edit.discarded_text || held;
-            Some(Event::TextEdited(edit.discarded_text(discarded)))
-        }
         // The core waits for an answer: there is nothing to paste.
         Event::CellPaste { id, .. } if began.is_late(shared, &shared.state.borrow(), id) => {
             Some(Event::CellPaste {

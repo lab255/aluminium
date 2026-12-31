@@ -20,7 +20,7 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, WidgetId, WindowId,
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, TextEdit, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -419,6 +419,21 @@ impl Shell {
     /// Queue `event`. It is told after what is being handled now.
     pub fn emit(&self, event: Event) {
         super::dispatch::queue_event(&self.shared, event);
+    }
+
+    /// Queue `edit`, which the toolkit has made and not reported yet, before
+    /// `text`, which the core has just written to the same field: the content
+    /// does not apply it. The write is held back behind the edit, as if the
+    /// edit had been queued in time (docs/BACKEND_CONTRACT.md, "A queued
+    /// edit"). From [`Content::apply`]. When the toolkit reports the same text
+    /// later, that is nothing new.
+    pub fn emit_before(&self, edit: TextEdit, text: String) {
+        let id = edit.id;
+        self.emit(Event::TextEdited(edit));
+        let prop = Prop::Text(text);
+        let write = Mutation::SetProp { id, prop };
+        let held = self.shared.untold.borrow_mut().holds_back(&write);
+        debug_assert!(held || self.shared.quit.get());
     }
 
     /// Queue the key for `widget` that a handler of the content's marks as used,

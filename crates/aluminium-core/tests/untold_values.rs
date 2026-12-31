@@ -80,13 +80,17 @@ impl Shell {
 
     /// The turn of the next event.
     fn next(&mut self, told: bool) {
-        let Some(event) = self.queue.pop_front() else {
+        let Some(mut event) = self.queue.pop_front() else {
             return;
         };
         let last = self.queue.is_empty();
         let wrote = self.wrote;
         self.wrote &= !last;
-        if let Some(shows) = self.untold.taken(&event, told) {
+        let shows = match told {
+            true => self.untold.told(&mut event),
+            false => self.untold.dropped(&event),
+        };
+        if let Some(shows) = shows {
             self.show(shows);
         }
         if !told {
@@ -421,7 +425,7 @@ fn a_window_that_closes_leaves_nothing_owed() {
         .unwrap();
     shell.flush();
     let event = shell.queue.pop_front().unwrap();
-    assert_eq!(shell.untold.taken(&event, false), None);
+    assert_eq!(shell.untold.dropped(&event), None);
 }
 
 /// An app that keeps another value than the user's: it writes that after each

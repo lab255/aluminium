@@ -440,7 +440,7 @@ struct Shared {
     /// The single target-action receiver all controls point at.
     proxy: RefCell<Option<Retained<EventProxy>>>,
     pending_events: RefCell<VecDeque<Event>>,
-    /// The user's values among them, which win over what the core writes to
+    /// The user's values and texts among them, which win over what the core writes to
     /// the same controls meanwhile.
     untold: RefCell<UntoldValues>,
     /// Re-entrancy guard: `handle_event` must never be called while a batch
@@ -651,7 +651,7 @@ impl Shared {
         }
         loop {
             let event = self.pending_events.borrow_mut().pop_front();
-            let Some(event) = event else {
+            let Some(mut event) = event else {
                 // Apply focus after showing windows. Let the core handle
                 // any loss first, including a newer request from on_focus.
                 if self.scene.borrow().is_some() {
@@ -674,7 +674,7 @@ impl Shared {
             };
             self.dispatches.set(self.dispatches.get() + 1);
             // Every event is told.
-            let shows = self.untold.borrow_mut().taken(&event, true);
+            let shows = self.untold.borrow_mut().told(&mut event);
             if let Some(shows) = shows {
                 self.apply(vec![shows]);
             }

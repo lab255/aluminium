@@ -247,7 +247,7 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     if root().is_none() {
         if let Some(event) = event {
             // Its widget went with the window.
-            let _ = shared.untold.borrow_mut().taken(&event, false);
+            let _ = shared.untold.borrow_mut().dropped(&event);
         }
         return;
     }

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, WidgetId,
-    WidgetKind, WindowAppearance, WindowId,
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, TextEdit,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
 use aluminium_core::{AluError, PlatformMetrics, UiCore};
@@ -105,6 +105,9 @@ struct Answers {
     in_apply: Option<Event>,
     /// Written by the core the next time a key that waited is offered.
     in_declined: Option<Mutation>,
+    /// The user has edited a field, which the toolkit has not reported when the
+    /// app writes it.
+    unreported: Option<TextEdit>,
     /// Told in the next idle turn, and queued in it.
     in_idle: Option<(Event, Event)>,
     /// The events it lets nobody hear, by name.
@@ -153,6 +156,7 @@ impl Recorder {
                 gives_back: false,
                 in_apply: None,
                 in_declined: None,
+                unreported: None,
                 in_idle: None,
                 drops: "none",
             }),
@@ -296,7 +300,17 @@ impl Content for Recorder {
                         | Prop::DateValue(_)
                         | Prop::WellColor(_)
                 );
-                if is_value {
+                let unreported = match &prop {
+                    Prop::Text(_) => self.answers.borrow_mut().unreported.take(),
+                    _ => None,
+                };
+                if let (Some(edit), Prop::Text(text)) = (unreported, &prop) {
+                    self.shell.emit_before(edit, text.clone());
+                    return Ok(());
+                }
+                let is_text = matches!(prop, Prop::Text(_))
+                    && self.kinds.borrow().get(&id.0) == Some(&WidgetKind::TextInput);
+                if is_value || is_text {
                     self.writes.borrow_mut().push((id, prop));
                 }
             }
@@ -1784,6 +1798,46 @@ fn a_write_that_was_held_back_comes_when_the_value_is_not_told() {
     assert_eq!(run.writes(), []);
     run.queue([clicked]);
     assert_eq!(run.writes(), [Prop::Value(30.0)]);
+}
+
+/// A content whose toolkit reports an edit later than it makes it finds the
+/// edit when it is to apply a `Text`: it hands over both, and the core hears
+/// that the write was discarded.
+#[test]
+fn a_write_handed_over_with_an_edit_is_held_behind_it() {
+    let _serial = serial();
+    let text = signal(String::new());
+    let view = move || {
+        let write = move || text.set("own".into());
+        let field = TextInput::new().bind(text);
+        let column = Column::new().child(Button::new("Go").on_click(write));
+        column.child(field).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Text", view))));
+    let (go, id) = (
+        run.of_kind(WidgetKind::Button),
+        run.of_kind(WidgetKind::TextInput),
+    );
+    run.content.writes.take();
+    let clicked = Event::Clicked { id: go };
+
+    let edit = TextEdit::new(id, "typed");
+    run.answer(|a| a.unreported = Some(edit.clone()));
+    run.queue([clicked.clone()]);
+    assert_eq!(run.writes(), []);
+    assert_eq!(text.get(), "typed");
+    let told = Event::TextEdited(edit.discarded_text(true));
+    assert_eq!(run.events(), [clicked.clone(), told]);
+
+    // Queued in time.
+    run.queue([
+        clicked.clone(),
+        Event::TextEdited(TextEdit::new(id, "more")),
+    ]);
+    assert_eq!(run.writes(), []);
+    assert_eq!(text.get(), "more");
+    run.queue([clicked]);
+    assert_eq!(run.writes(), [Prop::Text("own".into())]);
 }
 
 /// The queue is empty while a key does its work, and what was queued behind the
