@@ -4,6 +4,7 @@
 //! ([`Content`]).
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
+//! * `pointer`: whose a press is; `ring`: a surface's focus ring.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
@@ -19,27 +20,36 @@
 //!
 //! [`start`]: WinUiContent::start
 
+mod colors;
+mod drawn;
+mod pointer;
+mod ring;
 mod widgets;
 mod windows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
-use ::windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, MSG, SC_CLOSE, SC_KEYMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
+};
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
     WidgetKind, WindowId,
 };
+use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
     equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
-    Focused, FocusedKey, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Shell,
+    Focused, FocusedKey, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Rest, Shell,
     Strips, Turn,
 };
 
+use crate::bindings::FocusState;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
@@ -66,10 +76,17 @@ struct WinUiContent {
     windows: RefCell<HashMap<u32, Rc<Window>>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
+    /// The surfaces the pointer is over that XAML does not tell so: something
+    /// before them lets it through.
+    behind: RefCell<Vec<WidgetId>>,
     /// The widgets to be scrolled into view as soon as XAML can, in the order
     /// of the app's wishes.
     unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
+    ring: RefCell<ring::Shown>,
+    /// The user's last input was a key, and whether XAML knows nothing of it.
+    by_key: Cell<bool>,
+    by_own_key: Cell<bool>,
     shell: Shell,
     /// What the core measures with, when it is ours.
     measurer: Measurer,
@@ -137,8 +154,12 @@ impl WinUiContent {
             order: Default::default(),
             windows: Default::default(),
             texts: Default::default(),
+            behind: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
+            ring: Default::default(),
+            by_key: Cell::new(false),
+            by_own_key: Cell::new(false),
             shell,
             measurer,
             _runtime: runtime,
@@ -259,6 +280,21 @@ impl Content for WinUiContent {
         c.slider_step = true;
         c.overlay_scroll_bars = true;
         c.ime_composition = true;
+        c.surface_pointer = true;
+        c.key_events = true;
+        c.surface_key_equivalents = true;
+        c.surface_button_roles = true;
+        c.surface_accessibility_state = true;
+        // WinUI's own controls, though they have one size.
+        c.native_controls_preferred = true;
+        c.accessibility_range = true;
+        c.pointer_events = true;
+        c.cursors = true;
+        c.surface_corner_radii = true;
+        c.surface_shadow = true;
+        c.surface_opacity = true;
+        c.shapes = true;
+        c.shape_gradients = true;
         c
     }
 
@@ -281,6 +317,7 @@ impl Content for WinUiContent {
         let dark = self.shell.view(id).map(|view| view.is_dark());
         if let (Some(window), Some(dark)) = (self.window(id), dark) {
             self.report(window.set_dark(dark));
+            self.report(widgets::recolor(self, id));
         }
     }
 
@@ -408,6 +445,7 @@ impl Content for WinUiContent {
             // One that fails now is no more than a wish that is not met.
             let _ = self.show(wish);
         }
+        ring::update(self);
         Vec::new()
     }
 
@@ -429,6 +467,16 @@ impl Content for WinUiContent {
     /// the control's, or when no step of the window took it
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            self.by_key.set(true);
+            self.by_own_key.set(false);
+        } else if matches!(
+            msg.message,
+            WM_POINTERDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+        ) {
+            self.by_key.set(false);
+            self.by_own_key.set(false);
+        }
         let (Some(window), Some((key, modifiers))) = (window, key) else {
             return match pre_translate(msg) {
                 true => Offered::Used,
@@ -446,6 +494,15 @@ impl Content for WinUiContent {
                 if widget.control.is_composing() {
                     return Offered::Pass { walk: true };
                 }
+                // A surface tells the app of each key, whose answer comes in
+                // the queue's turn: `declined` and `untaken` then.
+                if widget.control.keys().is_some_and(|keys| keys.takes) {
+                    self.by_own_key.set(true);
+                    let down = Event::KeyDown { id, key, modifiers };
+                    let rest = Rest::StepsThenUntaken;
+                    (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
+                    return Offered::Used;
+                }
                 if widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
@@ -458,11 +515,55 @@ impl Content for WinUiContent {
         }
     }
 
-    fn declined(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
-        false
+    /// Space clicks a surface, and so does Return where the focused control
+    /// has it, if it still has the focus after what the app did with the key.
+    fn declined(&self, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
+        let clicks = key == Key::Space
+            || (key == Key::Enter && self.shell.core().return_key() == ReturnKey::FocusedControl);
+        let still = || {
+            let widget = self.widget(id)?;
+            let click = widget.control.keys()?.click;
+            let has = self.focused(widget.window) == Ok(Some(id));
+            Some(click && has && widgets::can_focus(self, id))
+        };
+        let taken = clicks && modifiers.is_empty() && still() == Some(true);
+        if taken {
+            self.shell.emit(Event::Clicked { id });
+        }
+        taken
     }
 
-    fn untaken(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) {}
+    fn untaken(&self, id: WidgetId, key: Key, modifiers: Modifiers) {
+        let window = self
+            .widget(id)
+            .and_then(|widget| self.window(widget.window));
+        let Some(window) = window else {
+            return;
+        };
+        let back = modifiers == Modifiers::SHIFT;
+        if key == Key::Tab && (back || modifiers.is_empty()) {
+            // What the app gave the focus to meanwhile keeps it.
+            if self.focused(window.id) == Ok(Some(id)) {
+                self.report(window.step(back));
+            }
+            return;
+        }
+        // What Windows does with a key and Alt: the menus, and the window's
+        // own commands.
+        let alt = modifiers == Modifiers::ALT;
+        let (command, of) = match key {
+            Key::F(4) if alt => (SC_CLOSE, 0),
+            Key::F(10) if modifiers.is_empty() => (SC_KEYMENU, 0),
+            Key::Space if alt => (SC_KEYMENU, 0x20),
+            Key::Character(c) if alt => (SC_KEYMENU, c as isize),
+            _ => return,
+        };
+        // SAFETY: a live window of this thread; the command is its own.
+        unsafe {
+            let (what, of) = (WPARAM(command as usize), LPARAM(of));
+            let _ = PostMessageW(Some(window.hwnd), WM_SYSCOMMAND, what, of);
+        }
+    }
 
     fn key_target(
         &self,
@@ -545,7 +646,12 @@ impl Content for WinUiContent {
         let Some(widget) = self.widget(widget) else {
             return Focused::Moved;
         };
-        widget.focus(&self.shell).unwrap_or(Focused::Moved)
+        // XAML shows its ring after a key, if it knows of it.
+        let state = match self.by_own_key.get() {
+            true => FocusState::Keyboard,
+            false => FocusState::Programmatic,
+        };
+        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
     }
 
     fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {
@@ -596,10 +702,14 @@ impl Content for WinUiContent {
     fn window_message(
         &self,
         _window: HWND,
-        _msg: u32,
+        msg: u32,
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Option<LRESULT> {
+        // The ring comes or goes: in a turn of its own.
+        if msg == WM_UPDATEUISTATE {
+            self.shell.later();
+        }
         None
     }
 }

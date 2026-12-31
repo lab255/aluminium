@@ -392,7 +392,7 @@ pub(crate) fn text_on(fill: aluminium_core::protocol::Rgba) -> aluminium_core::p
 /// The first of `colors` that stands out from `fill` as a line has to
 /// (3:1), or the one that does most. A translucent one counts as it looks
 /// on the fill.
-pub(crate) fn readable_on<const N: usize>(fill: Rgba, colors: [Rgba; N]) -> Rgba {
+pub fn readable_on<const N: usize>(fill: Rgba, colors: [Rgba; N]) -> Rgba {
     let ratio = |c: &Rgba| {
         let over = |c: u8, under: u8, a: u8| {
             let a = f32::from(a) / 255.0;

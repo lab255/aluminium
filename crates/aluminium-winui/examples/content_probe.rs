@@ -27,6 +27,8 @@ mod probe {
     mod late_cases;
     mod review_cases;
     mod scroll_cases;
+    mod state_cases;
+    mod surface_cases;
     mod text_cases;
 
     use std::ffi::c_void;
@@ -112,8 +114,24 @@ mod probe {
             "image-gone" => review_cases::image_gone(),
             "label-copy" => review_cases::label_copy(),
             "label-middle" => review_cases::label_middle(),
+            "surface" => surface_cases::pointer(),
+            "surface-ends" => surface_cases::ends(),
+            "surface-off" => surface_cases::disabled(),
+            "surface-keys" => surface_cases::keys(),
+            "surface-ring" => surface_cases::ring(),
+            "surface-states" => state_cases::states(),
+            "surface-pickers" => state_cases::picking(),
+            "surface-told" => state_cases::told(),
+            "surface-split" => state_cases::split(),
+            "surface-scroll" => state_cases::in_scroll(),
+            "surface-through" => surface_cases::through(),
+            "surface-fade" => surface_cases::fade(),
+            "surface-gone" => surface_cases::gone(),
+            "surface-looks" => surface_cases::looks(),
+            "shape-looks" => surface_cases::shapes(),
+            "surface-tree" => surface_cases::tree(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);

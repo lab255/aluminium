@@ -226,6 +226,10 @@ fn bindings() -> Result<()> {
         .implement("Microsoft.UI.Xaml.Automation.Peers.IAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Peers.IItemsControlAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IToggleProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IRangeValueProvider")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IValueProvider")
         .output(&output)
         .write();

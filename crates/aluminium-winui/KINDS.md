@@ -100,6 +100,31 @@ composition lie in that memory; with a card it may be elsewhere).
   known cost. Not tried: a nine-grid over a bitmap we draw ourselves, which
   needs a drawing device.
 
+**Fading as one.** The contract wants a surface and what is in it to fade as one
+picture. XAML's `Opacity`, and that of the visual, fade each part for itself. So a
+surface that is half there shows a live picture of itself
+(`CompositionVisualSurface`), and is hidden by its visual, not by XAML's
+`Opacity`: that would hide the picture too.
+
+- The pointer still reaches the box and a button in it: XAML's hit testing does not
+  ask the visual. One picture in another is right too.
+- The picture at full opacity against the element, with text: no pixel off by
+  more than 1 of 255, but for a single one by 9, at 150 %.
+- 30 cards of 360 x 80 that fade: 8 MB, **about 0.27 MB each**, only as long as
+  the opacity is between 0 and 1.
+- A `Shape` with a line over its fill fades the same way.
+- What this costs a surface that never fades is one `Grid`, as the picture has to
+  lie beside what it is of.
+
+**Disabled controls and the pointer.** The contract wants a press on a disabled
+control taken, and nothing done. XAML gives it to what is behind, and does not
+find such a control at a place. So the content goes by the core's frames
+(section 4), not by what XAML finds.
+
+**Moves with a button down.** One counts as part of a press only if that pointer
+was seen here before, with a button down, at another time: what comes up under a
+held button has not been pressed.
+
 ## 3. The measuring sheet
 
 At 100, 150 and 200 %, default and compact density, light, dark,
@@ -253,9 +278,9 @@ input: `kinds_probe first`, `second` and `third`.
   rule. The grid is a power of two, so halfway between two steps stays halfway:
   in the middle of 1 to 22 WinUI says 11.5, where a grid of a ten-thousandth of
   the range gives 11.4996 and one of a millionth 11.499999. Only what is nearer
-  to halfway than half a millionth, far below a pixel, may go to the other step. An arrow starts where the thumb is, also when the app's
-  value is outside of the range. The arrow keys never
-  reach it. A value that comes while an arrow is held is taken as it is.
+  to halfway than half a millionth, far below a pixel, may go to the other step. An arrow starts
+  where the thumb is, also when the app's value is outside of the range. The arrow
+  keys never reach it. A value that comes while an arrow is held is taken as it is.
   A drag, arrows, Home, End and a value set by a UI Automation client all come out on
   them, each step reported once. A client's value outside the range is refused:
   no change, no report.
@@ -314,6 +339,48 @@ input: `kinds_probe first`, `second` and `third`.
   focus goes, the group gives it to its first row; ours lets the group's layout run and then focuses the
   chosen row.
 
+**`Surface` and `Shape`** (`content_probe surface`, `surface-ends`, `surface-off`,
+`surface-looks`, `surface-fade`, `surface-gone`, `surface-keys`, `surface-ring`,
+`surface-through`, `surface-states`, `surface-told`, `surface-pickers`,
+`surface-scroll`, `surface-split`, `shape-looks`, `surface-tree`):
+
+- What they tell of the pointer goes through the content's one queue, as the
+  other kinds' events do. A press ends with `Cancel` when another window comes
+  or the surface is hidden, and with nothing when it is taken away.
+- A move and a press that come in the same moment are told as the press alone:
+  Windows makes one event of them, with the button down.
+- **Whose a press is, the content says**, by the contract's rule and the core's
+  frames (`content/pointer.rs`): the topmost widget that takes one. XAML gives a
+  press to the topmost thing it draws and from there to its parents, so it never
+  reaches a sibling behind. What takes no press (a label, a picture, a surface
+  that only wants the hover or a cursor) lets it through to a surface or shape
+  behind it, and so do moves. A control of XAML's behind it does not get it, as on
+  Win32: nothing can press it but XAML.
+- The hover goes the same way: a surface behind a label hears that the pointer
+  came and left, and nothing as it goes from the one to the other.
+- What the pointer was over when something else took it, XAML does not tell that it
+  left. The content ends such a hover as the pointer is let go of.
+- **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
+  has it, in the theme's colours, over all else in the surface. XAML's own would go
+  round the frame only, and a panel with round corners cuts its shadow. It shows
+  while the keyboard is used, which Windows keeps for each window; a press hides
+  it, which the content has to say, as the shell never sees a press on the island.
+  A focused list shows it on its row.
+- For assistive technology a surface that can be clicked is a button, with the
+  text in it as its name, unless the app says otherwise. It can be pressed from
+  there; a disabled one refuses, as one that is not enabled.
+- **A drawn control says its state** as the control its role names
+  (`kinds/states.rs`, `xaml/panel/patterns.rs`): `Toggle` for a checkbox and a
+  switch, which are not pressed; `SelectionItem` for a row, a radio button and
+  whatever was told that it is selected; `RangeValue`, with `Value` for the words;
+  `Value`, read only, for a drop-down and for a group's text. The options of a
+  drawn radio group are elements of their own in a `Selection`. A value that a
+  client sets on a drawn slider reaches the core as a press on the track, or as
+  `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
+  list a row belongs to (`SelectionContainer` is empty), and that a control of
+  XAML's or a label is selected (`AccessibilitySelected`).
+- `Material` has no effect: the background is all there is.
+
 ## 5. `TextInput` and `Scroll`
 
 Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
@@ -358,6 +425,8 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   on screen, a shadow 0.5 to 0.75 MB more; square surfaces cost next to nothing.
   Thirty rounded cards: 13 MB. Measured on machines without a graphics card,
   where that memory is the process's own; with a card, part of it may lie there.
+- A surface that fades has a picture of itself for as long as it is half there: about
+  0.27 MB for 360 x 80, by its area.
 - `ControlSize` has no effect: controls have WinUI's own size.
 - Enter on a closed drop-down list opens it, as WinUI has it, and does not reach the
   window's default button.

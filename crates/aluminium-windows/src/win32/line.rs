@@ -20,7 +20,8 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, WidgetId, WindowId,
+    Capabilities, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation, Rgba, WidgetId,
+    WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -33,6 +34,8 @@ pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;
 use super::util::key;
+/// The colour of a focus ring without a keyline.
+pub use crate::logic::readable_on;
 /// The contract's table of who takes a key, and the buttons one clicks: the
 /// same for every content.
 pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, KeyButton};
@@ -397,6 +400,15 @@ impl View {
     /// Whether the window is dark.
     pub fn is_dark(&self) -> bool {
         self.palette.is_dark()
+    }
+
+    /// The colour that a widget is told of, as this window has it: one of the
+    /// system's may let through what is behind it.
+    pub fn color(&self, color: ColorValue) -> Rgba {
+        match color {
+            ColorValue::System(system) => super::palette::system_rgba(system, self.palette),
+            other => super::palette::resolve(other, self.palette),
+        }
     }
 
     /// Whether it has the colours of a high contrast theme.

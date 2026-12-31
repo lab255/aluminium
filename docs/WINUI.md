@@ -121,27 +121,31 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 ```
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
-`Select`, `ProgressBar`, `Image`, `TextInput` and `Scroll`, with rows and columns
-around them, native only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
-Automation, and do nothing for any of them while a dialog blocks their window. An
-input that still waits for its turn when the app asks for the dialog is not told
-either.
+`Select`, `ProgressBar`, `Image`, `TextInput`, `Scroll`, `Divider`, `Surface` (a background,
+a border, round corners, a shadow, a click of its own) and `Shape`, with rows and
+columns around them. They take the pointer, the keyboard and UI Automation, and do
+nothing for any of them while a dialog blocks their window. An input that still
+waits for its turn when the app asks for the dialog is not told either.
+
+**Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
+`ControlStyle::Themed` those that Aluminium draws. Date pickers and colour pickers
+are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
+between them, which the user cannot drag.
 
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:
 
-- containers with a look: a background, a border, round corners, a shadow or a
-  click of their own (`Surface`), and shapes. So also every control that
-  Aluminium draws itself (`ControlStyle::Themed`);
 - the other text fields: `TextArea`, `SecureInput`, `NumberInput`;
-- `Divider`, split views, web views, log views, tables, cell grids, and native
-  date pickers and colour wells;
+- web views, log views, tables and cell grids;
 - context menus on widgets;
 - fonts of the app's own and fixed-width figures in a `Text`.
 
 **What is different, and stays so for now:**
 
 - `ControlSize` has no effect: controls have WinUI's own size.
+- A surface's `Material` has no effect: its background is all there is.
+- Screen readers are not told which list a drawn row belongs to, nor that a
+  native control or a `Text` is selected (`a11y_selected`).
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - Scroll bars always lie over the content, also with `ScrollBars::Classic`.

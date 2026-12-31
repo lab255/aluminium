@@ -13,11 +13,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
 use windows_core::{EventRevoker, Interface};
 
-use super::WinUiContent;
+use super::{pointer, ring, WinUiContent};
 use crate::bindings::{
     Canvas, DependencyObject, DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme,
-    FocusManager, IFrameworkElement, IPanel, IUIElement, Panel, PointerRoutedEventArgs, UIElement,
-    UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
+    FindNextElementOptions, FocusManager, FocusNavigationDirection, FocusState, IFrameworkElement,
+    IPanel, IPointerPoint, IPointerRoutedEventArgs, IUIElement, Panel, PointerRoutedEventArgs,
+    UIElement, UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -26,7 +27,7 @@ use crate::xaml::{usable, Result};
 pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
-    _pressed: EventRevoker,
+    _pointer: [EventRevoker; 3],
     pub(super) id: WindowId,
     root: Panel,
     /// The widgets are on this one, which has all of the root.
@@ -65,13 +66,37 @@ impl Window {
         let inside = usable::root(&list.cast()?)?;
         root.cast::<IPanel>()?.Children()?.Append(&inside)?;
         island.set_content(&root.cast()?)?;
-        // What nothing has a use for would go on to the scroll view that XAML
-        // puts round it all, which takes the focus then.
-        let pressed = root.cast::<IUIElement>()?.PointerPressed(handler!(
-            move |args: PointerRoutedEventArgs| {
-                let _ = args.SetHandled(true);
+        // What no control has taken: the widget's it is meant for. The rest
+        // would go on to the scroll view that XAML puts round it all, which
+        // takes the focus then.
+        let ui = root.cast::<IUIElement>()?;
+        let of = content.clone();
+        let pressed = ui.PointerPressed(handler!(move |args: PointerRoutedEventArgs| {
+            let _ = args.SetHandled(true);
+            let Some(of) = of.upgrade() else { return };
+            if let Some(window) = of.window(id) {
+                ring::pressed(&of, &window);
             }
-        ))?;
+            // The move there may be in it.
+            pointer::passed(&of, id, args);
+            if let Some(widget) = pointer::target(&of, id, args) {
+                let _ = widget.control.pointer().map(|p| p.pressed(args));
+            }
+        }))?;
+        let of = content.clone();
+        let moved = ui.PointerMoved(handler!(move |args: PointerRoutedEventArgs| {
+            let Some(of) = of.upgrade() else { return };
+            pointer::passed(&of, id, args);
+            if let Some(widget) = pointer::target(&of, id, args) {
+                let _ = widget.control.pointer().map(|p| p.hovered_at(args));
+            }
+        }))?;
+        let of = content.clone();
+        let exited = ui.PointerExited(handler!(move || {
+            if let Some(of) = of.upgrade() {
+                pointer::gone(&of);
+            }
+        }))?;
         // Tab left the last control, or the first one backwards: on at the
         // other end, as in a window of Windows' own.
         let content = content.clone();
@@ -86,7 +111,7 @@ impl Window {
         ))?;
         Ok(Window {
             _take_focus: take_focus,
-            _pressed: pressed,
+            _pointer: [pressed, moved, exited],
             id,
             root,
             list,
@@ -134,6 +159,35 @@ impl Window {
         let moved = navigate(self.island.source(), reason).unwrap_or(false);
         self.entering.set(false);
         moved
+    }
+
+    /// The focus on to the next control, or `back` to the one before, as Tab
+    /// moves it.
+    pub(super) fn step(&self, back: bool) -> Result<()> {
+        let options = FindNextElementOptions::new()?;
+        options.SetSearchRoot(&self.root.cast::<DependencyObject>()?)?;
+        let to = match back {
+            true => FocusNavigationDirection::Previous,
+            false => FocusNavigationDirection::Next,
+        };
+        if !FocusManager::TryMoveFocusWithOptions(to, &options)? {
+            self.enter(back);
+            return Ok(());
+        }
+        // XAML has not seen the key, and shows no ring by itself.
+        let root = self.root.cast::<IUIElement>()?.XamlRoot()?;
+        let now = FocusManager::GetFocusedElementWithRoot(&root)?;
+        now.cast::<IUIElement>()?.Focus(FocusState::Keyboard)?;
+        Ok(())
+    }
+
+    /// Where the pointer of `args` is, in the units of the core.
+    pub(super) fn at(&self, args: &PointerRoutedEventArgs) -> Result<(f32, f32)> {
+        let point = args
+            .cast::<IPointerRoutedEventArgs>()?
+            .GetCurrentPoint(&self.list.cast::<UIElement>()?)?;
+        let at = point.cast::<IPointerPoint>()?.Position()?;
+        Ok((at.x, at.y))
     }
 
     /// Whether `hwnd` is in this window: a number from earlier may be another

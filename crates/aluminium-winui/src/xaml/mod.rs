@@ -2,11 +2,15 @@
 
 pub mod activation;
 pub(crate) mod app;
+pub(crate) mod cast;
 pub mod compose;
+pub(crate) mod cursor;
 mod dialog;
+pub(crate) mod fade;
 pub mod host;
 pub mod local;
 mod menus;
+pub(crate) mod panel;
 mod strip;
 mod table;
 pub(crate) mod text;

@@ -1,0 +1,511 @@
+//! The pointer on a surface or a shape: `Clicked`, `HoverChanged` and the
+//! `Pointer` events, by the rules of the contract's "Pointer events".
+//!
+//! XAML's events go to the topmost element under the pointer and from there up
+//! through its parents. What lets a press through (a label, a surface that only
+//! wants the hover) lets it through to what is behind it too, which is not
+//! among them. So whose a press is, the host says, by the core's frames: it
+//! gives a press that no control took to [`Pointer::pressed`], and the moves
+//! that nobody saw to [`Pointer::hovered_at`].
+//!
+//! While one button is down XAML tells of another only as a move, and of the
+//! first one's release too: what is down is read from every event.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use aluminium_core::protocol::{
+    Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK};
+use windows_core::{EventRevoker, Interface};
+
+use super::outline::{Clicks, Limits};
+use super::Tell;
+use crate::bindings::*;
+use crate::handler;
+use crate::xaml::Result;
+
+pub struct Pointer {
+    // Before the element they listen to. None while it wants nothing.
+    events: RefCell<Vec<EventRevoker>>,
+    element: UIElement,
+    id: WidgetId,
+    tell: Tell,
+    /// Whether a point is on the widget, not only in its frame.
+    is_on: Box<dyn Fn((f32, f32)) -> bool>,
+    mask: Cell<PointerMask>,
+    clickable: Cell<bool>,
+    /// It can have the focus, which a press gives it.
+    focusable: Cell<bool>,
+    enabled: Cell<bool>,
+    hoverable: Cell<bool>,
+    held: Cell<Option<Held>>,
+    hovered: Cell<bool>,
+    clicks: Cell<Clicks>,
+    /// Where it was last seen: XAML repeats a move that is none.
+    seen: Cell<Option<(f32, f32)>>,
+    /// When its last event over this element was, if a button was down.
+    down_at: Cell<Option<u64>>,
+    me: Weak<Pointer>,
+}
+
+/// A press that is not over.
+#[derive(Clone, Copy)]
+struct Held {
+    /// The pointer that pressed: a second finger is another one.
+    pointer: u32,
+    button: PointerButton,
+    /// It was told as `Down`.
+    told: bool,
+    /// Its release over the widget is a click.
+    clicks: bool,
+    count: u32,
+    /// Where it was last told to be.
+    at: (f32, f32),
+}
+
+/// What an event says of its pointer.
+struct Now {
+    pointer: u32,
+    at: (f32, f32),
+    time: u64,
+    down: Vec<PointerButton>,
+    /// The button this event is about, if it went down.
+    pressed: Option<PointerButton>,
+    /// Any button, those the core has no name for among them.
+    any_down: bool,
+}
+
+impl Pointer {
+    pub fn new(
+        element: UIElement,
+        id: WidgetId,
+        tell: Tell,
+        is_on: Box<dyn Fn((f32, f32)) -> bool>,
+    ) -> Rc<Self> {
+        Rc::new_cyclic(|me| Self {
+            events: RefCell::default(),
+            element,
+            id,
+            tell,
+            is_on,
+            mask: Cell::new(PointerMask::NONE),
+            clickable: Cell::default(),
+            focusable: Cell::default(),
+            enabled: Cell::new(true),
+            hoverable: Cell::default(),
+            held: Cell::default(),
+            hovered: Cell::default(),
+            clicks: Cell::default(),
+            seen: Cell::default(),
+            down_at: Cell::default(),
+            me: me.clone(),
+        })
+    }
+
+    pub fn set_mask(&self, mask: PointerMask) -> Result<()> {
+        self.mask.set(mask);
+        self.listen()
+    }
+
+    pub fn set_clickable(&self, on: bool) -> Result<()> {
+        self.clickable.set(on);
+        self.listen()
+    }
+
+    pub fn set_hoverable(&self, on: bool) -> Result<()> {
+        self.hoverable.set(on);
+        if !on {
+            self.hover(false);
+        }
+        self.listen()
+    }
+
+    pub fn set_focusable(&self, on: bool) -> Result<()> {
+        self.focusable.set(on);
+        self.listen()
+    }
+
+    /// A disabled one takes a press as any other, and nothing comes of it.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.set(on);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        self.clickable.get()
+    }
+
+    pub fn has_mask(&self) -> bool {
+        !self.mask.get().is_empty()
+    }
+
+    /// It takes a press: nothing beneath it, and no parent, gets it.
+    pub fn takes_press(&self) -> bool {
+        self.clickable.get() || self.has_mask()
+    }
+
+    /// The same, or the press gives it the focus.
+    pub fn receives_press(&self) -> bool {
+        self.takes_press() || self.focusable.get()
+    }
+
+    /// Whether the point is on the widget, not only in its frame.
+    pub fn is_on(&self, at: (f32, f32)) -> bool {
+        (self.is_on)(at)
+    }
+
+    /// It has to be under the pointer, for a press or for the hover.
+    pub fn is_wanted(&self) -> bool {
+        self.receives_press() || self.hoverable.get()
+    }
+
+    /// As a click of the pointer.
+    pub fn click(&self) {
+        (self.tell)(Event::Clicked { id: self.id });
+    }
+
+    /// Assistive technology asks for the value `value`.
+    pub fn adjust(&self, value: f64) {
+        let id = self.id;
+        (self.tell)(Event::AccessibilityAdjusted { id, value });
+    }
+
+    /// As a press at `at`, and its end.
+    pub fn press_at(&self, at: (f32, f32)) {
+        if self.mask.get().contains(PointerMask::PRESS) {
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let button = Some(PointerButton::Primary);
+                self.send(phase, at, button, Modifiers::NONE, 1);
+            }
+        }
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered.get()
+    }
+
+    pub fn is_hoverable(&self) -> bool {
+        self.hoverable.get()
+    }
+
+    /// The pointer is over it, behind something that lets it through.
+    pub fn over(&self) {
+        self.hover(self.hoverable.get());
+    }
+
+    /// The pointer left, and XAML does not say so.
+    pub fn left(&self) {
+        self.hover(false);
+    }
+
+    /// As `Control::cancel`.
+    pub fn cancel(&self, hidden: bool) {
+        self.end();
+        if hidden {
+            self.hover(false);
+        }
+    }
+
+    /// Listen from the first time that something is wanted. Then for good: a
+    /// surface that loses its handler in the middle of a press still ends it.
+    fn listen(&self) -> Result<()> {
+        if !self.is_wanted() || !self.events.borrow().is_empty() {
+            return Ok(());
+        }
+        let ui = self.element.cast::<IUIElement>()?;
+        // An event XAML cannot say anything about any more is no event.
+        macro_rules! on {
+            ($event:ident, $method:ident) => {{
+                let me = self.me.clone();
+                ui.$event(handler!(move |args: PointerRoutedEventArgs| {
+                    if let Some(me) = me.upgrade() {
+                        let _ = me.$method(args);
+                    }
+                }))?
+            }};
+        }
+        let events = vec![
+            on!(PointerMoved, moved),
+            on!(PointerReleased, released),
+            on!(PointerCanceled, lost),
+            on!(PointerCaptureLost, lost),
+            on!(PointerEntered, entered),
+            on!(PointerExited, exited),
+        ];
+        *self.events.borrow_mut() = events;
+        Ok(())
+    }
+
+    fn now(&self, args: &PointerRoutedEventArgs) -> Result<Now> {
+        let point = args
+            .cast::<IPointerRoutedEventArgs>()?
+            .GetCurrentPoint(&self.element)?
+            .cast::<IPointerPoint>()?;
+        let props = point.Properties()?.cast::<IPointerPointProperties>()?;
+        let mut down = Vec::new();
+        for (is_down, button) in [
+            (props.IsLeftButtonPressed()?, PointerButton::Primary),
+            (props.IsRightButtonPressed()?, PointerButton::Secondary),
+            (props.IsMiddleButtonPressed()?, PointerButton::Middle),
+        ] {
+            if is_down {
+                down.push(button);
+            }
+        }
+        let at = point.Position()?;
+        Ok(Now {
+            pointer: point.PointerId()?,
+            at: (at.x, at.y),
+            time: point.Timestamp()?,
+            any_down: !down.is_empty()
+                || props.IsXButton1Pressed()?
+                || props.IsXButton2Pressed()?,
+            down,
+            pressed: match props.PointerUpdateKind()? {
+                PointerUpdateKind::LeftButtonPressed => Some(PointerButton::Primary),
+                PointerUpdateKind::RightButtonPressed => Some(PointerButton::Secondary),
+                PointerUpdateKind::MiddleButtonPressed => Some(PointerButton::Middle),
+                _ => None,
+            },
+        })
+    }
+
+    /// A press that is the widget's.
+    pub fn pressed(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let now = self.now(args)?;
+        self.saw(&now);
+        self.press(args, &now)
+    }
+
+    fn saw(&self, now: &Now) -> Option<u64> {
+        self.down_at.replace(now.any_down.then_some(now.time))
+    }
+
+    fn press(&self, args: &PointerRoutedEventArgs, now: &Now) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        if self.held.get().is_some() {
+            // Another button, or another finger: not told, and nobody else's.
+            return events.SetHandled(true);
+        }
+        events.SetHandled(true)?;
+        let Some(button) = now.pressed else {
+            return Ok(());
+        };
+        // A day of the calendar takes the focus also while it is disabled.
+        if self.focusable.get() && button == PointerButton::Primary {
+            (self.element.cast::<IUIElement>()?).Focus(FocusState::Pointer)?;
+        }
+        if !self.enabled.get() {
+            return Ok(());
+        }
+        let told = self.mask.get().contains(PointerMask::PRESS);
+        let clicks = self.clickable.get() && button == PointerButton::Primary;
+        if !told && !clicks {
+            return Ok(());
+        }
+        let mut counted = self.clicks.get();
+        let count = counted.press(now.time, now.at, button, limits());
+        self.clicks.set(counted);
+        self.seen.set(Some(now.at));
+        self.held.set(Some(Held {
+            pointer: now.pointer,
+            button,
+            told,
+            clicks,
+            count,
+            at: now.at,
+        }));
+        self.element
+            .cast::<IUIElement>()?
+            .CapturePointer(&events.Pointer()?)?;
+        if told {
+            let modifiers = modifiers(&events)?;
+            self.send(PointerPhase::Down, now.at, Some(button), modifiers, count);
+        }
+        Ok(())
+    }
+
+    fn moved(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        let now = self.now(args)?;
+        let down_at = self.saw(&now);
+        let Some(held) = self.held.get() else {
+            // Another button than the one that is down. But not the press of
+            // something else: XAML repeats its last event for what comes
+            // under a pointer that rests, with the button in it.
+            let pressed = now.pressed.is_some() && down_at.is_some_and(|time| time != now.time);
+            if !self.receives_press() || !self.tell.is_in_front(args) {
+                return Ok(());
+            }
+            return match pressed {
+                true => self.press(args, &now),
+                false => self.hover_at(&events, &now),
+            };
+        };
+        if held.pointer != now.pointer {
+            return Ok(());
+        }
+        events.SetHandled(true)?;
+        if !now.down.contains(&held.button) {
+            self.release(&events, held, now.at)?;
+            self.tell.let_go(args);
+            return Ok(());
+        }
+        if self.is_elsewhere(now.at) && held.told && self.mask.get().contains(PointerMask::DRAG) {
+            self.held.set(Some(Held { at: now.at, ..held }));
+            let modifiers = modifiers(&events)?;
+            self.send(PointerPhase::Move, now.at, Some(held.button), modifiers, 0);
+        }
+        Ok(())
+    }
+
+    /// A move over the widget that XAML gave to something in front of it.
+    pub fn hovered_at(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        self.hover_at(&events, &self.now(args)?)
+    }
+
+    fn hover_at(&self, events: &IPointerRoutedEventArgs, now: &Now) -> Result<()> {
+        events.SetHandled(true)?;
+        let told = !now.any_down && self.mask.get().contains(PointerMask::HOVER);
+        if self.is_elsewhere(now.at) && told {
+            let modifiers = modifiers(events)?;
+            self.send(PointerPhase::Move, now.at, None, modifiers, 0);
+        }
+        Ok(())
+    }
+
+    fn released(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        let now = self.now(args)?;
+        self.saw(&now);
+        match self.held.get() {
+            Some(held) if held.pointer == now.pointer => {
+                events.SetHandled(true)?;
+                self.release(&events, held, now.at)?;
+                self.tell.let_go(args);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn release(&self, events: &IPointerRoutedEventArgs, held: Held, at: (f32, f32)) -> Result<()> {
+        // First: giving the pointer back tells that it was lost.
+        self.held.set(None);
+        self.element
+            .cast::<IUIElement>()?
+            .ReleasePointerCaptures()?;
+        if held.told {
+            let (button, modifiers) = (Some(held.button), modifiers(events)?);
+            self.send(PointerPhase::Up, at, button, modifiers, held.count);
+        }
+        if held.clicks && self.clickable.get() && self.enabled.get() && (self.is_on)(at) {
+            self.click();
+        }
+        Ok(())
+    }
+
+    fn lost(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let pointer = args
+            .cast::<IPointerRoutedEventArgs>()?
+            .Pointer()?
+            .cast::<IPointer>()?
+            .PointerId()?;
+        if self.held.get().is_some_and(|held| held.pointer == pointer) {
+            self.end();
+            self.tell.let_go(args);
+        }
+        Ok(())
+    }
+
+    /// The press ends without a release.
+    fn end(&self) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        if let Ok(ui) = self.element.cast::<IUIElement>() {
+            let _ = ui.ReleasePointerCaptures();
+        }
+        if held.told {
+            let button = Some(held.button);
+            self.send(PointerPhase::Cancel, held.at, button, Modifiers::NONE, 0);
+        }
+    }
+
+    fn entered(&self, _args: &PointerRoutedEventArgs) -> Result<()> {
+        self.hover(self.hoverable.get());
+        Ok(())
+    }
+
+    fn exited(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        self.seen.set(None);
+        self.down_at.set(None);
+        if !(self.hovered.get() && self.tell.is_covered(args)) {
+            self.hover(false);
+        }
+        Ok(())
+    }
+
+    fn hover(&self, hovered: bool) {
+        if self.hovered.replace(hovered) != hovered {
+            let id = self.id;
+            (self.tell)(Event::HoverChanged { id, hovered });
+        }
+    }
+
+    fn is_elsewhere(&self, at: (f32, f32)) -> bool {
+        self.seen.replace(Some(at)) != Some(at)
+    }
+
+    fn send(
+        &self,
+        phase: PointerPhase,
+        (x, y): (f32, f32),
+        button: Option<PointerButton>,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) {
+        let mut event = PointerEvent::new(self.id, phase, x, y);
+        event.button = button;
+        event.modifiers = modifiers;
+        event.click_count = click_count;
+        (self.tell)(Event::Pointer(event));
+    }
+}
+
+fn limits() -> Limits {
+    // SAFETY: plain system queries. Without a scale they are the size at
+    // 100 %, which is what a position in units is measured by.
+    unsafe {
+        Limits {
+            time: u64::from(GetDoubleClickTime()) * 1000,
+            size: (
+                GetSystemMetrics(SM_CXDOUBLECLK) as f32,
+                GetSystemMetrics(SM_CYDOUBLECLK) as f32,
+            ),
+        }
+    }
+}
+
+fn modifiers(events: &IPointerRoutedEventArgs) -> Result<Modifiers> {
+    let keys = events.KeyModifiers()?;
+    let mut modifiers = Modifiers::NONE;
+    for (key, modifier) in [
+        (VirtualKeyModifiers::Shift, Modifiers::SHIFT),
+        (VirtualKeyModifiers::Control, Modifiers::CONTROL),
+        (VirtualKeyModifiers::Menu, Modifiers::ALT),
+        (VirtualKeyModifiers::Windows, Modifiers::META),
+    ] {
+        if keys.0 & key.0 != 0 {
+            modifiers |= modifier;
+        }
+    }
+    Ok(modifiers)
+}

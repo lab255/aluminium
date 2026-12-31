@@ -214,6 +214,13 @@ fn worked() -> View {
                 .on_click(|| say("clicked press")),
         )
         .child(
+            Surface::new()
+                .on_click(|| say("clicked card"))
+                .width(80.0)
+                .height(24.0)
+                .test_id("card"),
+        )
+        .child(
             Button::new("ask")
                 .control_style(ControlStyle::Native)
                 .test_id("ask")
@@ -327,6 +334,7 @@ struct Worker {
     press: IUIAutomationInvokePattern,
     field: IUIAutomationValuePattern,
     view: IUIAutomationScrollPattern,
+    card: IUIAutomationInvokePattern,
 }
 
 impl Worker {
@@ -354,6 +362,7 @@ impl Worker {
             press: d.pattern("press", UIA_InvokePatternId),
             field: d.pattern("field", UIA_ValuePatternId),
             view: d.pattern("view", UIA_ScrollPatternId),
+            card: d.pattern("card", UIA_InvokePatternId),
         }
     }
 
@@ -371,6 +380,7 @@ impl Worker {
             after("field", self.field.SetValue(&"typed".into()));
             let same = UIA_ScrollPatternNoScroll;
             after("view", self.view.SetScrollPercent(same, 100.0));
+            after("card", self.card.Invoke());
         }
     }
 }
@@ -534,6 +544,7 @@ pub fn behind_a_dialog() {
             "select 1",
             "clicked press",
             "field typed",
+            "clicked card",
         ];
         worker.work(|what, done| {
             check(&format!("{what}: done"), done.is_ok(), done);

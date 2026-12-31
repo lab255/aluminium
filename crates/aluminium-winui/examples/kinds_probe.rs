@@ -14,14 +14,6 @@ fn main() {
 #[path = "support/desk.rs"]
 mod desk;
 #[cfg(target_os = "windows")]
-#[path = "support/stage.rs"]
-mod stage;
-#[allow(dead_code)]
-#[cfg(target_os = "windows")]
-#[path = "support/surface.rs"]
-mod surface;
-
-#[cfg(target_os = "windows")]
 #[path = "support/kinds_first.rs"]
 mod kinds_first;
 #[cfg(target_os = "windows")]
@@ -33,6 +25,13 @@ mod kinds_surface;
 #[cfg(target_os = "windows")]
 #[path = "support/kinds_text.rs"]
 mod kinds_text;
+#[cfg(target_os = "windows")]
+#[path = "support/stage.rs"]
+mod stage;
+#[allow(dead_code)]
+#[cfg(target_os = "windows")]
+#[path = "support/surface.rs"]
+mod surface;
 
 #[cfg(target_os = "windows")]
 mod probe {
@@ -69,6 +68,7 @@ mod probe {
                 "surface-shadows" => kinds_surface::shadows(rest),
                 "surface-sharing" => kinds_surface::sharing(rest),
                 "surface-structure" => kinds_surface::structure(rest),
+                "surface-group" => kinds_surface::group(rest),
                 "cards" => kinds_surface::cards(rest),
                 "surface-cost" => kinds_surface::cost(rest),
                 _ => Err("no such case".into()),
