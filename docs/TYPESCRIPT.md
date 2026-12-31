@@ -99,11 +99,14 @@ instead of being reported.
 
 ## The `aluminium` module
 
-The one import every app uses: `@able.online/aluminium`. `aluminium` is a
-second, short name for the same module on every host, so an app under one
-name may use a library that imports the other. The module is **embedded in the `alu`
-binary** — there is no npm package to install and nothing resolves from disk
-at runtime. Its complete typed surface lives in
+The one import every app uses: `@able.online/aluminium`. Install and import it
+by that name only: `aluminium` on npm is a package of somebody else. The hosts
+also read `aluminium` as this module, as a convenience for existing sources
+and for `alu`, so an app under one name may use a library that imports the
+other.
+
+Under `alu` the module is **embedded in the binary** — there is no npm package
+to install and nothing resolves from disk at runtime. Its complete typed surface lives in
 [`packages/aluminium-ts/index.d.ts`](../packages/aluminium-ts/index.d.ts);
 that file is the reference. A summary:
 
@@ -913,8 +916,8 @@ between the module and the QuickJS host — not public API.
 Three kinds of specifier resolve; everything else fails with `only
 '@able.online/aluminium' and relative './…' or '../…' imports are supported`:
 
-* `'@able.online/aluminium'`, or `'aluminium'` for short — the embedded
-  built-in module. The only bare specifier.
+* `'@able.online/aluminium'` — the embedded built-in module. The only bare
+  specifier, with its short name `'aluminium'`.
   (Its own relative imports, `./ui.js`, `./reactive.js` and `./schema.js`,
   resolve to embedded modules too.)
 * `./x`, `../x` — resolved against the **importing module's** directory.
@@ -1246,8 +1249,8 @@ look and web views.
 
 ## Node and Bun
 
-The same app file runs on Node.js and Bun, through the same `aluminium`
-package and the same core:
+The same app file runs on Node.js and Bun, through the same
+`@able.online/aluminium` package and the same core:
 
 ```sh
 node packages/aluminium-node/bin/alu-node.js run app.ts [--headless]
