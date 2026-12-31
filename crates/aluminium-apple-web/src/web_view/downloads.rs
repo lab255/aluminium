@@ -43,6 +43,7 @@ pub(super) struct Transfers {
     allowed: VecDeque<Rc<Allowed>>,
     // To be reported within `LATE`, one entry for each reason.
     missed: Vec<DownloadsMissed>,
+    pub(super) missed_reported: u64,
     pub(super) ended: u64,
     pub(super) live: HashMap<u64, Transfer>,
 }
@@ -388,6 +389,7 @@ impl WebDelegate {
             };
             let missed = delegate.ivars().downloads.borrow_mut().take_missed(reason);
             if let Some(missed) = missed.map(Box::new) {
+                delegate.ivars().downloads.borrow_mut().missed_reported += 1;
                 delegate.tell(|host, id| {
                     host.report_when_idle(Event::WebDownloadsMissed { id, missed });
                 });
