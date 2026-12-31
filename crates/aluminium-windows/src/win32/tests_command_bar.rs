@@ -558,7 +558,7 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
     let bar = driver.toolbar_hwnd(W).unwrap();
     let edit = driver.focus_search(W, search).expect("the search field");
     // Taken away.
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetToolbar {
             window: W,

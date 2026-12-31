@@ -839,7 +839,7 @@ fn a_disabled_focused_surface_does_not_press_on_return() {
     let surface = nth(&driver, WidgetKind::Surface, 0);
     driver.perform(surface, NativeAction::Focus);
     driver.pump(SETTLE);
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetProp {
             id: surface,
@@ -2064,7 +2064,7 @@ fn a_cleared_test_identifier_leaves_ui_automation() {
     // would, through the backend's batch.
     let shared = &driver.session().shared;
     let clear = |value: &str| {
-        super::dispatch::apply_batch(
+        super::batch::apply_batch(
             shared,
             vec![Mutation::SetProp {
                 id: label,
@@ -2928,7 +2928,7 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
     let label = nth(&driver, WidgetKind::Label, 0);
     let before = passes();
     // A batch that changes nothing at the top level.
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         shared,
         vec![Mutation::SetProp {
             id: label,
@@ -2936,12 +2936,12 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
         }],
     )
     .expect("apply");
-    super::dispatch::apply_batch(shared, vec![]).expect("apply");
+    super::batch::apply_batch(shared, vec![]).expect("apply");
     assert_eq!(passes(), before, "an unrelated batch restacked");
     // Moving a top-level widget does.
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let frame = driver.snapshot(surface).unwrap().frame;
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         shared,
         vec![Mutation::SetFrame {
             id: surface,
@@ -2989,7 +2989,7 @@ fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
     let save = nth(&driver, WidgetKind::Surface, 0);
     let ok = nth(&driver, WidgetKind::Surface, 1);
     let shared = driver.session().shared.clone();
-    let apply = |mutations| super::dispatch::apply_batch(&shared, mutations).expect("apply");
+    let apply = |mutations| super::batch::apply_batch(&shared, mutations).expect("apply");
     // The core sends a themed button's shortcut and role so.
     apply(vec![
         Mutation::SetProp {
@@ -3184,7 +3184,7 @@ fn field_chrome_that_gains_behaviour_becomes_an_element() {
     }));
     let chrome = field_chrome(&driver);
     let set = |prop: Prop| {
-        super::dispatch::apply_batch(
+        super::batch::apply_batch(
             &driver.session().shared,
             vec![Mutation::SetProp { id: chrome, prop }],
         )
@@ -3333,7 +3333,7 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
     click(&mut driver);
     assert_eq!(*hits.borrow(), ["inner"], "an enabled inner surface");
     hits.borrow_mut().clear();
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetProp {
             id: inner,
@@ -3383,7 +3383,7 @@ fn overlapping_siblings_keep_document_order_and_the_later_takes_the_click() {
     // C moves over the right half of A, and only A.
     let fa = driver.snapshot(a).unwrap().frame;
     let fc = driver.snapshot(c).unwrap().frame;
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetFrame {
             id: c,
@@ -3503,7 +3503,7 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     };
     let shared = driver.session().shared.clone();
     // A in the middle, C at its left, neither overlapping.
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &shared,
         vec![
             Mutation::SetFrame {
@@ -3519,7 +3519,7 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     .expect("apply");
     driver.pump(SETTLE);
     // C travels to A's right over four seconds, through A.
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &shared,
         vec![
             Mutation::Transaction {

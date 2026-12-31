@@ -52,6 +52,7 @@ mod a11y;
 mod alerts;
 mod appearance;
 mod appliance;
+mod batch;
 mod behind;
 mod buffer;
 mod button;
@@ -232,8 +233,9 @@ use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
 use metrics::Win32Metrics;
 
 use crate::skipped::SkippedWidgets;
+use batch::apply_batch;
 use comctl::VisualStyles;
-use dispatch::{apply_batch, pump, Dispatching};
+use dispatch::{pump, Dispatching};
 use procs::{take_panic, window_proc};
 use state::{Shared, State};
 use text::{ui_font_face, Win32Measurer};

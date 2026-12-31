@@ -589,7 +589,7 @@ fn native_choices_have_readable_labels_in_light_and_dark() {
 fn move_to(driver: &Win32TestDriver, id: WidgetId, x: f32, y: f32) {
     use aluminium_core::protocol::{Mutation, Rect};
     let frame = driver.snapshot(id).unwrap().frame;
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetFrame {
             id,
@@ -837,7 +837,7 @@ fn a_self_painted_label_half_on_a_card_shows_both() {
     });
     let card = nth(&driver, WidgetKind::Surface, 0);
     let text = label(&driver, "i");
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetProp {
             id: card,

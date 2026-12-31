@@ -53,7 +53,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
 
-use super::dispatch::apply_batch;
+use super::batch::apply_batch;
 use super::procs::class_proc;
 use super::state::{Shared, State};
 use super::util::key;

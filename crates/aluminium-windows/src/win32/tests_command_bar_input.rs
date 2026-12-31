@@ -423,7 +423,7 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
     let (add, a, b) = (ids[0], ids[1], ids[2]);
     let focus = |driver: &mut Win32TestDriver, item| {
         let batch = vec![Mutation::FocusToolbarItem { window: W, item }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let activate = |driver: &mut Win32TestDriver, window| {
@@ -439,7 +439,7 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
             enabled,
             checked: None,
         }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     // SAFETY: a plain query.
@@ -529,7 +529,7 @@ fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
             toolbar
         });
         let batch = vec![Mutation::SetToolbar { window: W, toolbar }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let activate = |driver: &mut Win32TestDriver, window| {
@@ -578,7 +578,7 @@ fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
                             checked: None,
                         }];
                         let shared = &driver.session().shared;
-                        super::dispatch::apply_batch(shared, batch).expect("apply");
+                        super::batch::apply_batch(shared, batch).expect("apply");
                         driver.pump(SETTLE);
                     }
                     Change::Toolbar => set(&mut driver, Some(items)),
@@ -949,7 +949,7 @@ fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
                 window: W,
                 item: ids[1],
             }];
-            super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+            super::batch::apply_batch(&driver.session().shared, batch).expect("apply");
             driver.pump(SETTLE);
         }
         assert_eq!(driver.toolbar_focus(W), b, "again: {again}");
@@ -1009,7 +1009,7 @@ fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
                 window: W,
                 item: ids[1],
             }];
-            super::dispatch::apply_batch(&shared, batch).expect("apply");
+            super::batch::apply_batch(&shared, batch).expect("apply");
         } else {
             driver.click_slot(W, b).unwrap();
         }

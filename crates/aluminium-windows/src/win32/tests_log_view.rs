@@ -373,7 +373,7 @@ fn wrapping_can_change_after_creation() {
     let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(100));
     append(&mut driver, &action, &log, numbered(0, 60) + &long_line());
     let set = |driver: &Win32TestDriver, prop: Prop| {
-        super::dispatch::apply_batch(
+        super::batch::apply_batch(
             &driver.session().shared,
             vec![Mutation::SetProp { id, prop }],
         )
@@ -584,7 +584,7 @@ fn changing_wrapping_keeps_the_reader_part_way_through_a_long_line() {
         before.clone() + &long_line() + &numbered(40, 100),
     );
     let set = |driver: &Win32TestDriver, prop: Prop| {
-        super::dispatch::apply_batch(
+        super::batch::apply_batch(
             &driver.session().shared,
             vec![Mutation::SetProp { id, prop }],
         )

@@ -441,7 +441,7 @@ impl Win32TestDriver {
         &mut self,
         batch: Vec<aluminium_core::protocol::Mutation>,
     ) -> Result<(), String> {
-        super::dispatch::apply_batch(self.shared(), batch).map_err(|e| format!("{e:?}"))
+        super::batch::apply_batch(self.shared(), batch).map_err(|e| format!("{e:?}"))
     }
 
     // ---- log views ---------------------------------------------------------

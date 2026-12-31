@@ -571,7 +571,7 @@ fn a_themed_slider_exposes_its_range_to_ui_automation() {
         .into_iter()
         .find(|&id| driver.hwnd(id).is_some_and(|h| h.0 as isize == handle))
         .expect("the slider's widget");
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![
             Mutation::SetProp {
@@ -834,7 +834,7 @@ fn required_on_a_themed_control_reaches_ui_automation() {
         let id = widget_of(&driver, uia_handle(window, name));
         assert!(!required(name), "{name} starts optional");
         for on in [true, false] {
-            super::dispatch::apply_batch(
+            super::batch::apply_batch(
                 &driver.session().shared,
                 vec![Mutation::SetProp {
                     id,
@@ -871,7 +871,7 @@ fn a_themed_checkboxs_own_accessible_object_reports_its_state() {
         .into_iter()
         .find(|&id| driver.hwnd(id) == Some(agree))
         .expect("the checkbox's surface");
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetProp {
             id,
@@ -932,7 +932,7 @@ fn a_disabled_themed_surface_is_disabled_natively() {
         "disabled window"
     );
     assert!(!uia_enabled(), "UIA reports it disabled");
-    super::dispatch::apply_batch(
+    super::batch::apply_batch(
         &driver.session().shared,
         vec![Mutation::SetProp {
             id: surface,
