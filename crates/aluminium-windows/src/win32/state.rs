@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{
     AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue,
-    CursorKind, Event, Figures, FontFamily, ImageFit, NativeParent, PointerButton, PointerMask,
-    Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation,
-    WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    CursorKind, Event, Figures, FontFamily, ImageFit, ModalToolbar, NativeParent, PointerButton,
+    PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind,
+    WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -212,6 +212,8 @@ pub(super) struct WidgetData {
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,
+    /// What the command bar does behind it (`Prop::ModalToolbar`).
+    pub(super) modal_toolbar: ModalToolbar,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,

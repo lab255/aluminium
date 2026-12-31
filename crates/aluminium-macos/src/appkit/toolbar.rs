@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Icon, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind,
+    Event, Icon, ModalToolbar, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind,
     ToolbarPlacement, WindowId,
 };
 
@@ -101,8 +101,9 @@ pub(super) struct ToolbarIvars {
     /// one on screen last. Those before it hold a query: they come back
     /// when its search is over.
     revealed: RefCell<Vec<u64>>,
-    /// A modal surface is over the window: every item is shown disabled.
-    covered: Cell<bool>,
+    /// What the modal surfaces over the window leave of the toolbar: the
+    /// other items are shown disabled.
+    covered: Cell<Option<ModalToolbar>>,
     /// Set while this backend changes an item, so AppKit's echo is not
     /// reported.
     quiet: Cell<bool>,
@@ -430,7 +431,7 @@ impl ToolbarDelegate {
             held: RefCell::new(HashMap::new()),
             settling: RefCell::new(HashMap::new()),
             revealed: RefCell::new(Vec::new()),
-            covered: Cell::new(false),
+            covered: Cell::new(None),
             quiet: Cell::new(false),
             tracked: Cell::new(0),
             system: Cell::new(false),
@@ -456,14 +457,19 @@ impl ToolbarDelegate {
             .cloned()
     }
 
-    /// Whether an alert blocks this toolbar's window, or a modal surface is
-    /// over it.
-    fn refused(&self, shared: &Shared) -> bool {
-        shared.refuse_toolbar(self.ivars().window)
+    /// Whether an alert blocks this toolbar's window, or a modal surface
+    /// covers its items (`search`: its search fields).
+    fn refused(&self, shared: &Shared, search: bool) -> bool {
+        shared.refuse_toolbar(self.ivars().window, search)
+    }
+
+    /// Whether no modal surface covers an item (`search`: a search field).
+    fn uncovered(&self, search: bool) -> bool {
+        ModalToolbar::lets_through(self.ivars().covered.get(), search)
     }
 
     /// A modal surface came over the window, or the last one went.
-    pub(super) fn set_covered(&self, covered: bool) {
+    pub(super) fn set_covered(&self, covered: Option<ModalToolbar>) {
         if self.ivars().covered.replace(covered) == covered {
             return;
         }
@@ -486,7 +492,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| self.refused(&shared)) {
+        if shared.is_some_and(|shared| self.refused(&shared, false)) {
             if let Some(checked) = item.checked {
                 self.show_checked(id, checked);
             }
@@ -532,7 +538,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if !accepted && shared.is_some_and(|shared| self.refused(&shared)) {
+        if !accepted && shared.is_some_and(|shared| self.refused(&shared, true)) {
             let last = self.ivars().held.borrow_mut().remove(&id.0);
             let last = last.or_else(|| self.ivars().search_text.borrow().get(&id.0).cloned());
             self.set_search_text(id, &last.unwrap_or_default());
@@ -964,7 +970,7 @@ impl ToolbarDelegate {
                 native.setMenuFormRepresentation(Some(&menu_item));
             }
         }
-        let enabled = item.enabled && !self.ivars().covered.get();
+        let enabled = item.enabled && self.uncovered(false);
         native.setEnabled(enabled);
         if let Some(button) = native.view().and_then(|v| v.downcast::<NSButton>().ok()) {
             button.setEnabled(enabled);
@@ -996,7 +1002,7 @@ impl ToolbarDelegate {
         // SAFETY: the delegate outlives the field, as above; the field's
         // delegate property is weak.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
-        let enabled = item.enabled && !self.ivars().covered.get();
+        let enabled = item.enabled && self.uncovered(true);
         field.setEnabled(enabled);
         native.setEnabled(enabled);
         native.into_super()
@@ -1406,10 +1412,10 @@ impl ToolbarDelegate {
     /// Show a native item's enabled and checked state. Under a modal surface
     /// it is disabled whatever the app has it.
     fn show_state(&self, native: &NSToolbarItem, enabled: bool, checked: Option<bool>) {
-        let enabled = enabled && !self.ivars().covered.get();
         let search = native
             .downcast_ref::<NSSearchToolbarItem>()
             .map(|search| search.searchField());
+        let enabled = enabled && self.uncovered(search.is_some());
         if let Some(field) = search.filter(|_| !enabled) {
             if let Some(editor) = marked_editor(&field) {
                 let this = (self.retain(), ToolbarItemId(field.tag() as u64));

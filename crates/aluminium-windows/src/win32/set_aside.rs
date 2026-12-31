@@ -31,10 +31,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, ModalToolbar, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::focus::{can_take_focus, focus_owner, focus_window};
-use super::keyboard::{behind_modal, topmost_modal};
+use super::keyboard::{behind_modal, over_toolbar, topmost_modal};
 use super::state::{Shared, State};
 use super::util::key;
 
@@ -75,6 +75,8 @@ pub(super) struct Came {
     count: Cell<u64>,
     /// By window, the count as the last one came there.
     last: RefCell<HashMap<u32, u64>>,
+    /// The same of those that leave the toolbar nothing (`Prop::ModalToolbar`).
+    last_over_bar: RefCell<HashMap<u32, u64>>,
     /// Those that were shown as the last batch ended.
     shown: RefCell<HashSet<u64>>,
 }
@@ -97,8 +99,11 @@ impl Came {
             }
             if !shown.contains(id) {
                 self.count.set(self.count.get() + 1);
-                let mut last = self.last.borrow_mut();
-                last.insert(w.window.0, self.count.get());
+                let came = (w.window.0, self.count.get());
+                self.last.borrow_mut().extend([came]);
+                if !ModalToolbar::lets_through(Some(w.modal_toolbar), false) {
+                    self.last_over_bar.borrow_mut().extend([came]);
+                }
             }
             now.insert(*id);
         }
@@ -250,7 +255,9 @@ pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
         Event::ToolbarAction { window, .. } => {
-            topmost_modal(&st, *window).is_some() || began.is_over(shared, *window)
+            let last = shared.came.last_over_bar.borrow();
+            !ModalToolbar::lets_through(over_toolbar(&st, *window), false)
+                || last.get(&window.0).is_some_and(|at| *at > began.0)
         }
         _ => false,
     }

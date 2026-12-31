@@ -26,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, NativeParent, TextTabPress, WidgetId, WidgetKind, WindowId,
+    ButtonRole, Event, Key, ModalToolbar, Modifiers, NativeParent, TextTabPress, WidgetId,
+    WidgetKind, WindowId,
 };
 
 use super::dispatch::dispatch_event;
@@ -522,7 +523,19 @@ fn collect_among(shared: &Shared, st: &State, siblings: Vec<WidgetId>, out: &mut
 /// The topmost (last in document order) visible modal surface
 /// (`Prop::Modal`) in `window`.
 pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
-    fn walk(st: &State, parent: NativeParent, found: &mut Option<WidgetId>) {
+    modals(st, window).pop()
+}
+
+/// What the modal surfaces shown in `window` leave of its command bar;
+/// `None` when none is shown.
+pub(super) fn over_toolbar(st: &State, window: WindowId) -> Option<ModalToolbar> {
+    let shown = modals(st, window).into_iter();
+    ModalToolbar::together(shown.map(|id| st.widgets[&id.0].modal_toolbar))
+}
+
+/// The visible modal surfaces of `window`, in document order.
+fn modals(st: &State, window: WindowId) -> Vec<WidgetId> {
+    fn walk(st: &State, parent: NativeParent, found: &mut Vec<WidgetId>) {
         for id in document_children(st, parent) {
             let Some(w) = st.widgets.get(&id.0) else {
                 continue;
@@ -534,7 +547,7 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
             match w.kind {
                 WidgetKind::Surface => {
                     if w.modal {
-                        *found = Some(id);
+                        found.push(id);
                     }
                     walk(st, NativeParent::SurfaceContent(id), found);
                 }
@@ -543,7 +556,7 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
             }
         }
     }
-    let mut found = None;
+    let mut found = Vec::new();
     if !st.modals.is_empty() {
         walk(st, NativeParent::Window(window), &mut found);
     }

@@ -28,7 +28,7 @@
 //! (or the driver is dropped), so a test can read it back and capture it.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
@@ -266,6 +266,10 @@ pub(super) enum Answer {
     /// End the dialog with this response, as its OK button or a dismissal
     /// does.
     End(NSModalResponse),
+    /// End this save panel with OK once it is in this folder. It takes a
+    /// folder up in its own time, from a process of AppKit's, and until then
+    /// its `URL` is in the one it showed last.
+    Save(Retained<NSSavePanel>, PathBuf),
     /// The panel's `cancel:` action, as its Cancel button sends.
     Cancel,
     /// A key-down delivered to the dialog's window.
@@ -609,7 +613,12 @@ impl Shared {
                 .collect();
         }
         let answer = armed.as_ref().map(|response| match response {
-            Some(_) => Answer::End(NSModalResponseOK),
+            Some(paths) => match paths[0].parent() {
+                Some(folder) if panel.downcast_ref::<NSOpenPanel>().is_none() => {
+                    Answer::Save(panel.clone(), folder.to_owned())
+                }
+                _ => Answer::End(NSModalResponseOK),
+            },
             None => Answer::Cancel,
         });
         if self.state.borrow().test_driver {
@@ -1049,6 +1058,15 @@ fn panel_paths(panel: &NSSavePanel) -> Vec<PathBuf> {
     panel.URL().and_then(|url| path(&url)).into_iter().collect()
 }
 
+/// Whether what a save panel would return now is in `folder`, which AppKit
+/// may name through a link (`/var`) or by its target.
+fn is_in(panel: &NSSavePanel, folder: &Path) -> bool {
+    let resolved = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let paths = panel_paths(panel);
+    let now = paths.first().and_then(|path| path.parent());
+    now.is_some_and(|now| resolved(now) == resolved(folder))
+}
+
 #[allow(deprecated)]
 fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions, extensions: bool) {
     if let Some(message) = &options.message {
@@ -1131,6 +1149,8 @@ pub(super) fn answer_dialog(
     // Ticks since a key was delivered; see `Answer::Key` below.
     let since_key = Cell::new(None::<u32>);
     let key_tries = Cell::new(0u32);
+    // Ticks a save panel was not in its folder yet; see `Answer::Save`.
+    let elsewhere = Cell::new(0u32);
     let block = StackBlock::new(move |timer: NonNull<NSTimer>| {
         let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
         let app = NSApplication::sharedApplication(mtm);
@@ -1169,6 +1189,13 @@ pub(super) fn answer_dialog(
         if matches!(&answer, Answer::Click(button) if !button.isEnabled()) {
             return; // an app alert is over it: once that is answered
         }
+        if let Answer::Save(panel, folder) = &answer {
+            // For two seconds at most, so a test fails rather than hangs.
+            if !is_in(panel, folder) && elsewhere.get() < 40 {
+                elsewhere.set(elsewhere.get() + 1);
+                return;
+            }
+        }
         if !matches!(answer, Answer::Key(_)) {
             // A key answer may take several ticks; it stays armed.
             // SAFETY: the timer is alive while its block runs.
@@ -1179,6 +1206,12 @@ pub(super) fn answer_dialog(
             // button's action ends the alert with its code.
             Answer::Click(button) => unsafe { button.performClick(None) },
             Answer::End(response) => end(*response),
+            Answer::Save(panel, folder) => end(if is_in(panel, folder) {
+                NSModalResponseOK
+            } else {
+                eprintln!("aluminium-macos test driver: the save panel did not go to {folder:?}");
+                NSModalResponseAbort
+            }),
             Answer::Key(key) => {
                 // Like a user's key, into the key window: make the dialog
                 // key first (activating the app, which takes a pass of the
