@@ -328,6 +328,14 @@ outside the list, by the row's key. When `<Suspense>` or `<Activity>` hides the
 list, the rows that are on screen before and after keep it. In a `<Dialog>` they
 do not: a dialog that is hidden closes, and its list starts at the top again.
 
+The effects of a row that scrolls away end a moment *after* those of the rows that
+come on screen have begun, once the core has said that it does not want the row
+back. So for that moment both are there: what there is only one of, like a player,
+should be handed over by its owner outside the list, not taken in one row's effect
+and given back in another's. The effects of a row that leaves the data end at once,
+before those of new rows begin. In a test with the headless driver that moment is a
+timer: after a scroll, run `{ cmd: 'timers', ms: 1 }` to see the effects end.
+
 ```tsx
 import { useState } from 'react';
 import { List, Switch } from '@aluminium/react';

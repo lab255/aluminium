@@ -8,7 +8,7 @@
 import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { signal, __renderer as seam } from 'aluminium';
 import { host, ThemeContext } from './host.js';
-import { CELLS, Container, containerView, handled, portalInto } from './renderer.js';
+import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
 
 /** The cells of one list that are on screen.
  *
@@ -28,6 +28,7 @@ class Cells {
     this.count = 0;
     this.visible = false; // not before React has shown it, nor while that hides it
     this.ask = null; // for an answer once the core has had what is queued now: its number
+    this.later = null; // to do something with the next that is asked for
     this.subscribe = (listener) => {
       this.listeners.add(listener);
       return () => this.listeners.delete(listener);
@@ -41,7 +42,7 @@ class Cells {
     let cell = this.shown.get(id);
     if (cell === undefined) {
       // `filled`: React has put in what it shows. `attach`: what waits for that.
-      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new Container(), view: null, goes: 0, filled: false, attach: null };
+      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new CellContainer((then) => this.later(then), () => this.ask()), view: null, goes: 0, filled: false, attach: null };
       this.shown.set(id, cell);
       this.render(cell);
       this.changed();
@@ -90,9 +91,10 @@ class Cells {
     }
   }
   /** The rows changed, or the functions did: with those every row is made again. */
-  settled({ accessory }, isRow, ask) {
+  settled({ accessory }, isRow, ask, later) {
     this.accessory = accessory;
     this.ask = ask;
+    this.later = later;
     let changed = false;
     for (const [id, cell] of this.shown) {
       const there = isRow(cell.entry, id);

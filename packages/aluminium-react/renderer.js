@@ -361,14 +361,53 @@ function sent(ops, number) {
   }
 }
 
+/** The nodes that the core has taken out with a row's cell, each with the last batch
+ *  that may have an op for it: the app had not heard of it. */
+const taken = new Map();
+/** How many there are (tests). */
+export const takenNodes = () => taken.size;
+
+/** What is in a row's cell. `later(then)` runs `then` once the core has had what is
+ *  queued now, some time. */
+export class CellContainer extends Container {
+  constructor(later, ask) {
+    super();
+    this.later = later;
+    this.ask = ask;
+  }
+  /** An op of the batch `batch` was refused, as the core does not have the node `id`,
+   *  which is in here. Where the row has gone, the core is about to say so. */
+  misses(id, batch, say) {
+    this.later(() => batch <= taken.get(id) || say());
+    this.ask();
+  }
+  close() {
+    if (this.id !== null) {
+      const ids = [this.id];
+      for (const child of this.children) eachIn(child, ({ node }) => node !== null && ids.push(node.id));
+      for (const id of ids) taken.set(id, seam.next());
+      this.later(() => ids.forEach((id) => taken.delete(id)));
+    }
+    super.close();
+  }
+}
+
 /** The core refused an op (see `outsider` in the binding). Whether the app need
  *  not hear of it. */
-function refused({ error, batch, node, ofRecord, name, unnamed }) {
+function refused({ error, batch, node, ofRecord, name, unnamed, say }) {
   if (unnamed) return refusedIn(batch, error);
   const inst = shownBy.get(node);
   // What was to go is gone, or never was.
-  if (inst === undefined) return name === 'RemoveNode' && error.UnknownNode === node;
-  return !ofRecord && refusedFor(inst, batch, error, name);
+  if (inst === undefined && name === 'RemoveNode' && error.UnknownNode === node) return true;
+  // It was sent before the app heard that the row left the screen.
+  if (batch <= taken.get(error.UnknownNode)) return true;
+  if (inst === undefined) return false;
+  if (!ofRecord && refusedFor(inst, batch, error, name)) return true;
+  const missing = shownBy.get(error.UnknownNode);
+  const home = missing ? homeOf(missing) : [...homes].find(({ id }) => id === error.UnknownNode);
+  if (!(home instanceof CellContainer)) return false;
+  home.misses(error.UnknownNode, batch, say);
+  return true;
 }
 
 function refusedFor(inst, batch, error, name) {

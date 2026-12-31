@@ -52,6 +52,7 @@ if (params.get('with') === 'ui') {
 } else {
   const React = await import('react');
   const kit = await import('@aluminium/react');
+  offer({ taken: (await import('../../renderer.js')).takenNodes });
   const { Activity, createElement: h, Component, createContext, StrictMode, Suspense, use, useEffect, useRef, useState } = React;
   const { Button, EmptyState, flushSync, HStack, List, Text, TextInput, ThemeScope, useSignal, VStack } = kit;
   const Around = createContext('nothing');
