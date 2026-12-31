@@ -160,8 +160,8 @@ export function devCliTests(test, cli) {
     test('dev ends when there is no app to wait for, and says why', withDev("export const label = 'one';", [], async (dev) => {
       // Nothing that is saved could start these: no version of them is known.
       const none = join(dev.dir, 'none.ts');
-      dev.save('app.tsx', APP);
-      for (const [entry, why] of [[none, 'none.ts'], [join(dev.dir, 'app.tsx'), 'dev mode replaces .ts, .mts, .js and .mjs files']]) {
+      dev.save('app.cts', APP);
+      for (const [entry, why] of [[none, 'none.ts'], [join(dev.dir, 'app.cts'), 'dev mode replaces .ts, .mts, .tsx, .js, .mjs and .jsx files']]) {
         for (const mode of [['--headless'], []]) {
           const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'dev', ...mode, entry], { encoding: 'utf8', env: PLAIN, timeout: 20_000 });
           assert.deepEqual([status, stdout], [1, ''], stderr);

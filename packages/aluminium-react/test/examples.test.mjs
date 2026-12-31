@@ -1,10 +1,6 @@
 // The examples against their twins of the signals API (examples/*.ts): the
 // same session is played on both, and they show the same after every step.
-// Bun runs the `.tsx` files; for Node they are compiled first, as docs/REACT.md
-// says an app has to be.
-import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SESSIONS, wrap } from '../../aluminium-ts/test/example-sessions.mjs';
 import { assert, HOST, shown, test, widgets } from './kit.mjs';
@@ -12,13 +8,7 @@ import { assert, HOST, shown, test, widgets } from './kit.mjs';
 const { open } = await import(`../../aluminium-${HOST}/index.js`);
 const here = fileURLToPath(new URL('..', import.meta.url));
 const root = join(here, '../..');
-
-if (HOST === 'node') {
-  const tsc = join(dirname(createRequire(import.meta.url).resolve('typescript/package.json')), 'bin/tsc');
-  const built = spawnSync(process.execPath, [tsc, '-p', join(here, 'examples/tsconfig.json')], { encoding: 'utf8' });
-  assert.equal(built.status, 0, built.stdout + built.stderr);
-}
-const ours = (name) => join(here, HOST === 'node' ? `dist/${name}.js` : `examples/${name}.tsx`);
+const ours = (name) => join(here, `examples/${name}.tsx`);
 
 /** Play the session of examples/`name`.ts on `file`: what `see` saw at first and after every step. */
 async function play(file, name, see) {

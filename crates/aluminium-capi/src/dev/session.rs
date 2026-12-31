@@ -295,7 +295,7 @@ impl DevSession {
         let name = parts.join("/");
         if !is_module(&name) {
             return Err(format!(
-                "{}: dev mode replaces .ts, .mts, .js and .mjs files",
+                "{}: dev mode replaces .ts, .mts, .tsx, .js, .mjs and .jsx files",
                 entry.display()
             ));
         }

@@ -50,23 +50,27 @@ that change between minor releases, so `react-reconciler` and `scheduler` are
 pinned exactly, and another minor version of React needs a new version of this
 package.
 
-**On Bun** a `.tsx` file runs as it is:
+A `.tsx` file runs as it is, on Bun and on Node:
 
 ```sh
 cd packages/aluminium-react
 bun ../aluminium-bun/bin/alu-bun.js run examples/counter.tsx
+node ../aluminium-node/bin/alu-node.js run examples/counter.tsx
 ```
 
-**On Node** it has to be compiled first. Node strips types but does not read
-JSX, so running a `.tsx` file ends with `Unknown file extension ".tsx"`. Any
-compiler will do; the examples use `tsc`:
+Node reads no JSX itself. An app that has `.tsx` or `.jsx` files needs a compiler
+for them, which is not installed with this package:
 
 ```sh
-npm run build:examples      # examples/*.tsx to dist/*.js
-node ../aluminium-node/bin/alu-node.js run dist/counter.js
+npm install --save-dev oxc-transform@~0.165.1
 ```
 
-The compiler options that matter, for the editor too:
+`alu-node` finds it and compiles each file as it is loaded, with the automatic
+JSX runtime of React; errors name the places in your file. It does not check
+types. An app that is compiled to `.js` before does not need it. Neither does
+one on Bun.
+
+The compiler options that matter, for the editor and for `tsc`:
 
 ```json
 {
@@ -441,8 +445,8 @@ There is no `window` and no `document`.
   component here yet.
 * **`alu run`**, and with it apps in one file without Node or Bun.
 * **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
-  refuse an app that calls this package's `run`, and take no `.tsx` files. Start
-  a React app with `alu-node` or `alu-bun`, and again after a change.
+  refuse an app that calls this package's `run`. Start a React app with
+  `alu-node run` or `alu-bun run`, and again after a change.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each
