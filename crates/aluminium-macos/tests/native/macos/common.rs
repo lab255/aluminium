@@ -1,6 +1,6 @@
 //! Helpers shared by the native tests.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{BackendTestDriver, WidgetSnapshot};
@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSApplication, NSBitmapImageRep, NSColor,
     NSColorSpace, NSGraphicsContext, NSView, NSWindow,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
@@ -95,6 +95,29 @@ impl Leftovers {
             }
         }
         new
+    }
+}
+
+/// Wait until AppKit has taken down the windows it fades others out with, at
+/// most `limit`. macOS 15 shows a picture of an ordered-out panel in one of
+/// its own (`_NSOrderOutAnimationProxyWindow`) for a moment longer than the
+/// test that closed the panel takes. One still there after `limit` stays for
+/// good, and is a leftover like any other window.
+pub fn wait_for_closing_animations(limit: Duration) {
+    let start = Instant::now();
+    let fading = || {
+        shown_windows().iter().any(|w| {
+            let class = w.class().name().to_string_lossy();
+            class.contains("OrderOutAnimationProxyWindow")
+        })
+    };
+    while fading() && start.elapsed() < limit {
+        // The pool lets go of each turn's windows, `fading`'s list too.
+        objc2::rc::autoreleasepool(|_| {
+            let turn = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            // SAFETY: the mode is an immutable constant of Foundation's.
+            unsafe { NSRunLoop::currentRunLoop().runMode_beforeDate(NSDefaultRunLoopMode, &turn) };
+        });
     }
 }
 

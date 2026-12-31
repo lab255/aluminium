@@ -227,6 +227,7 @@ mod macos {
             watchdog.watch(None);
             // Its driver is gone, and so must everything it put on screen
             // be: the next tests ask AppKit for this app's windows.
+            common::wait_for_closing_animations(Duration::from_secs(5));
             let left = leftovers.new_ones();
             if !left.is_empty() {
                 println!("test {name} left windows on screen: {left:?}");
