@@ -1478,8 +1478,8 @@ fn a_toolbar_button_that_opens_a_modal_overlay_hands_return_to_it() {
     assert_eq!(*hits.borrow(), ["toolbar", "dialog ok"]);
 }
 
-/// The header bar is behind a dialog too: from either of its buttons, Tab
-/// and Shift-Tab go to the dialog's own stops and never to the other button.
+/// The header bar is behind a dialog too: its buttons take no focus, and Tab
+/// and Shift-Tab, from nowhere too, go to the dialog's own stops.
 fn tab_from_the_header_bar_goes_into_the_dialog() {
     use aluminium_core::view::{Toolbar, ToolbarItem};
     let hits = Hits::default();
@@ -1522,7 +1522,7 @@ fn tab_from_the_header_bar_goes_into_the_dialog() {
     for from in [None, Some(0), Some(1)] {
         for (forward, expected) in [(true, "Dialog OK"), (false, "Dialog Cancel")] {
             match from {
-                Some(i) => assert!(buttons[i].grab_focus()),
+                Some(i) => assert!(!buttons[i].grab_focus(), "button {i}"),
                 None => gtk4::prelude::RootExt::set_focus(
                     &buttons[0].root().unwrap(),
                     None::<&gtk4::Widget>,

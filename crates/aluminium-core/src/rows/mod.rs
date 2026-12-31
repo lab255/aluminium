@@ -10,8 +10,11 @@
 //!   since.
 //! - [`table`]: [`TableState`], what a backend's native table holds: one
 //!   model for every backend, with a [`TablePolicy`] for each.
+//! - `click`: what a click of a row is, for those tables and the composed
+//!   list alike.
 //! - [`step`] (from W6-A2): the native backends' row-step dispatcher.
 
+pub(crate) mod click;
 pub mod core;
 pub(crate) mod hosted;
 pub mod keys;
