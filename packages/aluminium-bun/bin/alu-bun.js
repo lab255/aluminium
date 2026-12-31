@@ -15,7 +15,7 @@ const [command, ...rest] = process.argv.slice(2);
 const headless = rest.includes('--headless');
 const files = rest.filter((a) => a !== '--headless');
 if (command === 'dev') {
-  const { runDev } = await import('aluminium/host/dev-cli.js').catch(() => import('../../aluminium-ts/host/dev-cli.js'));
+  const { runDev } = await import('@able.online/aluminium/host/dev-cli.js').catch(() => import('../../aluminium-ts/host/dev-cli.js'));
   process.exitCode = await runDev('alu-bun', rest, {
     script: process.argv[1],
     // For whole stacks, by which dev mode knows whose code asks for something.

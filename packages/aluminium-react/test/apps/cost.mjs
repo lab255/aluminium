@@ -20,7 +20,7 @@ __coverage.watchSent(() => {
 let show;
 if (params.get('with') === 'react') {
   const { createElement: h, useState } = await import('react');
-  const { Button, Page, run, Text, TextInput, VStack } = await import('@aluminium/react');
+  const { Button, Page, run, Text, TextInput, VStack } = await import('@able.online/aluminium-react');
   function One({ at }) {
     const [n, setN] = useState(0);
     const [text, setText] = useState('text');

@@ -1,5 +1,5 @@
 // The host's side of dev mode, shared by Node and Bun: what `devMode()` and
-// `devClient()` of `@aluminium/node/dev` and `@aluminium/bun/dev` return. The
+// `devClient()` of `@able.online/aluminium-node/dev` and `@able.online/aluminium-bun/dev` return. The
 // session itself is native (crates/aluminium-capi/src/dev), so it answers on
 // any thread, whatever the app's code does.
 //

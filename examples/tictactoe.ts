@@ -5,7 +5,7 @@
 // Run natively:            cargo run -p alu -- run examples/tictactoe.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/tictactoe.ts --headless
 
-import { batch, computed, Dyn, run, signal, Spacer, ui } from 'aluminium';
+import { batch, computed, Dyn, run, signal, Spacer, ui } from '@able.online/aluminium';
 
 type Player = 'X' | 'O';
 type Board = readonly (Player | null)[];

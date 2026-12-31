@@ -11,7 +11,7 @@
 // Run natively:            cargo run -p alu -- run examples/temperature.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/temperature.ts --headless
 
-import { batch, run, signal, ui } from 'aluminium';
+import { batch, run, signal, ui } from '@able.online/aluminium';
 
 type Scale = 'Celsius' | 'Fahrenheit';
 

@@ -11,8 +11,8 @@
 // Run natively:            cargo run -p alu -- run examples/colors.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/colors.ts --headless
 
-import { batch, computed, run, signal, ui } from 'aluminium';
-import type { HexColor, Signal } from 'aluminium';
+import { batch, computed, run, signal, ui } from '@able.online/aluminium';
+import type { HexColor, Signal } from '@able.online/aluminium';
 
 /** Named preset colors, one segment each. */
 const PRESETS: [string, number, number, number][] = [
