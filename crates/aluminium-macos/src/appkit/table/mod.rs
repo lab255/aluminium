@@ -18,7 +18,7 @@
 //!   colours.
 //! * **Model.** What the table holds, its heights, the anchor, the
 //!   selection as it holds it and the requests the row step sends are
-//!   [`model::TableState`], the headless reference's rules on a height
+//!   [`TableState`], the headless reference's rules on a height
 //!   index. `NSTableView` asks its data source for the count and heights,
 //!   and builds cells from the rows held; a row not held is a placeholder
 //!   (no text, its height and selection) and a miss.
@@ -50,7 +50,6 @@
 pub(super) mod cells;
 pub(super) mod driver;
 pub(super) mod hosted_text;
-pub(super) mod model;
 pub(super) mod view;
 
 use std::collections::BTreeSet;
@@ -63,6 +62,7 @@ use aluminium_core::protocol::{
     RowEdit, RowId, RowRef, SelectIntent, SortDirection, TableModel, TableSelection,
     TableSemantics, TableStyle, WidgetId,
 };
+use aluminium_core::rows::{KeyOutcome, TablePolicy, TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::ThemePlace;
 
 use objc2::rc::Retained;
@@ -80,7 +80,6 @@ use objc2_foundation::{
 use super::app::Shared;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::window::FlippedView;
-use model::{KeyOutcome, TableState, ROW_STEP_ROUNDS};
 use view::{AluCellView, AluRowView, AluTableView, HostLayer, RowPaint, TableClip, TableScroll};
 
 /// An edit of more rows than this reloads the table instead of inserting,
@@ -122,9 +121,17 @@ pub(super) struct Pending {
 }
 
 /// A table's state (in [`view::TableIvars`]).
-#[derive(Default)]
 pub(super) struct Inner {
     pub(super) state: TableState,
+    /// The rows AppKit holds, as reported (`RowHeld`).
+    platform_held: BTreeSet<RowId>,
+    /// Which click of a series on its row the last press is; 0 for none.
+    click: u32,
+    /// The modifiers of that press: the click it ends in activates by them.
+    modifiers: Modifiers,
+    /// Shift is down in the press AppKit handles now: the selection it
+    /// makes is extended.
+    extends: bool,
     pub(super) paint: Option<Rc<cells::Paint>>,
     pub(super) pending: Pending,
     /// When the frame's work began: the first change since the last frame
@@ -140,6 +147,32 @@ pub(super) struct Inner {
 }
 
 impl Inner {
+    pub(super) fn new() -> Self {
+        Self {
+            state: TableState::new(TablePolicy::APPKIT),
+            platform_held: BTreeSet::new(),
+            click: 0,
+            modifiers: Modifiers::NONE,
+            extends: false,
+            paint: None,
+            pending: Pending::default(),
+            work_began: None,
+            size: (0.0, 0.0),
+            header: 0.0,
+            trailing: Vec::new(),
+        }
+    }
+
+    /// Note that AppKit holds `row`, or lets go of it; whether that changed
+    /// anything.
+    fn hold(&mut self, row: RowId, held: bool) -> bool {
+        if held {
+            self.platform_held.insert(row)
+        } else {
+            self.platform_held.remove(&row)
+        }
+    }
+
     fn touched(&mut self) {
         self.state.dirty = true;
         if self.work_began.is_none() {
@@ -1146,20 +1179,33 @@ fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
     m
 }
 
-/// A primary press: remember its row before anything is dispatched.
-pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
+/// The row under the pointer at `event`: none on blank space, on a hosted
+/// view or outside what shows of the table.
+fn row_under(view: &AluTableView, event: &NSEvent) -> Option<u32> {
     let point = view.convertPoint_fromView(event.locationInWindow(), None);
-    let row = view.rowAtPoint(point);
-    let mut inner = view.inner();
-    if event.clickCount() <= 1 {
-        inner.state.forget_clicked();
+    let shown = view.visibleRect();
+    let inside = (shown.origin.x..shown.origin.x + shown.size.width).contains(&point.x)
+        && (shown.origin.y..shown.origin.y + shown.size.height).contains(&point.y);
+    if !inside || view.host_at(point).is_some() {
+        return None;
     }
-    if let Ok(row) = u32::try_from(row) {
-        inner.state.set_clicked(row);
-    }
+    u32::try_from(view.rowAtPoint(point)).ok()
 }
 
-pub(super) fn released(_view: &AluTableView, _event: &NSEvent) {}
+/// A primary press: remember its row before anything is dispatched.
+pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
+    let row = row_under(view, event);
+    let count = u32::try_from(event.clickCount()).unwrap_or(0);
+    let mut inner = view.inner();
+    inner.modifiers = modifiers_of(event.modifierFlags());
+    inner.extends = inner.modifiers.contains(Modifiers::SHIFT);
+    inner.click = inner.state.click_of(row, count);
+}
+
+/// AppKit is done with the press.
+pub(super) fn released(view: &AluTableView, _event: &NSEvent) {
+    view.inner().extends = false;
+}
 
 /// AppKit's selection changed (a click or a drag): kept and reported.
 pub(super) fn native_selection_changed(view: &AluTableView) {
@@ -1177,7 +1223,10 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
     let event = {
         let mut inner = view.inner();
         inner.touched();
-        inner.state.native_selection(view.id(), ranges, lead)
+        let extends = inner.extends;
+        inner
+            .state
+            .native_selection(view.id(), ranges, lead, extends)
     };
     shared.dispatch(event);
 }
@@ -1185,33 +1234,49 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
 /// The table's action (`count` 1) or double action (2), sent as a click
 /// ends: a click in a table that does not select names its row, and the
 /// click that activates (by `TableModel::activation`) activates its row.
+/// Released off the row that was pressed (a drag, which AppKit selects by),
+/// or with that row gone, it is no click.
 pub(super) fn clicked(view: &AluTableView, count: u32) {
     let Some(shared) = view.shared() else { return };
-    let row = view.clickedRow();
-    let Ok(row) = u32::try_from(row) else { return };
+    if view.clickedRow() < 0 {
+        return;
+    }
     let mtm = view.mtm();
-    let modifiers = objc2_app_kit::NSApplication::sharedApplication(mtm)
-        .currentEvent()
-        .map_or(Modifiers::NONE, |e| modifiers_of(e.modifierFlags()));
+    let event = objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent();
+    // AppKit sends the action from the release it tracked the press to.
+    let release = event.filter(|e| e.r#type() == NSEventType::LeftMouseUp);
+    let released_on = match &release {
+        Some(release) => row_under(view, release),
+        None => u32::try_from(view.clickedRow()).ok(),
+    };
     let id = view.id();
     let (select_event, activate) = {
         let mut inner = view.inner();
-        let select_event = (count == 1 && inner.state.selects() == TableSelection::None)
-            .then(|| inner.state.native_selection(id, Vec::new(), Some(row)));
-        // The row of the click, wherever its handlers moved it.
-        let at = inner.state.clicked_now().unwrap_or(row);
-        let activate =
-            inner
-                .state
-                .click_activates(modifiers, count)
-                .then(|| Event::RowsActivated {
-                    id,
-                    revision: inner.state.revision,
-                    targets: ActivationTargets::Row(RowRef::new(
-                        at,
-                        inner.state.row(at).map(|r| r.id),
-                    )),
-                });
+        if !inner.state.released_on(released_on) {
+            return;
+        }
+        let Some(row) = inner.state.clicked_now() else {
+            return;
+        };
+        // The second click of a pair on two rows activates neither.
+        let count = if inner.click == 0 { 0 } else { count };
+        let select_event =
+            (count < 2 && inner.state.selects() == TableSelection::None).then(|| {
+                inner
+                    .state
+                    .native_selection(id, Vec::new(), Some(row), false)
+            });
+        let activate = inner
+            .state
+            .click_activates(inner.modifiers, count)
+            .then(|| Event::RowsActivated {
+                id,
+                revision: inner.state.revision,
+                targets: ActivationTargets::Row(RowRef::new(
+                    row,
+                    inner.state.row(row).map(|r| r.id),
+                )),
+            });
         (select_event, activate)
     };
     if let Some(e) = select_event {
@@ -1679,7 +1744,7 @@ impl Shared {
         let Some(view) = self.table_view(table) else {
             return false;
         };
-        let changed = view.inner().state.hold(row, held);
+        let changed = view.inner().hold(row, held);
         if changed {
             self.dispatch(Event::RowHeld {
                 id: table,

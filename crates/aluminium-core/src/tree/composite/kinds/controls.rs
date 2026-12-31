@@ -274,7 +274,8 @@ pub(crate) static SELECT: CompositeSpec = CompositeSpec::new("Select", "view::Se
 .doc("A pop-up menu of choices. Reports `SelectionChanged`.")
 .client_props(WIDGET_PROPS)
 .props(CHOICE_PROPS)
-.events(&["SelectionChanged"]);
+.events(&["SelectionChanged"])
+.record(&["items", "selected"]);
 
 pub(crate) static RADIO_GROUP: CompositeSpec =
     CompositeSpec::new("RadioGroup", "view::RadioGroup", |c| {
@@ -612,7 +613,8 @@ pub(crate) static DATE_PICKER: CompositeSpec =
         A11Y_LABEL,
         TIER,
     ])
-    .events(&["DateChanged", "TextChanged"]);
+    .events(&["DateChanged", "TextChanged"])
+    .record(&["value"]);
 
 pub(crate) static TIME_PICKER: CompositeSpec =
     CompositeSpec::new("TimePicker", "controls::date::TimePicker", |c| {
@@ -635,7 +637,8 @@ pub(crate) static TIME_PICKER: CompositeSpec =
         A11Y_LABEL,
         TIER,
     ])
-    .events(&["DateChanged"]);
+    .events(&["DateChanged"])
+    .record(&["value"]);
 
 pub(crate) static DATE_TIME_PICKER: CompositeSpec =
     CompositeSpec::new("DateTimePicker", "controls::date::DateTimePicker", |c| {
@@ -664,7 +667,8 @@ pub(crate) static DATE_TIME_PICKER: CompositeSpec =
         A11Y_LABEL,
         TIER,
     ])
-    .events(&["DateChanged"]);
+    .events(&["DateChanged"])
+    .record(&["value"]);
 
 const SWATCH_FIELDS: &[FieldSpec] = &[FieldSpec::text("color"), FieldSpec::text("name")];
 
@@ -776,4 +780,5 @@ pub(crate) static COLOR_PICKER: CompositeSpec =
         CONTROL_SIZE.live(),
         TIER,
     ])
-    .events(&["ColorChanged"]);
+    .events(&["ColorChanged"])
+    .record(&["value"]);

@@ -18,12 +18,14 @@ needs() {
     { plan: { result: $plan,
               outputs: (if $plan == "success" then { oses: $oses, native: $pnative, bench: $pbench } else {} end) },
       check: { result: $check, outputs: {} },
+      test: { result: $check, outputs: {} },
       native: { result: $native, outputs: {} },
       bench: { result: $bench, outputs: {} },
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
       typescript: { result: $ts, outputs: {} },
-      rebaseline: { result: $rebaseline, outputs: {} } }'
+      rebaseline: { result: $rebaseline, outputs: {} },
+      winui: { result: "skipped", outputs: {} } }'
 }
 
 # ok <name> <expected exit> <needs json>
@@ -59,6 +61,24 @@ ok "msrv failed"                          1 "$(needs success "$ALL" true true su
 ok "deny cancelled"                       1 "$(needs success "$ALL" true true success success success success cancelled)"
 ok "typescript skipped"                   1 "$(needs success "$ALL" true true success success success success success skipped)"
 ok "rebaseline rule failed"               1 "$(needs success "$ALL" true true success success success success success success failure)"
+winui() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.winui = $planned | .winui.result = $result' \
+  <<<"$(needs success "$ALL" true true success success)"; }
+ok "WinUI planned, succeeds"              0 "$(winui true success)"
+ok "WinUI planned, failed"                1 "$(winui true failure)"
+ok "WinUI planned, skipped"               1 "$(winui true skipped)"
+ok "WinUI not planned, failed"            1 "$(winui '' failure)"
+ok "WinUI missing"                        1 "$(winui '' skipped | jq 'del(.winui)')"
+# with_test <result>: a full run in which only `test` ended otherwise. A
+# matrix has one result: failure or cancelled as soon as one part has it.
+with_test() { jq --arg result "$1" '.test.result = $result' <<<"$(needs success "$ALL" true true success success)"; }
+ok "test succeeds"                        0 "$(with_test success)"
+ok "test failed"                          1 "$(with_test failure)"
+ok "test cancelled"                       1 "$(with_test cancelled)"
+ok "test skipped"                         1 "$(with_test skipped)"
+ok "test missing"                         1 "$(with_test success | jq 'del(.test)')"
+ok "linux draft, test failed"             1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "failure"')"
+ok "linux draft, test skipped"            1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "skipped"')"
+ok "docs only, test failed"               1 "$(needs success '[]' false false skipped skipped skipped | jq '.test.result = "failure"')"
 ok "a job missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.deny)')"
 ok "bench missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.bench)')"
 ok "plan missing"                         1 "$(needs success "$ALL" true true success success | jq 'del(.plan)')"
@@ -66,20 +86,34 @@ ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
 # plan <name> <expected "oses native bench selftest"> EVENT DRAFT LABELS CHANGED [PLATFORMS]
-#      [CAPTURES_ONLY]. Keep the names of optional outputs.
+#      [CAPTURES_ONLY]. Keep the names of optional outputs. The tests follow
+#      from the images and are checked on their own.
 plan() {
   local name=$1 want=$2 have
   have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} CAPTURES_ONLY=${8:-} "$here/ci-plan.sh" 2>/dev/null \
-    | sed -E 's/^(oses|native|bench|selftest)=//' | paste -sd' ' -)
+    | sed -E '/^tests=/d; s/^(oses|native|bench|selftest)=//' | paste -sd' ' -)
   [[ $have == "$want" ]] || fail "plan $name: '$have', expected '$want'"
 }
+
+# parts <name> <expected "os/part[packages] ..."> EVENT DRAFT CHANGED [PLATFORMS]
+parts() {
+  local name=$1 want=$2 have
+  have=$(EVENT=$3 DRAFT=$4 LABELS='' CHANGED=$5 PLATFORMS=${6:-} "$here/ci-plan.sh" 2>/dev/null \
+    | sed -n 's/^tests=//p' | jq -r '[.[] | "\(.os)/\(.part)[\(.packages)]"] | join(" ")')
+  [[ $have == "$want" ]] || fail "tests $name: '$have', expected '$want'"
+}
+linux_parts="ubuntu-26.04/gtk[-p aluminium-gtk --features aluminium-core/wire] ubuntu-26.04/core[-p aluminium-core --features wire] ubuntu-26.04/rest[--workspace --exclude aluminium-gtk --exclude aluminium-core]"
+parts "on main"        "macos-26/all[--workspace] $linux_parts windows-2025/all[--workspace]" push "" x
+parts "on a draft"     "$linux_parts"                      pull_request true  Cargo.lock
+parts "on Windows"     "windows-2025/all[--workspace]"     workflow_dispatch "" "" windows
+parts "of docs only"   ""                                  pull_request false README.md
 
 docs=$'docs/TESTING.md\nREADME.md'
 core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
 backend=$'crates/aluminium-gtk/src/lib.rs'
 benches=$'crates/aluminium-testkit/benches/rows.rs'
 ci=$'.github/scripts/bench-check.sh'
-plan "push to main"                  "$ALL true true true"            push              ""    ""              "$docs"
+plan "push to main"                  "winui=true $ALL true true true"            push              ""    ""              "$docs"
 plan "dispatch, default"             "$ALL true false false"          workflow_dispatch ""    ""              ""
 plan "dispatch, all"                 "$ALL true false false"          workflow_dispatch ""    ""              ""   all
 plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
@@ -107,7 +141,16 @@ plan "draft, full and iPad"          "ios=true $ALL true true false" pull_reques
 plan "draft, iPad"                   "$LINUX false false false" pull_request true ios-simulator "$core"
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
-plan "push ignores iPad label"       "$ALL true true true" push "" ios-simulator "$core"
+winui=crates/aluminium-winui-setup/pin/packages.txt
+plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
+plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
+for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} .github/workflows/ci.yml \
+  .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
+  plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
+done
+plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
+plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
 
 # Notices go to the log. Only the plan itself goes to GITHUB_OUTPUT.
@@ -152,8 +195,31 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
   || fail "ci-ok does not need every required job"
+# Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
+# each.
+jobs=$(awk '/^jobs:/{on=1; next} on && /^  [a-z][a-z_-]*:$/{sub(":", ""); print $1}' "$workflow")
+for job in $jobs; do
+  [[ $job == ci-ok ]] && continue
+  grep -qE "needs: \[(.*, )?$job[],]" <<<"$block" || fail "ci-ok does not need $job"
+  grep -qE "^REQUIRED=\((.* )?$job[ )]" "$here/ci-ok.sh" || fail "ci-ok.sh does not require $job"
+done
+# Linux's three other configurations are tested, each in one part, and a test
+# that fails is never waved through.
+test_job=$(awk '/^  test:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+for run in 'cargo test -p aluminium-gtk --no-default-features --locked' \
+  'cargo test -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
+  'cargo test "${packages[@]}" --locked'; do
+  grep -qF -- "$run" <<<"$test_job" || fail "the test job does not run: $run"
+done
+[[ $(grep -oE "cancelled\(\) && matrix.part == '[a-z]+'" <<<"$test_job" | cut -d"'" -f2 | xargs) == "gtk core core" ]] \
+  || fail "the three configurations are not in the parts gtk, core and core"
+# Only main saves the cache, and only at the end: it must not run out of time.
+check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
+  || fail "check has no more time on main than on a pull request"
+if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
   fail "the workflow filters on a label event"

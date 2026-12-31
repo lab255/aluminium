@@ -166,6 +166,8 @@ fn owner(shared: &Rc<Shared>) -> Option<HWND> {
     };
     match hwnd {
         Ok(hwnd) => {
+            // It has the focus while its menu is open.
+            super::input_method::keep_out(hwnd);
             shared.appliance.tray.borrow_mut().owner = hwnd;
             Some(hwnd)
         }

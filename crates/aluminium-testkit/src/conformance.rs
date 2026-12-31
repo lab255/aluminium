@@ -1897,10 +1897,14 @@ fn selectable() -> Scenario {
 }
 
 fn ime_app() -> App {
-    ime_with_text("draft")
+    ime_with_text("draft", None)
 }
 
-fn ime_with_text(initial: &'static str) -> App {
+/// An input the app shows its own text in, `initial` at first. With
+/// `answered`, the app writes "reset" when it hears that (provisional) text:
+/// a write during the composition, and no press, which on some platforms ends
+/// the composition first.
+fn ime_with_text(initial: &'static str, answered: Option<&'static str>) -> App {
     window("IME", move || {
         let text = signal(String::from(initial));
         let edits = signal(0);
@@ -1913,7 +1917,12 @@ fn ime_with_text(initial: &'static str) -> App {
                 TextInput::new()
                     .placeholder("Compose here")
                     .text(move || text.get())
-                    .on_input(move |_| edits.update(|e| *e += 1)),
+                    .on_input(move |typed| {
+                        edits.update(|e| *e += 1);
+                        if Some(typed.as_str()) == answered {
+                            text.set("reset".to_string());
+                        }
+                    }),
             )
             .child(Text::dynamic(move || {
                 format!("value {:?} edits {}", text.get(), edits.get())
@@ -1970,12 +1979,13 @@ fn ime_primary_return() -> Scenario {
 /// during the composition is then applied (the coordinator's rule: a
 /// cancel applies the held write).
 fn ime_cancel() -> Scenario {
-    Scenario::new("ime-cancel", ime_app)
+    Scenario::new("ime-cancel", || ime_with_text("draft", Some("か")))
         .focus(Locator::placeholder("Compose here"))
         // Replace the whole selection. Clearing the marked range need
         // not restore the selected "draft".
         .compose(Locator::placeholder("Compose here"), "か")
-        .click("Reset")
+        .expect_shown("value \"reset\" edits 1")
+        .expect_text(Locator::placeholder("Compose here"), "か")
         .cancel_composition(Locator::placeholder("Compose here"))
         .expect_text(Locator::placeholder("Compose here"), "reset")
         .snapshot("cancelled")
@@ -1985,13 +1995,15 @@ fn ime_cancel() -> Scenario {
 /// wins over a concurrent write even when the two strings compare equal.
 fn ime_reconvert() -> Scenario {
     let field = || Locator::placeholder("Compose here");
-    Scenario::new("ime-reconvert", || ime_with_text("東京"))
-        .focus(field())
-        .compose(field(), "とうきょう")
-        .click("Reset")
-        .commit_composition(field(), "東京")
-        .expect_text(field(), "東京")
-        .expect_shown("value \"reset\" edits 2")
+    Scenario::new("ime-reconvert", || {
+        ime_with_text("東京", Some("とうきょう"))
+    })
+    .focus(field())
+    .compose(field(), "とうきょう")
+    .expect_shown("value \"reset\" edits 1")
+    .commit_composition(field(), "東京")
+    .expect_text(field(), "東京")
+    .expect_shown("value \"reset\" edits 2")
 }
 
 /// `WindowScaleChanged`: at scale 1.5 the core snaps frame edges to the

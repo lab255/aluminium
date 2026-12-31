@@ -2,7 +2,7 @@
 
 use super::{run, tagged, IDIOMS};
 use crate::components::content::{
-    tags, EmptyState, List, ListRow, SubtitleAccessibility, TYPEAHEAD_TIMEOUT_MS,
+    tags, Activation, EmptyState, List, ListRow, SubtitleAccessibility, TYPEAHEAD_TIMEOUT_MS,
 };
 use crate::headless::HeadlessUi;
 use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId, WidgetKind};
@@ -146,6 +146,7 @@ fn arrow_keys_move_a_single_selection_and_return_activates_it() {
             Some(list),
             "{name}: the click focuses the list"
         );
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
         click(&mut ui, "vm 2", Modifiers::NONE, 2);
         assert_eq!(log.borrow().activated, vec![vec![1], vec![2]], "{name}");
         // In single selection, Command-click and Shift-click just select.
@@ -611,6 +612,85 @@ fn arrow_keys_start_from_a_selection_the_app_changed() {
     }
 }
 
+/// A double click is two clicks of one row. When the first one's handler
+/// brings another row under the pointer, the second selects that row and
+/// does not activate it, also if the change rebuilt the list. The next
+/// double click there activates it.
+#[test]
+fn the_second_click_of_another_row_is_no_double_click() {
+    for rebuilt in [false, true] {
+        let items = signal(vms(5));
+        let selection = signal(None::<u32>);
+        let log = Shared::default();
+        let l = log.clone();
+        let mut ui = ui_for(Theme::system(), move || {
+            crate::reactive::effect(move || {
+                if selection.get() == Some(3) {
+                    items.update(|items| items.retain(|vm| vm.id != 3));
+                }
+            });
+            let l = l.clone();
+            if !rebuilt {
+                return single_list(items, selection, l);
+            }
+            crate::view::Dyn::new(move || {
+                let now = signal(items.get());
+                single_list(now, selection, l.clone())
+            })
+            .into()
+        });
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
+        click(&mut ui, "vm 2", Modifiers::NONE, 2);
+        assert_eq!(log.borrow().activated, [[2]], "rebuilt: {rebuilt}");
+        let third = ui.absolute_frame(row_widget(&ui, "vm 3"));
+        click(&mut ui, "vm 3", Modifiers::NONE, 1);
+        assert_eq!(ui.absolute_frame(row_widget(&ui, "vm 4")), third);
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(selection.get(), Some(4), "rebuilt: {rebuilt}");
+        assert_eq!(log.borrow().activated, [[2]], "rebuilt: {rebuilt}");
+        click(&mut ui, "vm 4", Modifiers::NONE, 1);
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(log.borrow().activated, [[2], [4]], "rebuilt: {rebuilt}");
+    }
+}
+
+/// The first press is on the blank space below the rows, and a row comes
+/// under the pointer before the second: it was pressed once.
+#[test]
+fn a_press_on_blank_space_is_no_first_click_of_a_double_click() {
+    let items = signal(vms(4));
+    let selection = signal(None::<u32>);
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(items, selection, l.clone())
+    });
+    let row = row_widget(&ui, "vm 4");
+    let (f, window) = (ui.absolute_frame(row), ui.window_of(row));
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    // Clicked before, row 4 is forgotten when it leaves the list.
+    for before in [false, true] {
+        if before {
+            click(&mut ui, "vm 4", Modifiers::NONE, 1);
+        }
+        items.set(vms(3));
+        ui.flush();
+        ui.pointer_down_with(window, x, y, PointerButton::Primary, Modifiers::NONE, 1);
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        items.set(vms(4));
+        ui.flush();
+        click(&mut ui, "vm 4", Modifiers::NONE, 2);
+        assert_eq!(selection.get(), Some(4));
+        assert!(
+            log.borrow().activated.is_empty(),
+            "clicked before: {before}"
+        );
+    }
+    click(&mut ui, "vm 4", Modifiers::NONE, 1);
+    click(&mut ui, "vm 4", Modifiers::NONE, 2);
+    assert_eq!(log.borrow().activated, [[4]]);
+}
+
 /// A modified double click edits the selection and activates nothing.
 #[test]
 fn a_modified_double_click_does_not_activate() {
@@ -628,6 +708,247 @@ fn a_modified_double_click_does_not_activate() {
             "{modifiers:?}: {:?}",
             log.borrow().activated
         );
+    }
+}
+
+/// A list of 20 rows with a button in each, and what it activated.
+fn pressed_list(
+    activation: Activation,
+    items: Signal<Vec<Vm>>,
+    selection: Signal<Option<u32>>,
+) -> (HeadlessUi, Shared) {
+    let log = Shared::default();
+    let l = log.clone();
+    let ui = ui_for(Theme::system(), move || {
+        let l = l.clone();
+        List::new(
+            move || items.get(),
+            |vm| vm.id,
+            |vm: &Vm| row(vm).accessory(Button::new(format!("stop {}", vm.id))),
+        )
+        .selection(selection)
+        .activation(activation)
+        .on_activate(move |ids| l.borrow_mut().activated.push(ids))
+        .into()
+    });
+    (ui, log)
+}
+
+/// The middle of a row, clear of its button.
+fn middle(ui: &HeadlessUi, title: &str) -> (f32, f32) {
+    let f = ui.absolute_frame(row_widget(ui, title));
+    (f.x + f.width / 2.0, f.y + f.height / 2.0)
+}
+
+/// The press that activates, by a list's activation: held down.
+fn hold(ui: &mut HeadlessUi, (x, y): (f32, f32), activation: Activation) {
+    let window = ui.window_of(list_widget(ui));
+    let count = if activation == Activation::SingleClick {
+        1
+    } else {
+        ui.pointer_down(window, x, y, PointerButton::Primary);
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        2
+    };
+    ui.pointer_down_with(window, x, y, PointerButton::Primary, Modifiers::NONE, count);
+}
+
+fn let_go(ui: &mut HeadlessUi, (x, y): (f32, f32)) {
+    let window = ui.window_of(list_widget(ui));
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+const ACTIVATIONS: [Activation; 2] = [Activation::SingleClick, Activation::DoubleClick];
+
+/// The press selects, and the release on the row pressed activates it, as
+/// in a native table: also back on it, and not on another row, on a control
+/// in the row or outside.
+#[test]
+fn a_row_is_activated_at_the_release_on_it() {
+    for activation in ACTIVATIONS {
+        let selection = signal(None::<u32>);
+        let (mut ui, log) = pressed_list(activation, signal(vms(4)), selection);
+        let window = ui.window_of(list_widget(&ui));
+        let (at, other) = (middle(&ui, "vm 2"), middle(&ui, "vm 3"));
+        let row = ui.absolute_frame(row_widget(&ui, "vm 2"));
+        let stop = ui.absolute_frame(ui.find_by_text("stop 2").unwrap());
+        let ends = [
+            ("on it", at, true),
+            ("elsewhere on it", (row.x + 1.0, row.y + 1.0), true),
+            ("on another row", other, false),
+            ("on its button", (stop.x + 2.0, stop.y + 2.0), false),
+            (
+                "on blank space",
+                (at.0, middle(&ui, "vm 4").1 + 60.0),
+                false,
+            ),
+            ("out of the window", (-50.0, at.1), false),
+        ];
+        for (name, end, activates) in ends {
+            for way in [vec![end], vec![other, (at.0, -90.0), end]] {
+                selection.set(None);
+                log.borrow_mut().activated.clear();
+                hold(&mut ui, at, activation);
+                assert_eq!(selection.get(), Some(2), "selected at the press");
+                assert!(log.borrow().activated.is_empty(), "{name}: at the press");
+                way.iter()
+                    .for_each(|to| ui.pointer_move(window, to.0, to.1));
+                let_go(&mut ui, end);
+                let expected = if activates { vec![vec![2]] } else { vec![] };
+                assert_eq!(log.borrow().activated, expected, "{activation:?}, {name}");
+                assert_eq!(selection.get(), Some(2));
+            }
+        }
+        // The pointer was taken away, and the release after that is of
+        // another press: the context menu's, on macOS.
+        log.borrow_mut().activated.clear();
+        hold(&mut ui, at, activation);
+        ui.pointer_cancel();
+        let_go(&mut ui, at);
+        let control = Modifiers::CONTROL;
+        ui.pointer_down_with(window, at.0, at.1, PointerButton::Primary, control, 1);
+        let_go(&mut ui, at);
+        assert!(log.borrow().activated.is_empty());
+        // A modified click only selects.
+        for modifiers in [Modifiers::PRIMARY, Modifiers::SHIFT, Modifiers::ALT] {
+            for count in [1, 2] {
+                ui.pointer_down_with(window, at.0, at.1, PointerButton::Primary, modifiers, count);
+                let_go(&mut ui, at);
+            }
+        }
+        assert!(log.borrow().activated.is_empty());
+        // A third click activates nothing again.
+        hold(&mut ui, at, activation);
+        let_go(&mut ui, at);
+        ui.pointer_down_with(
+            window,
+            at.0,
+            at.1,
+            PointerButton::Primary,
+            Modifiers::NONE,
+            3,
+        );
+        let_go(&mut ui, at);
+        assert_eq!(log.borrow().activated, [[2]]);
+    }
+}
+
+/// What the rows do between the press and the release: the click is of the
+/// row pressed, where it is by then.
+#[test]
+fn a_click_is_of_the_row_pressed_wherever_it_is_by_the_release() {
+    for activation in ACTIVATIONS {
+        let items = signal(vms(4));
+        let (mut ui, log) = pressed_list(activation, items, signal(None));
+        let (first, second) = (middle(&ui, "vm 1"), middle(&ui, "vm 2"));
+        let reversed = || items.update(|items| items.reverse());
+        let nothing: [[u32; 1]; 0] = [];
+        // It moved, and another row is under the pointer.
+        hold(&mut ui, second, activation);
+        reversed();
+        ui.flush();
+        assert_eq!(middle(&ui, "vm 3"), second);
+        let_go(&mut ui, second);
+        assert_eq!(log.borrow().activated, nothing);
+        // It moved, and the pointer with it.
+        reversed();
+        ui.flush();
+        hold(&mut ui, second, activation);
+        reversed();
+        ui.flush();
+        let there = middle(&ui, "vm 2");
+        let_go(&mut ui, there);
+        assert_eq!(log.borrow().activated, [[2]]);
+        log.borrow_mut().activated.clear();
+        // It went, and the next one came there; also if it comes back.
+        reversed();
+        ui.flush();
+        for back in [false, true] {
+            hold(&mut ui, first, activation);
+            items.update(|items| items.retain(|vm| vm.id != 1));
+            ui.flush();
+            assert_eq!(middle(&ui, "vm 2"), first);
+            if back {
+                items.set(vms(4));
+                ui.flush();
+            }
+            let_go(&mut ui, first);
+            assert_eq!(log.borrow().activated, nothing, "back: {back}");
+            items.set(vms(4));
+            ui.flush();
+        }
+        // It was disabled.
+        let disabled = signal(false);
+        let l = log.clone();
+        let mut ui = ui_for(Theme::system(), move || {
+            let l = l.clone();
+            let items = move || vec![(1, disabled.get())];
+            List::new(items, |vm| vm.0, |vm| ListRow::new("vm 1").disabled(vm.1))
+                .activation(activation)
+                .on_activate(move |ids| l.borrow_mut().activated.push(ids))
+                .into()
+        });
+        let at = middle(&ui, "vm 1");
+        hold(&mut ui, at, activation);
+        disabled.set(true);
+        ui.flush();
+        let_go(&mut ui, at);
+        assert_eq!(log.borrow().activated, nothing);
+    }
+}
+
+/// A row in part below the list's edge ends there: a release past the edge
+/// is outside, though the row's frame goes on.
+#[test]
+fn a_release_on_the_hidden_part_of_a_row_is_no_click() {
+    let (mut ui, log) = pressed_list(Activation::SingleClick, signal(vms(40)), signal(None));
+    let list = ui.absolute_frame(list_widget(&ui));
+    let edge = list.y + list.height;
+    let scroll = (ui.widgets.iter())
+        .find(|(_, w)| w.kind == WidgetKind::Scroll)
+        .map(|(id, _)| *id)
+        .unwrap();
+    // Row 20's middle is at the edge.
+    let (x, y) = middle(&ui, "vm 20");
+    ui.scroll_to(scroll, 0.0, y - edge);
+    assert_eq!(middle(&ui, "vm 20"), (x, edge));
+    hold(&mut ui, (x, edge - 6.0), Activation::SingleClick);
+    let_go(&mut ui, (x, edge + 6.0));
+    assert!(log.borrow().activated.is_empty());
+    hold(&mut ui, (x, edge - 6.0), Activation::SingleClick);
+    let_go(&mut ui, (x, edge - 4.0));
+    assert_eq!(log.borrow().activated, [[20]]);
+}
+
+/// The press selects, and an app that reads the selection round the list
+/// builds the list again before the release: still a click.
+#[test]
+fn a_list_rebuilt_by_its_selection_still_activates_at_the_release() {
+    for activation in ACTIVATIONS {
+        let (items, selection) = (signal(vms(4)), signal(None::<u32>));
+        let log = Shared::default();
+        let l = log.clone();
+        let builds = Rc::new(std::cell::Cell::new(0));
+        let b = builds.clone();
+        let mut ui = ui_for(Theme::system(), move || {
+            let (l, b) = (l.clone(), b.clone());
+            crate::view::Dyn::new(move || {
+                selection.get();
+                b.set(b.get() + 1);
+                let l = l.clone();
+                List::new(move || items.get(), |vm| vm.id, row)
+                    .selection(selection)
+                    .activation(activation)
+                    .on_activate(move |ids| l.borrow_mut().activated.push(ids))
+                    .into()
+            })
+            .into()
+        });
+        let at = middle(&ui, "vm 2");
+        hold(&mut ui, at, activation);
+        assert!(builds.get() > 1);
+        let_go(&mut ui, at);
+        assert_eq!(log.borrow().activated, [[2]], "{activation:?}");
     }
 }
 

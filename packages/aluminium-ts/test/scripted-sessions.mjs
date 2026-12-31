@@ -87,6 +87,7 @@ export const FAILING = [
   ['rejected', 'rejected', 3],
   ['unheard', 'rejected', 1],
   ['turned', 'rejected', 9],
+  ['refusals', 'refusals', 18],
   ['owned', 'owned', 7],
   ['mixups', 'mixups', 4],
 ];

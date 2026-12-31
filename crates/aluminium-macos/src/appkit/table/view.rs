@@ -422,17 +422,9 @@ define_class!(
         // whatever order AppKit keeps the row views in.
         #[unsafe(method_id(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
-            let layer = self.ivars().layer.borrow().clone();
-            // `point` is in the superview's coordinates, as the layer's
-            // `hitTest:` takes it in this view's.
-            let host = layer.and_then(|layer| {
-                let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
-                let layer_view: &NSView = &layer;
-                layer
-                    .hitTest(local)
-                    .filter(|hit| !std::ptr::eq::<NSView>(&**hit, layer_view))
-            });
-            match host {
+            // `point` is in the superview's coordinates.
+            let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+            match self.host_at(local) {
                 Some(hit) => Some(hit),
                 // SAFETY: the superclass implementation.
                 None => unsafe { msg_send![super(self), hitTest: point] },
@@ -514,11 +506,20 @@ define_class!(
 );
 
 impl AluTableView {
+    /// The hosted view at `point`, in this view's coordinates.
+    pub(super) fn host_at(&self, point: NSPoint) -> Option<Retained<NSView>> {
+        let layer = self.ivars().layer.borrow().clone()?;
+        let layer_view: &NSView = &layer;
+        layer
+            .hitTest(point)
+            .filter(|hit| !std::ptr::eq::<NSView>(&**hit, layer_view))
+    }
+
     pub(super) fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TableIvars {
             shared,
             id,
-            inner: RefCell::new(Inner::default()),
+            inner: RefCell::new(Inner::new()),
             count: Cell::new(0),
             estimate: Cell::new(24.0),
             syncing: Cell::new(false),

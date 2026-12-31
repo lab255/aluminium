@@ -887,6 +887,31 @@ and holds the app's writes until then. The input shows the text it reports. A
 `Text` later in the same batch is held like one during the composition. An
 input that is destroyed reports nothing.
 
+**Only widgets that take text have an input method**: the text inputs, and a
+cell grid and a web view, which look after their own. In every other widget,
+and in the window itself, a key is a key: Space presses the button, whatever
+input method is on, and no composition can begin there and lose its text when
+the focus moves. That includes lists, tables, a read-only log and a drawn
+`Select`: typing in a list or a table selects by the key pressed, not by
+composed text. (On Windows a native `Select` has one, since its combo box
+finds its items by the text typed, and a password field has none, as Windows
+itself has it.)
+
+Windows gives every window but its own push buttons an input context, so
+whatever makes a window of the Win32 backend that can have the focus calls
+`input_method::keep_out` where it makes it, unless that is `create_widget`,
+which does so itself.
+
+**A composition is over when its input loses the focus**, whether or not the
+input method says so to that input: some tell the end to whatever has the
+focus next. The end is reported once, and before the focus is. A number
+input, which commits when it loses the focus, commits then once, with the
+text the composition left. The app hears of all this when the focus change is
+done, not in the middle of it: its handler may move the focus itself. A `Text`
+that arrives before the core has heard the end is held like one during the
+composition, and a `Value` that arrives before it has heard a committed number
+is dropped: the user's number is the later one.
+
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
 `Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
@@ -3087,7 +3112,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 25: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 26: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3135,7 +3160,9 @@ appends `message` to `FileDialogOptions`. In bindings, `EventMask::ALL`
 covers reports only. Listening for downloads requires a separate bit
 because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
 and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
-(W7-0) adds `Prop::TextTabKey`.
+(W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
+`Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
+say more; backends see none of it.
 A message with any other version is refused
 with a version error.
 
@@ -3324,7 +3351,22 @@ event for the destroyed widget.
 estimate. The backend owns the scroll anchor (a row and its distance from
 the viewport's top, in `f64`, never sent) and restores it after every edit
 or height change; `AnchorRule` overrides it for one edit. Offsets are
-computed in `f64`; the protocol sends indexes, never offsets.
+computed in `f64`; the protocol sends indexes, never offsets. A released row
+keeps the height it was given until `ForgetRowHeights`, or until a new
+estimate equals it: from then on it follows the estimate.
+
+**Clicks.** A double click is two clicks of one row, whatever the platform
+counts by place and time: a first press on blank space, or on a row that its
+handlers moved or removed, does not count for the row that is there next.
+A click ends with the release, and only there does it activate a row: on the
+row that was pressed, if that one is still there under the same id. A release
+on another row, or on none, activates nothing; back on the row that was
+pressed it is a click, as with a button. The selection may come before the
+release: AppKit selects at the press, the others at the release. A list the
+core composes of surfaces keeps the same rule by itself, from the row's
+`Down` and `Up` ([Pointer events](#pointer-events)): it selects at the press,
+and activates at the `Up` whose place is on the row, in view and not on a
+control in it. After a `Cancel` there is no `Up`, and so no click.
 
 **Return.** A focused table claims plain Return only while `TableActivates`
 is true; otherwise the key goes on to the default button. The core updates
@@ -3351,7 +3393,11 @@ its own.
 
 **A core bug** (an index out of range, an empty column list, a wrong cell
 count, a revision that skips) panics in the headless reference. Native
-backends log once and ignore the message.
+backends log once and ignore the message: an `EditRows` or a `PutRows` is
+checked whole first, and applied whole or not at all. After a refused
+`EditRows` the backend is out of step: it keeps the rows it shows and logs no
+more, keeps for later what the core holds of each `PutRows`, and any later `Reset` that is
+valid but for the revisions it skips brings it back.
 
 ## Date and colour pickers
 

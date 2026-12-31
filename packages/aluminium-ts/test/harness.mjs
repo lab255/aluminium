@@ -26,3 +26,18 @@ export async function run() {
   console.log(`\n${tests.length - failed}/${tests.length} passed on ${runtime}`);
   if (failed > 0) process.exitCode = 1;
 }
+
+/**
+ * What `op` writes to a component: `{ id, name, value }` for each prop, with
+ * the number of a whole record (`Op::SetRecord`) as its `subject`, or as its
+ * `maybeSubject` where nobody knows whether it is another one.
+ */
+export function writes({ SetCompositeProp: prop, SetRecord: record }) {
+  if (prop) return [prop];
+  if (!record) return [];
+  const { id, subject, maybe, props } = record;
+  return [...props.map(([name, value]) => ({ id, name, value })), { id, name: maybe ? 'maybeSubject' : 'subject', value: { Int: subject } }];
+}
+
+/** The menu that `op` gives a node, as `{ id, entries }`. */
+export const menuIn = ({ SetContextMenu: menu, SetRecord: record }) => menu ?? (record && { id: record.id, entries: record.menu });

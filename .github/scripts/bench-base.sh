@@ -12,6 +12,9 @@
 # every pull request that adds a core API. Only the Criterion baselines are
 # shared, through CRITERION_HOME, which must be an absolute path.
 #
+# Run again with the same base it measures again and builds nothing: the
+# worktree and its target directory are still there.
+#
 # Exits 0 without benchmarking when there is no base commit or the base has
 # no benchmarks yet, printing why.
 set -euo pipefail
@@ -27,7 +30,15 @@ if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]] || ! git cat-file -e "$base_sha^{
   echo "::notice::no base commit to compare with"
   exit 0
 fi
-git worktree add --detach "$base_dir" "$base_sha"
+if [[ -e "$base_dir/.git" ]]; then
+  there=$(git -C "$base_dir" rev-parse HEAD)
+  if [[ "$there" != "$(git rev-parse "$base_sha^{commit}")" ]]; then
+    echo "::error::$base_dir has $there checked out, not the base $base_sha" >&2
+    exit 2
+  fi
+else
+  git worktree add --detach "$base_dir" "$base_sha"
+fi
 if [[ ! -f "$base_dir/crates/aluminium-testkit/benches/list.rs" ]]; then
   echo "::notice::the base has no benchmarks yet; nothing to compare"
   exit 0

@@ -257,6 +257,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 864557713
     },
@@ -363,6 +364,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 3565472930
     },
@@ -469,6 +471,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 3886582836
     },
@@ -537,6 +540,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 537749507
     },
@@ -642,6 +646,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 755256
     },
@@ -735,6 +740,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 3656636817
     },
@@ -839,6 +845,10 @@ export const schema = {
           "stream": false,
           "type": "Enum"
         }
+      ],
+      "record": [
+        "items",
+        "selected"
       ],
       "slots": [],
       "tag": 1049176909
@@ -945,6 +955,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 3935905351
     },
@@ -1029,6 +1040,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 2697897479
     },
@@ -1158,6 +1170,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 2608119836
     },
@@ -1287,6 +1300,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 759828932
     },
@@ -1373,6 +1387,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1398226719
     },
@@ -1411,6 +1426,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1263386310
     },
@@ -1651,6 +1667,9 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [
+        "value"
+      ],
       "slots": [],
       "tag": 1262870987
     },
@@ -1788,6 +1807,9 @@ export const schema = {
           "stream": false,
           "type": "Enum"
         }
+      ],
+      "record": [
+        "value"
       ],
       "slots": [],
       "tag": 3627380174
@@ -2016,6 +2038,9 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [
+        "value"
+      ],
       "slots": [],
       "tag": 1595554146
     },
@@ -2195,6 +2220,9 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [
+        "value"
+      ],
       "slots": [],
       "tag": 341895786
     },
@@ -2301,6 +2329,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2414,6 +2443,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2556,6 +2586,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2590,6 +2621,7 @@ export const schema = {
           "type": "Length"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2695,6 +2727,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2734,6 +2767,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2788,6 +2822,7 @@ export const schema = {
           "type": "Enum"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2859,6 +2894,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -2975,6 +3011,7 @@ export const schema = {
           "type": "Int"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -3055,6 +3092,7 @@ export const schema = {
           "type": "Int"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -3149,6 +3187,7 @@ export const schema = {
           "type": "Int"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1597816314
     },
@@ -3212,6 +3251,7 @@ export const schema = {
           "type": "Length"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -3810,6 +3850,11 @@ export const schema = {
           "stream": true,
           "type": "Record"
         }
+      ],
+      "record": [
+        "items",
+        "selected",
+        "accessoryKeys"
       ],
       "slots": [
         {
@@ -4604,6 +4649,11 @@ export const schema = {
           "type": "Record"
         }
       ],
+      "record": [
+        "columns",
+        "items",
+        "selected"
+      ],
       "slots": [
         {
           "aside": true,
@@ -4676,6 +4726,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 2285939763
     },
@@ -4783,6 +4834,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 784896431
     },
@@ -4870,6 +4922,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 4098143159
     },
@@ -4911,6 +4964,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -4991,6 +5045,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -5248,6 +5303,9 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [
+        "url"
+      ],
       "slots": [],
       "tag": 2945439788
     },
@@ -5323,6 +5381,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1907237612
     },
@@ -5633,6 +5692,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 3026363169
     },
@@ -5698,6 +5758,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1759955728
     },
@@ -5876,6 +5937,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -6056,6 +6118,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [],
       "tag": 1041509726
     },
@@ -6226,6 +6289,7 @@ export const schema = {
           "type": "Bool"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -6404,6 +6468,11 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [
+        "items",
+        "footer",
+        "selected"
+      ],
       "slots": [
         {
           "aside": true,
@@ -6503,6 +6572,7 @@ export const schema = {
           "type": "Text"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -6549,6 +6619,7 @@ export const schema = {
           "type": "OptText"
         }
       ],
+      "record": [],
       "slots": [
         {
           "aside": false,
@@ -7111,7 +7182,7 @@ export const schema = {
     "Figures",
     "TextTabKey"
   ],
-  "protocolVersion": 25,
+  "protocolVersion": 26,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -7498,6 +7569,41 @@ export const schema = {
                 "error": {
                   "TYPENAME": "OpError"
                 }
+              },
+              {
+                "batch": {
+                  "OPTION": {
+                    "TYPENAME": "BatchId"
+                  }
+                }
+              },
+              {
+                "op": "U32"
+              },
+              {
+                "node": {
+                  "OPTION": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
+              },
+              {
+                "request": {
+                  "OPTION": "U64"
+                }
+              },
+              {
+                "lost": "U32"
+              },
+              {
+                "stale": {
+                  "SEQ": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
+              },
+              {
+                "name": "STR"
               }
             ]
           }
@@ -7618,6 +7724,16 @@ export const schema = {
           "Dark": "UNIT"
         }
       }
+    },
+    "BatchId": {
+      "STRUCT": [
+        {
+          "generation": "U64"
+        },
+        {
+          "number": "U64"
+        }
+      ]
     },
     "ButtonRole": {
       "ENUM": {
@@ -10106,6 +10222,107 @@ export const schema = {
             ]
           }
         },
+        "34": {
+          "Batch": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "BatchId"
+                }
+              }
+            ]
+          }
+        },
+        "35": {
+          "SetRecord": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "subject": "U64"
+              },
+              {
+                "maybe": "BOOL"
+              },
+              {
+                "props": {
+                  "SEQ": {
+                    "TUPLE": [
+                      "STR",
+                      {
+                        "TYPENAME": "Value"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "menu": {
+                  "SEQ": {
+                    "TYPENAME": "MenuEntrySpec"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "36": {
+          "Unreadable": {
+            "STRUCT": [
+              {
+                "op": "STR"
+              },
+              {
+                "prop": {
+                  "OPTION": "STR"
+                }
+              },
+              {
+                "node": {
+                  "OPTION": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
+              },
+              {
+                "window": {
+                  "OPTION": {
+                    "TYPENAME": "WindowId"
+                  }
+                }
+              },
+              {
+                "request": {
+                  "OPTION": "U64"
+                }
+              },
+              {
+                "error": "STR"
+              }
+            ]
+          }
+        },
+        "37": {
+          "RemoveChildren": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "also": {
+                  "SEQ": {
+                    "TYPENAME": "NodeId"
+                  }
+                }
+              }
+            ]
+          }
+        },
         "4": {
           "RemoveNode": {
             "STRUCT": [
@@ -10333,6 +10550,28 @@ export const schema = {
                 "reason": "STR"
               }
             ]
+          }
+        },
+        "24": {
+          "BadBatch": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "25": {
+          "BadRecord": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "26": {
+          "Unreadable": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "27": {
+          "WindowKept": {
+            "NEWTYPE": {
+              "TYPENAME": "WindowId"
+            }
           }
         },
         "3": {

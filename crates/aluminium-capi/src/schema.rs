@@ -588,6 +588,7 @@ pub fn composites() -> Value {
                 "clientProps": spec.client_props,
                 "outerLayout": spec.outer_layout,
                 "contextMenu": spec.context_menu,
+                "record": spec.record,
             })
         })
         .collect();

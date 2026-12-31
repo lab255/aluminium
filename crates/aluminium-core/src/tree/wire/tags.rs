@@ -50,6 +50,10 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::CancelDownload { .. } => 31,
         Op::EndDownloads => 32,
         Op::Announce { .. } => 33,
+        Op::Batch { .. } => 34,
+        Op::SetRecord { .. } => 35,
+        Op::Unreadable { .. } => 36,
+        Op::RemoveChildren { .. } => 37,
     }
 }
 
@@ -143,6 +147,10 @@ pub(super) fn index_op_error(value: &OpError) -> u8 {
         OpError::WrongKind { .. } => 21,
         OpError::Unsupported(..) => 22,
         OpError::Font { .. } => 23,
+        OpError::BadBatch(..) => 24,
+        OpError::BadRecord(..) => 25,
+        OpError::Unreadable(..) => 26,
+        OpError::WindowKept(..) => 27,
     }
 }
 
@@ -1040,8 +1048,43 @@ fn every_variant_encodes_as_its_declaration_index() {
             message: String::new(),
             priority: AnnouncementPriority::Polite,
         },
+        Op::Batch {
+            id: BatchId {
+                generation: 1,
+                number: 1,
+            },
+        },
+        Op::SetRecord {
+            id: NodeId(1),
+            subject: 0,
+            maybe: false,
+            props: Vec::new(),
+            menu: Vec::new(),
+        },
+        Op::Unreadable {
+            op: String::new(),
+            prop: None,
+            node: None,
+            window: None,
+            request: None,
+            error: String::new(),
+        },
+        Op::RemoveChildren {
+            id: NodeId(1),
+            also: Vec::new(),
+        },
     ];
-    assert_eq!(samples.len(), 34, "one sample per variant of Op");
+    assert_eq!(samples.len(), 38, "one sample per variant of Op");
+    let names = crate::tree::OP_NAMES;
+    for value in &samples {
+        // The variant's name is the one in JSON, as no variant is renamed.
+        let debug = format!("{value:?}");
+        let key = debug.split([' ', '{', '(']).next().unwrap();
+        let name = value.name();
+        assert!(names.contains(&key), "{key}");
+        assert_eq!(name.strip_prefix("Op::"), Some(key));
+    }
+    assert_eq!(names.len(), samples.len());
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -1064,6 +1107,13 @@ fn every_variant_encodes_as_its_declaration_index() {
         AppEvent::Timer { id: 0 },
         AppEvent::Rejected {
             error: OpError::ZeroDuration,
+            batch: None,
+            op: 0,
+            node: None,
+            request: None,
+            lost: 0,
+            stale: Vec::new(),
+            name: String::new(),
         },
         AppEvent::Alert {
             id: 0,
@@ -1270,8 +1320,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             family: String::new(),
             reason: String::new(),
         },
+        OpError::BadBatch(String::new()),
+        OpError::BadRecord(String::new()),
+        OpError::Unreadable(String::new()),
+        OpError::WindowKept(WindowId(0)),
     ];
-    assert_eq!(samples.len(), 24, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 28, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -3797,7 +3851,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            25, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            26, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3809,7 +3863,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[25, 62, 2, 3, 0, 4, 1, 5],
+        &[26, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3820,36 +3874,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[25, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[26, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[25, 50, 2, 3],
+        &[26, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[25, 51, 2, 4],
+        &[26, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[25, 1]);
-    check(WebDownloadAnswer::Refuse, &[25, 2]);
+    check(WebDownloadAnswer::Export, &[26, 1]);
+    check(WebDownloadAnswer::Refuse, &[26, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[25, 1, 0, 1, b'x'],
+        &[26, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[25, 2, 4, 1, b'!'],
+        &[26, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[25, 3]);
+    check(WebDownloadState::Cancelled, &[26, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[25, index as u8]);
+        check(reason, &[26, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3860,33 +3914,88 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[25, 30, 2, 3, 1, 1, 1, b'n'],
+        &[26, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[25, 0, 0, 1, b'x', 0],
+        &[26, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[25, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[25, 31, 2, 3]);
-    check(Op::EndDownloads, &[25, 32]);
+    check(DownloadAnswer::Refuse, &[26, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[26, 31, 2, 3]);
+    check(Op::EndDownloads, &[26, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[25, 33, 1, 2, 1, b'm', 1],
+        &[26, 33, 1, 2, 1, b'm', 1],
     );
+    let batch = BatchId {
+        generation: 2,
+        number: 300,
+    };
+    check(Op::Batch { id: batch }, &[26, 34, 2, 0xac, 2]);
+    check(
+        Op::SetRecord {
+            id,
+            subject: 300,
+            maybe: true,
+            props: vec![("p".into(), Value::Bool(true))],
+            menu: vec![MenuEntrySpec::Separator],
+        },
+        &[26, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
+    );
+    check(
+        Op::Unreadable {
+            op: "o".into(),
+            prop: Some("p".into()),
+            node: Some(id),
+            window: Some(WindowId(3)),
+            request: Some(4),
+            error: "e".into(),
+        },
+        &[26, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
+    );
+    check(
+        Op::RemoveChildren {
+            id,
+            also: vec![NodeId(3), NodeId(300)],
+        },
+        &[26, 37, 2, 2, 3, 0xac, 2],
+    );
+    check(
+        AppEvent::Rejected {
+            error: OpError::BadBatch("w".into()),
+            batch: Some(batch),
+            op: 5,
+            node: Some(id),
+            request: Some(6),
+            lost: 7,
+            stale: vec![id, NodeId(3)],
+            name: "n".into(),
+        },
+        &[
+            26, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
+        ],
+    );
+    for (error, bytes) in [
+        (OpError::BadRecord("w".into()), [25, 1, b'w'].as_slice()),
+        (OpError::Unreadable("w".into()), &[26, 1, b'w']),
+        (OpError::WindowKept(WindowId(9)), &[27, 9]),
+    ] {
+        check(error, &[&[26], bytes].concat());
+    }
     check(
         Mutation::Announce {
             window: None,
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[25, 32, 0, 1, b'm', 0],
+        &[26, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -3900,7 +4009,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            25, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            26, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -3908,6 +4017,6 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[25, 31, 3, 3],
+        &[26, 31, 3, 3],
     );
 }

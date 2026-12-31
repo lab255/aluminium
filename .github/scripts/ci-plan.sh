@@ -3,9 +3,16 @@
 #
 #   oses=<JSON list>     the runner images `check` (and `native`) run on
 #   ios=true             run iPad conformance in native (macos-26)
+#   tests=<JSON list>    the parts of the `test` job on those images: each with
+#                        its image (os), name (part) and the packages it
+#                        tests
 #   native=true|false    whether the native jobs run
 #   bench=true|false     whether the benchmarks run
 #   selftest=true|false  whether the benchmark check's 2x self-test runs
+#   winui=true           run the WinUI packaging job: on every push to main,
+#                        and on a pull request, a draft too, that changes alu,
+#                        the WinUI crates or scripts, or ci.yml. What reaches
+#                        it otherwise (Cargo.lock) is found on main
 #   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
 #                        builds the visual runner, `native` only takes the
 #                        captures, and ci-ok fails, as nothing was tested
@@ -21,7 +28,7 @@
 #                          under docs/ or a top-level *.md file
 #   pull request, ready    everything (benchmarks only when code changes)
 #   draft with `full-ci`   the same as ready
-#   other drafts           check on Linux only: no macOS, no Windows, no
+#   other drafts           check and test on Linux only: no macOS, no Windows, no
 #                          native jobs, no benchmarks
 #   plus `ios-simulator`   run the iPad suite if macOS native is already
 #                          planned (pull requests only)
@@ -41,18 +48,38 @@ ALL='["macos-26","ubuntu-26.04","windows-2025"]'
 LINUX='["ubuntu-26.04"]'
 MACOS='["macos-26"]'
 
+# One part that tests everything, except on Linux, which tests three more
+# configurations: there three parts of about the same length. A part names the
+# features that the rest of the workspace turns on (test-parts.sh).
+tests() { # oses
+  jq -c 'map(. as $os
+    | if startswith("ubuntu") then
+        {part: "gtk", packages: "-p aluminium-gtk --features aluminium-core/wire"},
+        {part: "core", packages: "-p aluminium-core --features wire"},
+        {part: "rest", packages: "--workspace --exclude aluminium-gtk --exclude aluminium-core"}
+      else {part: "all", packages: "--workspace"} end
+    | {os: $os} + .)' <<<"$1"
+}
+
 changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
 # Code a benchmark measures, or the benchmark machinery.
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
+winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
 
 emit() { # oses native bench selftest reason
   echo "plan: oses=$1 native=$2 bench=$3 selftest=$4 ($5)" >&2
+  printf 'tests=%s\n' "$(tests "$1")"
   printf 'oses=%s\nnative=%s\nbench=%s\nselftest=%s\n' "$1" "$2" "$3" "$4"
 }
+
+if [[ ${EVENT:-} == push ]] || { [[ ${EVENT:-} == pull_request ]] && winui_changed; }; then
+  echo "plan: WinUI packaging" >&2
+  echo "winui=true"
+fi
 
 case ${EVENT:-} in
   push)

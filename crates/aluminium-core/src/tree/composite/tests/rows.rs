@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn record(fields: &[(&str, Value)]) -> Value {
+pub(super) fn record(fields: &[(&str, Value)]) -> Value {
     Value::Record(
         fields
             .iter()
@@ -51,14 +51,14 @@ fn rows_of(kind: &str, build_rows: &str, titles: &[&str]) -> HeadlessUi {
     client(&ops)
 }
 
-fn apply(ui: &mut HeadlessUi, ops: &[Op]) {
+pub(super) fn apply(ui: &mut HeadlessUi, ops: &[Op]) {
     ui.core().apply_ops(ops).unwrap();
     ui.flush();
 }
 
 /// Which of `titles` are on screen: labels in a composed list, texts in
 /// the cells of a native one.
-fn on_screen(ui: &HeadlessUi, titles: &[&str]) -> String {
+pub(super) fn on_screen(ui: &HeadlessUi, titles: &[&str]) -> String {
     let table = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
     let in_table = |title: &str| {
         table.is_some_and(|(id, _)| {
@@ -142,17 +142,21 @@ use crate::tree::{
 
 /// The ways rows are shown: a kind, its `buildRows`, and whether the
 /// backend has tables.
-const WAYS: [(&str, &str, bool); 4] = [
+pub(super) const WAYS: [(&str, &str, bool); 4] = [
     ("List", "All", true),
     ("List", "Visible", true),
     ("Table", "Visible", true),
     ("Table", "Visible", false),
 ];
 
-/// A client of a backend with or without tables, whose window is node 1.
-fn client_on(tables: bool, ops: &[Op]) -> HeadlessUi {
+/// A client of a backend with or without tables (and pickers of its own), whose
+/// window is node 1.
+pub(super) fn client_on(tables: bool, ops: &[Op]) -> HeadlessUi {
     let capabilities = crate::protocol::Capabilities {
         tables,
+        date_picker: tables,
+        calendar: tables,
+        color_well: tables,
         ..headless_capabilities()
     };
     let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), capabilities);
@@ -175,7 +179,7 @@ fn name_column_of(kind: &str) -> Op {
 }
 
 /// A row whose one view the callback `factory` builds.
-fn view_row(kind: &str, key: &str, factory: i64) -> Value {
+pub(super) fn view_row(kind: &str, key: &str, factory: i64) -> Value {
     let view = Value::Int(factory);
     let shown = match kind {
         "Table" => {
@@ -192,7 +196,7 @@ fn view_row(kind: &str, key: &str, factory: i64) -> Value {
 }
 
 /// What the client heard since the last call, but for windows.
-fn heard(ui: &mut HeadlessUi) -> Vec<AppEvent> {
+pub(super) fn heard(ui: &mut HeadlessUi) -> Vec<AppEvent> {
     ui.flush();
     let events = ui.core().take_app_events().into_iter();
     events
@@ -201,7 +205,7 @@ fn heard(ui: &mut HeadlessUi) -> Vec<AppEvent> {
 }
 
 /// The cells asked for, the cells ended and the callbacks retired.
-fn cells(events: &[AppEvent]) -> (Vec<(CellKey, u64)>, Vec<CellKey>, Vec<u64>) {
+pub(super) fn cells(events: &[AppEvent]) -> (Vec<(CellKey, u64)>, Vec<CellKey>, Vec<u64>) {
     let (mut wanted, mut released, mut retired) = (vec![], vec![], vec![]);
     for event in events {
         match event {
@@ -523,7 +527,7 @@ fn set(id: u64, prop: Prop) -> Op {
     }
 }
 
-fn new_node(id: u64, kind: NodeKind) -> Op {
+pub(super) fn new_node(id: u64, kind: NodeKind) -> Op {
     Op::CreateNode {
         id: NodeId(id),
         kind,
@@ -988,7 +992,7 @@ pub(super) fn menu_of(id: u64, commands: &[&str]) -> Op {
 }
 
 /// The surface of the composed row showing `title`, or the native table.
-fn context_click(ui: &mut HeadlessUi, title: Option<&str>) -> bool {
+pub(super) fn context_click(ui: &mut HeadlessUi, title: Option<&str>) -> bool {
     let native = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
     if let Some(id) = native.map(|(id, _)| *id) {
         return match title {
@@ -1253,7 +1257,6 @@ fn a_command_of_a_row_menu_names_what_the_menu_was_opened_for() {
                 create(1, kind),
                 items(kind, &["ada", "bea"]),
                 menu_of(1, &["stop"]),
-                prop(1, "subject", Value::Int(3)),
             ];
             if kind != "Sidebar" {
                 ops.push(prop(1, "buildRows", text(build_rows)));
@@ -1261,7 +1264,11 @@ fn a_command_of_a_row_menu_names_what_the_menu_was_opened_for() {
             if kind == "Table" {
                 ops.push(name_column());
             }
-            ops.push(open(1));
+            let mut ops = whole(kind, 3, false, ops);
+            // After the kind is made and the way it builds its rows is set.
+            let record = ops.iter().position(|op| matches!(op, Op::SetRecord { .. }));
+            let record = ops.remove(record.expect("a record"));
+            ops.extend([record, open(1)]);
             let mut ui = client_on(tables, &ops);
             // The menu bar comes with it.
             let batch = ui.core().init();
@@ -1283,9 +1290,11 @@ fn a_command_of_a_row_menu_names_what_the_menu_was_opened_for() {
             assert!(context_click(&mut ui, Some("ada")), "{at}");
             ui.choose_context_menu_item(&["stop"]).unwrap();
             if asks {
-                ui.core()
-                    .apply_ops(&[prop(1, "subject", Value::Int(4))])
-                    .unwrap();
+                let mut other = vec![items(kind, &["ada", "bea"]), menu_of(1, &["stop"])];
+                if kind == "Table" {
+                    other.push(name_column());
+                }
+                ui.core().apply_ops(&whole(kind, 4, false, other)).unwrap();
                 ui.flush();
             }
             answer(&mut ui);
@@ -1333,9 +1342,14 @@ fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
             assert!(context_click(&mut ui, title), "{at}");
             let item = ui.context_menu_item(&["stop"]).expect("a menu").id;
             heard(&mut ui);
-            let subject = tell.then(|| prop(1, "subject", Value::Int(1)));
-            let mut ops: Vec<Op> = subject.into_iter().collect();
-            ops.push(items(kind, &["ada", "bea"]));
+            let mut ops = vec![items(kind, &["ada", "bea"])];
+            if tell {
+                ops.push(menu_of(1, &["stop"]));
+                if kind == "Table" {
+                    ops.push(name_column());
+                }
+                ops = whole(kind, 1, false, ops);
+            }
             apply(&mut ui, &ops);
             assert_eq!(ui.context_menu.is_none(), tell, "{at}");
             if tell {
@@ -1349,13 +1363,13 @@ fn an_open_row_menu_closes_when_its_node_stands_for_other_rows() {
     }
 }
 
-/// Wherever the word stands among the ops of the batch, those that build the
+/// Wherever the record stands among the ops of the batch, those that build the
 /// rows again too.
 #[test]
-fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
+fn a_row_menu_closes_wherever_the_record_stands_in_the_batch() {
     for way in WAYS {
         let (kind, build_rows, tables) = way;
-        for told in [None, Some(0), Some(1), Some(2), Some(3)] {
+        for told in [None, Some(0), Some(1), Some(2)] {
             let mut ops = vec![
                 commands(vec![command("stop", 5)]),
                 create(1, kind),
@@ -1376,12 +1390,17 @@ fn a_row_menu_closes_wherever_subject_stands_in_the_batch() {
             assert!(context_click(&mut ui, Some("ada")));
             let mut ops = vec![
                 prop(2, "controlSize", text("Small")),
-                items(kind, &["ada", "bea"]),
                 prop(1, "label", text("People")),
             ];
-            if let Some(at) = told {
-                ops.insert(at, prop(1, "subject", Value::Int(1)));
+            let mut rows = vec![items(kind, &["ada", "bea"])];
+            if told.is_some() {
+                rows.push(menu_of(1, &["stop"]));
+                if kind == "Table" {
+                    rows.push(name_column());
+                }
+                rows = whole(kind, 1, false, rows);
             }
+            ops.insert(told.unwrap_or(1), rows.remove(0));
             apply(&mut ui, &ops);
             let closed = ui.context_menu.is_none();
             assert_eq!(closed, told.is_some(), "{way:?}, told {told:?}");
@@ -1737,8 +1756,8 @@ fn cells_of_two_subjects_are_told_of_apart() {
         CellKey::new(widget, row, ColumnId(0), n)
     };
     let subject = |number| {
-        let op = prop(1, "subject", Value::Int(number));
-        core.apply_ops(&[op]).unwrap();
+        core.apply_ops(&whole("List", number, false, vec![]))
+            .unwrap();
     };
     let want = |n: u32| {
         // One callback for all: each it retires would come in between.
@@ -1793,10 +1812,13 @@ fn a_drag_does_not_hold_a_row_of_something_else() {
             assert_eq!(shown(&mut ui), [71, 72], "{way:?}");
             let table = table(&ui);
             let row = ui.table(table).row(0).unwrap().id;
-            let put = |ui: &mut HeadlessUi, view, subject: Option<i64>| {
+            let put = |ui: &mut HeadlessUi, view, subject: Option<u64>| {
                 let rows = Value::List(vec![view_row(way.0, "a", view)]);
                 let mut ops = vec![prop(1, "items", rows)];
-                ops.extend(subject.map(|n| prop(1, "subject", Value::Int(n))));
+                if let Some(subject) = subject {
+                    ops.push(name_column());
+                    ops = whole(way.0, subject, false, ops);
+                }
                 apply(ui, &ops);
             };
             ui.hold_row(table, row, true);
@@ -1830,12 +1852,17 @@ fn an_editor_does_not_stay_in_a_row_of_something_else() {
             let editor = ui.find_by_text("of red").unwrap();
             ui.focus(editor);
             heard(&mut ui);
-            let green = Value::List(vec![view_row(way.0, "a", 73)]);
-            let mut ops = vec![prop(1, "items", green)];
-            ops.extend_from_slice(others);
+            let record = |view: i64, subject: u64| {
+                let rows = Value::List(vec![view_row(way.0, "a", view)]);
+                let mut ops = vec![prop(1, "items", rows)];
+                if way.0 == "Table" {
+                    ops.push(name_column());
+                }
+                whole(way.0, subject, false, ops).remove(0)
+            };
             // The core takes it anywhere in the batch.
-            let at = if last { ops.len() } else { 0 };
-            ops.insert(at, prop(1, "subject", Value::Int(1)));
+            let mut ops = others.to_vec();
+            ops.insert(if last { ops.len() } else { 0 }, record(73, 1));
             apply(&mut ui, &ops);
             assert!(!ui.has_text("of red"), "{way:?}");
             let (wanted, ..) = cells(&heard(&mut ui));
@@ -1850,8 +1877,8 @@ fn an_editor_does_not_stay_in_a_row_of_something_else() {
                 let edited = Value::List(vec![view_row(way.0, "a", 74)]);
                 apply(&mut ui, &[prop(1, "items", edited)]);
                 assert_eq!(ui.focused(), Some(editor), "{way:?}");
-                // And the next subject finds it, the rows written before it.
-                apply(&mut ui, &[prop(1, "subject", Value::Int(2))]);
+                // And the next record finds it, with rows that are the same.
+                apply(&mut ui, &[record(74, 2)]);
                 assert!(!ui.has_text("of green"), "{way:?}");
                 let (wanted, ..) = cells(&heard(&mut ui));
                 let wanted: Vec<u64> = wanted.iter().map(|c| c.1).collect();
@@ -1862,7 +1889,7 @@ fn an_editor_does_not_stay_in_a_row_of_something_else() {
 }
 
 /// A client that cannot tell whether the rows are of something else says
-/// `maybeSubject`: the menu open on them closes and the events have the new
+/// `maybe`: the menu open on them closes and the events have the new
 /// number, while the editor in a row stays, with the focus and the text that
 /// an input method is composing there.
 #[test]
@@ -1883,9 +1910,17 @@ fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
         let editor = ui.find_by_text("of red").unwrap();
         ui.focus(editor);
         ui.compose_text(editor, " or not");
+        // The rows are the same: no edit of them.
+        let same = |subject: u64| {
+            let mut ops = vec![prop(1, "rows", Value::List(vec![])), menu_of(1, &["stop"])];
+            if way.0 == "Table" {
+                ops.push(name_column());
+            }
+            whole(way.0, subject, true, ops)
+        };
         let shown = ui.widget(editor).text.clone();
         heard(&mut ui);
-        apply(&mut ui, &[prop(1, "maybeSubject", Value::Int(1))]);
+        apply(&mut ui, &same(1));
         assert_eq!(ui.focused(), Some(editor), "{way:?}");
         assert_eq!(ui.widget(editor).text, shown, "{way:?}");
         assert!(ui.widget(editor).composing, "{way:?}");
@@ -1904,7 +1939,7 @@ fn an_editor_stays_in_a_row_that_may_be_of_something_else() {
         };
         assert!(click(&mut ui), "{way:?}");
         assert!(ui.context_menu_item(&["stop"]).is_some(), "{way:?}");
-        apply(&mut ui, &[prop(1, "maybeSubject", Value::Int(2))]);
+        apply(&mut ui, &same(2));
         assert!(ui.context_menu_item(&["stop"]).is_none(), "{way:?}");
         let shown = |events: Vec<AppEvent>| {
             events.into_iter().find_map(|e| match e {
@@ -2295,7 +2330,7 @@ fn a_list_first_shown_reports_a_key_it_has_no_row_for() {
 }
 
 /// The titles of the rows drawn selected.
-fn selected_titles(ui: &HeadlessUi) -> Vec<String> {
+pub(super) fn selected_titles(ui: &HeadlessUi) -> Vec<String> {
     let table = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
     if let Some((id, _)) = table {
         let table = ui.table(*id);

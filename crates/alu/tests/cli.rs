@@ -347,3 +347,43 @@ run({ title: 'Two rejections' }, () => Column());
         );
     }
 }
+
+/// `alu winui stage` fetches nothing before Microsoft's licence is accepted,
+/// and off Windows it says at once that it cannot work there.
+#[test]
+fn winui_stage_says_what_it_needs_before_it_fetches() {
+    let dir = scratch("winui-stage");
+    let output = Command::new(env!("CARGO_BIN_EXE_alu"))
+        .args(["winui", "stage"])
+        .arg(dir.join("app"))
+        .env("ALUMINIUM_WINUI_CACHE", dir.join("cache"))
+        .output()
+        .expect("spawn alu");
+    let error = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    let expected = if cfg!(windows) {
+        "--accept-microsoft-licence"
+    } else {
+        "on Windows only"
+    };
+    assert!(error.contains(expected), "{error}");
+    assert_eq!(fs::read_dir(&dir).expect("the scratch dir").count(), 0);
+}
+
+/// This alu has no runtime beside it.
+#[test]
+fn winui_check_names_what_is_missing() {
+    let output = Command::new(env!("CARGO_BIN_EXE_alu"))
+        .args(["winui", "check"])
+        .output()
+        .expect("spawn alu");
+    let error = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    let expected = if cfg!(windows) {
+        // The stage's list, which is looked for first.
+        "winui-files.txt is missing"
+    } else {
+        "WinUI runs on Windows only"
+    };
+    assert!(error.contains(expected), "{error}");
+}

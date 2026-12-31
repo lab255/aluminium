@@ -456,6 +456,14 @@ fn run_all() -> i32 {
     );
     let mut outcomes = Vec::new();
     for scenario in selected {
+        if mode == Mode::Native && scenario.composes() && !may_compose() {
+            println!(
+                "{} ... skipped: a composition makes Windows write to the user's registry; \
+                 set ALUMINIUM_TEST_COMPOSITION=1 to compose",
+                scenario.name
+            );
+            continue;
+        }
         print!("{} ... ", scenario.name);
         let _ = std::io::stdout().flush();
         let started = Instant::now();
@@ -533,6 +541,14 @@ fn run_all() -> i32 {
             i32::from(!verdict.passed())
         }
     }
+}
+
+/// Whether scenarios may compose natively: on Windows in CI, or where
+/// `ALUMINIUM_TEST_COMPOSITION=1` asks for it.
+fn may_compose() -> bool {
+    !cfg!(target_os = "windows")
+        || std::env::var_os("CI").is_some()
+        || std::env::var("ALUMINIUM_TEST_COMPOSITION").as_deref() == Ok("1")
 }
 
 fn timeout(simulator: bool) -> Duration {

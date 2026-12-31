@@ -6,7 +6,8 @@ engine and drives the exact same core as a Rust app: same node tree, same
 flexbox layout, same [backend protocol](BACKEND_CONTRACT.md), same native
 widgets. Signals, views and the reconciler are JavaScript; the UI they
 build lives in the core (see [Architecture](#architecture-tree-ops)). The
-same app, unchanged, also runs on [Node and Bun](#node-and-bun). This
+same app, unchanged, also runs on [Node and Bun](#node-and-bun), where an app may also be
+written [with React](REACT.md). This
 document covers the TS runtime, the `alu` CLI and the Node and Bun hosts;
 for signals
 and dynamic views see [REACTIVITY.md](REACTIVITY.md), for layout and styling
@@ -1346,6 +1347,10 @@ and stages the libraries on macOS, Linux and Windows and uploads them as
 On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should
 do the same; see `crates/aluminium-windows/README.md`.
+
+`alu winui stage <dir>` puts Microsoft's WinUI runtime and a copy of
+`alu.exe` that can load it into a folder; [WINUI.md](WINUI.md) says what that
+is for, and that no backend uses it yet.
 
 ## Differences from the Rust API
 

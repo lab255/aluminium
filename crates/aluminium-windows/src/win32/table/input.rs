@@ -12,8 +12,9 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ActivationTargets, ColumnId, Event, Key, Modifiers, RowId, RowRef, WidgetId,
+    ActivationTargets, ColumnId, Event, Key, Modifiers, RowRef, WidgetId,
 };
+use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
 use super::super::dispatch::dispatch_event;
@@ -24,10 +25,11 @@ use super::{
 };
 use crate::logic::{to_pt, to_px};
 use crate::scroll_indicator::Press;
-use crate::table_model::KeyOutcome;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, ScreenToClient, HDC, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, EndPaint, ScreenToClient, HDC, PAINTSTRUCT,
+};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
@@ -35,10 +37,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMessageTime, GetSystemMetrics, GetWindowRect, LoadCursorW, SetCursor,
-    DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_SIZEWE, SM_CXDOUBLECLK,
-    SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETOBJECT,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_UPDATEUISTATE,
+    WindowFromPoint, DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_SIZEWE,
+    SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
+    WM_UPDATEUISTATE,
 };
 
 /// How near a column's edge, in points, the header's pointer resizes it.
@@ -50,9 +53,8 @@ const MK_CONTROL: usize = 0x8;
 /// A primary press on a row, until its release.
 pub(in super::super) struct RowPress {
     pub(super) index: u32,
-    revision: u64,
-    row: Option<RowId>,
     modifiers: Modifiers,
+    /// Which click of a series on this row it is; 0 for none.
     count: u32,
 }
 
@@ -557,7 +559,6 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
         invalidate(shared, id);
         return;
     }
-    focus_for_press(shared, id);
     // SAFETY: plain queries.
     let (time, limits) = unsafe {
         (
@@ -570,17 +571,14 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
         )
     };
     let modifiers = modifiers_of(wparam);
+    // The row the user saw: before the focus, whose handler may edit the
+    // rows.
     let pressed = with(shared, id, |t| {
         let count = t.clicks.press(time, (x, y), 0, limits);
-        let index = row_at_px(t, y, dpi)?;
-        // A first click forgets the row clicked before it.
-        if count < 2 {
-            t.state.forget_clicked();
-        }
+        let index = row_at_px(t, y, dpi);
+        let count = t.state.click_of(index, count);
         t.press = Some(RowPress {
-            index,
-            revision: t.state.revision,
-            row: t.state.row(index).map(|r| r.id),
+            index: index?,
             modifiers,
             count,
         });
@@ -588,6 +586,7 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
         Some(())
     })
     .flatten();
+    focus_for_press(shared, id);
     if pressed.is_some() {
         // SAFETY: a live window of this thread.
         unsafe {
@@ -597,9 +596,21 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     invalidate(shared, id);
 }
 
+/// Whether the client point `(x, y)` is on the rows of `hwnd` itself: not on
+/// a view hosted in a cell, and not outside, where the capture still brings
+/// the pointer.
+fn over_rows(hwnd: HWND, (x, y): (i32, i32)) -> bool {
+    let mut at = POINT { x, y };
+    // SAFETY: plain queries.
+    unsafe { ClientToScreen(hwnd, &mut at).as_bool() && WindowFromPoint(at) == hwnd }
+}
+
+/// The primary button was let go. On the row that was pressed it is a
+/// click; a drag to anywhere else is none.
 fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
-    let (_, y) = (signed_x(lparam), signed_y(lparam));
+    let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::table_dpi(shared, id);
+    let over = over_rows(hwnd, (x, y));
     let click = with(shared, id, |t| {
         let dragged = t.vbar.release() | t.hbar.release();
         let press = t.press.take()?;
@@ -607,24 +618,10 @@ fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
         if dragged {
             return None;
         }
-        let index = row_at_px(t, y, dpi)?;
-        // A row put or edited meanwhile is known by its id; a placeholder
-        // only by its place at the same revision.
-        let same = match press.row {
-            Some(pressed) => t.state.row(index).map(|r| r.id) == Some(pressed),
-            None => (press.revision, press.index) == (t.state.revision, index),
-        };
-        if !same {
-            return None;
-        }
-        // A double click is two clicks of one row: the second does not
-        // activate another row the first click's handlers brought there.
-        let another = press.count > 1
-            && t.state.clicked_now().is_some()
-            && t.state.clicked_now() != Some(index);
-        let count = if another { 0 } else { press.count };
-        t.state.set_clicked(index);
-        Some((press.modifiers, count))
+        let row = row_at_px(t, y, dpi).filter(|_| over);
+        t.state
+            .released_on(row)
+            .then_some((press.modifiers, press.count))
     })
     .flatten();
     // SAFETY: this thread's capture.

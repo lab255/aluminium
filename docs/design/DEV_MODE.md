@@ -215,7 +215,10 @@ with the one exception of §4: a field that code sets on a kept object.
    Then each window's old root node is patched with the new view by the same
    `patch` that `Dyn` uses, commands and toolbar are declared again, windows
    that are no longer declared are closed and new ones opened. Last, the new
-   generation's `bind`s run. All ops go out as one batch.
+   generation's `bind`s run. All ops go out as one batch, the first of a newer
+   generation ([BINDINGS.md](../BINDINGS.md#when-an-op-is-refused)): of what the
+   old code still had on its way the core keeps what builds the tree, and drops
+   what would show or start something.
 5. **Report.** The result (§6.3) with what was kept and what was not, and the
    times.
 
@@ -433,8 +436,9 @@ without a frame (test/dev/owners).
 | `useWindow`, `useWindowSize`, `useBreakpoint`, `useAppearance` | nothing | only while a window's UI is built; `useWindow` gives a handle of the version that builds | |
 | `ui`, `component`, `Column`, `Row`, `Surface`, `Text`, `Button`, `TextInput`, `SecureInput`, `TextArea`, `Checkbox`, `Slider`, `Image`, `ProgressBar`, `Select`, `Shape`, `Switch`, `RadioGroup`, `NumberInput`, `Divider`, `Scroll`, `Spacer`, `FixedSpacer`, `Dyn`, `Show`, `List`, `ThemeScope` | nothing | views, which show something once a window has them | |
 | `reactive.signal`, `reactive.computed`, `reactive.effect`, `reactive.createScope`, `reactive.batch`, `reactive.untrack`, `reactive.onCleanup`, `reactive.probe`, `reactive.__countOperations`, `reactive.__watchRuns`, `reactive.__recover`, `reactive.__owned`, `reactive.__detached`, `reactive.__liveScopes` | nothing | the runtime itself: values | |
-| `shell.register`, `shell.callbackOf`, `shell.retire`, `shell.clear`, `shell.replaceCallbacks`, `shell.held`, `shell.shortcut`, `shell.lowerCommands`, `shell.declareCommands`, `shell.settle`, `shell.configureMenu`, `shell.dropMenu`, `shell.ofAnother`, `shell.menuFor`, `shell.gave`, `shell.outdated`, `shell.lowerToolbar`, `shell.declareToolbar`, `shell.ask`, `shell.endRequests`, `shell.dropRequests`, `shell.settleRequests`, `shell.targetWindow`, `shell.shellEvent` | nothing | the package's own: called while it mounts a version's windows, or by the functions above | |
+| `shell.register`, `shell.callbackOf`, `shell.retire`, `shell.clear`, `shell.replaceCallbacks`, `shell.held`, `shell.shortcut`, `shell.lowerCommands`, `shell.declareCommands`, `shell.settle`, `shell.configureMenu`, `shell.dropMenu`, `shell.ofAnother`, `shell.menuOf`, `shell.callbacksWhere`, `shell.gave`, `shell.outdated`, `shell.lowerToolbar`, `shell.declareToolbar`, `shell.ask`, `shell.endRequests`, `shell.dropRequests`, `shell.settleRequests`, `shell.refusedRequest`, `shell.requestsIn`, `shell.refusedRequests`, `shell.targetWindow`, `shell.shellEvent` | nothing | the package's own: called while it mounts a version's windows, or by the functions above | |
 | `__internals`, `__coverage` | nothing | the package's own, and its tests' | |
+| `__renderer` | nothing by itself | the seam of the React package (`packages/aluminium-react`): what it makes goes through the same functions as the app's. Reloading an app with React is not designed yet | |
 
 ## 4. Failure
 
