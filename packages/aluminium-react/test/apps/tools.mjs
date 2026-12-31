@@ -26,7 +26,7 @@ __coverage.watchReports((context, error) => reported.push(`${context}: ${error?.
 const sent = [];
 let made = 0; // the highest node of the batches that were forgotten
 const refusals = [];
-let inject = null; // { skip, at, times, lose }
+let inject = null; // { skip, at, times, lose, op }
 let injected = null;
 let spoilt = null; // { prop, how, times }
 let holding = null; // the batches of events held back
@@ -78,7 +78,7 @@ __coverage.watchSent((json) => {
   const ops = JSON.parse(json);
   injected ??= [...ops];
   if (inject.lose) ops.splice(inject.at, 1, unread(ops[inject.at], inject.lose));
-  else ops.splice(inject.at, 0, REFUSED);
+  else ops.splice(inject.at, 0, inject.op);
   if (--inject.times === 0) inject = null;
   return JSON.stringify(ops);
 });
@@ -150,17 +150,18 @@ const api = {
   hold() {
     holding = [];
   },
-  /** Give the app what was held: as one batch, or each as it came. */
-  release(asOne) {
-    const held = holding;
+  /** Give the app what was held: as one batch, or each as it came. The events called
+   *  `first` come before the others. */
+  release(asOne, first = null) {
+    const held = first === null ? holding : [holding.flat().toSorted((a, b) => (first in b) - (first in a))];
     holding = null;
     for (const events of asOne ? [held.flat()] : held) __coverage.dispatch(events);
   },
   waiting: () => holding.length,
   /** Refuse op `at` of the batch after the next `skip`, and of the `times` - 1 after it.
-   *  `lose`: the op that is there does not arrive: see `unread`. */
-  inject(skip, at, times = 1, lose = null) {
-    inject = { skip, at, times, lose };
+   *  `lose`: the op that is there does not arrive: see `unread`. `op`: that one, instead. */
+  inject(skip, at, times = 1, lose = null, op = REFUSED) {
+    inject = { skip, at, times, lose, op };
     injected = null;
   },
   /** The next `times` batches that write `prop` do not bring it: 'refused' by the core, or 'unreadable' for the host. */

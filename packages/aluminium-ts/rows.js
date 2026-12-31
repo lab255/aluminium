@@ -380,6 +380,10 @@ class Rows {
     this.answers = 0; // how many there were
     this.closed = false;
     this.asks = () => this.ask();
+    /** Whether the core takes `key` as selected: its row is there, and enabled. */
+    this.isRow = (key) => this.mayActOn([String(key)]);
+    this.then = []; // what waits for one: [its number, function]
+    this.later = (then) => (this.closed ? then() : this.then.push([Infinity, then]));
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
     /** Whether some of what changed here was not sent. */
@@ -443,6 +447,7 @@ class Rows {
           this.leave();
         }
         this.tellHost();
+        this.how.cells?.rowsAre(this.isRow);
         fresh = false;
         this.warn();
       });
@@ -451,7 +456,7 @@ class Rows {
 
   /** Have who renders the cells look which are still a row's, and what these show. */
   tellHost() {
-    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id), this.asks);
+    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id), this.asks, this.later);
   }
 
   /** The items could not be shown. The rows stay as they are, unless those are
@@ -594,7 +599,12 @@ class Rows {
             const changed = this.took(entry, now);
             if (changed) this.dirty.add(entry);
             // What `cells` give for it may read the signal alone.
-            if (changed || this.how.cells) I.beforeFlush(this, () => this.settle());
+            if (changed || this.how.cells) {
+              I.beforeFlush(this, () => {
+                this.settle();
+                this.how.cells?.rowsAre(this.isRow); // it may be disabled now, or enabled
+              });
+            }
           }
           first = false;
         }),
@@ -741,7 +751,9 @@ class Rows {
 
   /** The core has had the timer that `late` asked for, and so all before it. */
   answered() {
-    this.how.cells?.host.answered(++this.answers);
+    this.answers++;
+    while (this.then[0]?.[0] <= this.answers) this.then.shift()[1]();
+    this.how.cells?.host.answered(this.answers);
     this.waiting = this.asked;
     if (this.asked) return void ((this.asked = false), this.startTimer());
     this.left = null;
@@ -755,7 +767,9 @@ class Rows {
     if (!this.waiting) this.startTimer();
     else if (!I.isApart(this.timer)) this.asked = true;
     this.waiting = true;
-    return this.answers + (this.asked ? 2 : 1);
+    const number = this.answers + (this.asked ? 2 : 1);
+    for (let i = this.then.length; this.then[--i]?.[0] === Infinity;) this.then[i][0] = number;
+    return number;
   }
   startTimer() {
     this.timer = { StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } };
@@ -897,6 +911,7 @@ class Rows {
 
   close() {
     this.closed = true;
+    for (const [, then] of this.then.splice(0)) then();
     this.reader?.close();
     this.reader = null;
     this.scope?.dispose();

@@ -49,6 +49,9 @@ const columnsOf = (names, views, { inline = false } = {}) =>
     return out;
   });
 const disabled = (it) => !!it.off;
+const locked = signal(null);
+/** The row `locked` alone, which a signal says. */
+const disabledBySignal = (it) => it.id === locked.get();
 const idOf = (it) => it.id;
 
 if (params.get('with') === 'ui') {
@@ -137,9 +140,10 @@ if (params.get('with') === 'ui') {
       if (how === undefined) continue;
       props[on] = (value) => {
         log.push(`${on} ${JSON.stringify(value)} in render ${n}`);
-        if (how === 'takes') api.set({ [prop]: value });
+        if (how === 'takes') api.set({ [on === 'onSelect' && p.multiSelection ? 'multiSelection' : prop]: value });
       };
     }
+    if (props.disabled === 'signal') props.disabled = disabledBySignal;
     if (empty) props.empty = h(EmptyState, { title: 'Nothing here' });
     if (columns !== 'none') props.columns = Array.isArray(columns) ? columnsOf(columns, (column, view) => (column.view = viewOf(column.id, view, inline)), p) : columns;
     rendered++;
@@ -157,6 +161,7 @@ offer({
   word: (text) => void word.set(text),
   sorted: (sort) => (sort === undefined ? sorted.peek() : void sorted.set(sort)),
   placed: () => placed.peek(),
+  lock: (id) => void locked.set(id),
   /** The user moved a column of the table `id` or changed its width, once for each of `layouts`:
    *  the headless driver has no hand for that. */
   layOut: (id, ...layouts) => __coverage.dispatch(layouts.map((columns) => ({ Node: { id, seq: 0, kind: { ColumnsChanged: columns } } }))),

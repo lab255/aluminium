@@ -273,6 +273,14 @@ for these:
   `selection={current}` the list shows that, whatever the user does; `null` is no
   row. `selection={null}` with an `onSelect` is a list whose rows only open
   something.
+* **A selected key may have no row** (yet, or any more). Nothing is shown for it,
+  your state stays as it is, and the row is selected as soon as it is there: a
+  saved selection may be given before the rows are loaded. When a selected row
+  goes, `onSelect` is told once what is left, `null` or the other keys. If you
+  do not take that, the row is selected again when it comes back. A first value
+  waits for its row too, until the user selects something. A signal is written
+  to, as in the signals API: there the key is gone. In a `<Table>` a `disabled`
+  row cannot be selected, so its key waits in the same way until it is enabled.
 * **A row can be empty.** If `row` or `accessory` throws for an item, the error
   is reported and that row shows nothing. With a `RowStore` it stays as it was.
 * **A list of another record's rows needs a key** (`<List key={folder.id} … />`),
@@ -298,6 +306,14 @@ and a few beyond have views. What has to stay belongs in the item, or in state
 outside the list, by the row's key. When `<Suspense>` or `<Activity>` hides the
 list, the rows that are on screen before and after keep it. In a `<Dialog>` they
 do not: a dialog that is hidden closes, and its list starts at the top again.
+
+The effects of a row that scrolls away end a moment *after* those of the rows that
+come on screen have begun, once the core has said that it does not want the row
+back. So for that moment both are there: what there is only one of, like a player,
+should be handed over by its owner outside the list, not taken in one row's effect
+and given back in another's. The effects of a row that leaves the data end at once,
+before those of new rows begin. In a test with the headless driver that moment is a
+timer: after a scroll, run `{ cmd: 'timers', ms: 1 }` to see the effects end.
 
 ```tsx
 import { useState } from 'react';
@@ -328,7 +344,8 @@ keyboard in a list with `buildRows="visible"`. So give a field in a row its
 `text`, not a `defaultText`.
 
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
-`defaultSelected` and `onSelect` are as with other inputs.
+`defaultSelected` and `onSelect` are as with other inputs. A key without a row
+waits for it, as in a list; when a filter hides the selected row, `onSelect` is not told.
 
 ### Tables
 

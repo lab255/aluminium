@@ -6,9 +6,9 @@
 // rows have changed, not with the list's parent: until then there may be cells of
 // items that the new functions do not know.
 import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { signal, __renderer as seam } from 'aluminium';
+import { createScope, effect, signal, untrack, __renderer as seam } from 'aluminium';
 import { host, ThemeContext } from './host.js';
-import { CELLS, Container, containerView, handled, portalInto } from './renderer.js';
+import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
 
 /** The cells with a view of one list or table that are on screen.
  *
@@ -29,6 +29,7 @@ class Cells {
     this.count = 0;
     this.visible = false; // not before React has shown it, nor while that hides it
     this.ask = null; // for an answer once the core has had what is queued now: its number
+    this.later = null; // to do something with the next that is asked for
     this.subscribe = (listener) => {
       this.listeners.add(listener);
       return () => this.listeners.delete(listener);
@@ -42,7 +43,7 @@ class Cells {
     let cell = this.shown.get(id);
     if (cell === undefined) {
       // `filled`: React has put in what it shows. `attach`: what waits for that.
-      cell = { key: `${++this.count}`, entry, slot, made: -1, element: null, container: new Container(), view: null, goes: 0, filled: false, attach: null };
+      cell = { key: `${++this.count}`, entry, slot, made: -1, element: null, container: new CellContainer((then) => this.later(then), () => this.ask()), view: null, goes: 0, filled: false, attach: null };
       this.shown.set(id, cell);
       this.render(cell);
       this.changed();
@@ -91,9 +92,10 @@ class Cells {
     }
   }
   /** The rows changed, or the functions did: with those every row is made again. */
-  settled({ views }, isRow, ask) {
+  settled({ views }, isRow, ask, later) {
     this.views = views;
     this.ask = ask;
+    this.later = later;
     let changed = false;
     for (const [id, cell] of this.shown) {
       const there = isRow(cell.entry, id);
@@ -135,80 +137,206 @@ function Portals({ cells, shown }) {
 const isSignal = (value) => typeof value?.get === 'function' && typeof value.set === 'function';
 const defaultOf = (name) => `default${name[0].toUpperCase()}${name.slice(1)}`;
 
-/** What the app may say and the user may change: which rows are selected, one or
- *  several, or how a table is sorted. `names` are the props that say it, each in its
- *  way. In the `aluminium` package that is a signal. There is one here, which has
- *  what the app says, or what the user did where the app only gave a first value. */
-class Choice {
-  constructor(names) {
-    this.names = names;
-    this.kind = undefined; // the prop of the last commit, or null
-    this.source = null; // the signal of that
-    this.own = false; // whether it is ours
+const SELECTIONS = ['selection', 'multiSelection'];
+/** The selection `value` of the prop `kind`, as a list of keys. */
+const keysOf = (kind, value) => (kind === 'multiSelection' ? [...(value ?? [])] : value === null || value === undefined ? [] : [value]);
+const valueOf = (kind, keys) => (kind === 'multiSelection' ? keys : (keys[0] ?? null));
+/** Whether they are the same rows: the core has a key as text. */
+const sameKeys = (a, b) => a.length === b.length && a.every((key) => b.some((other) => String(other) === String(key)));
+
+/** What is selected in a list or a table, whichever prop says so. In the `aluminium` package
+ *  that is a signal: the app's own, or one that is kept here.
+ *
+ *  That one never has a key whose row is not there, nor (in a table) one whose row
+ *  is disabled. The core refuses such a key and says so each time it is written, so
+ *  putting back what the app says would go on for ever. What the app wishes for is
+ *  kept beside it, and handed on once its row is there and enabled (`settle`). When a
+ *  row goes, or is disabled, the core takes its key out by itself, and the app hears
+ *  of that once. */
+class Selection {
+  constructor() {
+    this.now = undefined; // what `of` gave for the last commit, or null
+    this.waits = []; // keys of a first value whose rows have not come yet
+    this.had = []; // what was handed on or heard last
+    this.isRow = () => false; // whether a key is that of a row that is there and enabled
   }
-  /** What the package is given for `props`: `{ kind, source, own }`, or null. React
-   *  may render and not commit: nothing changes here until `commit`. */
-  of(props) {
-    const before = this.own ? this.kind : undefined; // taken away, it stays
-    const kind = this.names.find((name) => props[name] !== undefined) ?? this.names.find((name) => props[defaultOf(name)] !== undefined) ?? before;
+  /** What the package is given for `props`, or null: `source`, the signal; `own`,
+   *  whether it is kept here; `says`, the keys that the app wants, or null where it
+   *  leaves them to the user; `first`, those that are selected at first; `most`,
+   *  how many can be, by the `mode`. React may render and not commit: nothing
+   *  changes here until `commit`. */
+  of(props, mode) {
+    const before = this.now?.own ? this.now.kind : undefined; // taken away, it stays
+    const kind = SELECTIONS.find((name) => props[name] !== undefined) ?? SELECTIONS.find((name) => props[defaultOf(name)] !== undefined) ?? before;
     if (kind === undefined) return null;
     const value = props[kind];
-    if (isSignal(value)) return { kind, source: value, own: false };
-    if (this.own && kind === this.kind) return { kind, source: this.source, own: true };
-    return { kind, source: signal(value ?? (this.kind === undefined ? props[defaultOf(kind)] : this.kept(kind))), own: true };
+    if (isSignal(value)) return { kind, source: value, own: false, says: null };
+    const says = value === undefined ? null : keysOf(kind, value);
+    const first = says === null && this.now === undefined ? keysOf(kind, props[defaultOf(kind)]) : [];
+    const source = this.now?.own && kind === this.now.kind ? this.now.source : signal(valueOf(kind, this.kept(kind)));
+    return { kind, source, own: true, says, first, most: mode === 'none' ? 0 : mode === 'single' ? 1 : Infinity };
   }
-  /** A first value that comes later counts for nothing: what is selected stays. */
+  /** What stays selected when another prop says it. A first value that comes later
+   *  counts for nothing. */
   kept(kind) {
-    const now = this.source?.peek() ?? null;
-    if (kind === this.kind) return now;
-    if (kind === 'multiSelection') return now === null ? [] : [now];
-    return now?.[0] ?? null;
+    const now = this.now ? keysOf(this.now.kind, this.now.source.peek()) : [];
+    return kind === 'multiSelection' ? now : now.slice(0, 1);
+  }
+  /** React shows a list with `selected`, which `of` gave; `isRow(key)` says which rows it has. */
+  commit(selected, isRow = this.isRow) {
+    this.isRow = isRow;
+    if (selected !== this.now) {
+      if (this.now === undefined && selected?.own) this.waits = selected.first;
+      else if (selected?.says !== null || this.now?.says !== null) this.waits = [];
+      this.now = selected;
+    }
+    this.settle();
+  }
+  /** Hand on what the app says, whatever the user did, of the rows that are there. */
+  settle() {
+    const { now, isRow } = this;
+    if (!now?.own) return;
+    const has = keysOf(now.kind, now.source.peek()).filter(isRow);
+    let keys = now.says?.filter(isRow).slice(0, now.most);
+    if (keys === undefined) {
+      const come = this.waits.filter(isRow);
+      this.waits = this.waits.filter((key) => !come.includes(key));
+      keys = now.kind === 'multiSelection' ? [...has, ...come] : [...come, ...has].slice(0, 1);
+    }
+    // A key whose row has just gone may be in there still: the core is about to say so.
+    if (!sameKeys(keys, has)) now.source.set(valueOf(now.kind, keys));
+    this.had = keysOf(now.kind, now.source.peek());
+  }
+  /** The core said what is selected, and that is in the signal by now. */
+  heard() {
+    if (!this.now?.own) return;
+    const has = keysOf(this.now.kind, this.now.source.peek());
+    // Where only rows went, the user has chosen nothing.
+    if (this.had.every(this.isRow) || !sameKeys(this.had.filter(this.isRow), has)) this.waits = [];
+    this.had = has;
+  }
+  /** `onSelect` for the package: the app's of the last commit, which `latest` has. */
+  handler(latest) {
+    return (keys) => {
+      this.heard();
+      try {
+        handled(() => latest.current.onSelect?.(keys));
+      } finally {
+        this.settle();
+      }
+    };
+  }
+}
+
+const HostSidebar = host('Sidebar');
+const isRead = (value) => typeof value === 'function' || isSignal(value);
+
+/** Destinations, with one selected: records, as in the catalogue. That has the
+ *  selection of this one too, but for a key whose row is not there: see `Selection`.
+ *  The core keeps a destination that a filter hides, and says nothing of it. */
+export function Sidebar(props) {
+  const { items, footer, selected, defaultSelected, onSelect } = props;
+  // They may be signals.
+  const [, again] = useState(0);
+  useLayoutEffect(() => {
+    const read = [items, footer].filter(isRead);
+    if (read.length === 0) return undefined;
+    const scope = createScope();
+    let first = true;
+    scope.run(() =>
+      effect(() => {
+        for (const list of read) typeof list === 'function' ? list() : list.get();
+        if (!first) untrack(() => again((n) => n + 1));
+        first = false;
+      }),
+    );
+    return () => scope.dispose();
+  }, [items, footer]);
+  const isRow = (key) => [items, footer].some((list) => [...(seam.now(list) ?? [])].some((item, i) => String(item.key ?? i) === String(key)));
+  // A first value whose row was not there, until the user selects something.
+  const [waits, wait] = useState(() => (selected === undefined && defaultSelected !== undefined && defaultSelected !== null && !isRow(defaultSelected) ? defaultSelected : null));
+  if (waits !== null && selected !== undefined) wait(null);
+  const given = { ...props };
+  if (waits !== null && selected === undefined) {
+    delete given.defaultSelected;
+    if (isRow(waits)) given.selected = waits;
+    if (onSelect === undefined || typeof onSelect === 'function') {
+      given.onSelect = (key) => {
+        wait(null);
+        onSelect?.(key);
+      };
+    }
+  } else if (selected !== undefined && selected !== null && !isRead(selected) && !isRow(selected)) given.selected = null;
+  return createElement(HostSidebar, given);
+}
+
+/** How a table is sorted, or its layout: the prop `name`. The app may say it and the
+ *  user may change it. In the `aluminium` package that is a signal. There is one here,
+ *  which has what the app says, or what the user did where the app gave a first value or
+ *  none (`nothing`): one that comes later counts for nothing. */
+class Choice {
+  constructor(name, nothing) {
+    this.name = name;
+    this.nothing = nothing;
+    this.first = true; // before the first commit
+    this.source = null;
+    this.own = false; // whether the signal is ours
+  }
+  /** What the package is given for `props`: `{ source, own }`. React may render and
+   *  not commit: nothing changes here until `commit`. */
+  of(props) {
+    const value = props[this.name];
+    if (isSignal(value)) return { source: value, own: false };
+    if (this.own) return { source: this.source, own: true };
+    return { source: signal(value ?? (this.first ? props[defaultOf(this.name)] : this.source.peek()) ?? this.nothing), own: true };
   }
   /** React shows `props`, for which `of` gave `now`. */
-  commit(props, now) {
-    this.kind = now?.kind ?? null;
-    this.source = now?.source ?? null;
-    this.own = now?.own ?? false;
+  commit(props, { source, own }) {
+    this.first = false;
+    this.source = source;
+    this.own = own;
     this.write(props);
   }
   /** Show what the app says, whatever the user did. */
   write(props) {
-    const value = props[this.kind];
+    const value = props[this.name];
     if (value !== undefined && !isSignal(value)) this.source.set(value);
   }
 }
 
-/** By kind, what the user may change and the handler that hears of it. */
-const CHOICES = {
-  List: [[['selection', 'multiSelection'], 'onSelect']],
-  Table: [[['selection', 'multiSelection'], 'onSelect'], [['sort'], 'onSort'], [['layout'], 'onColumnsChange']],
-};
+/** By kind, what else than the rows selected the user may change, and the handler that hears of it. */
+const CHOICES = { List: [], Table: [['sort', 'onSort', null], ['layout', 'onColumnsChange', []]] };
 const HOSTS = { List: host('List'), Table: host('Table') };
 
 /** The list or table `kind`, with `views` in its rows by slot. `given`: its
  *  props as the package takes them, with those that React says another way still in. */
 function useRows(kind, props, given, views) {
   const [cells] = useState(() => new Cells(kind));
-  const [choices] = useState(() => CHOICES[kind].map(([names, on]) => [new Choice(names), on]));
+  const [selection] = useState(() => new Selection());
+  const [choices] = useState(() => CHOICES[kind].map(([name, on, nothing]) => [new Choice(name, nothing), on]));
   const latest = useRef(props);
   if (given.rowKey === undefined) throw new TypeError(`<${kind}> needs 'rowKey': what names a row, as (item) => item.id`);
-  if (choices[0][0].names.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
+  if (SELECTIONS.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
     throw new TypeError(`<${kind}>: give a 'selection' or a 'multiSelection', not both`);
   }
+  for (const on of ['onSelect', ...choices.map(([, on]) => on)]) {
+    if (props[on] !== undefined && typeof props[on] !== 'function') throw new TypeError(`<${kind}> ${on} must be a function`);
+  }
+  const selected = selection.of(given, given.selectionMode);
   const now = choices.map(([choice]) => choice.of(given));
   useLayoutEffect(() => {
     latest.current = props;
+    selection.commit(selected);
     choices.forEach(([choice], i) => choice.commit(props, now[i]));
   });
+  for (const name of [...SELECTIONS, ...choices.map(([choice]) => choice.name)]) {
+    delete given[name];
+    delete given[defaultOf(name)];
+  }
+  if (selected !== null) given[selected.kind] = selected.source;
+  if (props.onSelect !== undefined || selected !== null) given.onSelect = selection.handler(latest);
   choices.forEach(([choice, on], i) => {
-    for (const name of choice.names) {
-      delete given[name];
-      delete given[defaultOf(name)];
-    }
-    if (now[i] !== null) given[now[i].kind] = now[i].source;
-    const handler = props[on];
-    if (handler !== undefined && typeof handler !== 'function') throw new TypeError(`<${kind}> ${on} must be a function`);
-    if (handler === undefined && now[i] === null) return;
+    given[choice.name] = now[i].source;
     given[on] = (value) => {
       try {
         handled(() => latest.current[on]?.(value));
@@ -219,7 +347,7 @@ function useRows(kind, props, given, views) {
   });
   const { onActivate } = props;
   if (typeof onActivate === 'function') given.onActivate = (keys) => handled(() => latest.current.onActivate?.(keys));
-  given[CELLS] = { views, host: cells };
+  given[CELLS] = { views, host: cells, rowsAre: (isRow) => selection.commit(selected, isRow) };
   return createElement(Fragment, null, createElement(HOSTS[kind], given), createElement(ThemeContext, { value: null }, createElement(CellViews, { cells })));
 }
 
@@ -238,9 +366,6 @@ const NO_TEXT = () => '';
 export function Table(props) {
   const given = { ...props };
   const views = new Map();
-  // One that nobody gave is the table's own, so that it stays when the app gives a first one.
-  if (given.defaultSort === undefined) given.defaultSort = null;
-  if (given.defaultLayout === undefined) given.defaultLayout = [];
   for (const name of ['sort', 'defaultSort']) {
     const value = props[name];
     if (value === undefined || value === null || (name === 'sort' && isSignal(value))) continue;
