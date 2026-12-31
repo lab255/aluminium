@@ -19,7 +19,9 @@ for CI.
 
   (or your distro's equivalent).
 * **macOS and Windows:** nothing beyond the Rust toolchain — AppKit and Win32
-  ship with the OS.
+  ship with the OS. Programs are tested on macOS 26 and started on macOS 15;
+  12 to 14 are expected to work
+  ([Oldest macOS](TESTING.md#oldest-macos)).
 
 ## Clone and build
 

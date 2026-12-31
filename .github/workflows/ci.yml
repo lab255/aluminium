@@ -331,6 +331,25 @@ jobs:
           node packages/scripts/stage.mjs manifests --check
           node packages/scripts/stage.mjs binaries
 
+      # One symbol of a newer macOS, and dyld starts no program on an older one.
+      # This runner cannot notice, so the SDK's headers are asked. The
+      # `macos-oldest` job then starts these programs on the oldest macOS that
+      # GitHub has.
+      - name: Nothing newer than the oldest macOS is linked (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        run: >-
+          node .github/scripts/macos-oldest.mjs target/debug/alu target/debug/gallery-rs
+          target/debug/libaluminium_node.dylib target/debug/libaluminium_capi.dylib
+
+      - name: Upload alu for the oldest macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: alu-macOS
+          path: target/debug/alu
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Example sessions on Node and Bun (headless)
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
@@ -890,6 +909,39 @@ jobs:
           path: ${{ runner.temp }}/ios-simulator.log
           retention-days: 14
 
+  # The programs that `check` built, on the oldest macOS that GitHub has: they
+  # start, headless and with real windows. Builds nothing.
+  macos-oldest:
+    name: oldest macOS (macos-15)
+    needs: [plan, check]
+    if: needs.plan.outputs.native == 'true' && contains(needs.plan.outputs.oses, 'macos') && needs.plan.outputs.captures != 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: alu-macOS
+          path: bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: examples-macOS
+          path: bin
+
+      - name: alu runs an app headless
+        run: |
+          sw_vers
+          chmod +x bin/*
+          bin/alu run examples/counter.ts --headless
+
+      - name: Every Rust example opens its window and stays up
+        if: ${{ !cancelled() }}
+        env:
+          ALUMINIUM_SMOKE_MS: "1500"
+        run: .github/scripts/run-examples.sh native bin
+
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
   # other. A benchmark fails when it is more than 50% slower with 95%
@@ -1231,7 +1283,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, test, native, bench, msrv, deny, typescript, rebaseline, winui]
+    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
