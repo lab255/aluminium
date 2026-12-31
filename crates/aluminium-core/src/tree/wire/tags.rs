@@ -303,6 +303,7 @@ pub(super) fn index_event(value: &Event) -> u8 {
         Event::CellSelectRequested { .. } => 60,
         Event::WebDownloadRequested(..) => 61,
         Event::WebDownloadChanged(..) => 62,
+        Event::AccessibilityAction { .. } => 63,
     }
 }
 
@@ -394,6 +395,7 @@ pub(super) fn index_prop(value: &Prop) -> u8 {
         Prop::Figures(..) => 83,
         Prop::TextTabKey(..) => 84,
         Prop::ModalToolbar(..) => 85,
+        Prop::AccessibilityActions(..) => 86,
     }
 }
 
@@ -872,6 +874,16 @@ fn index_text_tab_key(value: &TextTabKey) -> u8 {
         TextTabKey::MovesFocus => 0,
         TextTabKey::InsertsTab => 1,
         TextTabKey::Unknown => 2,
+    }
+}
+
+fn index_accessibility_action(value: &AccessibilityAction) -> u8 {
+    match value {
+        AccessibilityAction::Press => 0,
+        AccessibilityAction::Select => 1,
+        AccessibilityAction::AddToSelection => 2,
+        AccessibilityAction::RemoveFromSelection => 3,
+        AccessibilityAction::Unknown => 4,
     }
 }
 
@@ -1970,6 +1982,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Figures(Figures::Proportional),
         Prop::TextTabKey(TextTabKey::MovesFocus),
         Prop::ModalToolbar(ModalToolbar::Blocked),
+        Prop::AccessibilityActions(AccessibilityActions::NONE),
     ];
     assert_eq!(samples.len(), 86, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
@@ -2900,6 +2913,30 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_text_tab_key(value),
             "TextTabKey tag of {value:?}"
+        );
+    }
+    let samples: Vec<AccessibilityAction> = vec![
+        AccessibilityAction::Press,
+        AccessibilityAction::Select,
+        AccessibilityAction::AddToSelection,
+        AccessibilityAction::RemoveFromSelection,
+        AccessibilityAction::Unknown,
+    ];
+    assert_eq!(
+        samples.len(),
+        5,
+        "one sample per variant of AccessibilityAction"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_accessibility_action(value) as usize,
+            i,
+            "AccessibilityAction samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_accessibility_action(value),
+            "AccessibilityAction tag of {value:?}"
         );
     }
     let samples: Vec<ModalToolbar> = vec![

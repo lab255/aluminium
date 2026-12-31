@@ -2957,6 +2957,22 @@ impl Tree {
         }
     }
 
+    /// Whether widget `id` offers assistive technology `action` now.
+    pub(crate) fn offers(&self, id: WidgetId, action: AccessibilityAction) -> bool {
+        let node = self.widget_lookup.get(&id).map(|key| &self.nodes[*key]);
+        node.is_some_and(|n| {
+            let mut offers = false;
+            for prop in &n.applied_props {
+                match prop {
+                    Prop::Enabled(false) => return false,
+                    Prop::AccessibilityActions(actions) => offers = actions.offers(action),
+                    _ => {}
+                }
+            }
+            offers
+        })
+    }
+
     /// The value the app gets for `value` from widget `id`: on a step,
     /// where the backend cannot keep a slider to its steps. A value off its
     /// step puts the thumb on the step too, bound to a signal or not.

@@ -112,6 +112,9 @@ pub(crate) struct Handlers {
     /// Assistive technology set the value of a surface with an
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
+    /// Assistive technology asked for something a surface offers it
+    /// (`Prop::AccessibilityActions`).
+    pub on_accessibility_action: Option<Rc<dyn Fn(crate::protocol::AccessibilityAction)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
     /// What only a picker, a select, a part of a press area or a row's own
     /// text has.

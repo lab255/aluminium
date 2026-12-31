@@ -240,6 +240,7 @@ impl UiCore {
             | Event::DateChanged { id, .. }
             | Event::ColorChanged { id, .. }
             | Event::AccessibilityAdjusted { id, .. }
+            | Event::AccessibilityAction { id, .. }
             | Event::CellText { id, .. }
             | Event::CellComposition { id, .. }
             | Event::CellPaste { id, .. }
@@ -368,6 +369,14 @@ impl UiCore {
                     self.call(id, |h| h.on_adjust.clone(), |f| f(value))
                 } else {
                     self.route_to_owner(id, event)
+                }
+            }
+            Event::AccessibilityAction { id, action } => {
+                // Any assistive client may ask for anything, and late.
+                if self.inner.borrow().tree.offers(id, action) {
+                    self.call(id, |h| h.on_accessibility_action.clone(), |f| f(action))
+                } else {
+                    Flow::Finish
                 }
             }
             // A picker the core built has a handler, as a drawn control has;
@@ -1167,6 +1176,7 @@ fn owner_event(event: &Event) -> Option<WidgetId> {
         | Event::DateChanged { id, .. }
         | Event::ColorChanged { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
+            | Event::AccessibilityAction { id, .. }
         | Event::CellText { id, .. }
         | Event::CellComposition { id, .. }
         | Event::CellPaste { id, .. }

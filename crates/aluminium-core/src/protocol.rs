@@ -1483,6 +1483,8 @@ impl Capabilities {
 ///
 /// Added in wave 7 (wire 27): `Surface` takes `ModalToolbar`.
 ///
+/// Added in wave 7 (wire 29): `Surface` takes `AccessibilityActions`.
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -1765,6 +1767,11 @@ pub enum Prop {
     /// it, and it means nothing on one that is not modal. Added in version
     /// 27.
     ModalToolbar(ModalToolbar),
+    /// What assistive technology may do with a `Surface` as with a row of a
+    /// native table ([`AccessibilityActions`]): press it, select it. `NONE`
+    /// when never sent. Only `Surface` takes it, and reports what is asked
+    /// for with [`Event::AccessibilityAction`]. Added in version 29.
+    AccessibilityActions(AccessibilityActions),
 }
 
 /// What the window's toolbar does while a modal surface is shown
@@ -2929,6 +2936,13 @@ pub enum Event {
     // Keep the strings for this rare event out of every input event.
     WebDownloadRequested(Box<WebDownloadRequest>),
     WebDownloadChanged(WebDownloadChange),
+    /// Assistive technology asked for `action` on a surface that offers it
+    /// ([`Prop::AccessibilityActions`]). An action the surface does not
+    /// offer now, or that the core does not know, does nothing.
+    AccessibilityAction {
+        id: WidgetId,
+        action: AccessibilityAction,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -3994,6 +4008,102 @@ impl std::ops::BitOr for PointerMask {
     fn bitor(self, rhs: PointerMask) -> PointerMask {
         PointerMask(self.0 | rhs.0)
     }
+}
+
+/// What assistive technology may ask of a surface, carried by
+/// [`Prop::AccessibilityActions`]. Combine flags with `|`. Bits this build
+/// does not know are dropped.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(
+    feature = "wire",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "u8", into = "u8")
+)]
+pub struct AccessibilityActions(u8);
+
+impl AccessibilityActions {
+    /// Nothing (the default).
+    pub const NONE: AccessibilityActions = AccessibilityActions(0);
+    /// [`AccessibilityAction::Press`].
+    pub const PRESS: AccessibilityActions = AccessibilityActions(1);
+    /// [`AccessibilityAction::Select`].
+    pub const SELECT: AccessibilityActions = AccessibilityActions(1 << 1);
+    /// [`AccessibilityAction::AddToSelection`] and
+    /// [`AccessibilityAction::RemoveFromSelection`]: several can be selected
+    /// at a time.
+    pub const EXTEND: AccessibilityActions = AccessibilityActions(1 << 2);
+    const KNOWN: u8 = 0b111;
+
+    pub const fn contains(self, other: AccessibilityActions) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw bits (press 1, select 2, extend 4).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// From raw bits; unknown bits are dropped.
+    pub const fn from_bits(bits: u8) -> AccessibilityActions {
+        AccessibilityActions(bits & Self::KNOWN)
+    }
+
+    /// Whether `action` is among them.
+    pub const fn offers(self, action: AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Press => self.contains(Self::PRESS),
+            AccessibilityAction::Select => self.contains(Self::SELECT),
+            AccessibilityAction::AddToSelection | AccessibilityAction::RemoveFromSelection => {
+                self.contains(Self::EXTEND)
+            }
+            AccessibilityAction::Unknown => false,
+        }
+    }
+}
+
+impl From<u8> for AccessibilityActions {
+    fn from(bits: u8) -> Self {
+        Self::from_bits(bits)
+    }
+}
+
+impl From<AccessibilityActions> for u8 {
+    fn from(actions: AccessibilityActions) -> u8 {
+        actions.0
+    }
+}
+
+impl std::ops::BitOr for AccessibilityActions {
+    type Output = AccessibilityActions;
+    fn bitor(self, rhs: AccessibilityActions) -> AccessibilityActions {
+        AccessibilityActions(self.0 | rhs.0)
+    }
+}
+
+/// What assistive technology asks of a surface
+/// ([`Event::AccessibilityAction`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AccessibilityAction {
+    /// Do what a click that opens it does.
+    Press,
+    /// Select it alone.
+    Select,
+    /// Select it as well as what is selected.
+    AddToSelection,
+    /// Select it no longer, and leave the others.
+    RemoveFromSelection,
+    /// A value from a newer peer that this build does not know: ignored,
+    /// never read as another. Never sent. Stays last: new variants go
+    /// before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
 }
 
 /// The stage of a pointer interaction.

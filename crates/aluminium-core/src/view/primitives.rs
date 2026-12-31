@@ -10,7 +10,7 @@ use super::{
     Text, TextArea, TextInput,
 };
 use crate::protocol::{
-    AccessibilityRange, CornerRadii, CursorKind, LinearGradient, PathCommand, PointerEvent,
+    AccessibilityAction, AccessibilityActions, AccessibilityRange, CornerRadii, CursorKind, LinearGradient, PathCommand, PointerEvent,
     PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
 };
 use crate::style::{Align, Dim, Style};
@@ -328,6 +328,26 @@ impl Surface {
         on_adjust: impl Fn(f64) + 'static,
     ) -> Self {
         push_a11y_range(self.el_mut(), Rc::new(range), Rc::new(on_adjust));
+        self
+    }
+
+    /// Let assistive technology press or select this surface as it does a
+    /// row of a native table: a drawn row ([`Surface::a11y_role`]
+    /// `ListItem`), say. `actions` is what it may ask for, read reactively,
+    /// and `on_action` hears what it asked for. Show what is selected with
+    /// [`Surface::a11y_selected`].
+    ///
+    /// A surface that also has an `on_click` keeps it for the pointer; an
+    /// assistive press is an `on_action` where `actions` has
+    /// [`AccessibilityActions::PRESS`].
+    pub fn a11y_actions(
+        mut self,
+        actions: impl Fn() -> AccessibilityActions + 'static,
+        on_action: impl Fn(AccessibilityAction) + 'static,
+    ) -> Self {
+        let el = self.el_mut();
+        el.push_dynamic(Prop::AccessibilityActions, actions);
+        el.handlers.on_accessibility_action = Some(Rc::new(on_action));
         self
     }
 
