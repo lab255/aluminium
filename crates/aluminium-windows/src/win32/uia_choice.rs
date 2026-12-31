@@ -467,11 +467,11 @@ impl ISelectionItemProvider_Impl for Item_Impl {
         let (index, generation) = (self.index, self.generation);
         // Checked and posted on the UI thread, against the options as they
         // are when the click is posted.
-        self.group.with(move |_, _, c| {
+        self.group.with(move |shared, hwnd, c| {
             if c.generation() != generation || index >= c.items.len() {
                 return Err(gone());
             }
-            if !c.enabled {
+            if !c.enabled || !super::set_aside::may_change(shared, hwnd) {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
             let part = *c.parts.get(index).ok_or_else(gone)?;

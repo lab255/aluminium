@@ -169,14 +169,12 @@ fn post(shared: &Shared) {
         // core is busy).
         let pending: Vec<_> = shared.alerts.borrow_mut().pending.drain(..).collect();
         for alert in pending {
-            shared
-                .pending
-                .borrow_mut()
-                .push_back(Event::AlertCompleted {
-                    id: alert.id,
-                    button: None,
-                    suppressed: alert.unshown_suppressed(),
-                });
+            let unanswered = Event::AlertCompleted {
+                id: alert.id,
+                button: None,
+                suppressed: alert.unshown_suppressed(),
+            };
+            super::dispatch::push(shared, unanswered);
         }
     }
 }

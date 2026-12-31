@@ -25,6 +25,8 @@
 //!   leaves native focus on it): the loss is reported and native focus moves
 //!   to the top-level window, from where Tab enters the controls again.
 //! * A destroyed widget's loss is not reported.
+//! * A widget behind a modal surface keeps its focus as far as the core can
+//!   tell, though the top-level window has it (`set_aside.rs`).
 //!
 //! **Requests.** `Focus { id }` is applied after its batch: the widget's
 //! window is activated and the control focused, unless it is hidden,
@@ -35,7 +37,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WidgetKind};
 
 use super::notices;
-use super::state::{Shared, State};
+use super::state::{Shared, State, WidgetData};
 use super::util::key;
 
 use windows::Win32::Foundation::HWND;
@@ -161,7 +163,7 @@ pub(super) fn focus_owner(st: &State, mut hwnd: HWND) -> Option<WidgetId> {
 /// focus window is in one of this session's windows, `None` when native
 /// focus tells nothing about them (no focus on the thread, or another
 /// app's or session's window has it).
-fn native_focus(st: &State) -> Option<Option<WidgetId>> {
+fn native_focus(shared: &Shared, st: &State) -> Option<Option<WidgetId>> {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     if focus.0.is_null() {
@@ -171,7 +173,18 @@ fn native_focus(st: &State) -> Option<Option<WidgetId>> {
     let root = unsafe { GetAncestor(focus, GA_ROOT) };
     st.window_ids
         .contains_key(&key(root))
-        .then(|| focus_owner(st, focus))
+        .then(|| match focus == root {
+            // None, or one behind a dialog, which keeps it for the core.
+            true => super::set_aside::focused(shared, st, root),
+            false => focus_owner(st, focus),
+        })
+}
+
+/// The window of widget `w` that takes the focus: of a radio group its
+/// checked row (the dialog manager's tab stop for the group).
+pub(super) fn focus_window(w: &WidgetData) -> HWND {
+    let row = w.radio.as_ref().and_then(|r| r.buttons.get(r.selected));
+    row.copied().unwrap_or(w.hwnd)
 }
 
 /// The next focus report, if the reported focus and the native focus
@@ -179,6 +192,7 @@ fn native_focus(st: &State) -> Option<Option<WidgetId>> {
 /// delivered. Call only while the core is idle, and deliver the event
 /// before calling again: each report runs app code that may move focus.
 pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
+    super::set_aside::keep_in_reach(shared);
     // A page's focus, while a menu has its keys: the page keeps it as far
     // as the app can tell.
     if super::drawn_menu::borrows_focus(shared) || super::drawn_menu_bar::borrows_focus(shared) {
@@ -192,7 +206,7 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
             reported = None;
             shared.reported_focus.set(None);
         }
-        let target = native_focus(&st).unwrap_or(reported);
+        let target = native_focus(shared, &st).unwrap_or(reported);
         // A widget that cannot hold focus (disabled, hidden) does not have
         // it, whatever the window manager says.
         let usable = target.filter(|id| can_take_focus(&st, *id));
@@ -271,13 +285,7 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         let Some(root) = st.windows.get(&w.window.0).map(|d| d.hwnd) else {
             return;
         };
-        let hwnd = match w.radio.as_ref() {
-            // A radio group takes focus on its checked row (the dialog
-            // manager's tab stop for the group).
-            Some(r) => r.buttons.get(r.selected).copied().unwrap_or(w.hwnd),
-            None => w.hwnd,
-        };
-        (hwnd, root)
+        (focus_window(w), root)
     };
     // SAFETY: live windows of this thread. Activating the window first
     // makes it the key window, as the contract asks; SetFocus then raises
@@ -287,6 +295,12 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         if GetActiveWindow() != root {
             let _ = SetActiveWindow(root);
         }
+    }
+    if super::set_aside::ask(shared, id, hwnd) {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe {
         let _ = SetFocus(Some(hwnd));
     }
     // R5-W1: focus moved by the app is revealed as keyboard focus is, but

@@ -26,8 +26,8 @@ use windows::Win32::UI::Accessibility::{
     ScrollAmount_LargeIncrement, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
     ScrollAmount_SmallIncrement, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
     UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_INVALIDOPERATION,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED,
+    UIA_E_INVALIDOPERATION, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 
 use super::frames::{scroll_to, snapshot_scroll};
@@ -143,10 +143,18 @@ impl ScrollProvider {
 
     /// Scroll to `to` (pixels) on the UI thread.
     fn scroll_to(&self, to: i32) -> Result<()> {
-        self.with_view(move |shared, id| {
-            scroll_to(shared, id, to);
-            Some(())
-        })
+        let done = self.with_view(move |shared, id| {
+            // Behind a dialog nothing scrolls.
+            let reached = !super::overlay_scroll::covered(shared, id);
+            if reached {
+                scroll_to(shared, id, to);
+            }
+            Some(reached)
+        })?;
+        match done {
+            true => Ok(()),
+            false => Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into()),
+        }
     }
 }
 
