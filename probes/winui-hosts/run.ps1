@@ -22,10 +22,10 @@ foreach ($file in Get-Content (Join-Path $Built 'winui-files.txt') | Where-Objec
 $manifest = Get-ChildItem -Recurse (Join-Path $Built 'build') -Filter winui.manifest |
   Sort-Object LastWriteTime | Select-Object -Last 1
 $text = Get-Content -Raw $manifest.FullName
-Set-Content -NoNewline (Join-Path $runtime 'runtime.manifest') $text
+[IO.File]::WriteAllText((Join-Path $runtime 'runtime.manifest'), $text)
 $placed = [regex]::Replace($text, '(<(?:\w+:)?file\b[^>]*?\bname="([^"]+)")',
   { param($m) "$($m.Groups[1].Value) loadFrom=`"$runtime\$($m.Groups[2].Value)`"" })
-Set-Content -NoNewline (Join-Path $runtime 'runtime-loadfrom.manifest') $placed
+[IO.File]::WriteAllText((Join-Path $runtime 'runtime-loadfrom.manifest'), $placed)
 "The runtime: $((Get-ChildItem -Recurse -File $runtime).Count) files in $runtime"
 
 function Beside([string]$program) {
