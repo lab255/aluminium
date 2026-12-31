@@ -1,8 +1,9 @@
 // The packages as somebody gets them: packed, installed by their names with
 // npm and with Bun into an empty project outside this repository, and used
 // there. Staged libraries are needed first (stage.mjs binaries).
-//   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir>]
+//   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir>] [--windows]
 // With --release it takes the tarballs that `stage.mjs release` wrote there.
+// With --windows the apps also open real windows, for which it needs a screen.
 //
 // The registry is a small server here. It has our packages, those of the other
 // platforms by their manifest alone, and hands every other name on to npm's.
@@ -19,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS, newerThan } from '../../../.github/scripts/macos-oldest.mjs';
-import { HOSTS, atVersion, pack, platformManifest } from '../stage.mjs';
+import { windowsOf } from './windows-of.mjs';
+import { HOSTS, atVersion, hasTestDriver, pack, platformManifest } from '../stage.mjs';
 
 const NPM = 'https://registry.npmjs.org';
 const repository = fileURLToPath(new URL('../../../', import.meta.url)).replace(/[\\/]$/, '');
@@ -27,6 +29,7 @@ const windows = process.platform === 'win32';
 const key = currentPlatform().key;
 const wanted = process.argv.slice(2);
 const released = wanted.includes('--release') ? resolve(wanted.splice(wanted.indexOf('--release'), 2)[1]) : null;
+const onScreen = wanted.includes('--windows') && wanted.splice(wanted.indexOf('--windows'), 1).length > 0;
 const { version: VERSION, packages } = released
   ? JSON.parse(readFileSync(join(released, 'release.json'), 'utf8'))
   : { version: '0.0.0-install.1' }; // Nobody has published this one, so it can only come from here.
@@ -257,6 +260,41 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     assert.deepEqual(await say('app.ts'), [['count is 0'], ['count is 1'], 0]);
     assert.deepEqual(await say(tool === 'bun' ? 'react.tsx' : join('out', 'react.js')), [['count is 0', 'twice is 0'], ['count is 1', 'twice is 2'], 0]);
   });
+
+  if (onScreen) {
+    test(`${tool}: both apps open a real window, and end by themselves`, async () => {
+      const file = join(library, HOSTS.find((h) => h.dir === `aluminium-${host}`).file(process.platform));
+      assert.ok(!hasTestDriver(readFileSync(file)), `${file} has the test driver in it`);
+      await Promise.all([['app.ts', 'Signals'], [tool === 'bun' ? 'react.tsx' : join('out', 'react.js'), 'React']].map(([app, title]) => opensWindow(app, title)));
+    });
+  }
+
+  /** `app` shows a window called `title` for the system, and then ends with 0. */
+  async function opensWindow(app, title) {
+    const script = join(dir, 'node_modules', '@able.online', `aluminium-${host}`, 'bin', `alu-${host}.js`);
+    // The app closes its windows after this long, which ends it.
+    const child = spawn(runtime, [script, 'run', app], { cwd: dir, env: { ...env, ALUMINIUM_SMOKE_MS: '12000' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (text) => { out += text; });
+    let code = null;
+    const ended = new Promise((done) => child.on('close', (status, signal) => done(code = status ?? signal)));
+    const late = setTimeout(() => child.kill('SIGKILL'), 60_000);
+    let seen = [];
+    try {
+      while (code === null && !seen.includes(title)) {
+        seen = await windowsOf(child.pid);
+        await new Promise((done) => setTimeout(done, 200));
+      }
+      assert.ok(seen.includes(title), `no window "${title}" of ${child.pid}, but ${JSON.stringify(seen)}; it ended with ${code}\n${out}`);
+      assert.equal(await ended, 0, out);
+      assert.match(out, /ALUMINIUM_SMOKE_ELAPSED_MS=/, 'its own timer ended it');
+      console.log(`  ${host} on ${key}: ${app} showed ${JSON.stringify(seen)} and ended with 0`);
+    } finally {
+      clearTimeout(late);
+      if (code === null) child.kill('SIGKILL');
+      await ended;
+    }
+  }
 
   test(`${tool}: alu-${host} runs an app, says how it is used, and reloads one`, async () => {
     await ok(dir, cli, ['run', 'app.ts', '--headless']);

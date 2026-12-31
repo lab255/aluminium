@@ -1395,7 +1395,10 @@ and stages the libraries on macOS, Linux and Windows and uploads them as
 empty project and uses them there. The workflow "npm release"
 (`.github/workflows/npm-release.yml`), started by hand with a version and a
 tag, builds all six platforms, does the same with the tarballs on each, and
-leaves them as an artifact. It has no step that publishes.
+leaves them as an artifact. There the test runs with `--windows`: a signals
+and a React app, on Node and on Bun, open a real window from the installed
+packages, the system lists it by its title, and the app ends with 0. The
+workflow has no step that publishes.
 
 On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should

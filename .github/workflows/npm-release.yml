@@ -155,6 +155,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4
+          # A screen without a monitor, and what lists the windows on it.
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils dbus-x11
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
@@ -163,8 +165,20 @@ jobs:
         with:
           name: npm-${{ inputs.version }}
           path: npm-release
+      # A signals and a React app also open a real window there, on Node and
+      # on Bun: the system lists it by its title, and the app ends with 0.
       - name: Install and use the packages
-        run: node packages/scripts/test/install.test.mjs --release npm-release
+        shell: bash
+        env:
+          GSK_RENDERER: cairo
+          GDK_BACKEND: ${{ runner.os == 'Linux' && 'x11' || '' }}
+        run: |
+          test=(node packages/scripts/test/install.test.mjs --release npm-release --windows)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" "${test[@]}"
+          else
+            "${test[@]}"
+          fi
 
   # The oldest release of each distribution that the documentation names.
   linux:
