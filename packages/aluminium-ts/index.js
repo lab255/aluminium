@@ -2725,8 +2725,6 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     value = { ...payload, reason: apiName(payload.reason) };
   } else if (event === 'Pointer') {
     value = pointerEvent(payload);
-  } else if (event === 'KeyDown') {
-    value = { key: payload.key, modifiers: payload.modifiers };
   }
   const own = event === 'Selected' ? 'selected' : EDITED.get(view.spec.name);
   // Where the app gave one, that is what the core has now.
