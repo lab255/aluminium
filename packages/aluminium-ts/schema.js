@@ -7432,7 +7432,7 @@ export const schema = {
       "bold": false,
       "control_size": "Regular",
       "flex_basis": "Auto",
-      "flex_grow": 0.0,
+      "flex_grow": null,
       "flex_shrink": 1.0,
       "font_family": "System",
       "font_size": null,
@@ -7855,7 +7855,7 @@ export const schema = {
     "TextTabKey",
     "ModalToolbar"
   ],
-  "protocolVersion": 27,
+  "protocolVersion": 28,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -13471,7 +13471,9 @@ export const schema = {
           }
         },
         {
-          "flex_grow": "F32"
+          "flex_grow": {
+            "OPTION": "F32"
+          }
         },
         {
           "flex_shrink": "F32"

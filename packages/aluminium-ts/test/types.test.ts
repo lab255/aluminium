@@ -77,6 +77,7 @@ const views: View[] = [
   ProgressBar().range(0, 100).value(() => 50).indeterminate(() => false),
   Divider().margin(4),
   Scroll(Column()).grow(),
+  ui.LogView({ height: () => (on.get() ? 100 : undefined), grow: () => (on.get() ? undefined : 0) }),
   Spacer(),
   FixedSpacer(8),
   Dyn(() => 'child').grow(),

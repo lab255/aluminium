@@ -191,6 +191,10 @@ pub const CASES: &[Case] = &[
         log_trimming_keeps_the_line_the_user_is_reading_in_view,
     ),
     (
+        "log_trimming_the_line_being_read_shows_the_first_one_left_whole",
+        log_trimming_the_line_being_read_shows_the_first_one_left_whole,
+    ),
+    (
         "log_ten_thousand_lines_cost_only_what_is_appended",
         log_ten_thousand_lines_cost_only_what_is_appended,
     ),
@@ -1590,22 +1594,42 @@ fn log_trimming_keeps_the_line_the_user_is_reading_in_view() {
             .and_then(|w| gtk4::prelude::WidgetExt::first_child(&w))
             .and_then(|w| w.downcast::<gtk4::TextView>().ok())
             .expect("a text view");
-        let y = log.driver.log_adjustment(log.id).expect("adj").value() as i32;
-        let (iter, _) = view.line_at_y(y + 1);
+        let y = log.driver.log_adjustment(log.id).expect("adj").value();
+        let (iter, top) = view.line_at_y(y as i32 + 1);
         let mut end = iter;
         end.forward_to_line_end();
-        iter.text(&end).to_string()
+        (iter.text(&end).to_string(), y - f64::from(top))
     };
-    let reading = top_line(&log);
+    let (reading, above) = top_line(&log);
     assert!(reading.starts_with("line "), "{reading:?}");
     log.append(&numbered(300, 320));
     log.driver.pump(SETTLE);
     assert_eq!(log.counters().trimmed, 20);
-    assert_eq!(
-        top_line(&log),
-        reading,
-        "the line being read stayed at the top"
+    let (now, now_above) = top_line(&log);
+    assert_eq!(now, reading, "the line being read stayed at the top");
+    assert!(
+        (now_above - above).abs() < 1.0,
+        "and did not move: {above} above the edge, now {now_above}"
     );
+}
+
+fn log_trimming_the_line_being_read_shows_the_first_one_left_whole() {
+    let mut log = open_log(|h| LogView::new(h).max_lines(300), "");
+    log.append(&numbered(0, 300));
+    log.driver.pump(SETTLE);
+    let at = log.middle();
+    log.driver.wheel(W, at, true, 6).expect("wheel");
+    log.driver.pump(SETTLE);
+    // Within the third line, which the next append drops.
+    log.driver
+        .log_adjustment(log.id)
+        .expect("adj")
+        .set_value(37.0);
+    log.driver.pump(SETTLE);
+    log.append(&numbered(300, 320));
+    log.driver.pump(SETTLE);
+    assert_eq!(log.counters().trimmed, 20);
+    assert_eq!(log.driver.log_adjustment(log.id).expect("adj").value(), 0.0);
 }
 
 fn log_ten_thousand_lines_cost_only_what_is_appended() {

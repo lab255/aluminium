@@ -401,11 +401,13 @@ macro_rules! style_methods {
             }
             /// Grow to fill available space along the parent's main axis.
             pub fn grow(mut self) -> Self {
-                self.el_mut().style.flex_grow = 1.0;
+                self.el_mut().style.say_grow(Some(1.0));
                 self
             }
+            /// The share of the space left along the parent's main axis that the
+            /// view takes. 0 is none, also for a view that fills it by default.
             pub fn flex_grow(mut self, g: f32) -> Self {
-                self.el_mut().style.flex_grow = g;
+                self.el_mut().style.say_grow(Some(g));
                 self
             }
             pub fn flex_shrink(mut self, s: f32) -> Self {
