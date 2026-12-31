@@ -443,6 +443,9 @@ run({ title: 'x', toolbar: [{ command: 'a', placement: 'left' }] }, () => 'x');
 showDialog({ title: 'x' });
 // @ts-expect-error — not a dismissal.
 showDialog({ title: 'x', content: () => 'x', dismissal: 'never' });
+showDialog({ title: 'x', content: () => 'x', toolbar: 'active' });
+// @ts-expect-error — not a choice for the toolbar.
+showDialog({ title: 'x', content: () => 'x', toolbar: true });
 
 ui.ColorPicker({ value: name, onChange: (hex: string, final: boolean) => [hex, final] });
 // @ts-expect-error — a picker's value is text.

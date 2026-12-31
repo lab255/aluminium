@@ -550,6 +550,7 @@ mod text;
 mod value;
 pub(crate) mod web;
 
+pub use crate::protocol::ModalToolbar;
 pub use crate::runtime::FocusHandle;
 pub use cells::CellGrid;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
@@ -575,8 +576,8 @@ pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
 pub(crate) use overlay::key_surface;
 pub use overlay::{
-    show_modal_overlay, show_overlay, AnchorLost, Dismissal, Edge, FocusOnClose, OverlayHandle,
-    OverlayPlacement, Popover, POPOVER_GAP,
+    show_modal_overlay, show_overlay, AnchorLost, Dismissal, Edge, FocusOnClose, ModalOverlay,
+    OverlayHandle, OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;
 pub(crate) use primitives::push_a11y_range;

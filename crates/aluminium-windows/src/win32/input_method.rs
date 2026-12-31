@@ -14,7 +14,10 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_SETIMESTATUS;
-use windows::Win32::UI::Input::Ime::{ImmAssociateContextEx, HIMC};
+use windows::Win32::UI::Input::Ime::{
+    ImmAssociateContextEx, ImmGetContext, ImmNotifyIME, ImmReleaseContext, CPS_CANCEL, HIMC,
+    NI_COMPOSITIONSTR,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, EIMES_COMPLETECOMPSTRKILLFOCUS, EIMES_GETCOMPSTRATONCE, EMSIS_COMPOSITIONSTRING,
 };
@@ -56,6 +59,18 @@ pub(super) fn keep_out(hwnd: HWND) {
     // own away.
     unsafe {
         let _ = ImmAssociateContextEx(hwnd, HIMC::default(), 0);
+    }
+}
+
+/// What an input method composes in `hwnd` is cancelled.
+pub(super) fn cancel(hwnd: HWND) {
+    // SAFETY: the window's own input context, released here.
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if !himc.0.is_null() {
+            let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            let _ = ImmReleaseContext(hwnd, himc);
+        }
     }
 }
 

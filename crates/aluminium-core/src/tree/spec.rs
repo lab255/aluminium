@@ -11,7 +11,7 @@
 //! the encoding, the protocol version is bumped).
 
 use crate::components::shell::{CommandGroup, CommandRole};
-use crate::protocol::{AlertButton, AlertOptions, Icon, Shortcut, ToolbarPlacement};
+use crate::protocol::{AlertButton, AlertOptions, Icon, ModalToolbar, Shortcut, ToolbarPlacement};
 use crate::view::Dismissal;
 
 /// One registration of one callback in the client: a command's handler, a
@@ -278,6 +278,8 @@ pub struct DialogSpec {
     /// In declaration order; the idiom decides the display order.
     pub actions: Vec<AlertButton>,
     pub dismissal: DismissalSpec,
+    /// What the window's toolbar does meanwhile. Added in version 27.
+    pub toolbar: ModalToolbar,
 }
 
 impl DialogSpec {
@@ -286,6 +288,7 @@ impl DialogSpec {
             title: title.into(),
             actions,
             dismissal: DismissalSpec::OutsideOrEscape,
+            toolbar: ModalToolbar::default(),
         }
     }
 }
@@ -338,6 +341,9 @@ impl ToastSpec {
 /// registered for it ([`NodeEventKind::CellsWanted`](super::NodeEventKind::CellsWanted)).
 /// The client answers with [`Op::AttachCell`](super::Op::AttachCell)
 /// echoing `cell`.
+///
+/// That is all the client is told: a factory names one view of one row, so a
+/// row edited to a record with the same key and factory keeps its view.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]

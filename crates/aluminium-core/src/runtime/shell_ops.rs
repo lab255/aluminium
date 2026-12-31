@@ -917,7 +917,8 @@ fn show_dialog(
             place: None,
             node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
         })
-        .dismissal(dialog.dismissal.into());
+        .dismissal(dialog.dismissal.into())
+        .toolbar(dialog.toolbar);
     for button in &dialog.actions {
         built = built.action(AlertAction::new(
             button.title.clone(),

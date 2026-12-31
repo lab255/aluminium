@@ -1,12 +1,12 @@
 // The text area, images, shapes, boxes, scroll views and spacers for React. In the
-// `aluminium` package these are builders (`TextArea()`, `Image()`), whose methods are
+// `@able.online/aluminium` package these are builders (`TextArea()`, `Image()`), whose methods are
 // the props here. `Box` is the builder `Surface()`.
 import type { ReactElement } from 'react';
 import type {
   AccessibilityRange, AccessibilityRole, Alignment, Color, ControlSize, CornerRadii, Cursor, Dynamic, Edges, Figures, FontFamily, Handle, ImageFit,
   Justification, KeyEvent, LinearGradient, Material, MenuEntry, PointerEvent, PointerEvents, ReadonlySignal, ScrollBars, Shadow, ShapeOutline, Stroke,
   TextTabKey, ui,
-} from 'aluminium';
+} from '@able.online/aluminium';
 import type { Leaf, Parent, ReactProps } from './types.js';
 
 /** What each of them takes. */

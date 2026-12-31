@@ -1,6 +1,6 @@
 // The apps of the review of the experiment (RX-0).
 import { createElement as h, StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, flushSync, run, Text, TextInput, VStack } from '@aluminium/react';
+import { Button, flushSync, run, Text, TextInput, VStack } from '@able.online/aluminium-react';
 import { log, offer, params } from './tools.mjs';
 
 const api = {};

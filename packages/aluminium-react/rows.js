@@ -1,12 +1,12 @@
 // `List`: rows from data, with React for the views in those on screen.
 //
-// A row is no component. The `aluminium` package compares the items, and tells the
+// A row is no component. The `@able.online/aluminium` package compares the items, and tells the
 // core of what changed. Where a row on screen holds a view, that is a portal into
 // a node of its own, rendered by `CellViews` beside the list. It renders when the
 // rows have changed, not with the list's parent: until then there may be cells of
 // items that the new functions do not know.
 import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { createScope, effect, signal, untrack, __renderer as seam } from 'aluminium';
+import { createScope, effect, signal, untrack, __renderer as seam } from '@able.online/aluminium';
 import { host, ThemeContext } from './host.js';
 import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
 
@@ -36,8 +36,8 @@ class Cells {
     this.now = () => this.version;
   }
   /** The view for the row `entry`, which came on screen. The core also asks when
-   *  the row's text changed, and before it releases what the row had: that is made
-   *  anew then, of the same components. */
+   *  it gives the row another cell, as when all rows are sent again, and before it
+   *  releases what the row had: that is made anew then, of the same components. */
   show(entry, id) {
     let cell = this.shown.get(id);
     if (cell === undefined) {
@@ -48,6 +48,8 @@ class Cells {
       this.changed();
     } else cell.container.close();
     const view = containerView(cell.container, () => {
+      // The first: the row has another view by now. The core no longer asks for that
+      // before it releases the one before (since #186), but it would be no fault.
       if (cell.view !== view || this.shown.get(id) !== cell) return;
       cell.view = null;
       if (this.visible) cell.goes = this.ask();
@@ -143,7 +145,7 @@ const valueOf = (kind, keys) => (kind === 'multiSelection' ? keys : (keys[0] ?? 
 /** Whether they are the same rows: the core has a key as text. */
 const sameKeys = (a, b) => a.length === b.length && a.every((key) => b.some((other) => String(other) === String(key)));
 
-/** What is selected in a list, whichever prop says so. In the `aluminium` package
+/** What is selected in a list, whichever prop says so. In the `@able.online/aluminium` package
  *  that is a signal: the app's own, or one that is kept here.
  *
  *  That one never has a key whose row is not there. The core refuses such a key and

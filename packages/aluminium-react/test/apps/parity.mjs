@@ -1,10 +1,10 @@
 // Each kind of the package, with each prop alone: what React sends for it,
-// beside what the `aluminium` package sends for the same.
+// beside what the `@able.online/aluminium` package sends for the same.
 import { createElement as h, useState } from 'react';
-import * as aluminium from 'aluminium';
-import { __coverage, signal, ui } from 'aluminium';
-import { schema } from 'aluminium/schema.js';
-import * as kit from '@aluminium/react';
+import * as aluminium from '@able.online/aluminium';
+import { __coverage, signal, ui } from '@able.online/aluminium';
+import { schema } from '@able.online/aluminium/schema.js';
+import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;

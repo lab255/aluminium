@@ -1688,6 +1688,24 @@ fn buttons(ui: &HeadlessUi) -> Vec<WidgetId> {
     ids
 }
 
+/// What `process.exit()` does to a session on Bun: the thread ends with the
+/// window still open, and nothing has unmounted the table. The reactive
+/// runtime's destructor then drops the hosted cells. A panic there aborts
+/// the process, so this test fails by ending the whole run.
+#[test]
+fn a_thread_may_end_with_hosted_cells_on_screen() {
+    let button = std::thread::spawn(|| {
+        let items = signal(vms(5));
+        let ui = run(macos(), 480.0, 400.0, move || hosted_table(items).into());
+        let button = ui.find_by_text("Stop 2");
+        std::mem::forget(ui);
+        button
+    })
+    .join()
+    .expect("the thread ends quietly");
+    assert!(button.is_some(), "a row on screen has its button");
+}
+
 #[test]
 fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
     let items = signal(vms(5));
@@ -1996,6 +2014,169 @@ fn a_cell_root_is_built_again_when_its_row_changes() {
         "row 2's button follows"
     );
     assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_none());
+}
+
+/// The rows of `store` with a text field and a button in each, in a list
+/// that builds every row, one that builds those on the screen, and a table.
+fn rows_with_controls(store: &RowStore<Vm>, way: &str) -> HeadlessUi {
+    let (store, way) = (store.clone(), way.to_string());
+    let controls = |vm: &Vm| {
+        let title = format!("Stop {}", vm.name);
+        move || -> View {
+            crate::view::Row::new()
+                .child(TextInput::new())
+                .child(Button::new(title.clone()))
+                .into()
+        }
+    };
+    run(macos(), 480.0, 400.0, move || {
+        let list = |rows| {
+            let row = move |vm: &Vm| ListRow::new(vm.name.clone()).accessory(controls(vm)());
+            List::from_store(&store, |vm: &Vm| vm.id, row).build_rows(rows)
+        };
+        match way.as_str() {
+            "all" => list(BuildRows::All).into(),
+            "visible" => list(BuildRows::Visible).into(),
+            _ => Table::from_store(&store, |vm: &Vm| vm.id)
+                .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                    Cell::text(vm.name.clone())
+                }))
+                .column(TableColumn::new("act", "Action", move |vm: &Vm| {
+                    Cell::view(controls(vm))
+                }))
+                .into(),
+        }
+    })
+}
+
+/// A row whose text changes keeps the controls in it: what was typed there,
+/// a button that is held, and the focus, which comes after what is typed.
+#[test]
+fn a_changed_row_keeps_the_controls_in_it() {
+    for way in ["all", "visible", "table"] {
+        let store = RowStore::new(vms(3));
+        let mut ui = rows_with_controls(&store, way);
+        let fields = |ui: &HeadlessUi| {
+            let mut all: Vec<WidgetId> = ui
+                .widgets
+                .iter()
+                .filter(|(_, w)| w.kind == WidgetKind::TextInput)
+                .map(|(id, _)| *id)
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let before = fields(&ui);
+        assert_eq!(before.len(), 3, "{way}");
+        let stop = ui.find_by_text("Stop vm 1").unwrap();
+        ui.focus(before[1]);
+        ui.type_text(before[1], "half a wo");
+        ui.blur();
+        ui.flush();
+        for name in ["first", "second"] {
+            store.update(1, |vm| vm.name = name.into());
+            ui.flush();
+            assert_eq!(fields(&ui), before, "{way}: the same fields");
+            assert_eq!(ui.widget(before[1]).text, "half a wo", "{way}");
+            let title = format!("Stop {name}");
+            assert_eq!(ui.find_by_text(&title), Some(stop), "{way}: its button");
+        }
+        // With the focus in it the row's controls wait, and stay after it.
+        ui.focus(before[1]);
+        store.update(1, |vm| vm.name = "third".into());
+        ui.flush();
+        assert_eq!(ui.focused(), Some(before[1]), "{way}");
+        ui.blur();
+        ui.advance_timers(1);
+        assert_eq!(fields(&ui), before, "{way}: after the focus left");
+        assert_eq!(ui.find_by_text("Stop third"), Some(stop), "{way}");
+        // The row goes, and its controls with it.
+        store.remove(1);
+        ui.flush();
+        assert_eq!(fields(&ui), [before[0], before[2]], "{way}");
+    }
+}
+
+/// A row that gets and loses views: those of its other columns stay, and what
+/// a view followed ends when it is built again.
+#[test]
+fn a_changed_row_mounts_only_the_views_that_are_new() {
+    let store = RowStore::new(vms(3));
+    let ended = Rc::new(std::cell::Cell::new(0));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let (store, ended) = (store.clone(), ended.clone());
+        move || {
+            let ended = ended.clone();
+            Table::from_store(&store, |vm: &Vm| vm.id)
+                .column(TableColumn::new("open", "Open", move |vm: &Vm| {
+                    let (title, ended) = (format!("Open {}", vm.id), ended.clone());
+                    Cell::view(move || {
+                        let ended = ended.clone();
+                        crate::reactive::on_cleanup(move || ended.set(ended.get() + 1));
+                        Button::new(title.clone())
+                    })
+                }))
+                .column(TableColumn::new("stop", "Stop", |vm: &Vm| {
+                    let title = format!("Stop {}", vm.id);
+                    match vm.cpu > 50 {
+                        true => Cell::view(move || Button::new(title.clone())),
+                        false => Cell::text("idle"),
+                    }
+                }))
+                .into()
+        }
+    });
+    let table = the_table(&ui);
+    let open = ui.find_by_text("Open 1").unwrap();
+    for (cpu, views) in [(90, 4), (10, 3), (90, 4)] {
+        let before = ended.get();
+        store.update(1, |vm| vm.cpu = cpu);
+        ui.flush();
+        assert_eq!(ended.get(), before + 1, "the view before ended, once");
+        assert_eq!(ui.find_by_text("Open 1"), Some(open), "{cpu}");
+        assert_eq!(ui.find_by_text("Stop 1").is_some(), cpu > 50);
+        assert_eq!(buttons(&ui).len(), views, "{cpu}");
+        for column in [0, 1] {
+            let row = ui.table(table).rows().find(|r| r.index == 1).unwrap();
+            assert_eq!(row.cells[column].hosted.is_some(), column == 0 || cpu > 50);
+        }
+    }
+}
+
+/// A changed row is put with its new text, and once more with the height that
+/// all its views need, not with that of each in turn.
+#[test]
+fn a_changed_row_is_sized_when_all_its_views_are_built() {
+    let store = RowStore::new(vms(3));
+    let ui = run(macos(), 480.0, 400.0, {
+        let store = store.clone();
+        move || {
+            let mut table = Table::from_store(&store, |vm: &Vm| vm.id);
+            for part in [2, 1] {
+                let tall = move |vm: &Vm| {
+                    let height = 40.0 + (vm.cpu * part) as f32;
+                    Cell::view(move || Column::new().min_height(height))
+                };
+                table = table.column(TableColumn::new(format!("{part}"), "", tall));
+            }
+            table.into()
+        }
+    });
+    let mut last = 0.0;
+    for (cpu, height) in [(50, 140.0), (10, 60.0)] {
+        store.update(1, |vm| vm.cpu = cpu);
+        let mut put = Vec::new();
+        for m in ui.core().flush() {
+            if let Mutation::PutRows { rows, .. } = m {
+                put.extend(rows.iter().map(|r| (r.index, r.height)));
+            }
+        }
+        assert_eq!(put.len(), 2, "{put:?}");
+        assert!(put.iter().all(|(index, _)| *index == 1), "{put:?}");
+        let grown = put[1].1 - last;
+        assert_eq!(grown > 0.0, height > 100.0, "{put:?}");
+        last = put[1].1;
+    }
 }
 
 #[test]

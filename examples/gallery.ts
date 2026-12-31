@@ -24,10 +24,10 @@ import {
   Column, computed, cellStyle, cellWidth, designKit, Dyn, effect, invokeCommand, openFileDialog, Row, run,
   saveFileDialog, Show, showAlert, showDialog, showToast, signal, Spacer, TextArea, ThemeScope, ui, useBreakpoint,
   useWindow, useWindowSize,
-} from 'aluminium';
+} from '@able.online/aluminium';
 import type {
   AnsiColorName, CellFrame, CellStyle, CellStyleOptions, ChosenPath, Signal, Theme, ThemeColor, View,
-} from 'aluminium';
+} from '@able.online/aluminium';
 
 // --- Pages -------------------------------------------------------------------
 

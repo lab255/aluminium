@@ -97,7 +97,7 @@ test('a component in a row keeps its state while the row is on screen: sorted, e
     assert.deepEqual(cells(s), ['n1: 0', 'n2: 2', 'n3: 0', 'n4: 0']);
     await did(s);
     await s.app('set', { items: renamed(FOUR, 2, 'X') });
-    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else: the core asks for the view again');
+    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else');
     await s.app('set', { row: 'other' });
     assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0']);
     await timer(s);
@@ -120,6 +120,23 @@ test('a field in a row keeps the keyboard and what is typed while its row change
   assert.deepEqual(s.command({ cmd: 'editing' }), before);
   assert.equal(before.text, 'typed');
   await sound(s);
+});
+
+test('a row that changes keeps its native controls, and what is typed there without the keyboard', async () => {
+  for (const buildRows of ['all', 'visible']) {
+    const s = await rows({ accessory: 'field', buildRows });
+    await s.act({ cmd: 'type', label: 'field 2', text: 'typed' });
+    await s.act({ cmd: 'focus', label: 'field 4' });
+    const fields = () => widgets(s).filter((w) => w.kind === 'TextInput').map((w) => `${w.id} ${w.text}`).sort();
+    const before = fields();
+    assert.ok(before.some((f) => f.endsWith(' typed')), before.join());
+    await s.app('set', { items: renamed(FOUR, 2, 'X') });
+    assert.ok(texts(s).includes('X') || JSON.stringify(table(s)).includes('X'), 'the row says something else');
+    assert.deepEqual(fields(), before, buildRows);
+    await s.app('set', { items: renamed(FOUR, 2, 'Y').toReversed() });
+    assert.deepEqual(fields(), before, `${buildRows}, sorted`);
+    await sound(s);
+  }
 });
 
 test('what a component in a row keeps goes when the row scrolls away, and its effects end', async () => {
@@ -181,6 +198,50 @@ test('a signal that `accessory` reads is followed, and one that `row` reads or a
   assert.ok(texts(s).includes('n1 z') && texts(s).includes('context z n1'), texts(s).join());
   await s.app('set', { around: 'other' });
   assert.ok(texts(s).includes('other z n4'), 'the context around the list');
+  await sound(s);
+});
+
+for (const strict of ['', '&strict']) {
+  test(`rows of a RowStore go on following their signals once the parent has rendered with the same functions${strict}`, async () => {
+    const s = await rows({ items: 'store', row: 'follows', accessory: 'follows', buildRows: 'all' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}${strict}`);
+    const follow = async (word, ids, what) => {
+      await s.app('word', word);
+      const all = texts(s);
+      for (const id of ids) for (const text of [`n${id} ${word}`, `n${id} is ${word}`]) assert.equal(all.filter((t) => t === text).length, 1, `${what}: ${text} in ${all.join()}`);
+      assert.equal(all.filter((t) => / (is )?[wxyz]$/.test(t)).length, 2 * ids.length, `${what}: ${all.join()}`);
+    };
+    await follow('x', [1, 2, 3, 4], 'at first');
+    await s.app('again');
+    await follow('y', [1, 2, 3, 4], 'after a render');
+    // Edits come with the next render, or on their own.
+    await s.app('again');
+    await s.app('store', 'remove', 0);
+    await s.app('store', 'moveRow', 0, 1, 2);
+    await s.app('store', 'push', { id: 9, name: 'n9' });
+    await s.app('again');
+    await follow('z', [2, 3, 4, 9], 'after edits');
+    await sound(s);
+  });
+}
+
+test('so does a row of a RowStore whose `accessory` alone reads the signal', async () => {
+  const s = await rows({ items: 'store', accessory: 'follows' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  await s.app('again');
+  await s.app('word', 'z');
+  assert.deepEqual(texts(s).filter((t) => / is /.test(t)), ['n1 is z', 'n2 is z', 'n3 is z', 'n4 is z']);
+  await sound(s);
+});
+
+test('a render of the parent makes only those of 10,000 rows of a RowStore again that read a signal, and sends nothing', async () => {
+  const s = await rows({ items: 'store', row: 'counted' }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}`);
+  await s.app('store', 'setAll', some(10_000));
+  await s.app('calls');
+  assert.equal((await sent(s, () => s.app('again'))).flat().length, 0);
+  assert.equal(await s.app('calls'), 4, 'two rows, each looked at for signals first');
+  const batches = await sent(s, () => s.app('word', 'z'));
+  assert.equal(await s.app('calls'), 2);
+  assert.equal(edits(batches).length, 1, edits(batches).join('\n').slice(0, 500));
+  assert.ok(texts(s).length < 100 && table(s).rows.slice(0, 3).map((r) => r.title ?? r.cells?.[0]).join() === 'n1 z,n2 z,n3', JSON.stringify(table(s).rows.slice(0, 3)));
   await sound(s);
 });
 
@@ -717,7 +778,7 @@ for (const [name, turn] of Object.entries(TURNS)) {
         }
       }
     }
-    assert.ok(good.sizes.length > 1 || name !== 'an item changes, with its text', String(good.sizes));
+    assert.ok(good.sizes.length > 1 || name !== 'rows come, go and move', String(good.sizes));
     assert.deepEqual(wrong, []);
   });
 }

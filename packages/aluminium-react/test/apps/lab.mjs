@@ -1,6 +1,6 @@
 // The scenes of the traces and lifetimes: `lab.mjs?scene=<name>`.
 import * as React from 'react';
-import * as ui from '@aluminium/react';
+import * as ui from '@able.online/aluminium-react';
 import { collected, log, offer, params } from './tools.mjs';
 
 const { createElement: h, Component, StrictMode, Suspense, startTransition, use, useEffect, useRef, useState } = React;

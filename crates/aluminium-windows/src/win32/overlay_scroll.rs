@@ -452,13 +452,18 @@ pub(super) fn destroy(indicator: HWND) {
     }
 }
 
+/// The widget whose thumb `hwnd` is, if it is one.
+pub(super) fn scrolled_by(st: &super::state::State, hwnd: HWND) -> Option<WidgetId> {
+    let id = WidgetId(prop(hwnd, OF) as u64);
+    let w = st.widgets.get(&id.0)?;
+    (w.indicator == hwnd).then_some(id)
+}
+
 /// Whether scroll view `id` lies behind a modal surface, so its thumb takes
-/// no input.
-fn covered(shared: &Shared, id: WidgetId) -> bool {
-    shared
-        .state
-        .try_borrow()
-        .is_ok_and(|st| super::keyboard::behind_modal(&st, id))
+/// no input. With the state borrowed that cannot be told: it takes none.
+pub(super) fn covered(shared: &Shared, id: WidgetId) -> bool {
+    let state = shared.state.try_borrow();
+    state.map_or(true, |st| super::keyboard::behind_modal(&st, id))
 }
 
 /// Window procedure for indicators.

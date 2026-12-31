@@ -216,7 +216,11 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// what it was about and its name. [`Op::Unreadable`], [`OpError::BadBatch`],
 /// [`OpError::BadRecord`], [`OpError::Unreadable`] and [`OpError::WindowKept`]
 /// are new.
-pub const PROTOCOL_VERSION: u32 = 26;
+///
+/// Version 27 (wave 7, KB-4): what the toolbar does behind a dialog.
+/// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
+/// [`DialogSpec`] ends with `toolbar`.
+pub const PROTOCOL_VERSION: u32 = 27;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

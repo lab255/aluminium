@@ -1,6 +1,6 @@
 // Lists of rows from data for React (docs/REACT.md, "Lists").
 import type { ReactElement, ReactNode, Ref } from 'react';
-import type { ListRow as Row, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RowStore, Signal, ui } from 'aluminium';
+import type { ListRow as Row, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RowStore, Signal, ui } from '@able.online/aluminium';
 import type { ReactProps } from './types.js';
 
 /** The user can select one row, or none. */

@@ -324,7 +324,7 @@ fn writer(rows: u16) -> Writer {
 /// Write lines `L0`, `L1`, ... from line `from` on: the screen's rows
 /// first, then one new line a step, scrolling the oldest into the history,
 /// so line `n` always holds `Ln`.
-fn write_lines(f: &mut GridFrame<'_>, from: &mut u64, count: u64) {
+pub(in super::super) fn write_lines(f: &mut GridFrame<'_>, from: &mut u64, count: u64) {
     let rows = f.size().rows;
     for _ in 0..count {
         let row = if *from < u64::from(rows) {
@@ -2261,4 +2261,56 @@ fn memory_soak_of_full_redraw() {
         end_objects.0 <= first_objects.0 + 8,
         "GDI objects grew: {first_objects:?} -> {end_objects:?}"
     );
+}
+
+/// An input method commits and goes on composing in one message, and the app
+/// opens a dialog at what is committed: nothing is marked behind it, and the
+/// app hears of no composition there.
+#[test]
+fn a_composition_does_not_go_on_behind_a_dialog() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_IME_COMPOSITION};
+    let _serial = serial();
+    for opens in [true, false] {
+        let mut driver = start(super::super::tests::window(move || {
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            CellGrid::new(&CellGridHandle::new())
+                .size(size)
+                .on_input(move |input| {
+                    if opens && matches!(input, CellInput::Text(_)) {
+                        let notice = || Text::new("Notice").into();
+                        std::mem::forget(show_modal_overlay(OverlayPlacement::Center, notice));
+                    }
+                })
+                .into()
+        }));
+        let id = only_grid(&driver);
+        let hwnd = driver.focus_cells(id).unwrap();
+        driver.script_cells_ime(id, true).unwrap();
+        driver.compose_cells(id, "か").unwrap();
+        driver.record_cells_events(id).unwrap();
+        driver
+            .edit_script(id, |s| {
+                s.result = "か".into();
+                s.composition = "き".into();
+                s.cursor = 1;
+            })
+            .unwrap();
+        // SAFETY: a message to a live window of this thread.
+        unsafe {
+            let both = LPARAM((GCS_RESULTSTR.0 | GCS_COMPSTR.0) as isize);
+            SendMessageW(hwnd, WM_IME_COMPOSITION, Some(WPARAM(0)), Some(both));
+        }
+        driver.pump(SETTLE);
+        let events = driver.take_cells_events(id).unwrap();
+        let goes_on = |e: &Event| matches!(e, Event::CellComposition { text, .. } if text == "き");
+        assert_eq!(events.iter().any(goes_on), !opens, "{events:?}");
+        let marked = driver.cells_marked_text(id).unwrap();
+        assert_eq!(marked.is_none(), opens, "{marked:?}");
+    }
 }

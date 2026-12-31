@@ -2,7 +2,7 @@
 // app answers each edit with another text, and the font changes with it. A click on a
 // box changes its look, and not what is in it.
 import { createElement as h, useState } from 'react';
-import { Box, Image, run, Scroll, Shape, Spacer, Text, TextArea, VStack } from '@aluminium/react';
+import { Box, Image, run, Scroll, Shape, Spacer, Text, TextArea, VStack } from '@able.online/aluminium-react';
 
 function Boxes() {
   const [n, setN] = useState(0);

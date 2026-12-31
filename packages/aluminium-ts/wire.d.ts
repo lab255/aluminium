@@ -445,6 +445,7 @@ export interface DialogSpec {
   title: string;
   actions: AlertButton[];
   dismissal: DismissalSpec;
+  toolbar: ModalToolbar;
 }
 
 export type DismissalSpec =
@@ -704,6 +705,11 @@ export type MenuPresentation =
   | 'Auto'
   | 'Drawn'
   | 'Native'
+  | 'Unknown';
+
+export type ModalToolbar =
+  | 'Blocked'
+  | 'Active'
   | 'Unknown';
 
 export type Modifiers = number;
@@ -1169,7 +1175,8 @@ export type Prop =
   | { CellInput: boolean }
   | { OptionAsMeta: boolean }
   | { Figures: Figures }
-  | { TextTabKey: TextTabKey };
+  | { TextTabKey: TextTabKey }
+  | { ModalToolbar: ModalToolbar };
 
 export interface RadiusScale {
   base: number;

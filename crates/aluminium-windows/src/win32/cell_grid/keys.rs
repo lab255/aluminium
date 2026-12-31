@@ -37,10 +37,10 @@ use super::{read, send, with};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::Ime::{
-    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
-    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE,
-    CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC,
-    IACE_DEFAULT, IME_COMPOSITION_STRING, NI_COMPOSITIONSTR,
+    ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionWindow, CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT,
+    COMPOSITIONFORM, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT,
+    IME_COMPOSITION_STRING,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_SPACE,
@@ -231,12 +231,18 @@ fn end_marked(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
+/// Whether grid `id` takes what the user types.
+fn takes(shared: &Shared, id: WidgetId) -> bool {
+    let hwnd = read(shared, id, |g| (g.input && g.enabled).then_some(g.hwnd)).flatten();
+    hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
+}
+
 /// `WM_CHAR` (or `WM_DEADCHAR`, `dead`) with UTF-16 unit `unit`.
 pub(super) fn character(shared: &Rc<Shared>, id: WidgetId, dead: bool, unit: u16) {
+    if !takes(shared, id) {
+        return;
+    }
     let text = with(shared, id, |g| {
-        if !(g.input && g.enabled) {
-            return None;
-        }
         if (0xD800..0xDC00).contains(&unit) {
             g.ime.high_surrogate = Some(unit);
             return None;
@@ -275,7 +281,7 @@ pub(super) fn character(shared: &Rc<Shared>, id: WidgetId, dead: bool, unit: u16
 /// Commit `text` as an input method commits (the driver's `SetText`): one
 /// `CellText`, after the end of any composition.
 pub(in super::super) fn commit_text(shared: &Rc<Shared>, id: WidgetId, text: &str) {
-    if !read(shared, id, |g| g.input && g.enabled).unwrap_or(false) || text.is_empty() {
+    if !takes(shared, id) || text.is_empty() {
         return;
     }
     send(
@@ -299,7 +305,7 @@ fn set_composing(shared: &Shared, id: WidgetId, on: bool) {
 
 /// `WM_IME_STARTCOMPOSITION`.
 pub(super) fn ime_started(shared: &Rc<Shared>, id: WidgetId) {
-    if !read(shared, id, |g| g.input && g.enabled).unwrap_or(false) {
+    if !takes(shared, id) {
         return;
     }
     set_composing(shared, id, true);
@@ -368,12 +374,9 @@ fn ime_cursor(shared: &Shared, id: WidgetId, hwnd: HWND, composition: &str) -> u
 /// the marked text changes (an empty one ends the composition: a commit is
 /// one `CellText` and then one empty `CellComposition`).
 pub(super) fn ime_composition(shared: &Rc<Shared>, id: WidgetId, flags: u32) {
-    let Some((hwnd, input)) = read(shared, id, |g| (g.hwnd, g.input && g.enabled)) else {
+    let Some(hwnd) = read(shared, id, |g| g.hwnd).filter(|_| takes(shared, id)) else {
         return;
     };
-    if !input {
-        return;
-    }
     if flags & GCS_RESULTSTR.0 != 0 {
         let result = ime_string(shared, id, hwnd, GCS_RESULTSTR);
         if !result.is_empty() {
@@ -432,14 +435,7 @@ pub(super) fn reset_ime(shared: &Rc<Shared>, id: WidgetId, report: bool) {
     };
     if composing {
         set_composing(shared, id, false);
-        // SAFETY: the window's own input context, released below.
-        unsafe {
-            let himc = ImmGetContext(hwnd);
-            if !himc.0.is_null() {
-                let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-                let _ = ImmReleaseContext(hwnd, himc);
-            }
-        }
+        super::super::input_method::cancel(hwnd);
     }
     if had && !composing {
         // A dead key's accent: the layout's pending key goes too.
