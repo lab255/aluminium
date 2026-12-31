@@ -4054,7 +4054,7 @@ fn download_payloads() {
     for (error, bytes) in [
         (OpError::BadRecord("w".into()), [25, 1, b'w'].as_slice()),
         (OpError::Unreadable("w".into()), &[26, 1, b'w']),
-        (OpError::WindowKept(WindowId(9)), &[29, 9]),
+        (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
         check(error, &[&[29], bytes].concat());
     }

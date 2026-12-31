@@ -2962,6 +2962,8 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         sort_mode,
         selection,
         on_activate,
+        // (A native row offers no press yet.)
+        activates: _,
         context_menu,
         empty,
         build_rows,

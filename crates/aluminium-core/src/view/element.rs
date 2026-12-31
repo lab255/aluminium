@@ -109,12 +109,9 @@ pub(crate) struct Handlers {
     pub on_load_failed: Option<Rc<dyn Fn(crate::protocol::WebViewFailure)>>,
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
-    /// Assistive technology set the value of a surface with an
-    /// `AccessibilityRange`.
-    pub on_adjust: Option<Rc<dyn Fn(f64)>>,
-    /// Assistive technology asked for something a surface offers it
-    /// (`Prop::AccessibilityActions`).
-    pub on_accessibility_action: Option<Rc<dyn Fn(crate::protocol::AccessibilityAction)>>,
+    /// What assistive technology asks of a surface
+    /// ([`Handlers::hear_assistive`]).
+    pub on_assistive: Option<Rc<dyn Fn(Assistive)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
     /// What only a picker, a select, a part of a press area or a row's own
     /// text has.
@@ -122,6 +119,28 @@ pub(crate) struct Handlers {
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
+}
+
+/// What assistive technology asks of a surface that takes it.
+#[derive(Clone, Copy)]
+pub(crate) enum Assistive {
+    /// Set the value of its `AccessibilityRange`.
+    Adjust(f64),
+    /// Do one of its `AccessibilityActions`.
+    Act(crate::protocol::AccessibilityAction),
+}
+
+impl Handlers {
+    /// Have `f` hear what assistive technology asks for. What `f` leaves
+    /// (`false`) goes to whoever heard it before.
+    pub(crate) fn hear_assistive(&mut self, f: impl Fn(Assistive) -> bool + 'static) {
+        let before = self.on_assistive.take();
+        self.on_assistive = Some(Rc::new(move |asked| {
+            if let (false, Some(before)) = (f(asked), &before) {
+                before(asked);
+            }
+        }));
+    }
 }
 
 /// What few elements have, behind the one pointer the others pay for it.

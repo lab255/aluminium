@@ -19,8 +19,8 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::controls::Model;
 use crate::protocol::{
-    AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop, RowActivation, Truncation,
+    AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize, Icon,
+    Key, Modifiers, PointerButton, PointerEvent, PointerPhase, Prop, RowActivation, Truncation,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::rows::click;
@@ -32,7 +32,7 @@ use crate::theme::{
 };
 use crate::view::presentation::Collection;
 use crate::view::{
-    list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
+    list_keyed, Assistive, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -2929,10 +2929,18 @@ fn assistive<K: Eq + Hash + Clone + 'static>(
     }
     let (acting, key) = (state.clone(), key.clone());
     let el = surface.el_mut();
-    el.handlers.on_accessibility_action = Some(Rc::new(move |action| acting.assist(&key, action)));
+    el.handlers.hear_assistive(move |asked| match asked {
+        Assistive::Act(action) => {
+            acting.assist(&key, action);
+            true
+        }
+        _ => false,
+    });
     if changes {
         let state = state.clone();
-        el.push_dynamic(Prop::AccessibilityActions, move || state.assistive_actions());
+        el.push_dynamic(Prop::AccessibilityActions, move || {
+            state.assistive_actions()
+        });
     } else {
         el.push_static_prop(Prop::AccessibilityActions(actions));
     }

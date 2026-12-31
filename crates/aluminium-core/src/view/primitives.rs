@@ -5,13 +5,13 @@
 
 use super::menu::Menu;
 use super::{
-    Button, Checkbox, Divider, Element, ElementBuilder, ElementKind, Image, IntoReactive,
-    NumberInput, ProgressBar, RadioGroup, Scroll, SecureInput, Select, Slider, Surface, Switch,
-    Text, TextArea, TextInput,
+    Assistive, Button, Checkbox, Divider, Element, ElementBuilder, ElementKind, Image,
+    IntoReactive, NumberInput, ProgressBar, RadioGroup, Scroll, SecureInput, Select, Slider,
+    Surface, Switch, Text, TextArea, TextInput,
 };
 use crate::protocol::{
-    AccessibilityAction, AccessibilityActions, AccessibilityRange, CornerRadii, CursorKind, LinearGradient, PathCommand, PointerEvent,
-    PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
+    AccessibilityAction, AccessibilityActions, AccessibilityRange, CornerRadii, CursorKind,
+    LinearGradient, PathCommand, PointerEvent, PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
 };
 use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
@@ -347,7 +347,13 @@ impl Surface {
     ) -> Self {
         let el = self.el_mut();
         el.push_dynamic(Prop::AccessibilityActions, actions);
-        el.handlers.on_accessibility_action = Some(Rc::new(on_action));
+        el.handlers.hear_assistive(move |asked| match asked {
+            Assistive::Act(action) => {
+                on_action(action);
+                true
+            }
+            _ => false,
+        });
         self
     }
 
@@ -389,7 +395,13 @@ pub(crate) fn push_a11y_range(
             Prop::AccessibilityRange(None),
             Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range())))),
         );
-        el.handlers.on_adjust = Some(on_adjust);
+        el.handlers.hear_assistive(move |asked| match asked {
+            Assistive::Adjust(value) => {
+                on_adjust(value);
+                true
+            }
+            _ => false,
+        });
         return;
     }
     let r = range.clone();

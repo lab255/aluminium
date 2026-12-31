@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    AccessibilityAction, FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
-    Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    AccessibilityAction, FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry,
+    NativeParent, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;

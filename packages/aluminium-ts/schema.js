@@ -7853,10 +7853,30 @@ export const schema = {
     "OptionAsMeta",
     "Figures",
     "TextTabKey",
-    "ModalToolbar"
+    "ModalToolbar",
+    "AccessibilityActions"
   ],
-  "protocolVersion": 27,
+  "protocolVersion": 29,
   "registry": {
+    "AccessibilityAction": {
+      "ENUM": {
+        "0": {
+          "Press": "UNIT"
+        },
+        "1": {
+          "Select": "UNIT"
+        },
+        "2": {
+          "AddToSelection": "UNIT"
+        },
+        "3": {
+          "RemoveFromSelection": "UNIT"
+        },
+        "4": {
+          "Unknown": "UNIT"
+        }
+      }
+    },
     "AccessibilityRange": {
       "STRUCT": [
         {
@@ -12034,6 +12054,11 @@ export const schema = {
             "NEWTYPE": {
               "TYPENAME": "ModalToolbar"
             }
+          }
+        },
+        "86": {
+          "AccessibilityActions": {
+            "NEWTYPE": "U8"
           }
         },
         "9": {

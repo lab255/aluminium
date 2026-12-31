@@ -33,8 +33,8 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
 use aluminium_core::{
-    App, Appearance, Environment, Key, Modifiers, PointerButton, Rect, WidgetId, WidgetKind,
-    WindowId,
+    AccessibilityAction, App, Appearance, Environment, Key, Modifiers, PointerButton, Rect,
+    WidgetId, WidgetKind, WindowId,
 };
 use std::fmt;
 use std::path::PathBuf;
@@ -384,6 +384,12 @@ pub enum Step {
     /// Set the located surface's accessible range as an assistive client
     /// does (`BackendTestDriver::adjust_accessibility`).
     AdjustAccessibility { target: Locator, value: f64 },
+    /// Ask the located surface for `action` as an assistive client does
+    /// (`BackendTestDriver::perform_accessibility`).
+    PerformAccessibility {
+        target: Locator,
+        action: AccessibilityAction,
+    },
     /// Arm the answer to the next alert that opens (the front alert of
     /// its window). Used in order; an alert opened with nothing armed is
     /// dismissed. WS-1D's `respond_to_next_alert`.
@@ -714,6 +720,9 @@ impl fmt::Display for Step {
             }
             Step::AdjustAccessibility { target, value } => {
                 write!(f, "set {target} to {value} as an assistive client")
+            }
+            Step::PerformAccessibility { target, action } => {
+                write!(f, "ask {target} for {action:?} as an assistive client")
             }
             Step::RespondToNextAlert(response) => write!(f, "answer the next alert {response:?}"),
             Step::PointerDown {
@@ -1267,6 +1276,19 @@ impl Scenario {
         })
     }
 
+    /// Ask `target` for `action` as an assistive client does (see
+    /// [`Step::PerformAccessibility`]).
+    pub fn perform_accessibility(
+        self,
+        target: impl Into<Locator>,
+        action: AccessibilityAction,
+    ) -> Self {
+        self.step(Step::PerformAccessibility {
+            target: target.into(),
+            action,
+        })
+    }
+
     /// Arm the next alert's answer (see [`Step::RespondToNextAlert`]).
     pub fn respond_to_next_alert(self, response: AlertResponse) -> Self {
         self.step(Step::RespondToNextAlert(response))
@@ -1635,6 +1657,11 @@ pub enum Input {
         id: WidgetId,
         value: f64,
     },
+    /// [`Step::PerformAccessibility`].
+    PerformAccessibility {
+        id: WidgetId,
+        action: AccessibilityAction,
+    },
     RespondToNextAlert(AlertResponse),
     PointerDown {
         window: WindowId,
@@ -1718,6 +1745,7 @@ impl Input {
             Input::HoldNextContextMenu => "holding context menus open",
             Input::SecondaryClick { .. } => "secondary clicks",
             Input::AdjustAccessibility { .. } => "adjusting accessible ranges",
+            Input::PerformAccessibility { .. } => "assistive actions",
             Input::RespondToNextAlert(_) => "answering alerts",
             Input::PointerDown { .. }
             | Input::PointerMove { .. }
@@ -2539,6 +2567,15 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             } => locator
                 .resolve(&target.tree())
                 .and_then(|id| target.input(&Input::AdjustAccessibility { id, value: *value })),
+            Step::PerformAccessibility {
+                target: locator,
+                action,
+            } => locator.resolve(&target.tree()).and_then(|id| {
+                target.input(&Input::PerformAccessibility {
+                    id,
+                    action: *action,
+                })
+            }),
             Step::RespondToNextAlert(response) => {
                 target.input(&Input::RespondToNextAlert(*response))
             }

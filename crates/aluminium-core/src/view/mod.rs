@@ -560,6 +560,7 @@ pub use chrome::{
 };
 pub use containers::{Column, Row, Scroll, ScrollClearance, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
+pub(crate) use element::Assistive;
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, GivenWidth, Handlers, Interaction,
     KeyedDriver, KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,

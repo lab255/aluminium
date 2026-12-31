@@ -23,7 +23,7 @@ use crate::protocol::{
 };
 use crate::reactive::batch;
 use crate::view::{chrome, presentation};
-use crate::view::{Handlers, PickerChanged};
+use crate::view::{Assistive, Handlers, PickerChanged};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -365,8 +365,12 @@ impl UiCore {
             // A drawn control's surface takes its own; any other is its
             // owner's, as below.
             Event::AccessibilityAdjusted { id, value } => {
-                if self.handles(id, |h| h.on_adjust.is_some()) {
-                    self.call(id, |h| h.on_adjust.clone(), |f| f(value))
+                if self.handles(id, |h| h.on_assistive.is_some()) {
+                    self.call(
+                        id,
+                        |h| h.on_assistive.clone(),
+                        |f| f(Assistive::Adjust(value)),
+                    )
                 } else {
                     self.route_to_owner(id, event)
                 }
@@ -374,7 +378,11 @@ impl UiCore {
             Event::AccessibilityAction { id, action } => {
                 // Any assistive client may ask for anything, and late.
                 if self.inner.borrow().tree.offers(id, action) {
-                    self.call(id, |h| h.on_accessibility_action.clone(), |f| f(action))
+                    self.call(
+                        id,
+                        |h| h.on_assistive.clone(),
+                        |f| f(Assistive::Act(action)),
+                    )
                 } else {
                     Flow::Finish
                 }
@@ -1176,7 +1184,7 @@ fn owner_event(event: &Event) -> Option<WidgetId> {
         | Event::DateChanged { id, .. }
         | Event::ColorChanged { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
-            | Event::AccessibilityAction { id, .. }
+        | Event::AccessibilityAction { id, .. }
         | Event::CellText { id, .. }
         | Event::CellComposition { id, .. }
         | Event::CellPaste { id, .. }

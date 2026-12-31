@@ -1005,6 +1005,35 @@ mod tests {
         );
     }
 
+    /// Version 29: what assistive technology may do with a surface. A bit or an
+    /// action this build does not know decodes, and is none it knows.
+    #[test]
+    fn an_unknown_assistive_action_decodes_and_is_no_other() {
+        use crate::protocol::*;
+        let version = PROTOCOL_VERSION as u8;
+        // The prop alone: AccessibilityActions(86 = 0x56), every bit.
+        let prop: Prop = decode(&[version, 86, 0b1111_1010]).expect("later bits");
+        assert_eq!(
+            prop,
+            Prop::AccessibilityActions(AccessibilityActions::SELECT)
+        );
+        // The event: AccessibilityAction(63 = 0x3f), widget 5, action 9.
+        let event: Event = decode(&[version, 63, 5, 9]).expect("a later action");
+        let (id, action) = (WidgetId(5), AccessibilityAction::Unknown);
+        assert_eq!(event, Event::AccessibilityAction { id, action });
+        assert!(!AccessibilityActions::from_bits(u8::MAX).offers(action));
+        let actions = AccessibilityActions::PRESS | AccessibilityActions::EXTEND;
+        assert_eq!(
+            hex(&encode(&Prop::AccessibilityActions(actions)).unwrap()),
+            "1d5605"
+        );
+        let action = AccessibilityAction::RemoveFromSelection;
+        assert_eq!(
+            hex(&encode(&Event::AccessibilityAction { id, action }).unwrap()),
+            "1d3f0503"
+        );
+    }
+
     /// Version 27: what the toolbar does behind a dialog. A choice this build
     /// does not know decodes, and leaves the toolbar blocked.
     #[test]
