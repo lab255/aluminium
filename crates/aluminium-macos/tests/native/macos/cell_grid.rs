@@ -33,7 +33,7 @@ use super::common::{driver, footprint, make_key, only, SETTLE};
 
 #[path = "../../../../aluminium-core/tests/common/held_lock.rs"]
 mod held_lock;
-use held_lock::{Answers, Writer};
+use held_lock::{Answers, LockHolder};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -689,7 +689,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     driver.run_for(SETTLE);
     let view = driver.input_view(id).expect("the grid's view");
 
-    let writer = Writer::hold(sender, 0, 30);
+    let writer = LockHolder::hold(sender, 0, 30);
 
     let timed = |what: &str, f: &mut dyn FnMut()| {
         let start = Instant::now();
@@ -816,7 +816,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     // build; a debug build only reports it (the core's text making is
     // unoptimised there, ~1 s).
     let first = {
-        let writer = Writer::hold(sender.clone(), 0, 0);
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         let start = Instant::now();
         let _: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
         let took = start.elapsed();
@@ -837,7 +837,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         let queries: Vec<&str> = (0..3).map(|i| queries_of[(round + i) % 3]).collect();
         handle.update(|f| write(f, 1));
         driver.run_for(SETTLE);
-        let writer = Writer::hold(sender.clone(), 0, 0);
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         for query in &queries {
             match *query {
                 "value" => answers.time("value", 1, || {
