@@ -1,5 +1,8 @@
 //! Helpers shared by the native tests.
 
+use std::cell::Cell;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
@@ -8,13 +11,16 @@ use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::MainThreadMarker;
+use objc2::runtime::{AnyClass, AnyObject, Imp, Method, Sel};
+use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSApplication, NSBitmapImageRep, NSColor,
-    NSColorSpace, NSGraphicsContext, NSView, NSWindow,
+    NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSGraphicsContext, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer,
+};
 
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
@@ -119,6 +125,96 @@ pub fn wait_for_closing_animations(limit: Duration) {
             unsafe { NSRunLoop::currentRunLoop().runMode_beforeDate(NSDefaultRunLoopMode, &turn) };
         });
     }
+}
+
+thread_local! {
+    /// What `+[NSEvent pressedMouseButtons]` answers during `drag_tracked`.
+    static HELD_BUTTONS: Cell<usize> = const { Cell::new(0) };
+}
+
+type PressedButtons = unsafe extern "C-unwind" fn(&AnyClass, Sel) -> usize;
+
+unsafe extern "C-unwind" fn held_buttons(_: &AnyClass, _: Sel) -> usize {
+    HELD_BUTTONS.get()
+}
+
+/// Press the primary button at the first of `points` (in `view`), drag
+/// through the others and release at the last, for a control that follows the
+/// mouse itself: in a loop inside the press, or, as macOS 26's slider, from the
+/// app's own loop after it.
+///
+/// macOS 15's `NSSlider` asks the system whether the button is still down,
+/// and ends the drag at once if it is not. So the events come one after the
+/// other while it tracks, with time stamps, and the button counts as held
+/// to the end. A drag of the real mouse moves the slider to the same
+/// value on macOS 15 and 26; this one leaves the user's pointer alone.
+pub fn drag_tracked(driver: &mut MacosTestDriver, view: &NSView, points: &[NSPoint]) {
+    const STEP: f64 = 0.03;
+    let window = view.window().expect("the view is in a window");
+    let began = NSProcessInfo::processInfo().systemUptime();
+    let event = |kind, at: NSPoint, step: usize| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            view.convertPoint_toView(at, None),
+            NSEventModifierFlags::empty(),
+            began + STEP * step as f64,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("a mouse event")
+    };
+    let last = points.len() - 1;
+    let mut later: Vec<_> = (1..=last)
+        .map(|i| event(NSEventType::LeftMouseDragged, points[i], i))
+        .collect();
+    later.push(event(NSEventType::LeftMouseUp, points[last], last + 1));
+
+    let class = AnyClass::get(c"NSEvent").expect("NSEvent");
+    let method = class
+        .class_method(sel!(pressedMouseButtons))
+        .expect("pressedMouseButtons");
+    /// Puts the system's answer back, after a panic too.
+    struct Restore<'a>(&'a Method, Imp);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            HELD_BUTTONS.set(0);
+            // SAFETY: the implementation the method had.
+            unsafe { self.0.set_implementation(self.1) };
+        }
+    }
+    HELD_BUTTONS.set(1);
+    // SAFETY: the replacement has the method's signature.
+    let original = unsafe {
+        method.set_implementation(std::mem::transmute::<PressedButtons, Imp>(held_buttons))
+    };
+    let _restore = Restore(method, original);
+
+    let left = Rc::new(Cell::new(later.len()));
+    for (i, event) in later.into_iter().enumerate() {
+        let left = left.clone();
+        let block = block2::RcBlock::new(move |_: NonNull<NSTimer>| {
+            left.set(left.get() - 1);
+            let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
+            NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
+        });
+        let delay = STEP * (i + 1) as f64;
+        // SAFETY: the block takes the timer, as the API requires.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(delay, false, &block) };
+        // SAFETY: the mode is an immutable constant of Foundation's.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    }
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let press = event(NSEventType::LeftMouseDown, points[0], 0);
+    NSApplication::sharedApplication(mtm).sendEvent(&press);
+    let start = Instant::now();
+    while left.get() > 0 && start.elapsed() < Duration::from_secs(5) {
+        driver.run_for(Duration::from_millis(10));
+    }
+    assert_eq!(left.get(), 0, "all events were sent");
+    driver.run_for(SETTLE);
 }
 
 /// Activate the app and make `window` key, as a user clicking it would.
