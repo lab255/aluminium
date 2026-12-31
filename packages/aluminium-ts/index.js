@@ -266,6 +266,26 @@ function themeLength(v) {
   );
 }
 
+/** A length for every edge, for each, or `[horizontal, vertical]`: an array
+ *  is always the pair, whose lengths can be `[name, factor]`. */
+function themeInsets(v, what) {
+  if (Array.isArray(v)) {
+    if (v.length !== 2) throw new ViewError(`${what}: an array is [horizontal, vertical], got ${JSON.stringify(v)}`);
+    const [horizontal, vertical] = v;
+    v = { left: horizontal, top: vertical, right: horizontal, bottom: vertical };
+  }
+  if (typeof v !== 'object') return { Length: themeLength(v) };
+  const edges = Object.entries(v).filter(([, length]) => length !== undefined && length !== null);
+  return {
+    Record: edges.map(([edge, length]) => {
+      if (!EDGES.includes(edge)) throw new ViewError(`${what} has no edge '${edge}': expected ${EDGES.join(', ')}`);
+      return [edge, { Length: themeLength(length) }];
+    }),
+  };
+}
+
+const EDGES = ['left', 'top', 'right', 'bottom'];
+
 function num(v, what) {
   if (typeof v !== 'number' || Number.isNaN(v)) throw new ViewError(`${what} must be a number, got ${JSON.stringify(v)}`);
   return v;
@@ -291,11 +311,28 @@ const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
 /** The bit of the platform's main modifier: Command on a Mac, or Control. */
 const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
+/** Without the spaces, tabs and line ends around it: no other white space
+ *  goes from a shortcut (`trim()` would take more than the core does). */
+const trimKeys = (text) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+
+/** A key by the core's rule (`tree/composite/keys.rs`), with its tables. */
 function wireKey(key) {
-  if (typeof key === 'string' && [...key].length === 1) return { Character: key };
-  const f = /^[fF](\d{1,2})$/.exec(String(key));
-  if (f) return { F: Number(f[1]) };
-  return wireEnum('Key', key, 'key');
+  const given = String(key);
+  const name = trimKeys(given);
+  if (given !== '' && name === '') return 'Space';
+  const text = name.toLowerCase();
+  if ([...name].length === 1) {
+    // As the core has it: in its small form, the first character of a longer one.
+    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text][0] };
+  }
+  const f = /^f(\d+)$/.exec(text);
+  if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };
+  const bare = text.replace(/-/g, '');
+  if (Object.hasOwn(schema.shortcuts.keys, bare)) return schema.shortcuts.keys[bare];
+  const names = variantsOf('Key').filter((n) => n !== 'Character' && n !== 'F').map((n) => `'${apiName(n)}'`);
+  throw new ViewError(
+    `invalid key ${JSON.stringify(key)}: expected a character, 'plus', 'F1' to 'F${schema.shortcuts.functionKeys}' or one of ${names.join(', ')}`,
+  );
 }
 
 function modifierBits(mods) {
@@ -1953,6 +1990,12 @@ function wireValue(p, v, what) {
         throw new ViewError(`${what}: unknown icon ${JSON.stringify(v)} (the names are ui.IconName)`);
       }
       if (DATED.has(p.name)) checkDate(v, what);
+      if (p.name === 'shortcut') shell.shortcut(v); // throws for one that is none
+      if (p.name === 'fontFamily' && typeof v === 'object') {
+        // In quotes it is the app's, also one called as the platform's are.
+        if (typeof v.named !== 'string' || v.named.trim() === '') throw new ViewError(`${what}: a family needs a name`);
+        return { Text: `"${v.named}"` };
+      }
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -1967,8 +2010,11 @@ function wireValue(p, v, what) {
       return { Color: themeColor(v) };
     case 'Length':
       return { Length: themeLength(v) };
+    case 'Insets':
+      return themeInsets(v, what);
     case 'TextList':
       if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
+      if (p.name === 'passThrough') for (const keys of list(v, what)) shell.shortcut(keys);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };
@@ -4077,6 +4123,7 @@ export const __internals = {
   wireButtons,
   wireEnum,
   wireKey,
+  trimKeys,
   unowned,
   windowOf,
   windowOptions,

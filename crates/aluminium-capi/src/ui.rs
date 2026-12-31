@@ -71,7 +71,7 @@ pub fn adapter(name: &str) -> Option<&'static Adapter> {
 /// How each composite event reaches an app: the event, the handler prop's
 /// name, the [`EventMask`](aluminium_core::tree::EventMask) bit that asks
 /// for it, the handler's parameters in TypeScript, and when it runs.
-pub const HANDLERS: [(&str, &str, &str, &str, &str); 23] = [
+pub const HANDLERS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "DownloadRequested",
         "onDownload",
@@ -122,6 +122,13 @@ pub const HANDLERS: [(&str, &str, &str, &str, &str); 23] = [
         "The user chose an item, by its index.",
     ),
     ("Invoked", "onInvoke", "INVOKED", "", "It was pressed."),
+    (
+        "FocusChanged",
+        "onFocus",
+        "FOCUS",
+        "focused: boolean",
+        "It gained (`true`) or lost (`false`) the keyboard focus.",
+    ),
     (
         "Selected",
         "onSelect",
@@ -340,7 +347,7 @@ pub fn ui_types() -> String {
          // takes a value, or a signal or closure to follow; one documented \"Two-way\"\n\
          // also writes the user's change back to a signal. Children that are `null`,\n\
          // `undefined` or `false` are left out.\n\n\
-         import type {{\n  Alignment,\n  Bound,\n  Dynamic,\n  Edges,\n  Handle,\n  LengthValue,\n  \
+         import type {{\n  Alignment,\n  Bound,\n  Dynamic,\n  Edges,\n  Handle,\n  InsetsValue,\n  LengthValue,\n  \
          LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
          export {{ ThemeScope }} from './index.js';\n\n"
     );
@@ -681,7 +688,13 @@ fn prop(out: &mut String, spec: &CompositeSpec, p: &PropSpec) {
         if two_way { "Bound" } else { "Dynamic" },
         match p.doc.starts_with("A symbol name") {
             true => "string | null".into(),
-            false => ts(p.name, p.ty),
+            // One that can be unset, also by a signal or a closure.
+            false => match (p.default, ts(p.name, p.ty)) {
+                (PropDefault::Null, ty) if !p.required && !ty.ends_with("| null") => {
+                    format!("{ty} | null")
+                }
+                (_, ty) => ty,
+            },
         }
     );
 }
@@ -706,6 +719,9 @@ fn ts(name: &str, ty: PropType) -> String {
         PropType::Int | PropType::Number => "number".into(),
         PropType::Text if name == "icon" => "IconName".into(),
         PropType::OptText if name == "icon" => "IconName | null".into(),
+        PropType::OptText if name == "fontFamily" => {
+            "'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null".into()
+        }
         PropType::Text => "string".into(),
         PropType::OptText => "string | null".into(),
         PropType::Enum(names) => names
@@ -715,6 +731,7 @@ fn ts(name: &str, ty: PropType) -> String {
             .join(" | "),
         PropType::Color => "ThemeColor | null".into(),
         PropType::Length => "LengthValue | null".into(),
+        PropType::Insets => "InsetsValue | null".into(),
         PropType::TextList => "readonly string[]".into(),
         PropType::IntList => "readonly number[]".into(),
         PropType::Records(fields) => format!("readonly {}[]", record(fields)),

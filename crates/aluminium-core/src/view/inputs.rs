@@ -1,7 +1,7 @@
 //! Buttons, text entry, sliders and number inputs.
 
 use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
-use crate::protocol::{FontFamily, Prop};
+use crate::protocol::Prop;
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Style};
 use crate::theme::ControlStyle;
@@ -170,11 +170,6 @@ impl SecureInput {
     pub fn font_size(mut self, v: f32) -> Self {
         self.el.style.font_size = Some(v);
         self.el.push_static_prop(Prop::FontSize(v));
-        self
-    }
-    pub fn font_family(mut self, v: FontFamily) -> Self {
-        self.el.style.font_family = v;
-        self.el.push_static_prop(Prop::FontFamily(v));
         self
     }
 }

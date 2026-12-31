@@ -70,7 +70,7 @@ fn build(
                 items.get(choice.current()).cloned().unwrap_or_default()
             }),
             props.size,
-            &common.style,
+            &common.font,
         )
         .dynamic_color(move || p.foreground())
         .a11y_hidden(true)

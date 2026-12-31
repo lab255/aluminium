@@ -3,7 +3,7 @@
 //! calendar. An empty optional picker is a button in its place.
 
 use super::super::button::{label_text, text_role};
-use super::super::dispatch::Common;
+use super::super::dispatch::{Common, Font};
 use super::super::field::FieldInvalid;
 use super::super::shell::{Activate, Keys, Shell};
 use super::super::state::{control_cap, Flags, Painter};
@@ -270,7 +270,7 @@ const CLEAR: f32 = 2.0;
 /// Text between segments, in the field's own colour.
 fn separator(p: &Rc<Picker>, text: String) -> View {
     let q = p.clone();
-    let mut label = label_text(Text::new(text.clone()), p.size, &Style::default())
+    let mut label = label_text(Text::new(text.clone()), p.size, &Font::default())
         .dynamic_color(move || match q.machine.is_enabled() {
             true => ColorToken::SecondaryLabel,
             false => ColorToken::TertiaryLabel,
@@ -319,7 +319,7 @@ fn segment(p: &Rc<Picker>, part: Part) -> View {
     let text = label_text(
         Text::dynamic(move || shown_text(&q, part)),
         p.size,
-        &Style::default(),
+        &Font::default(),
     )
     .align_text(TextAlign::Center)
     .dynamic_color(move || paint.foreground())
