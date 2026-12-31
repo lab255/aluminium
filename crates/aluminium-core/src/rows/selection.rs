@@ -614,8 +614,8 @@ impl SelectionModel {
 ///
 /// A run's start and its end have a loop each. In one loop for both, the branch
 /// on `enabled` turns with every row where every second one is disabled, and
-/// whether a processor foresees that hangs on where the code happens to lie:
-/// the same instructions took 200 or 460 µs for 100,000 rows.
+/// the speed of that hung on where the code happened to lie: on a Zen 5, the
+/// same code moved by 16 bytes took 200 instead of 450 µs for 100,000 rows.
 fn enabled_only(ranges: Vec<RowRange>, enabled: &mut dyn FnMut(u32) -> bool) -> Vec<RowRange> {
     let mut out = Vec::new();
     for r in ranges {
