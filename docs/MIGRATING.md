@@ -21,6 +21,27 @@ and Bun, but its types are found only under a name that `paths` maps. The
 `@aluminium/*` names are gone. Do not install `aluminium` from npm: it is a
 package of somebody else.
 
+## The toolbar is behind a dialog
+
+While an in-window dialog (`Dialog`, `show_modal_overlay`) is shown, nothing
+in the window's toolbar reacts, on every platform. Before, macOS and GNOME let
+a click on a toolbar button through. A dialog that goes with the toolbar says
+so:
+
+```rust
+Dialog::new("Edit", content).toolbar(ModalToolbar::Active)
+```
+
+In TypeScript that is `showDialog({ title, content, toolbar: 'active' })`.
+`ModalOverlay::new(placement, content)` takes the same choice, and is
+otherwise what `show_modal_overlay` shows. Its buttons and menus then work;
+its search fields do not, as the keyboard stays in the dialog.
+
+With wire 27, `Prop::ModalToolbar` carries the choice. A backend outside this
+repository with native toolbars applies it to `Surface`, and blocks the
+toolbar where it was never applied
+([BACKEND_CONTRACT.md](BACKEND_CONTRACT.md#focus-and-keyboard)).
+
 ## Tab leaves a text area
 
 Tab and Shift-Tab now move the focus out of a `TextArea` on every platform.

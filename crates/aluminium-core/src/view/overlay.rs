@@ -11,7 +11,7 @@
 //! closing one never rebuilds another (`runtime::overlay`).
 
 use super::{Column, ElementBuilder, Row, Surface, View, ViewNode};
-use crate::protocol::{ButtonRole, Key, Prop, Rect, Size, SurfaceRole, WindowId};
+use crate::protocol::{ButtonRole, Key, ModalToolbar, Prop, Rect, Size, SurfaceRole, WindowId};
 use crate::runtime::modal_focus::ModalFocus;
 use crate::runtime::overlay::{mount_overlay, OverlayMount};
 use crate::runtime::{held, FocusHandle};
@@ -819,7 +819,47 @@ pub fn show_modal_overlay(
     placement: OverlayPlacement,
     content: impl Fn() -> View + 'static,
 ) -> OverlayHandle {
-    show_modal(placement, content, true, app_modal_focus())
+    ModalOverlay::new(placement, content).show()
+}
+
+/// [`show_modal_overlay`] with a choice of its own:
+///
+/// ```no_run
+/// use aluminium_core::view::{ModalOverlay, ModalToolbar, OverlayPlacement, Text};
+/// let notice = || Text::new("Pick a colour in the toolbar").into();
+/// let overlay = ModalOverlay::new(OverlayPlacement::Center, notice)
+///     .toolbar(ModalToolbar::Active)
+///     .show();
+/// # let _ = overlay;
+/// ```
+pub struct ModalOverlay {
+    placement: OverlayPlacement,
+    content: Box<dyn Fn() -> View>,
+    toolbar: ModalToolbar,
+}
+
+impl ModalOverlay {
+    pub fn new(placement: OverlayPlacement, content: impl Fn() -> View + 'static) -> Self {
+        Self {
+            placement,
+            content: Box::new(content),
+            toolbar: ModalToolbar::default(),
+        }
+    }
+
+    /// What the window's toolbar does while the overlay is shown. By default
+    /// nothing in it reacts. With [`ModalToolbar::Active`] its buttons and
+    /// menus work.
+    pub fn toolbar(mut self, toolbar: ModalToolbar) -> Self {
+        self.toolbar = toolbar;
+        self
+    }
+
+    /// Show it, as [`show_modal_overlay`] does.
+    pub fn show(self) -> OverlayHandle {
+        let focus = app_modal_focus();
+        show_modal(self.placement, self.content, true, self.toolbar, focus)
+    }
 }
 
 /// An app's own modal overlay: its first control has the focus. On macOS
@@ -839,6 +879,7 @@ pub(crate) fn show_modal(
     placement: OverlayPlacement,
     content: impl Fn() -> View + 'static,
     surfaced: bool,
+    toolbar: ModalToolbar,
     focus: ModalFocus,
 ) -> OverlayHandle {
     let window = current_window().expect(
@@ -877,6 +918,10 @@ pub(crate) fn show_modal(
         }
         if modal {
             dialog.el_mut().push_static_prop(Prop::Modal(true));
+            if toolbar != ModalToolbar::default() {
+                let toolbar = Prop::ModalToolbar(toolbar);
+                dialog.el_mut().push_static_prop(toolbar);
+            }
         }
         Column::new()
             .grow()

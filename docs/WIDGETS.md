@@ -1732,6 +1732,11 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   content does, so for a popover with `Explicit` it says nothing: a button
   in it that calls `close()` is yours to add. What does not dismiss a
   panel does not reach the content beneath it either.
+* While a dialog is shown nothing in the window's toolbar reacts, as behind
+  a dialog of the system's own. `Dialog::toolbar(ModalToolbar::Active)`, or
+  the same on a `ModalOverlay`, leaves its buttons, toggles and menus
+  working; its search fields do not, as the keyboard stays in the dialog. TS:
+  `showDialog({ …, toolbar: 'active' })`.
 * Call both while building a window or handling one of its events.
 
 ## Surface roles and icons

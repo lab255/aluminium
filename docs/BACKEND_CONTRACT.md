@@ -710,6 +710,13 @@ consumes it ends dispatch. "Plain" means no modifiers.
    GTK show it disabled for as long, as under a dialog of their own. The
    window's own buttons (close, minimise, zoom) and its title bar work, and
    so do the app's menu and its shortcuts.
+   A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
+   on the modal surface: its buttons, toggles and menus then take a click and
+   an assistive press, and show as the app has them. The keyboard stays in the
+   dialog all the same, so a search field takes nothing and is disabled. With
+   several modal surfaces shown, each has to say `Active`. A backend without
+   native toolbars has nothing to do: the core draws the toolbar in the
+   content, under the scrim, where it stays covered.
    Undo and Redo, whoever sends them, change nothing behind the dialog, and
    their menu items are disabled where the dialog has nothing to undo. After it
    closes, what could be undone in a text area still can be. (On macOS each
