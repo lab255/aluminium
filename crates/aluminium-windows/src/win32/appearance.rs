@@ -146,7 +146,7 @@ pub(super) fn update_window(
 fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppearance>, force: bool) {
     let (hwnd, requested, reported, old_palette) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.windows.get_mut(&window.0) else {
+        let Some(w) = st.shell.windows.get_mut(&window.0) else {
             return;
         };
         if let Some(r) = requested {
@@ -157,13 +157,13 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
     let appearance = effective(shared, requested);
     let palette = palette_for(appearance);
     if force || reported.is_none() || palette != old_palette {
-        if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+        if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
             w.palette = palette;
         }
         restyle(shared, window, hwnd, palette);
     }
     if reported != Some(appearance) {
-        if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+        if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
             w.reported_appearance = Some(appearance);
         }
         dispatch_event(
@@ -180,7 +180,13 @@ pub(super) fn on_setting_change(shared: &Rc<Shared>, hwnd: HWND, action: u32, ar
     if !relevant {
         return;
     }
-    let window = shared.state.borrow().window_ids.get(&key(hwnd)).copied();
+    let window = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(hwnd))
+        .copied();
     if let Some(window) = window {
         // Restyle even if the palette stays: the accent colour (also an
         // ImmersiveColorSet change) or the high-contrast scheme's colours
@@ -235,7 +241,8 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
     theme_subtree(hwnd, palette.is_dark());
     let ids: Vec<_> = {
         let st = shared.state.borrow();
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| w.window == window)
             .map(|(id, _)| *id)
@@ -244,7 +251,7 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
     {
         let mut st = shared.state.borrow_mut();
         for id in &ids {
-            if let Some(w) = st.widgets.get_mut(id) {
+            if let Some(w) = st.content.widgets.get_mut(id) {
                 w.color = w.color_value.map(|c| resolve(c, palette));
                 w.background = w.background_value.map(|c| resolve(c, palette));
                 w.border_color = w.border_value.map(|c| resolve(c, palette));
@@ -257,7 +264,7 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
         let st = shared.state.borrow();
         ids.iter()
             .filter(|id| {
-                st.widgets.get(id).is_some_and(|w| {
+                st.content.widgets.get(id).is_some_and(|w| {
                     w.kind == WidgetKind::Surface
                         && super::widgets::enclosing_surface(&st, w.parent).is_none()
                 })
@@ -274,7 +281,8 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
         let st = shared.state.borrow();
         ids.iter()
             .filter(|id| {
-                st.widgets
+                st.content
+                    .widgets
                     .get(id)
                     .is_some_and(|w| w.kind == WidgetKind::Select)
             })
@@ -288,7 +296,12 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
     let images: Vec<_> = {
         let st = shared.state.borrow();
         ids.iter()
-            .filter(|id| st.widgets.get(id).is_some_and(|w| w.image.is_some()))
+            .filter(|id| {
+                st.content
+                    .widgets
+                    .get(id)
+                    .is_some_and(|w| w.image.is_some())
+            })
             .map(|id| aluminium_core::protocol::WidgetId(*id))
             .collect()
     };
@@ -431,7 +444,8 @@ fn theme_one(hwnd: HWND, dark: bool) {
 
 impl Palette {
     pub(super) fn of(st: &State, window: WindowId) -> Palette {
-        st.windows
+        st.shell
+            .windows
             .get(&window.0)
             .map_or(Palette::Light, |w| w.palette)
     }

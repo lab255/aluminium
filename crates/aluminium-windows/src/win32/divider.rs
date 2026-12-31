@@ -128,7 +128,7 @@ unsafe extern "system" fn divider_proc(
             .then(|| shared.state.try_borrow().ok())
             .flatten()
             .and_then(|st| {
-                let w = st.widgets.get(&id.0)?;
+                let w = st.content.widgets.get(&id.0)?;
                 let palette = Palette::of(&st, w.window);
                 Some(color(palette, super::behind::color_behind(&st, id)))
             });

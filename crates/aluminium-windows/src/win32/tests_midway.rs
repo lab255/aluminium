@@ -78,7 +78,14 @@ impl Midway {
     /// Until there is a dialog.
     fn shown(&mut self) {
         super::tests_drawn_menus::until(&mut self.driver, "a dialog", |driver| {
-            !driver.session().shared.state.borrow().modals.is_empty()
+            !driver
+                .session()
+                .shared
+                .state
+                .borrow()
+                .content
+                .modals
+                .is_empty()
         });
         self.driver.run_for(Duration::from_millis(50));
     }
@@ -131,7 +138,7 @@ fn a_number_is_not_stepped_after_the_dialog() {
         on.driver.take_events();
         let up = {
             let st = on.driver.session().shared.state.borrow();
-            st.widgets[&field.0].number.as_ref().unwrap().updown
+            st.content.widgets[&field.0].number.as_ref().unwrap().updown
         };
         spin(up);
         on.driver.run_for(Duration::from_millis(100));
@@ -364,7 +371,7 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
         Scroll::new(rows).height(120.0).into()
     });
     let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
-    let bar = on.driver.session().shared.state.borrow().widgets[&scroll.0].indicator;
+    let bar = on.driver.session().shared.state.borrow().content.widgets[&scroll.0].indicator;
     send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
     ends(&mut on, bar, "a scroll bar", |on| {
         let shared = &on.driver.session().shared;
@@ -376,7 +383,7 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
     let lines = "a line\r\n".repeat(60);
     super::widgets::set_text(&on.driver.session().shared.clone(), on.hwnd(), &lines);
     super::overlay_scroll::update_all(&on.driver.session().shared.clone());
-    let bar = on.driver.session().shared.state.borrow().widgets[&on.field.0].indicator;
+    let bar = on.driver.session().shared.state.borrow().content.widgets[&on.field.0].indicator;
     send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
     assert_eq!(capture(), bar);
     on.order(super::tests_set_aside::OPEN);
@@ -546,7 +553,15 @@ fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
                 send(hwnd, WM_LBUTTONUP, 0, at(8, 8));
             }
             on.driver.run_for(Duration::from_millis(50));
-            let modal = !on.driver.session().shared.state.borrow().modals.is_empty();
+            let modal = !on
+                .driver
+                .session()
+                .shared
+                .state
+                .borrow()
+                .content
+                .modals
+                .is_empty();
             assert_eq!(modal, opens, "{what}");
             assert_eq!(heard.get() == 0, opens, "{what}, opens {opens}");
             assert!(on.driver.take_error().is_none(), "{what}");
@@ -569,7 +584,7 @@ fn a_text_sent_while_the_state_is_borrowed_is_refused() {
         let search = search_id(&on.driver);
         let edit = {
             let st = shared.state.borrow();
-            let bar = st.windows[&W.0].bar.as_ref().unwrap();
+            let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
             bar.field(search).unwrap().edit
         };
         on.driver.use_system_clipboard();
@@ -642,7 +657,7 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     let scroll_id = nth(&on.driver, WidgetKind::Scroll, 0);
     let (rows, up, scroll, bar) = {
         let st = shared.state.borrow();
-        let one = |kind| &st.widgets[&nth(&on.driver, kind, 0).0];
+        let one = |kind| &st.content.widgets[&nth(&on.driver, kind, 0).0];
         let scroll = one(WidgetKind::Scroll);
         (
             one(WidgetKind::RadioGroup)

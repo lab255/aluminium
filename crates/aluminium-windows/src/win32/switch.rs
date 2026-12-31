@@ -42,10 +42,11 @@ fn look(shared: &Shared, hwnd: HWND) -> ToggleLook {
     let st = shared.state.borrow();
     let palette = palette_at(&st, hwnd);
     let dpi = st
+        .content
         .widget_ids
         .get(&super::util::key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
-        .and_then(|w| st.windows.get(&w.window.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|w| st.shell.windows.get(&w.window.0))
         .map_or(96, |w| w.dpi);
     ToggleLook {
         behind: color_behind(&st, hwnd),

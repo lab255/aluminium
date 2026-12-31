@@ -570,7 +570,7 @@ fn the_command_bar_is_set_aside_too() {
     let search = search_id(&on.driver);
     let (bar, edit) = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         (bar.hwnd, bar.field(search).unwrap().edit)
     };
     super::widgets::set_text(&on.driver.session().shared, edit, "find");
@@ -794,7 +794,7 @@ fn a_covered_field_keeps_its_selection() {
     let item = search_id(&on.driver);
     let edit = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         bar.field(item).unwrap().edit
     };
     on.order(OPEN);

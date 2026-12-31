@@ -82,7 +82,7 @@ pub(super) fn set_clipboard_text(shared: &Shared, text: String) {
             }
         }
     }
-    let owner = shared.state.borrow().timer_hwnd;
+    let owner = shared.state.borrow().shell.timer_hwnd;
     if let Err(err) = write_system_clipboard(owner, &text) {
         eprintln!("aluminium-windows: SetClipboardText failed: {err}");
     }
@@ -253,6 +253,7 @@ pub(super) fn set_activation_policy(shared: &Rc<Shared>, policy: ActivationPolic
     let hwnds: Vec<HWND> = shared
         .state
         .borrow()
+        .shell
         .windows
         .values()
         .map(|w| w.hwnd)
@@ -273,7 +274,7 @@ pub(super) fn window_created(shared: &Shared, hwnd: HWND) {
 fn apply_policy(shared: &Shared, hwnd: HWND, policy: ActivationPolicy, reshow: bool) {
     let owner = match policy {
         ActivationPolicy::Accessory | ActivationPolicy::Prohibited => {
-            shared.state.borrow().broadcast_hwnd
+            shared.state.borrow().shell.broadcast_hwnd
         }
         _ => HWND::default(),
     };

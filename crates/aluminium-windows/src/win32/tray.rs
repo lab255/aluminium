@@ -957,7 +957,7 @@ pub(super) fn popover_deactivated_message() -> u32 {
 /// popover asks to close (the core closes it when its dismissal takes a
 /// click outside), from the loop.
 pub(super) fn window_deactivated(shared: &Shared, hwnd: HWND) {
-    let popover = shared.state.borrow().windows.values().any(|w| {
+    let popover = shared.state.borrow().shell.windows.values().any(|w| {
         w.hwnd == hwnd
             && matches!(
                 w.placement.0,
@@ -980,6 +980,7 @@ pub(super) fn on_popover_deactivated(shared: &Rc<Shared>, hwnd: HWND) {
     let id = shared
         .state
         .borrow()
+        .shell
         .window_ids
         .get(&super::util::key(hwnd))
         .copied();

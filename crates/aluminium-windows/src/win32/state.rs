@@ -347,25 +347,45 @@ impl Default for ThemedState {
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
-    pub(super) windows: HashMap<u32, WindowData>,
-    /// HWND -> WindowId reverse lookup.
-    pub(super) window_ids: HashMap<isize, WindowId>,
-    pub(super) widgets: HashMap<u64, WidgetData>,
-    /// HWND -> WidgetId reverse lookup.
-    pub(super) widget_ids: HashMap<isize, WidgetId>,
-    /// The surfaces with `Prop::Modal`, shown or not.
-    pub(super) modals: std::collections::HashSet<u64>,
+    pub(super) shell: ShellState,
+    pub(super) content: ContentState,
     /// The controls' fonts, deleted when the state drops: any control that
     /// used them is destroyed by then.
     pub(super) fonts: super::fonts::FontCache,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
+    /// Owned brushes of the light and dark window colours and the dark
+    /// control colour (`appearance.rs`).
+    pub(super) light_face_brush: HBRUSH,
+    pub(super) dark_face_brush: HBRUSH,
+    pub(super) dark_control_brush: HBRUSH,
+}
+
+/// The windows and what is around their content: the shell's half.
+pub(super) struct ShellState {
+    pub(super) windows: HashMap<u32, WindowData>,
+    /// HWND -> WindowId reverse lookup.
+    pub(super) window_ids: HashMap<isize, WindowId>,
     pub(super) timers: HashMap<u64, HWND>,
     pub(super) timer_hwnd: HWND,
     /// The session's hidden top-level window, which receives the
     /// broadcasts a message-only window does not (`lifecycle.rs`); null if
     /// it could not be created.
     pub(super) broadcast_hwnd: HWND,
+    /// Requests the backend refused, with the reason, each logged once
+    /// (`chrome::note`).
+    pub(super) notes: Vec<String>,
+    /// Windows this session created and has since closed.
+    pub(super) closed_windows: std::collections::HashSet<u32>,
+}
+
+/// The widgets: the content's half.
+pub(super) struct ContentState {
+    pub(super) widgets: HashMap<u64, WidgetData>,
+    /// HWND -> WidgetId reverse lookup.
+    pub(super) widget_ids: HashMap<isize, WidgetId>,
+    /// The surfaces with `Prop::Modal`, shown or not.
+    pub(super) modals: std::collections::HashSet<u64>,
     /// Widgets that were not created natively (unknown `NativeParent`);
     /// mutations addressed to them are dropped in `apply_batch`.
     pub(super) skipped: SkippedWidgets,
@@ -396,16 +416,6 @@ pub(super) struct State {
     pub(super) restack: std::collections::HashSet<NativeParent>,
     /// How many times a parent's overlaps were recomputed (for tests).
     pub(super) stack_passes: u64,
-    /// Requests the backend refused, with the reason, each logged once
-    /// (`chrome::note`).
-    pub(super) notes: Vec<String>,
-    /// Windows this session created and has since closed.
-    pub(super) closed_windows: std::collections::HashSet<u32>,
-    /// Owned brushes of the light and dark window colours and the dark
-    /// control colour (`appearance.rs`).
-    pub(super) light_face_brush: HBRUSH,
-    pub(super) dark_face_brush: HBRUSH,
-    pub(super) dark_control_brush: HBRUSH,
     /// Brushes of other colours controls lie on, by `COLORREF`
     /// (`behind::brush_behind`). Owned.
     pub(super) brushes: std::cell::RefCell<HashMap<u32, HBRUSH>>,
@@ -429,7 +439,7 @@ pub(super) struct CellFills {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for (_, brush) in self.brushes.borrow_mut().drain() {
+        for (_, brush) in self.content.brushes.borrow_mut().drain() {
             // SAFETY: as below.
             unsafe {
                 let _ = DeleteObject(brush.into());

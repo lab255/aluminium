@@ -504,6 +504,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .get(&id.0)
             .map(|w| w.kind);

@@ -79,13 +79,13 @@ const NEVER_FOCUSED: [&str; 9] = [
 /// The hidden window that hears Windows' broadcasts is of the class of the
 /// app's windows, and never active.
 fn hears_broadcasts(driver: &Win32TestDriver, hwnd: HWND) -> bool {
-    driver.session().shared.state.borrow().broadcast_hwnd == hwnd
+    driver.session().shared.state.borrow().shell.broadcast_hwnd == hwnd
 }
 
 /// What `hwnd` is, and whether an input method has business there.
 fn expected(driver: &Win32TestDriver, hwnd: HWND) -> (String, bool) {
     let st = driver.session().shared.state.borrow();
-    let widget = st.widgets.iter().find(|(_, w)| w.hwnd == hwnd);
+    let widget = st.content.widgets.iter().find(|(_, w)| w.hwnd == hwnd);
     if let Some((_, w)) = widget {
         let composes = matches!(
             w.kind,
@@ -98,7 +98,7 @@ fn expected(driver: &Win32TestDriver, hwnd: HWND) -> (String, bool) {
         );
         return (format!("{:?}", w.kind), composes);
     }
-    let searches = st.windows.values().filter_map(|w| w.bar.as_ref());
+    let searches = st.shell.windows.values().filter_map(|w| w.bar.as_ref());
     if searches
         .flat_map(|bar| &bar.searches)
         .any(|f| f.edit == hwnd)

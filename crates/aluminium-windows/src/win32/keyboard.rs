@@ -118,7 +118,7 @@ pub(super) fn composing_focus(shared: &Shared) -> bool {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     focus_owner(&st, focus)
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .is_some_and(|w| w.composing)
         // A command bar's search field (`command_bar.rs`).
         || super::command_bar::composing_field(&st, focus)
@@ -169,13 +169,13 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         // (`set_aside.rs`) the dialog manager would take the arrows and the
         // letters to the controls there. The system's own go on (Alt+F4).
         let on_window = || {
-            let window = st.window_ids.get(&super::util::key(root));
+            let window = st.shell.window_ids.get(&super::util::key(root));
             focus == root
                 && msg.message == WM_KEYDOWN
                 && window.is_some_and(|w| topmost_modal(&st, *w).is_some())
         };
         behind_modal = match owner {
-            Some(id) => st.widgets.get(&id.0).is_some_and(|w| {
+            Some(id) => st.content.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
                     && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
             }),
@@ -183,7 +183,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         };
         owner
             .filter(|id| {
-                st.widgets.get(&id.0).is_some_and(|w| {
+                st.content.widgets.get(&id.0).is_some_and(|w| {
                     // A focused control behind a modal surface gets no key:
                     // it goes on to the modal's roles.
                     root_matches(&st, w.window, root)
@@ -191,7 +191,8 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 })
             })
             .and_then(|id| {
-                st.widgets
+                st.content
+                    .widgets
                     .get(&id.0)
                     .map(|w| (id, w.kind, w.focusable, w.clickable))
             })
@@ -217,7 +218,11 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                     // A disabled role surface (`Prop::Enabled(false)`
                     // reaches only its themed state) does not press.
                     can_take_focus(&st, id)
-                        && st.widgets.get(&id.0).is_some_and(|w| w.a11y.themed.enabled)
+                        && st
+                            .content
+                            .widgets
+                            .get(&id.0)
+                            .is_some_and(|w| w.a11y.themed.enabled)
                 });
             // Space presses it everywhere; plain Return too where the
             // focused control owns Return (Windows: "Who owns Return").
@@ -239,7 +244,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         {
             // In a dialog, Return runs no destructive action: Space does.
             let usable = shared.state.try_borrow().is_ok_and(|st| {
-                let role = st.widgets.get(&id.0).map(|w| w.button_role);
+                let role = st.content.widgets.get(&id.0).map(|w| w.button_role);
                 can_take_focus(&st, id)
                     && (modal_before.is_none() || role != Some(ButtonRole::Destructive))
             });
@@ -282,7 +287,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         // Tab in a text area, by its `TextTabKey`.
         Some((id, WidgetKind::TextArea, _, _)) if key == Key::Tab => {
             let press = shared.state.try_borrow().ok().and_then(|st| {
-                let w = st.widgets.get(&id.0)?;
+                let w = st.content.widgets.get(&id.0)?;
                 w.tab_key.press(key, modifiers, can_take_focus(&st, id))
             });
             match press {
@@ -356,6 +361,7 @@ pub(super) fn after_dispatch(
 fn root_modal(shared: &Shared, root: HWND) -> Option<WidgetId> {
     let st = shared.state.try_borrow().ok()?;
     let window = st
+        .shell
         .windows
         .iter()
         .find(|(_, w)| w.hwnd == root)
@@ -364,7 +370,10 @@ fn root_modal(shared: &Shared, root: HWND) -> Option<WidgetId> {
 }
 
 fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
-    st.windows.get(&window.0).is_some_and(|w| w.hwnd == root)
+    st.shell
+        .windows
+        .get(&window.0)
+        .is_some_and(|w| w.hwnd == root)
 }
 
 /// Steps 3 to 4 for window `root`: click the button whose key equivalent
@@ -376,6 +385,7 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
             return false;
         };
         let Some(window) = st
+            .shell
             .windows
             .iter()
             .find(|(_, w)| w.hwnd == root)
@@ -444,7 +454,7 @@ fn collect_key_targets(shared: &Shared, st: &State, parent: NativeParent, out: &
 /// [`collect_key_targets`] of `siblings` and what is in them.
 fn collect_among(shared: &Shared, st: &State, siblings: Vec<WidgetId>, out: &mut KeyTargets) {
     for id in siblings {
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             continue;
         };
         // SAFETY: plain queries on live windows of this thread.
@@ -501,7 +511,7 @@ fn collect_among(shared: &Shared, st: &State, siblings: Vec<WidgetId>, out: &mut
 pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
     fn walk(st: &State, parent: NativeParent, found: &mut Option<WidgetId>) {
         for id in document_children(st, parent) {
-            let Some(w) = st.widgets.get(&id.0) else {
+            let Some(w) = st.content.widgets.get(&id.0) else {
                 continue;
             };
             // SAFETY: plain query on a live window of this thread.
@@ -521,7 +531,7 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
         }
     }
     let mut found = None;
-    if !st.modals.is_empty() {
+    if !st.content.modals.is_empty() {
         walk(st, NativeParent::Window(window), &mut found);
     }
     found
@@ -557,7 +567,7 @@ impl Reach {
             if self.0.contains(&id.0) {
                 return true;
             }
-            at = st.widgets.get(&id.0).and_then(|w| match w.parent {
+            at = st.content.widgets.get(&id.0).and_then(|w| match w.parent {
                 NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
                 NativeParent::TableCell(cell) => Some(cell.table),
                 _ => None,
@@ -570,7 +580,8 @@ impl Reach {
 /// Whether widget `id` lies behind its window's topmost modal surface
 /// ([`reach`]): covered, it takes no input.
 pub(super) fn behind_modal(st: &State, id: WidgetId) -> bool {
-    st.widgets
+    st.content
+        .widgets
         .get(&id.0)
         .is_some_and(|w| reach(st, w.window).is_some_and(|r| !r.has(st, id)))
 }
@@ -594,11 +605,17 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
             .reported_focus
             .get()
             .filter(|_| shared.core.return_key() == ReturnKey::FocusedControl)
-            .and_then(|id| st.widgets.get(&id.0).map(|w| (id, w.kind, w.window)))
+            .and_then(|id| {
+                st.content
+                    .widgets
+                    .get(&id.0)
+                    .map(|w| (id, w.kind, w.window))
+            })
             .filter(|(_, kind, _)| *kind == WidgetKind::Button);
         // Behind a modal surface no default is emphasised.
         let mut reaches: HashMap<u32, Option<Reach>> = Default::default();
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Button)
             .filter_map(|(id, w)| {
@@ -644,9 +661,9 @@ pub(super) fn sync_default_emphasis(shared: &Shared) {
 /// Tab goes round what is in it, and the command bar is not.
 fn modal_scope(shared: &Shared, root: HWND) -> Option<HWND> {
     let st = shared.state.try_borrow().ok()?;
-    let window = *st.window_ids.get(&key(root))?;
+    let window = *st.shell.window_ids.get(&key(root))?;
     let modal = topmost_modal(&st, window)?;
-    st.widgets.get(&modal.0).map(|w| w.hwnd)
+    st.content.widgets.get(&modal.0).map(|w| w.hwnd)
 }
 
 /// The windows Tab goes through in `scope`, in tab order: the visible, enabled

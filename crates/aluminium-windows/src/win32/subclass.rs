@@ -106,8 +106,8 @@ pub(super) fn refuses_edit(shared: &Shared, hwnd: HWND) -> bool {
 
 fn composes(shared: &Shared, hwnd: HWND) -> bool {
     shared.state.try_borrow().is_ok_and(|st| {
-        let id = st.widget_ids.get(&key(hwnd));
-        id.and_then(|id| st.widgets.get(&id.0))
+        let id = st.content.widget_ids.get(&key(hwnd));
+        id.and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| w.composing)
             || super::command_bar::composing_field(&st, hwnd)
     })
@@ -118,6 +118,7 @@ fn is_composing(shared: &Shared, id: WidgetId) -> bool {
     shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.composing)
@@ -292,7 +293,7 @@ unsafe fn edit_subclass(
             WM_PAINT | WM_PRINTCLIENT => {
                 let color = shared.as_deref().and_then(|s| {
                     let st = s.state.try_borrow().ok()?;
-                    let w = st.widgets.get(&id.0)?;
+                    let w = st.content.widgets.get(&id.0)?;
                     let palette = super::palette::Palette::of(&st, w.window);
                     // SAFETY: a plain query on a live window.
                     let enabled = unsafe {
@@ -361,7 +362,7 @@ unsafe fn edit_subclass(
                 let result = flags & GCS_RESULTSTR.0 != 0;
                 let cleared = !result && flags & GCS_COMPSTR.0 == 0;
                 if let Some(shared) = &shared {
-                    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                         w.ime_result |= result;
                         w.ime_ending |= result || cleared;
                     }
@@ -583,7 +584,7 @@ unsafe fn centre_line(hwnd: HWND, msg: u32, lparam: LPARAM, result: LRESULT) -> 
 
 /// Record that widget `id`'s input method started (or stopped) composing.
 fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.composing = composing;
         w.ime_result = false;
         w.ime_ending = false;
@@ -597,7 +598,7 @@ fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
 fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
     let (held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);

@@ -74,12 +74,16 @@ pub(super) fn create_widget(
     let resolved = {
         let st = shared.state.borrow();
         match parent {
-            NativeParent::Window(w) => st.windows.get(&w.0).map(|d| (d.hwnd, w)),
-            NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
-            NativeParent::SurfaceContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
+            NativeParent::Window(w) => st.shell.windows.get(&w.0).map(|d| (d.hwnd, w)),
+            NativeParent::ScrollContent(s) => {
+                st.content.widgets.get(&s.0).map(|d| (d.hwnd, d.window))
+            }
+            NativeParent::SurfaceContent(s) => {
+                st.content.widgets.get(&s.0).map(|d| (d.hwnd, d.window))
+            }
             // A hosted cell is a child of the table's body, which clips it
             // to the rows (`table/mod.rs`).
-            NativeParent::TableCell(cell) => st.widgets.get(&cell.table.0).and_then(|d| {
+            NativeParent::TableCell(cell) => st.content.widgets.get(&cell.table.0).and_then(|d| {
                 let body = super::table::read(shared, cell.table, |t| t.body)?;
                 (!body.0.is_null()).then_some((body, d.window))
             }),
@@ -89,7 +93,7 @@ pub(super) fn create_widget(
                 // content area) is dropped by `SkippedWidgets`.
                 aluminium_core::unhandled!("win32", "NativeParent", &other);
                 drop(st);
-                shared.state.borrow_mut().skipped.skip(id);
+                shared.state.borrow_mut().content.skipped.skip(id);
                 return Ok(());
             }
         }
@@ -311,7 +315,7 @@ pub(super) fn create_widget(
 
     {
         let mut st = shared.state.borrow_mut();
-        st.widgets.insert(
+        st.content.widgets.insert(
             id.0,
             WidgetData {
                 hwnd,
@@ -408,7 +412,7 @@ pub(super) fn create_widget(
                 value_queued: false,
             },
         );
-        st.widget_ids.insert(key(hwnd), id);
+        st.content.widget_ids.insert(key(hwnd), id);
     }
 
     match kind {
@@ -522,10 +526,15 @@ pub(super) fn create_widget(
             };
             {
                 let mut st = shared.state.borrow_mut();
-                if let Some(n) = st.widgets.get_mut(&id.0).and_then(|w| w.number.as_mut()) {
+                if let Some(n) = st
+                    .content
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.number.as_mut())
+                {
                     n.updown = updown;
                 }
-                st.widget_ids.insert(key(updown), id);
+                st.content.widget_ids.insert(key(updown), id);
             }
             // Drawn as Fluent's spin buttons (`spin.rs`); without the
             // subclass it keeps comctl32's look.
@@ -611,7 +620,7 @@ fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
     let NativeParent::SurfaceContent(s) = parent else {
         return false;
     };
-    st.widgets.get(&s.0).is_some_and(is_field_chrome)
+    st.content.widgets.get(&s.0).is_some_and(is_field_chrome)
 }
 
 fn is_field_chrome(w: &WidgetData) -> bool {
@@ -632,7 +641,7 @@ fn is_editor(kind: WidgetKind) -> bool {
 pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     let (hwnd, kind) = {
         let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) => (w.hwnd, w.kind),
             None => {
                 debug_assert!(false, "SetProp for unknown widget {id}");
@@ -675,7 +684,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // ends, which reports `discarded_text` (`subclass.rs`). So is one
             // that comes before the core has heard of that end.
             K::TextInput | K::SecureInput | K::TextArea if holds_text(shared, id) => {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.held_text = Some(text);
                 }
             }
@@ -723,7 +732,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Value(value) => {
             if matches!(kind, K::Slider | K::ProgressBar) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.value = value;
                 }
                 if kind == K::Slider {
@@ -737,6 +746,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let queued = shared
                     .state
                     .borrow()
+                    .content
                     .widgets
                     .get(&id.0)
                     .is_some_and(|w| w.value_queued);
@@ -746,7 +756,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 // Clamped to the range on application (reference behavior);
                 // the display write is EN_CHANGE-suppressed, so nothing
                 // echoes.
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.value = clamp_range(value, w.min, w.max);
                 }
                 update_number_display(shared, id);
@@ -754,7 +764,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Range { min, max } => {
             if matches!(kind, K::Slider | K::ProgressBar) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.min = min;
                     w.max = max;
                 }
@@ -765,7 +775,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             } else if kind == K::NumberInput {
                 // A narrowed range re-clamps the current value — silently.
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.min = min;
                     w.max = max;
                     w.value = clamp_range(w.value, min, max);
@@ -795,7 +805,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 // spinning.
                 let satellites = {
                     let mut st = shared.state.borrow_mut();
-                    match st.widgets.get_mut(&id.0) {
+                    match st.content.widgets.get_mut(&id.0) {
                         Some(w) => {
                             if let Some(r) = w.radio.as_mut() {
                                 r.enabled = enabled;
@@ -830,7 +840,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     | K::RadioGroup
                     | K::NumberInput
             ) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.font_size = size;
                 }
                 apply_font(shared, id);
@@ -850,8 +860,12 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::TextColor(color) => {
             if kind == K::Label {
                 let mut st = shared.state.borrow_mut();
-                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
-                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                let palette = st
+                    .content
+                    .widgets
+                    .get(&id.0)
+                    .map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.content.widgets.get_mut(&id.0), palette) {
                     w.color_value = color;
                     w.color = color.map(|c| resolve(c, palette));
                 }
@@ -866,7 +880,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(shared, id, wrap),
         Prop::Wrap(wrap) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.wrap = wrap;
                 }
                 update_label_style(shared, id);
@@ -874,7 +888,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Align(align) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.align = align;
                 }
                 update_label_style(shared, id);
@@ -885,6 +899,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let changed = match shared
                     .state
                     .borrow_mut()
+                    .content
                     .widgets
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
@@ -909,6 +924,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let changed = match shared
                     .state
                     .borrow_mut()
+                    .content
                     .widgets
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
@@ -931,6 +947,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(img) = shared
                     .state
                     .borrow_mut()
+                    .content
                     .widgets
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
@@ -950,6 +967,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let changed = match shared
                     .state
                     .borrow_mut()
+                    .content
                     .widgets
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
@@ -969,7 +987,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             if matches!(kind, K::ProgressBar | K::Surface) {
                 // A themed progress bar's surface keeps it for its range
                 // provider (`uia_provider.rs`): indeterminate, no value.
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.indeterminate = on;
                 }
             }
@@ -1002,7 +1020,12 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             K::RadioGroup => {
                 let picked = {
                     let mut st = shared.state.borrow_mut();
-                    let Some(r) = st.widgets.get_mut(&id.0).and_then(|w| w.radio.as_mut()) else {
+                    let Some(r) = st
+                        .content
+                        .widgets
+                        .get_mut(&id.0)
+                        .and_then(|w| w.radio.as_mut())
+                    else {
                         return;
                     };
                     // Clamp to the current item count — silently (contract).
@@ -1022,7 +1045,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             if kind == K::Slider {
                 // Applying it moves nothing: an applied value is shown as it
                 // is, on a step or not (the contract's slider rules).
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.slider_step = if step.is_finite() && step > 0.0 {
                         step
                     } else {
@@ -1033,6 +1056,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(n) = shared
                     .state
                     .borrow_mut()
+                    .content
                     .widgets
                     .get_mut(&id.0)
                     .and_then(|w| w.number.as_mut())
@@ -1044,8 +1068,12 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Background(color) => {
             if kind == K::Surface {
                 let mut st = shared.state.borrow_mut();
-                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
-                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                let palette = st
+                    .content
+                    .widgets
+                    .get(&id.0)
+                    .map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.content.widgets.get_mut(&id.0), palette) {
                     w.background_value = Some(color);
                     w.background = Some(resolve(color, palette));
                 }
@@ -1055,8 +1083,12 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::BorderColor(color) => {
             let mut st = shared.state.borrow_mut();
-            let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
-            if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+            let palette = st
+                .content
+                .widgets
+                .get(&id.0)
+                .map(|w| Palette::of(&st, w.window));
+            if let (Some(w), Some(palette)) = (st.content.widgets.get_mut(&id.0), palette) {
                 if w.kind == K::Surface {
                     w.border_value = Some(color);
                     w.border_color = Some(resolve(color, palette));
@@ -1065,7 +1097,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::BorderWidth(width) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
                     w.border_width = width.max(0.0);
                     outline_changed(w.hwnd);
@@ -1080,7 +1112,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Shadow(shadow) => {
             if kind == K::Surface {
                 let mut st = shared.state.borrow_mut();
-                if let Some(w) = st.widgets.get_mut(&id.0) {
+                if let Some(w) = st.content.widgets.get_mut(&id.0) {
                     if w.shadow != shadow {
                         w.shadow = shadow;
                         let parent = w.parent;
@@ -1096,7 +1128,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             } else {
                 1.0
             };
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.opacity = opacity;
             }
             match kind {
@@ -1112,6 +1144,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             if let Some(shape) = shared
                 .state
                 .borrow_mut()
+                .content
                 .widgets
                 .get_mut(&id.0)
                 .and_then(|w| w.shape.as_mut())
@@ -1135,20 +1168,20 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // TODO: implement MonoDigits; the built-in families draw in the
         // UI face on Win32.
         Prop::FontFamily(family) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.family = family;
             }
             apply_font(shared, id);
         }
         Prop::Figures(figures) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.figures = figures;
             }
             apply_font(shared, id);
         }
         Prop::Clickable(on) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.clickable = on;
                     if !on {
                         w.pressed = false;
@@ -1159,7 +1192,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Hoverable(on) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.hoverable = on;
                 }
                 hover_prop_changed(shared, id);
@@ -1167,7 +1200,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Focusable(on) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.focusable = on;
                 }
                 // A focusable surface is a tab stop for the dialog manager.
@@ -1189,7 +1222,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::PointerEvents(mask) => {
             if matches!(kind, K::Surface | K::Shape) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.pointer_mask = mask;
                 }
                 // Pointer handlers make a group an element (presentational).
@@ -1197,14 +1230,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Cursor(cursor) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.cursor = Some(cursor);
             }
         }
         Prop::ContextMenu(on) => {
             // Text inputs keep the EDIT's own editing menu (it handles
             // WM_CONTEXTMENU itself), as the contract asks.
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.context_menu = on;
             }
         }
@@ -1212,7 +1245,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // A clickable surface takes a role too (`surface_button_roles`).
         Prop::ButtonRole(role) => {
             if matches!(kind, K::Button | K::Surface) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.button_role = role;
                 }
                 // The default button has the platform's emphasis, unless a
@@ -1223,10 +1256,10 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Modal(on) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.modal = on;
                 }
-                let modals = &mut shared.state.borrow_mut().modals;
+                let modals = &mut shared.state.borrow_mut().content.modals;
                 match on {
                     true => modals.insert(id.0),
                     false => modals.remove(&id.0),
@@ -1238,14 +1271,14 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // (`surface_key_equivalents`).
         Prop::KeyEquivalent(shortcut) => {
             if matches!(kind, K::Button | K::Surface) {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.key_equivalent = Some(shortcut);
                 }
             }
         }
         Prop::LineHeight(line_height) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.line_height = line_height;
                 }
                 // Painted by `label_paint` while it is not the natural one.
@@ -1257,7 +1290,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::LineLimit(lines) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.line_limit = lines;
                 }
                 update_label_style(shared, id);
@@ -1272,7 +1305,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 aluminium_core::unhandled!("win32", "Truncation", &truncation);
             }
             if known && kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.truncation = truncation;
                 }
                 update_label_style(shared, id);
@@ -1287,7 +1320,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // marker. The marker draws the chrome's bottom stroke and keeps
         // the editor inside its border.
         Prop::FieldChrome(on) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.field_chrome = on;
             }
             // SAFETY: a live window of this thread.
@@ -1297,7 +1330,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::ScrollBars(bars) => set_scroll_bars(shared, id, hwnd, bars),
         Prop::TextTabKey(tab) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.tab_key = tab.known();
             }
         }
@@ -1320,7 +1353,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::ButtonStyle(style) => {
             if kind == K::Button {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                     w.button_style = style;
                 }
                 super::button::redraw(shared, id);
@@ -1413,13 +1446,14 @@ pub(super) fn select_text(shared: &Shared, hwnd: HWND, start: usize, end: usize)
 pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, old_brush, children) = {
         let mut st = shared.state.borrow_mut();
-        let Some((parent, window)) = st.widgets.get(&id.0).map(|w| (w.parent, w.window)) else {
+        let Some((parent, window)) = st.content.widgets.get(&id.0).map(|w| (w.parent, w.window))
+        else {
             return;
         };
         let face = Palette::of(&st, window).face();
         let parent_fill =
-            enclosing_surface(&st, parent).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+            enclosing_surface(&st, parent).and_then(|p| st.content.widgets.get(&p.0)?.surface_fill);
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let fill = match w.background {
@@ -1435,6 +1469,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
         let old_brush = std::mem::replace(&mut w.surface_brush, brush);
         let hwnd = w.hwnd;
         let children: Vec<WidgetId> = st
+            .content
             .widgets
             .iter()
             .filter(|(_, c)| {
@@ -1471,7 +1506,9 @@ pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<
     loop {
         match parent {
             NativeParent::SurfaceContent(surface) => return Some(surface),
-            NativeParent::ScrollContent(scroll) => parent = st.widgets.get(&scroll.0)?.parent,
+            NativeParent::ScrollContent(scroll) => {
+                parent = st.content.widgets.get(&scroll.0)?.parent
+            }
             _ => return None,
         }
     }
@@ -1482,10 +1519,15 @@ pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<
 pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
     let (targets, size, weight, dpi, family, figures) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
-        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let dpi = st
+            .shell
+            .windows
+            .get(&w.window.0)
+            .map(|d| d.dpi)
+            .unwrap_or(96);
         if w.kind == WidgetKind::LogView {
             // A log draws in a monospaced face (`log_view.rs`).
             let size = w.font_size;
@@ -1505,6 +1547,7 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
     let radio = shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.radio.is_some());
@@ -1535,13 +1578,18 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, target) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         if w.kind != WidgetKind::Select {
             return;
         }
-        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let dpi = st
+            .shell
+            .windows
+            .get(&w.window.0)
+            .map(|d| d.dpi)
+            .unwrap_or(96);
         (w.hwnd, to_px(w.frame.height, dpi))
     };
     let mut rect = RECT::default();
@@ -1569,7 +1617,7 @@ pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
 
 /// A label's or button's numeric weight, then its font.
 fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.weight = weight;
     }
     apply_font(shared, id);
@@ -1635,7 +1683,7 @@ pub(super) fn get_font_in(
 pub(super) fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, align, wrap, truncation, lines, hidden) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (
@@ -1675,7 +1723,7 @@ pub(super) fn slider_tick(value: f64, min: f64, max: f64) -> f64 {
 pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, tick) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (w.hwnd, slider_tick(w.value, w.min, w.max) as isize)
@@ -1691,7 +1739,7 @@ pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn update_progress_pos(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, tick) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         if w.indeterminate {
@@ -1718,7 +1766,7 @@ pub(super) fn update_progress_pos(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn set_progress_marquee(shared: &Rc<Shared>, id: WidgetId, on: bool) {
     let hwnd = {
         let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) => w.hwnd,
             None => return,
         }
@@ -1780,7 +1828,7 @@ pub(super) fn apply_select_items(shared: &Shared, hwnd: HWND, items: &[String]) 
 /// Note what the combo box of `id` has chosen (`WidgetData::selection`).
 pub(super) fn note_selection(shared: &Shared, id: WidgetId) {
     let mut state = shared.state.borrow_mut();
-    if let Some(w) = state.widgets.get_mut(&id.0) {
+    if let Some(w) = state.content.widgets.get_mut(&id.0) {
         // SAFETY: plain query on a live combobox.
         w.selection = unsafe { SendMessageW(w.hwnd, CB_GETCURSEL, None, None) }.0;
     }
@@ -1793,7 +1841,7 @@ pub(super) fn note_selection(shared: &Shared, id: WidgetId) {
 pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<String>) {
     let (group_hwnd, old_buttons, selected, enabled) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let group_hwnd = w.hwnd;
@@ -1864,6 +1912,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     if let Some(r) = shared
         .state
         .borrow_mut()
+        .content
         .widgets
         .get_mut(&id.0)
         .and_then(|w| w.radio.as_mut())
@@ -1884,7 +1933,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
 pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
     let (hwnd, updown, dark) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (
@@ -1910,13 +1959,18 @@ pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
 pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
     let (buttons, frame, dpi, size, weight, family, figures) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         let Some(r) = w.radio.as_ref() else {
             return;
         };
-        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let dpi = st
+            .shell
+            .windows
+            .get(&w.window.0)
+            .map(|d| d.dpi)
+            .unwrap_or(96);
         (
             r.buttons.clone(),
             w.frame,
@@ -1993,7 +2047,7 @@ pub(super) fn check_radio_rows(buttons: &[HWND], selected: usize) {
 pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, horizontal) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (w.hwnd, w.frame.width >= w.frame.height)
@@ -2023,7 +2077,7 @@ pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, value) = {
         let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) => (w.hwnd, w.value),
             None => return,
         }
@@ -2044,7 +2098,7 @@ pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
     let hwnd = {
         let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) if w.kind == WidgetKind::NumberInput => w.hwnd,
             _ => return,
         }
@@ -2062,7 +2116,7 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
         Ok(value) if value.is_finite() => {
             let value = {
                 let mut st = shared.state.borrow_mut();
-                let Some(w) = st.widgets.get_mut(&id.0) else {
+                let Some(w) = st.content.widgets.get_mut(&id.0) else {
                     return;
                 };
                 // Exactly the reference commit: clamped, never quantized.
@@ -2085,13 +2139,19 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
     commit_number_edit(shared, id);
     // The app may have opened a dialog at that: what was typed is all.
-    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    let hwnd = shared
+        .state
+        .borrow()
+        .content
+        .widgets
+        .get(&id.0)
+        .map(|w| w.hwnd);
     if !hwnd.is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd)) {
         return;
     }
     let stepped = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let Some(n) = w.number.as_ref() else {
@@ -2120,7 +2180,7 @@ fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBa
     let classic = bars.known() == ScrollBars::Classic;
     let (kind, was, indicator) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (w.kind, w.classic_bars, w.indicator)
@@ -2128,13 +2188,13 @@ fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBa
     if kind != WidgetKind::Scroll {
         return;
     }
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.scroll_bars = bars.known();
     }
     if was == classic {
         return;
     }
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.classic_bars = classic;
         if classic {
             w.indicator = HWND::default();
@@ -2192,10 +2252,10 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush, indicator) = {
         let mut st = shared.state.borrow_mut();
-        st.modals.remove(&id.0);
-        match st.widgets.remove(&id.0) {
+        st.content.modals.remove(&id.0);
+        match st.content.widgets.remove(&id.0) {
             Some(w) => {
-                st.widget_ids.remove(&key(w.hwnd));
+                st.content.widget_ids.remove(&key(w.hwnd));
                 if w.backdrop {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
@@ -2205,7 +2265,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 super::behind::set_shadowed(&mut st, w.parent, id, false);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
-                    st.widget_ids.remove(&key(u));
+                    st.content.widget_ids.remove(&key(u));
                 }
                 (
                     w.hwnd,
@@ -2257,7 +2317,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
 /// text input (`subclass.rs`), or the core has not heard yet how that ended.
 fn holds_text(shared: &Shared, id: WidgetId) -> bool {
     let st = shared.state.borrow();
-    (st.widgets.get(&id.0)).is_some_and(|w| w.composing || w.end_queued)
+    (st.content.widgets.get(&id.0)).is_some_and(|w| w.composing || w.end_queued)
 }
 
 /// Set or clear one `GWL_STYLE` bit on a live window.
@@ -2281,7 +2341,7 @@ pub(super) fn set_style_bit(hwnd: HWND, bit: u32, on: bool) {
 /// does its parent when it casts a shadow (which follows the corners).
 fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
     let mut st = shared.state.borrow_mut();
-    let Some(w) = st.widgets.get_mut(&id.0) else {
+    let Some(w) = st.content.widgets.get_mut(&id.0) else {
         return;
     };
     if w.kind != WidgetKind::Surface || w.radii == radii {
@@ -2313,7 +2373,7 @@ fn outline_changed(surface: HWND) {
 pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
     let windows = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         if w.hidden == hidden {
@@ -2322,7 +2382,7 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
         w.hidden = hidden;
         let parent = w.parent;
         super::order::touch(&mut st, parent);
-        let w = st.widgets.get_mut(&id.0).expect("just found");
+        let w = st.content.widgets.get_mut(&id.0).expect("just found");
         let mut windows = vec![w.hwnd];
         if let Some(n) = w.number.as_ref() {
             windows.push(n.updown);
@@ -2347,7 +2407,8 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
 fn enable_surface(shared: &Rc<Shared>, id: WidgetId) {
     let found = {
         let st = shared.state.borrow();
-        st.widgets
+        st.content
+            .widgets
             .get(&id.0)
             .map(|w| (w.hwnd, w.a11y.themed.enabled || w.reachable_disabled()))
     };

@@ -98,7 +98,8 @@ fn none<T>() -> Result<T> {
 fn snapshot(shared: &Shared, hwnd: HWND) -> Option<Snapshot> {
     let window = {
         let st = shared.state.try_borrow().ok()?;
-        st.windows
+        st.shell
+            .windows
             .iter()
             .find(|(_, w)| w.strip.as_ref().is_some_and(|s| s.hwnd == hwnd))
             .map(|(id, _)| WindowId(*id))?

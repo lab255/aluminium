@@ -727,12 +727,18 @@ fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
     let Ok(mut st) = shared.state.try_borrow_mut() else {
         return;
     };
-    let old = st.cell_fills.get(&t.id.0).cloned().unwrap_or_default();
+    let old = st
+        .content
+        .cell_fills
+        .get(&t.id.0)
+        .cloned()
+        .unwrap_or_default();
     if old == fills {
         return;
     }
     let all = old.background != fills.background;
     let stale: Vec<HWND> = st
+        .content
         .widgets
         .values()
         .filter(|w| match w.parent {
@@ -743,7 +749,7 @@ fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
         })
         .map(|w| w.hwnd)
         .collect();
-    st.cell_fills.insert(t.id.0, fills);
+    st.content.cell_fills.insert(t.id.0, fills);
     drop(st);
     for hwnd in stale {
         // SAFETY: live child windows of this thread.

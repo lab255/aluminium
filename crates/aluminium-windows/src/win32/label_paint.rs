@@ -334,7 +334,7 @@ unsafe extern "system" fn label_proc(
         let mode = {
             let mut st = shared.state.borrow_mut();
             let crossed = super::behind::behind(&st, id).crossed();
-            st.widgets.get_mut(&id.0).and_then(|w| {
+            st.content.widgets.get_mut(&id.0).and_then(|w| {
                 let own = paints_itself(w);
                 if !own {
                     w.rendered = None;
@@ -354,7 +354,7 @@ unsafe extern "system" fn label_proc(
                 };
                 let (lines, tops) = paint(&shared, hwnd, layout, given, behind.as_ref());
                 let mut st = shared.state.borrow_mut();
-                if let Some(w) = st.widgets.get_mut(&id.0).filter(|_| own) {
+                if let Some(w) = st.content.widgets.get_mut(&id.0).filter(|_| own) {
                     w.rendered = Some(RenderedLabel {
                         lines,
                         limit: layout.limit,

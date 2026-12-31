@@ -274,9 +274,10 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
             return true;
         };
         let Some((id, w)) = st
+            .content
             .widget_ids
             .get(&super::util::key(hwnd))
-            .and_then(|id| Some((*id, st.widgets.get(&id.0)?)))
+            .and_then(|id| Some((*id, st.content.widgets.get(&id.0)?)))
         else {
             return false;
         };
@@ -287,7 +288,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
             look(style, pointer, palette),
             super::behind::behind(&st, id),
             palette,
-            st.windows.get(&w.window.0).map_or(96, |w| w.dpi),
+            st.shell.windows.get(&w.window.0).map_or(96, |w| w.dpi),
         )
     };
     let mut rect = RECT::default();
@@ -337,6 +338,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
 pub(super) fn redraw(shared: &Shared, id: WidgetId) {
     let st = shared.state.borrow();
     if let Some(w) = st
+        .content
         .widgets
         .get(&id.0)
         .filter(|w| w.kind == WidgetKind::Button)

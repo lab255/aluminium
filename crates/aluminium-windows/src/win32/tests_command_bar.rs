@@ -1128,7 +1128,7 @@ fn ui_automation_focus_refuses_what_the_keyboard_cannot_reach() {
     assert_ne!(driver.toolbar_focus(W), Some(ToolbarFocus::Item(delete)));
     {
         let st = driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         assert!(
             bar.focus
                 .is_none_or(|f| crate::command_bar_logic::focusable(f, &bar.items)),

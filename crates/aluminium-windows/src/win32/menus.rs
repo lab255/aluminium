@@ -489,7 +489,8 @@ fn set_menu_bar(
 ) {
     let windows: Vec<(u32, HWND, u32)> = {
         let st = shared.state.borrow();
-        st.windows
+        st.shell
+            .windows
             .iter()
             .map(|(id, w)| (*id, w.hwnd, w.dpi))
             .collect()
@@ -627,6 +628,7 @@ fn set_bar_item_state(shared: &Rc<Shared>, item: MenuItemId, enabled: bool, chec
     let windows: Vec<HWND> = shared
         .state
         .borrow()
+        .shell
         .windows
         .values()
         .map(|w| w.hwnd)
@@ -680,7 +682,13 @@ pub(super) fn bar_item(shared: &Shared, command: u16) -> Option<NativeMenuItem> 
 
 /// A bar item's `WM_COMMAND` (`lParam` 0, high word 0) to window `hwnd`.
 pub(super) fn bar_command(shared: &Rc<Shared>, hwnd: HWND, command: u16) -> bool {
-    let window = shared.state.borrow().window_ids.get(&key(hwnd)).copied();
+    let window = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(hwnd))
+        .copied();
     let item = {
         let state = shared.menus.borrow();
         let Some(bar) = state.bar.as_deref() else {
@@ -728,7 +736,7 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 let root = GetAncestor(focus, GA_ROOT);
                 shared.state.try_borrow().is_ok_and(|st| {
                     let owner = super::focus::focus_owner(&st, focus);
-                    st.window_ids.contains_key(&key(root))
+                    st.shell.window_ids.contains_key(&key(root))
                         && !owner.is_some_and(|id| super::keyboard::behind_modal(&st, id))
                 })
             };
@@ -739,7 +747,9 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     };
     let window_hwnd = || {
         let st = shared.state.borrow();
-        window.and_then(|w| st.windows.get(&w.0)).map(|w| w.hwnd)
+        window
+            .and_then(|w| st.shell.windows.get(&w.0))
+            .map(|w| w.hwnd)
     };
     match role {
         MenuRole::Undo => edit(WM_UNDO, 0, 0),
@@ -810,7 +820,13 @@ pub(super) fn perform_shortcut(
     key_pressed: Key,
     modifiers: Modifiers,
 ) -> bool {
-    let window = shared.state.borrow().window_ids.get(&key(root)).copied();
+    let window = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(root))
+        .copied();
     let shortcut = Shortcut::new(key_pressed, modifiers);
     let (bar, standard) = {
         let menus = shared.menus.borrow();
@@ -884,7 +900,7 @@ fn widget_at(st: &State, from: HWND, point: POINT) -> Option<WidgetId> {
 /// The nearest widget at or above `id` with `ContextMenu(true)`.
 fn context_target(st: &State, mut id: Option<WidgetId>) -> Option<WidgetId> {
     while let Some(current) = id {
-        let w = st.widgets.get(&current.0)?;
+        let w = st.content.widgets.get(&current.0)?;
         if w.context_menu {
             return Some(current);
         }
@@ -917,8 +933,8 @@ pub(super) fn on_context_request(
             };
             context_target(&st, widget_at(&st, from, point))
         }?;
-        let w = st.widgets.get(&target.0)?;
-        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let w = st.content.widgets.get(&target.0)?;
+        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let mut rect = RECT::default();
         // SAFETY: plain query on a live window.
         unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
@@ -992,7 +1008,7 @@ fn post_context(shared: &Shared) {
 
 /// Whether the message is on its way.
 fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) -> bool {
-    let hwnd = shared.state.borrow().timer_hwnd;
+    let hwnd = shared.state.borrow().shell.timer_hwnd;
     // SAFETY: a private message to this session's message-only window.
     !hwnd.0.is_null()
         && unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }.is_ok()
@@ -1045,7 +1061,7 @@ pub(super) fn widget_destroyed(shared: &Shared, id: WidgetId) {
 pub(super) fn close_out_of_reach(shared: &Shared) {
     let visible = |id: WidgetId| {
         shared.state.try_borrow().is_ok_and(|st| {
-            let hwnd = st.widgets.get(&id.0).map(|w| w.hwnd);
+            let hwnd = st.content.widgets.get(&id.0).map(|w| w.hwnd);
             // SAFETY: plain query on a live window.
             let shows = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
             shows && !super::keyboard::behind_modal(&st, id)
@@ -1100,8 +1116,8 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
     } = pending;
     let found = {
         let st = shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| {
-            let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        st.content.widgets.get(&id.0).map(|w| {
+            let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
             // SAFETY: plain query on a live window.
             let root = unsafe { GetAncestor(w.hwnd, GA_ROOT) };
             (w.hwnd, w.window, dpi, root)
@@ -1395,6 +1411,7 @@ pub(super) fn bar_item_command(
     let hwnd = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map(|w| w.hwnd)

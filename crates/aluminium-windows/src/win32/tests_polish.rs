@@ -112,9 +112,9 @@ fn with_role(driver: &Win32TestDriver, role: AccessibilityRole) -> Vec<WidgetId>
     let mut found: Vec<WidgetId> = driver
         .widgets()
         .into_iter()
-        .filter(|id| st.widgets[&id.0].a11y.role == Some(role))
+        .filter(|id| st.content.widgets[&id.0].a11y.role == Some(role))
         .collect();
-    found.sort_by_key(|id| screen_rect(st.widgets[&id.0].hwnd).top);
+    found.sort_by_key(|id| screen_rect(st.content.widgets[&id.0].hwnd).top);
     found
 }
 
@@ -224,7 +224,7 @@ fn heat(driver: &Win32TestDriver, kind: Rows, id: WidgetId) {
         Rows::List(_) => {
             let scroll = nth(driver, WidgetKind::Scroll, 0);
             let st = driver.session().shared.state.borrow();
-            (st.widgets[&scroll.0].indicator, (2 << 16) | 1)
+            (st.content.widgets[&scroll.0].indicator, (2 << 16) | 1)
         }
     };
     // SAFETY: a plain message to a live window of this thread.
@@ -358,7 +358,8 @@ fn the_wheel_and_the_thumb_move_a_ring_at_the_edge() {
             Rows::Table => (view, screen_rect(view).right - 4),
             Rows::List(_) => {
                 let scroll = nth(&driver, WidgetKind::Scroll, 0);
-                let bar = driver.session().shared.state.borrow().widgets[&scroll.0].indicator;
+                let bar =
+                    driver.session().shared.state.borrow().content.widgets[&scroll.0].indicator;
                 let r = screen_rect(bar);
                 (bar, (r.left + r.right) / 2)
             }
@@ -733,7 +734,7 @@ fn a_number_field_has_room_for_its_buttons_and_a_value() {
         driver.pump(SETTLE);
         let width = |kind| {
             let id = nth(&driver, kind, 0);
-            driver.session().shared.state.borrow().widgets[&id.0]
+            driver.session().shared.state.borrow().content.widgets[&id.0]
                 .frame
                 .width
         };
@@ -1111,7 +1112,7 @@ fn round_indicators_are_whole_at_a_broken_size() {
             for id in driver.widgets() {
                 let shape = {
                     let st = driver.session().shared.state.borrow();
-                    let w = &st.widgets[&id.0];
+                    let w = &st.content.widgets[&id.0];
                     (w.kind, w.frame.width, w.frame.height)
                 };
                 let (WidgetKind::Surface, across, down) = shape else {

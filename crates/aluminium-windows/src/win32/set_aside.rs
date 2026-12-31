@@ -68,7 +68,7 @@ struct Control {
 /// Whether `hwnd`, in one of the session's windows, is behind a modal
 /// surface: it is (in) a widget there, or in the command bar.
 fn is_covered(shared: &Shared, st: &State, hwnd: HWND) -> bool {
-    if st.modals.is_empty() {
+    if st.content.modals.is_empty() {
         return false;
     }
     // A scroll bar's thumb is beside what it scrolls, not in it.
@@ -76,7 +76,7 @@ fn is_covered(shared: &Shared, st: &State, hwnd: HWND) -> bool {
     if let Some(id) = owner {
         return behind_modal(st, id);
     }
-    let mut windows = st.windows.iter();
+    let mut windows = st.shell.windows.iter();
     let bar = windows.find(|(_, w)| w.bar.as_ref().is_some_and(|b| b.contains(hwnd)));
     bar.is_some_and(|(id, _)| {
         let window = WindowId(*id);
@@ -106,7 +106,7 @@ pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
 /// in the windows that are not active too.
 pub(super) fn dialog_came(shared: &Rc<Shared>) {
     forget_unusable(shared);
-    if shared.state.borrow().modals.is_empty() {
+    if shared.state.borrow().content.modals.is_empty() {
         return;
     }
     // SAFETY: plain queries.
@@ -133,7 +133,7 @@ pub(super) fn dialog_came(shared: &Rc<Shared>) {
 fn forget_unusable(shared: &Shared) {
     let st = shared.state.borrow();
     for aside in shared.set_aside.borrow_mut().iter_mut() {
-        let root = st.windows.get(&aside.window.0).map(|w| w.hwnd);
+        let root = st.shell.windows.get(&aside.window.0).map(|w| w.hwnd);
         aside.control = aside
             .control
             .filter(|control| root.is_some_and(|root| still_usable(&st, root, *control).is_some()));
@@ -159,7 +159,7 @@ pub(super) fn too_late(shared: &Shared, event: &Event) -> bool {
             _ => {}
         }
     }
-    if st.modals.is_empty() {
+    if st.content.modals.is_empty() {
         return false;
     }
     match event {
@@ -203,11 +203,11 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
-        aside.retain(|aside| st.windows.contains_key(&aside.window.0));
-        if st.modals.is_empty() && aside.is_empty() {
+        aside.retain(|aside| st.shell.windows.contains_key(&aside.window.0));
+        if st.content.modals.is_empty() && aside.is_empty() {
             return;
         }
-        !st.modals.is_empty()
+        !st.content.modals.is_empty()
     };
     if covered {
         // Before the focus: a menu that has a page's gives it back.
@@ -220,7 +220,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
         let Ok(st) = shared.state.try_borrow() else {
             return;
         };
-        let Some(window) = st.window_ids.get(&key(root)).copied() else {
+        let Some(window) = st.shell.window_ids.get(&key(root)).copied() else {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
@@ -301,7 +301,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
 fn control_at(st: &State, focus: HWND) -> Control {
     let widget = focus_owner(st, focus);
     let page = widget
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .filter(|w| w.kind == WidgetKind::WebView);
     Control {
         // The page's own window is the browser's.
@@ -318,7 +318,11 @@ fn still_usable(st: &State, root: HWND, control: Control) -> Option<Control> {
     let live = |hwnd| unsafe { IsChild(root, hwnd).as_bool() && IsWindowEnabled(hwnd).as_bool() };
     match widget {
         Some(id) => {
-            let w = st.widgets.get(&id.0).filter(|_| can_take_focus(st, id))?;
+            let w = st
+                .content
+                .widgets
+                .get(&id.0)
+                .filter(|_| can_take_focus(st, id))?;
             let same = live(hwnd) && focus_owner(st, hwnd) == Some(id);
             // A radio group's is the row chosen by now: Windows chooses the
             // one that gets the focus.
@@ -329,7 +333,7 @@ fn still_usable(st: &State, root: HWND, control: Control) -> Option<Control> {
             Some(Control { hwnd, widget })
         }
         None => {
-            let mut bars = st.windows.values().filter_map(|w| w.bar.as_ref());
+            let mut bars = st.shell.windows.values().filter_map(|w| w.bar.as_ref());
             let shown = live(hwnd) && super::procs::is_shown_in(root, hwnd);
             (shown && bars.any(|bar| bar.contains(hwnd))).then_some(control)
         }
@@ -367,7 +371,7 @@ pub(super) fn ask(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
     if !is_covered(shared, &st, hwnd) {
         return false;
     }
-    let Some(window) = st.widgets.get(&id.0).map(|w| w.window) else {
+    let Some(window) = st.content.widgets.get(&id.0).map(|w| w.window) else {
         return true;
     };
     let Some(modal) = topmost_modal(&st, window) else {
@@ -403,7 +407,7 @@ pub(super) fn ask(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
 /// The widget of the window `root` that is set aside, which has the focus for
 /// the core still.
 pub(super) fn focused(shared: &Shared, st: &State, root: HWND) -> Option<WidgetId> {
-    let window = st.window_ids.get(&key(root))?;
+    let window = st.shell.window_ids.get(&key(root))?;
     let all = shared.set_aside.borrow();
     let aside = all.iter().find(|aside| aside.window == *window)?;
     aside.control?.widget

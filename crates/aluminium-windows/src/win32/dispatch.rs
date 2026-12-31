@@ -117,14 +117,14 @@ fn when_told(shared: &Rc<Shared>, event: Event) -> Option<Event> {
     match event {
         Event::TextEdited(edit) if !edit.composing => {
             let mut st = shared.state.borrow_mut();
-            let held = st.widgets.get_mut(&edit.id.0).is_some_and(|w| {
+            let held = st.content.widgets.get_mut(&edit.id.0).is_some_and(|w| {
                 std::mem::take(&mut w.end_queued) && !w.composing && w.held_text.take().is_some()
             });
             let discarded = edit.discarded_text || held;
             Some(Event::TextEdited(edit.discarded_text(discarded)))
         }
         Event::ValueChanged { id, .. } => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.value_queued = false;
             }
             Some(event)
@@ -238,7 +238,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     let mut touched: Vec<WindowId> = Vec::new();
     let mut names = super::surface_acc::NameChanges::default();
     for mutation in batch {
-        if !shared.state.borrow_mut().skipped.admit(&mutation) {
+        if !shared.state.borrow_mut().content.skipped.admit(&mutation) {
             continue;
         }
         note_change(shared, &mutation);
@@ -256,7 +256,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         // A new widget's window is known once it exists.
         if let Some(window) = created.and_then(|id| {
             let st = shared.state.borrow();
-            st.widgets.get(&id.0).map(|w| w.window)
+            st.content.widgets.get(&id.0).map(|w| w.window)
         }) {
             if !touched.contains(&window) {
                 touched.push(window);
@@ -301,7 +301,7 @@ fn window_touched(st: &super::state::State, mutation: &Mutation) -> Option<Windo
         | Mutation::ForgetRowHeights { id }
         | Mutation::SelectRows { id, .. }
         | Mutation::ScrollToRow { id, .. }
-        | Mutation::RowLocated { id, .. } => st.widgets.get(&id.0).map(|w| w.window),
+        | Mutation::RowLocated { id, .. } => st.content.widgets.get(&id.0).map(|w| w.window),
         _ => None,
     }
 }
@@ -341,7 +341,13 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
                 },
             )?,
             Mutation::SetWindowTitle { window, title } => {
-                let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
+                let hwnd = shared
+                    .state
+                    .borrow()
+                    .shell
+                    .windows
+                    .get(&window.0)
+                    .map(|w| w.hwnd);
                 match hwnd {
                     Some(hwnd) => {
                         set_text(shared, hwnd, &title);
@@ -353,7 +359,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             Mutation::SetWindowSubtitle { window, subtitle } => {
                 let hwnd = {
                     let mut st = shared.state.borrow_mut();
-                    st.windows.get_mut(&window.0).map(|w| {
+                    st.shell.windows.get_mut(&window.0).map(|w| {
                         w.subtitle = subtitle;
                         w.hwnd
                     })
@@ -402,6 +408,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
                 let ids = shared
                     .state
                     .borrow()
+                    .shell
                     .timers
                     .keys()
                     .copied()
@@ -418,7 +425,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             }
             Mutation::StartTimer { id, ms } => {
                 stop_win_timer(shared, id);
-                let hwnd = shared.state.borrow().timer_hwnd;
+                let hwnd = shared.state.borrow().shell.timer_hwnd;
                 // No new timers once the core has quit (the close path in
                 // `Session::drop` still applies batches).
                 if !hwnd.0.is_null() && !shared.quit.get() {
@@ -429,7 +436,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
                     let native =
                         unsafe { SetTimer(Some(hwnd), id as usize, timer_interval(ms), None) };
                     if native != 0 {
-                        shared.state.borrow_mut().timers.insert(id, hwnd);
+                        shared.state.borrow_mut().shell.timers.insert(id, hwnd);
                     }
                 }
             }
@@ -516,7 +523,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             Mutation::CloseContextMenu { id, opening, .. } => {
                 menus::close_context_menu(shared, id, opening)
             }
-            Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
+            Mutation::ScrollToVisible { id } => shared.state.borrow_mut().content.reveal.push(id),
             // WS-5E: the Appliance kinds and services.
             Mutation::DecideNavigation {
                 id,
@@ -591,7 +598,7 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     super::command_bar::raise_bars(shared);
     super::overlay_scroll::update_all(shared);
     super::chrome::raise_captions(shared);
-    let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
+    let reveal = std::mem::take(&mut shared.state.borrow_mut().content.reveal);
     for id in reveal {
         super::frames::scroll_to_visible(shared, id);
     }
@@ -683,9 +690,10 @@ pub(super) fn top_level_style(controls: WindowControls) -> WINDOW_STYLE {
 /// frame arithmetic (`AdjustWindowRectExForDpi`).
 pub(super) fn window_style(shared: &Shared, hwnd: HWND) -> WINDOW_STYLE {
     let st = shared.state.borrow();
-    st.window_ids
+    st.shell
+        .window_ids
         .get(&key(hwnd))
-        .and_then(|id| st.windows.get(&id.0))
+        .and_then(|id| st.shell.windows.get(&id.0))
         .map_or(WINDOW_STYLE_TOP_LEVEL, |w| top_level_style(w.controls))
 }
 
@@ -918,7 +926,7 @@ pub(super) fn create_window(
 
     {
         let mut st = shared.state.borrow_mut();
-        st.windows.insert(
+        st.shell.windows.insert(
             id.0,
             WindowData {
                 hwnd,
@@ -941,7 +949,7 @@ pub(super) fn create_window(
                 placement: (placement, anchor),
             },
         );
-        st.window_ids.insert(key(hwnd), id);
+        st.shell.window_ids.insert(key(hwnd), id);
     }
     // A custom title band takes the caption into the client area: the
     // frame changes with the style just recorded (`chrome.rs`).
@@ -999,6 +1007,7 @@ pub(super) fn create_window(
     let placed_dpi = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&id.0)
         .map_or(dpi, |w| w.dpi);
@@ -1079,7 +1088,7 @@ fn show_created_windows(shared: &Rc<Shared>) {
     for (id, activation) in created {
         let hwnd = {
             let st = shared.state.borrow();
-            match st.windows.get(&id.0) {
+            match st.shell.windows.get(&id.0) {
                 Some(w) => w.hwnd,
                 None => continue, // closed within its creating batch
             }
@@ -1123,13 +1132,15 @@ fn show_created_windows(shared: &Rc<Shared>) {
 pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     let hwnd = {
         let mut st = shared.state.borrow_mut();
-        match st.windows.remove(&id.0) {
+        match st.shell.windows.remove(&id.0) {
             Some(w) => {
-                st.window_ids.remove(&key(w.hwnd));
-                st.closed_windows.insert(id.0);
-                st.top_order
+                st.shell.window_ids.remove(&key(w.hwnd));
+                st.shell.closed_windows.insert(id.0);
+                st.content
+                    .top_order
                     .remove(&aluminium_core::protocol::NativeParent::Window(id));
-                st.shadowed
+                st.content
+                    .shadowed
                     .remove(&aluminium_core::protocol::NativeParent::Window(id));
                 w.hwnd
             }
@@ -1142,6 +1153,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     let timer_ids = shared
         .state
         .borrow()
+        .shell
         .timers
         .iter()
         .filter_map(|(&timer, &owner)| (owner == hwnd).then_some(timer))
@@ -1159,7 +1171,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
 }
 
 pub(super) fn stop_win_timer(shared: &Rc<Shared>, id: u64) {
-    if let Some(hwnd) = shared.state.borrow_mut().timers.remove(&id) {
+    if let Some(hwnd) = shared.state.borrow_mut().shell.timers.remove(&id) {
         // SAFETY: the timer was created for this hwnd and id by StartTimer.
         unsafe {
             let _ = KillTimer(Some(hwnd), id as usize);

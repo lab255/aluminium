@@ -324,7 +324,7 @@ fn bar_px(dpi: u32) -> i32 {
 /// Where window `window`'s bar starts, pixels from the client top: under a
 /// custom title band, else under a drawn menu bar's strip, if any.
 fn bar_top_px(st: &State, window: WindowId) -> i32 {
-    let Some(w) = st.windows.get(&window.0) else {
+    let Some(w) = st.shell.windows.get(&window.0) else {
         return 0;
     };
     if super::chrome::has_custom_title_bar(st, w.hwnd) {
@@ -340,7 +340,7 @@ fn bar_top_px(st: &State, window: WindowId) -> i32 {
 /// lies over the content and the insets say so; a window with a menu bar
 /// has none).
 pub(super) fn content_top_px(st: &State, window: WindowId) -> i32 {
-    let Some(w) = st.windows.get(&window.0) else {
+    let Some(w) = st.shell.windows.get(&window.0) else {
         return 0;
     };
     if super::chrome::has_custom_title_bar(st, w.hwnd) {
@@ -353,7 +353,8 @@ pub(super) fn content_top_px(st: &State, window: WindowId) -> i32 {
 /// The bar's height in logical points when it lies over a custom title
 /// band's content (for the window's insets), else zero.
 pub(super) fn inset_pt(st: &State, window: WindowId) -> f32 {
-    st.windows
+    st.shell
+        .windows
         .get(&window.0)
         .filter(|w| w.bar.is_some())
         .map_or(0.0, |_| BAR_HEIGHT)
@@ -362,7 +363,7 @@ pub(super) fn inset_pt(st: &State, window: WindowId) -> f32 {
 /// The content size of window `window` whose client area is `width` x
 /// `height` pixels, in logical points.
 pub(super) fn content_size(st: &State, window: WindowId, width: i32, height: i32) -> (f32, f32) {
-    let dpi = st.windows.get(&window.0).map_or(96, |w| w.dpi);
+    let dpi = st.shell.windows.get(&window.0).map_or(96, |w| w.dpi);
     let top = content_top_px(st, window);
     (to_pt(width, dpi), to_pt((height - top).max(0), dpi))
 }
@@ -376,6 +377,7 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     let Some((hwnd, dpi, had)) = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map(|w| (w.hwnd, w.dpi, w.bar.is_some()))
@@ -390,6 +392,7 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
             let bar = shared
                 .state
                 .borrow_mut()
+                .shell
                 .windows
                 .get_mut(&window.0)
                 .and_then(|w| w.bar.take());
@@ -420,7 +423,12 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
             let before;
             {
                 let mut st = shared.state.borrow_mut();
-                let Some(bar) = st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut()) else {
+                let Some(bar) = st
+                    .shell
+                    .windows
+                    .get_mut(&window.0)
+                    .and_then(|w| w.bar.as_mut())
+                else {
                     return;
                 };
                 // The keyboard stays on its item, wherever that is now.
@@ -523,6 +531,7 @@ pub(super) fn content_moved(
         let placed = shared
             .state
             .borrow()
+            .shell
             .windows
             .get(&window.0)
             .map(|w| w.placement);
@@ -596,7 +605,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
     // Made before the state is borrowed: creating it sends the window
     // messages (`WM_NOTIFYFORMAT`) its procedure reads the state for.
     let tooltip = create_tooltip(shared, hwnd);
-    if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+    if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
         w.bar = Some(CommandBar {
             hwnd: bar,
             items: Vec::new(),
@@ -651,7 +660,7 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) -> Vec<(ToolbarItemId, HWN
     // a window's child windows before its virtual children.
     let (root, wanted, gone) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.windows.get_mut(&window.0) else {
+        let Some(w) = st.shell.windows.get_mut(&window.0) else {
             return Vec::new();
         };
         let root = w.hwnd;
@@ -780,11 +789,14 @@ fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
 }
 
 fn bar_mut(st: &mut State, window: WindowId) -> Option<&mut CommandBar> {
-    st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut())
+    st.shell
+        .windows
+        .get_mut(&window.0)
+        .and_then(|w| w.bar.as_mut())
 }
 
 fn bar_of(st: &State, window: WindowId) -> Option<&CommandBar> {
-    st.windows.get(&window.0).and_then(|w| w.bar.as_ref())
+    st.shell.windows.get(&window.0).and_then(|w| w.bar.as_ref())
 }
 
 /// `SetToolbarItemState`: item `item`'s enabled and checked state.
@@ -902,7 +914,7 @@ fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
 pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
     let (root, dpi, index) = {
         let st = shared.state.borrow();
-        let Some(w) = st.windows.get(&window.0) else {
+        let Some(w) = st.shell.windows.get(&window.0) else {
             return;
         };
         let Some(index) = w.bar.as_ref().and_then(|bar| bar.index_of(item)) else {
@@ -997,7 +1009,7 @@ fn give_focus(shared: &Shared, window: WindowId, root: HWND, target: HWND) {
         unsafe {
             let _ = SetFocus(Some(target));
         }
-    } else if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+    } else if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
         w.last_focus = if target == root {
             HWND::default()
         } else {
@@ -1014,7 +1026,14 @@ fn give_focus(shared: &Shared, window: WindowId, root: HWND, target: HWND) {
 /// The field it leaves may report what the user typed, and the app may change
 /// the bar at once: what a caller knew of the bar before is stale after.
 fn settle_focus(shared: &Rc<Shared>, window: WindowId, gone: Option<&Gone>) -> bool {
-    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+    let Some(root) = shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
+    else {
         return false;
     };
     let focus = focus_in(shared, window, root);
@@ -1079,7 +1098,8 @@ fn focus_in(shared: &Shared, window: WindowId, root: HWND) -> HWND {
         return focus;
     }
     let st = shared.state.borrow();
-    st.windows
+    st.shell
+        .windows
         .get(&window.0)
         .map_or(HWND::default(), |w| w.last_focus)
 }
@@ -1097,6 +1117,7 @@ fn planned(
     let (root, items, font) = {
         let st = shared.state.borrow();
         let Some((w, bar)) = st
+            .shell
             .windows
             .get(&window.0)
             .and_then(|w| Some((w, w.bar.as_ref()?)))
@@ -1128,7 +1149,8 @@ const SETTLE_ROUNDS: usize = 4;
 fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
     let Some((root, dpi, top)) = ({
         let st = shared.state.borrow();
-        st.windows
+        st.shell
+            .windows
             .get(&window.0)
             .filter(|w| w.bar.is_some())
             .map(|w| (w.hwnd, w.dpi, bar_top_px(&st, window)))
@@ -1225,7 +1247,14 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
 /// the bar took it out: from one that is about to be hidden it goes to the bar
 /// itself, else to the window, where no field can lose it again.
 fn leave_hidden_field(shared: &Rc<Shared>, window: WindowId) {
-    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+    let Some(root) = shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
+    else {
         return;
     };
     let focus = focus_in(shared, window, root);
@@ -1449,6 +1478,7 @@ pub(super) fn raise_bars(shared: &Shared) {
     let bars: Vec<(HWND, Vec<HWND>)> = shared
         .state
         .borrow()
+        .shell
         .windows
         .values()
         .filter_map(|w| {
@@ -1498,6 +1528,7 @@ fn sync_scrims(shared: &Shared) {
             return;
         };
         let modal: Vec<(u32, bool)> = st
+            .shell
             .windows
             .keys()
             .map(|id| {
@@ -1509,7 +1540,7 @@ fn sync_scrims(shared: &Shared) {
             .collect();
         let mut changed = Vec::new();
         for (id, covered) in modal {
-            let Some(bar) = st.windows.get_mut(&id).and_then(|w| w.bar.as_mut()) else {
+            let Some(bar) = st.shell.windows.get_mut(&id).and_then(|w| w.bar.as_mut()) else {
                 continue;
             };
             if bar.dimmed != covered {
@@ -1546,7 +1577,7 @@ pub(super) fn search_message(
     }
     let bar = {
         let st = shared.state.try_borrow().ok()?;
-        st.windows.values().find_map(|w| {
+        st.shell.windows.values().find_map(|w| {
             w.bar
                 .as_ref()
                 .filter(|b| b.field_of_edit(from).is_some())
@@ -1626,7 +1657,7 @@ fn tool_info(bar: HWND, id: usize, rect: RECT, text: &mut [u16]) -> TTTOOLINFOW 
 fn update_tools(shared: &Shared, window: WindowId) {
     let (tip, bar_hwnd, old, tools) = {
         let st = shared.state.borrow();
-        let Some(w) = st.windows.get(&window.0) else {
+        let Some(w) = st.shell.windows.get(&window.0) else {
             return;
         };
         let Some(bar) = w.bar.as_ref() else {
@@ -1875,7 +1906,7 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
     let cues = super::procs::focus_cues_shown(bar_hwnd);
     let st = shared.state.borrow();
     let (window, _) = window_of_bar(&st, bar_hwnd)?;
-    let w = st.windows.get(&window.0)?;
+    let w = st.shell.windows.get(&window.0)?;
     let bar = w.bar.as_ref()?;
     let dpi = w.dpi;
     let palette = w.palette;
@@ -2235,7 +2266,8 @@ fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
 
 /// The window and its bar that bar window `bar` belongs to.
 pub(super) fn window_of_bar(st: &State, bar: HWND) -> Option<(WindowId, HWND)> {
-    st.windows
+    st.shell
+        .windows
         .iter()
         .find(|(_, w)| w.bar.as_ref().is_some_and(|b| b.hwnd == bar))
         .map(|(id, w)| (WindowId(*id), w.hwnd))
@@ -2330,6 +2362,7 @@ fn bar_message(
             let pressed = shared
                 .state
                 .borrow()
+                .shell
                 .windows
                 .get(&window.0)
                 .and_then(|w| w.bar.as_ref())
@@ -2427,7 +2460,7 @@ fn bar_message(
 fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let st = shared.state.borrow();
-    let w = st.windows.get(&window.0)?;
+    let w = st.shell.windows.get(&window.0)?;
     let bar = w.bar.as_ref()?;
     let slot = bar.layout.slot_at(to_pt(x, w.dpi), &bar.items)?;
     let r = bar.slot_rect(slot, w.dpi)?;
@@ -2445,7 +2478,7 @@ pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
     // sent while the backend changes it) the modal cannot be checked, so
     // the bar takes nothing rather than run a command behind one.
     shared.state.try_borrow().map_or(true, |st| {
-        let disabled = st.windows.get(&window.0).is_none_or(|w| {
+        let disabled = st.shell.windows.get(&window.0).is_none_or(|w| {
             // SAFETY: a plain query on the window's handle.
             !unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
         });
@@ -2613,7 +2646,14 @@ fn search_left(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
 
 /// Close an opened search; `refocus` gives the focus to its button.
 fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
-    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+    let Some(root) = shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
+    else {
         return;
     };
     let index = {
@@ -2683,7 +2723,7 @@ pub(super) fn field_colors(
 /// A search field's placeholder colour (`edit` of window `window`).
 fn placeholder_color(shared: &Shared, window: WindowId, edit: HWND) -> Option<Rgba> {
     let st = shared.state.try_borrow().ok()?;
-    let w = st.windows.get(&window.0)?;
+    let w = st.shell.windows.get(&window.0)?;
     let dimmed = w.bar.as_ref()?.dimmed;
     // SAFETY: plain queries on a live EDIT.
     let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
@@ -2694,7 +2734,7 @@ fn placeholder_color(shared: &Shared, window: WindowId, edit: HWND) -> Option<Rg
 /// its fill.
 fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESULT {
     let mut st = shared.state.borrow_mut();
-    let Some(w) = st.windows.get_mut(&window.0) else {
+    let Some(w) = st.shell.windows.get_mut(&window.0) else {
         return LRESULT(0);
     };
     let palette = w.palette;
@@ -2771,7 +2811,14 @@ pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboa
 
 /// Open collapsed search item `item` over the bar and focus its field.
 fn open_search(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
-    let Some(root) = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd) else {
+    let Some(root) = shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
+    else {
         return;
     };
     let asked = {
@@ -2835,7 +2882,7 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId, keyboard: bool) {
     }
     let found = {
         let st = shared.state.borrow();
-        let w = st.windows.get(&window.0);
+        let w = st.shell.windows.get(&window.0);
         w.and_then(|w| {
             let bar = w.bar.as_ref()?;
             if bar.overflow_open || bar.layout.overflow.is_empty() {
@@ -3077,7 +3124,7 @@ pub(super) fn route_key(
 ) -> Option<KeyRoute> {
     let (window, bar_hwnd, in_field) = {
         let st = shared.state.try_borrow().ok()?;
-        let window = *st.window_ids.get(&super::util::key(root))?;
+        let window = *st.shell.window_ids.get(&super::util::key(root))?;
         let bar = bar_of(&st, window)?;
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
@@ -3112,7 +3159,7 @@ pub(super) fn route_key(
 /// Whether `hwnd` is a search field whose input method is composing: its
 /// keys then belong to the input method (Return and Escape included).
 pub(super) fn composing_field(st: &State, hwnd: HWND) -> bool {
-    st.windows.values().any(|w| {
+    st.shell.windows.values().any(|w| {
         w.bar
             .as_ref()
             .and_then(|b| b.field_of_edit(hwnd))
@@ -3382,6 +3429,7 @@ unsafe extern "system" fn field_proc(
         // field is behind a dialog.
         let window = match shared.state.try_borrow() {
             Ok(st) => st
+                .shell
                 .windows
                 .iter()
                 .find(|(_, w)| {
@@ -3522,7 +3570,7 @@ pub(super) type OverflowAnswers = VecDeque<ArmedOverflow>;
 /// Where bar slot `slot` of window `window` is on the screen: its centre.
 pub(super) fn slot_screen_centre(shared: &Shared, window: WindowId, slot: Slot) -> Option<POINT> {
     let st = shared.state.borrow();
-    let w = st.windows.get(&window.0)?;
+    let w = st.shell.windows.get(&window.0)?;
     let bar = w.bar.as_ref()?;
     let r = bar.slot_rect(slot, w.dpi)?;
     let mut p = POINT {

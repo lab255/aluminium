@@ -45,7 +45,7 @@ fn field_hwnd(
     item: aluminium_core::protocol::ToolbarItemId,
 ) -> windows::Win32::Foundation::HWND {
     let st = driver.session().shared.state.borrow();
-    st.windows[&W.0]
+    st.shell.windows[&W.0]
         .bar
         .as_ref()
         .and_then(|b| b.field(item))
@@ -56,13 +56,13 @@ fn field_hwnd(
 /// The search the user opened over the bar.
 fn covering(driver: &Win32TestDriver) -> Option<ToolbarItemId> {
     let st = driver.session().shared.state.borrow();
-    st.windows[&W.0].bar.as_ref().unwrap().expanded
+    st.shell.windows[&W.0].bar.as_ref().unwrap().expanded
 }
 
 /// The slot item `item` is shown in.
 fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
     let st = driver.session().shared.state.borrow();
-    let bar = st.windows[&W.0].bar.as_ref().unwrap();
+    let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
     bar.layout.slot_of(bar.index_of(item).unwrap()).unwrap()
 }
 
@@ -753,7 +753,7 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     driver.focus_search(W, search).unwrap();
     let opened = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
+        st.shell.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
     };
     assert!(opened, "the collapsed search opened over the bar");
     driver.take_events();

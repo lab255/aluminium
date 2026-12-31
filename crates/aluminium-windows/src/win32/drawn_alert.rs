@@ -750,6 +750,7 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
     let dpi = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map(|w| w.dpi)

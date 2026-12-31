@@ -237,7 +237,7 @@ fn a_window_opened_under_a_modal_alert_is_disabled_until_it_closes() {
         });
         // Its batch shows and disables it before the next question.
         let enabled = |s: &Rc<super::state::Shared>| {
-            let later = s.state.borrow().windows.get(&2).map(|w| w.hwnd);
+            let later = s.state.borrow().shell.windows.get(&2).map(|w| w.hwnd);
             later
                 // SAFETY: plain queries on a live window.
                 .filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())

@@ -147,15 +147,15 @@ struct Busy;
 /// The control in `focus`, if its ring shows in this window.
 fn control(shared: &Shared, focus: HWND) -> Option<Control> {
     let st = shared.state.try_borrow().ok()?;
-    let id = *st.widget_ids.get(&key(focus))?;
-    let w = st.widgets.get(&id.0).filter(|w| has(w))?;
+    let id = *st.content.widget_ids.get(&key(focus))?;
+    let w = st.content.widgets.get(&id.0).filter(|w| has(w))?;
     // SAFETY: plain queries on a live window.
     let there = unsafe { IsWindowVisible(focus).as_bool() && IsWindowEnabled(focus).as_bool() };
     let shows = there && w.a11y.themed.enabled && super::procs::focus_cues_shown(focus);
     shows.then(|| Control {
         id,
         hwnd: focus,
-        dpi: st.windows.get(&w.window.0).map_or(96, |d| d.dpi),
+        dpi: st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi),
         palette: Palette::of(&st, w.window),
         on: super::behind::color_behind(&st, id),
     })
@@ -213,12 +213,12 @@ fn look(shared: &Shared, of: &Control) -> Result<Option<Look>, Busy> {
 
 /// The window that holds what is in `clip`, which widget `id` is somewhere in.
 fn host(st: &State, id: WidgetId, clip: NativeParent) -> Option<HWND> {
-    let mut at = st.widgets.get(&id.0)?;
+    let mut at = st.content.widgets.get(&id.0)?;
     while at.parent != clip {
         let (NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p)) = at.parent else {
             return None;
         };
-        at = st.widgets.get(&p.0)?;
+        at = st.content.widgets.get(&p.0)?;
     }
     // SAFETY: a plain query on a live window.
     Some(unsafe { GetAncestor(at.hwnd, GA_PARENT) }).filter(|h| !h.0.is_null())

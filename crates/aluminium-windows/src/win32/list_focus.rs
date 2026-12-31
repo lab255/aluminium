@@ -100,7 +100,7 @@ pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
         };
         let hosted =
             |w: &WidgetData| matches!(w.parent, NativeParent::TableCell(k) if k.table == id);
-        let hosts = st.widgets.iter().filter(|(_, w)| hosted(w));
+        let hosts = st.content.widgets.iter().filter(|(_, w)| hosted(w));
         hosts.map(|(host, w)| (*host, w.hwnd)).collect()
     };
     leave_strips(shared, hosts, &strips);
@@ -187,7 +187,15 @@ pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
     if was == now {
         return;
     }
-    let window = |id: WidgetId| shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    let window = |id: WidgetId| {
+        shared
+            .state
+            .borrow()
+            .content
+            .widgets
+            .get(&id.0)
+            .map(|w| w.hwnd)
+    };
     for ListFocus { list, at } in [was, now].into_iter().flatten() {
         let on = match at {
             At::Row { row, .. } => Some(row),
@@ -211,18 +219,27 @@ pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
 
 /// The list that has the focus and shows it, and its window's DPI.
 fn focused_list(st: &State, focus: HWND) -> Option<(WidgetId, u32)> {
-    let list = *st.widget_ids.get(&key(focus))?;
-    let w = st.widgets.get(&list.0)?;
+    let list = *st.content.widget_ids.get(&key(focus))?;
+    let w = st.content.widgets.get(&list.0)?;
     let is_list = w.kind == WidgetKind::Surface
         && w.focusable
         && w.a11y.role == Some(AccessibilityRole::List);
     let shows = is_list && super::procs::focus_cues_shown(focus);
-    shows.then(|| (list, st.windows.get(&w.window.0).map_or(96, |d| d.dpi)))
+    shows.then(|| {
+        (
+            list,
+            st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi),
+        )
+    })
 }
 
 /// Where the focus visual of `list`, `width` pixels wide, goes.
 fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<ListFocus> {
-    let dpi = st.windows.get(&st.widgets.get(&list.0)?.window.0)?.dpi;
+    let dpi = st
+        .shell
+        .windows
+        .get(&st.content.widgets.get(&list.0)?.window.0)?
+        .dpi;
     // Only a selected row is looked at closely, and no further than two.
     let rows = rows(st, list).into_iter().map(|(id, w)| {
         let selected = w.a11y.selected;
@@ -238,9 +255,12 @@ fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<Lis
     });
     let on_row = focused_row(rows).map(|(row, clear)| At::Row { row, clear });
     let at = on_row.unwrap_or_else(|| {
-        let inside = st.top_order.get(&NativeParent::SurfaceContent(list));
+        let inside = st
+            .content
+            .top_order
+            .get(&NativeParent::SurfaceContent(list));
         let under = inside.into_iter().flatten().find_map(|id| {
-            let scroll = st.widgets.get(&id.0)?;
+            let scroll = st.content.widgets.get(&id.0)?;
             let shown = scroll.kind == WidgetKind::Scroll && !scroll.hidden;
             shown.then_some((*id, client_in(focus, Some(scroll.hwnd))?))
         });
@@ -263,10 +283,10 @@ fn rows(st: &State, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
         ];
         for child in children
             .iter()
-            .filter_map(|p| st.top_order.get(p))
+            .filter_map(|p| st.content.top_order.get(p))
             .flatten()
         {
-            let Some(w) = st.widgets.get(&child.0) else {
+            let Some(w) = st.content.widgets.get(&child.0) else {
                 continue;
             };
             match w.a11y.role {
@@ -301,9 +321,9 @@ fn clear_of_bars(st: &State, hwnd: HWND, dpi: u32) -> Option<i32> {
         {
             return None;
         }
-        let widget = st.widget_ids.get(&key(inside));
+        let widget = st.content.widget_ids.get(&key(inside));
         let overflows = widget
-            .and_then(|id| st.widgets.get(&id.0))
+            .and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| {
                 let content = w.scroll.as_ref().map_or(0.0, |s| s.content.height);
                 !w.classic_bars && to_px(content, dpi) > to_px(w.frame.height, dpi)

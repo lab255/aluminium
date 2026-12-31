@@ -148,7 +148,7 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     let mut options = false;
     {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let a = &mut w.a11y;
@@ -262,7 +262,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     };
     {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let a = &mut w.a11y;
@@ -286,7 +286,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         // it again): every descendant re-reads its inherited state.
         let descendants: Vec<WidgetId> = {
             let st = shared.state.borrow();
-            st.widgets
+            st.content
+                .widgets
                 .iter()
                 .filter(|(_, w)| ancestors(&st, w.parent).any(|a| a == id))
                 .map(|(k, _)| WidgetId(*k))
@@ -311,6 +312,7 @@ fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = Wi
     std::iter::from_fn(move || match next {
         NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => {
             next = st
+                .content
                 .widgets
                 .get(&p.0)
                 .map_or(NativeParent::Window(WindowId(0)), |w| w.parent);
@@ -322,13 +324,14 @@ fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = Wi
 
 /// Whether an enclosing container is hidden from assistive technology.
 fn inherited_hidden(st: &State, parent: NativeParent) -> bool {
-    ancestors(st, parent).any(|a| st.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
+    ancestors(st, parent).any(|a| st.content.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
 }
 
 /// Whether widget `id` is hidden from accessibility, by its own prop or a
 /// hidden ancestor.
 pub(super) fn effectively_hidden(st: &State, id: WidgetId) -> bool {
-    st.widgets
+    st.content
+        .widgets
         .get(&id.0)
         .is_some_and(|w| w.a11y.hidden || inherited_hidden(st, w.parent))
 }
@@ -378,7 +381,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (
@@ -528,6 +531,7 @@ fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
         let is_widget = shared
             .state
             .borrow()
+            .content
             .widget_ids
             .contains_key(&super::util::key(child));
         if !is_widget {

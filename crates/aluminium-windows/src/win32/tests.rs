@@ -250,7 +250,7 @@ fn a_label_inside_a_surface_gets_its_colour_and_the_surface_brush() {
     let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
     let surface_id = nth(&driver, WidgetKind::Surface, 0);
     let surface = driver.hwnd(surface_id).unwrap();
-    let brush = driver.session().shared.state.borrow().widgets[&surface_id.0].surface_brush;
+    let brush = driver.session().shared.state.borrow().content.widgets[&surface_id.0].surface_brush;
     assert!(!brush.0.is_null(), "an opaque surface owns a brush");
     // SAFETY: the DC is released below; the label and surface are live.
     unsafe {
@@ -307,9 +307,9 @@ fn a_surface_inside_a_scroll_inherits_the_enclosing_surface_fill() {
     let fills = |driver: &Win32TestDriver| {
         let st = driver.session().shared.state.borrow();
         (
-            st.widgets[&outer.0].surface_fill,
-            st.widgets[&inner.0].surface_fill,
-            st.widgets[&inner.0].surface_brush,
+            st.content.widgets[&outer.0].surface_fill,
+            st.content.widgets[&inner.0].surface_fill,
+            st.content.widgets[&inner.0].surface_brush,
         )
     };
     let check = |driver: &Win32TestDriver, expected: Rgba| {
@@ -498,7 +498,12 @@ fn focus_is_restored_when_the_window_is_reactivated() {
     let second = nth(&driver, WidgetKind::TextInput, 1);
     let top = {
         let st = driver.session().shared.state.borrow();
-        st.windows.values().next().expect("a top-level window").hwnd
+        st.shell
+            .windows
+            .values()
+            .next()
+            .expect("a top-level window")
+            .hwnd
     };
     // SAFETY: messages to this thread's own live windows.
     unsafe {
@@ -561,10 +566,10 @@ fn radio_rows_sit_on_a_fixed_pitch_top_aligned() {
     let shared = driver.session().shared.clone();
     let (rows, dpi, size) = {
         let st = shared.state.borrow();
-        let w = &st.widgets[&group.0];
+        let w = &st.content.widgets[&group.0];
         (
             w.radio.as_ref().unwrap().buttons.clone(),
-            st.windows[&w.window.0].dpi,
+            st.shell.windows[&w.window.0].dpi,
             w.font_size,
         )
     };
@@ -795,7 +800,12 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
     *session_dpi.borrow_mut() = Some(driver.session().shared.measure_dpi.clone());
     let top = {
         let st = driver.session().shared.state.borrow();
-        st.windows.values().next().expect("a top-level window").hwnd
+        st.shell
+            .windows
+            .values()
+            .next()
+            .expect("a top-level window")
+            .hwnd
     };
     let old_dpi = driver.session().shared.measure_dpi.get();
     let new_dpi = old_dpi * 3 / 2;
@@ -895,7 +905,7 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
     driver.take_events();
     let window = {
         let st = driver.session().shared.state.borrow();
-        WindowId(*st.windows.keys().next().expect("a top-level window"))
+        WindowId(*st.shell.windows.keys().next().expect("a top-level window"))
     };
     calls.set(0);
     let button = nth(&driver, WidgetKind::Button, 0);
@@ -1207,7 +1217,12 @@ fn an_app_quitting_under_the_driver_posts_no_quit_into_the_host_queue() {
     let mut driver = start(window(|| Column::new().child(Text::new("Guest")).into()));
     let top = {
         let st = driver.session().shared.state.borrow();
-        st.windows.values().next().expect("a top-level window").hwnd
+        st.shell
+            .windows
+            .values()
+            .next()
+            .expect("a top-level window")
+            .hwnd
     };
     // The user closes the last window: the core quits.
     // SAFETY: a message to this thread's own live window.
@@ -1289,7 +1304,7 @@ fn another_session_closing_its_last_window_does_not_end_run() {
     let mut a = start(window(|| Column::new().child(Text::new("A")).into()));
     let a_top = {
         let st = a.session().shared.state.borrow();
-        st.windows.values().next().expect("A's window").hwnd.0 as isize
+        st.shell.windows.values().next().expect("A's window").hwnd.0 as isize
     };
     // Session B: run() on the same thread. Tick 1 closes A's last window
     // (A's core quits); B closes its own window on tick 10.
@@ -1636,7 +1651,7 @@ fn a_hosts_quit_reaches_the_host_with_two_sessions_on_the_thread() {
     let mut a = start(window(|| Column::new().child(Text::new("A")).into()));
     let a_top = {
         let st = a.session().shared.state.borrow();
-        st.windows.values().next().expect("A's window").hwnd.0 as isize
+        st.shell.windows.values().next().expect("A's window").hwnd.0 as isize
     };
     // Session B: run(). Tick 1 closes A's last window, tick 3 is the
     // host's quit.

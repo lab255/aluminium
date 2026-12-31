@@ -374,36 +374,40 @@ impl Session {
             core: core.clone(),
             hinstance,
             state: RefCell::new(State {
-                windows: HashMap::new(),
-                window_ids: HashMap::new(),
-                widgets: HashMap::new(),
-                widget_ids: HashMap::new(),
-                modals: Default::default(),
+                shell: state::ShellState {
+                    windows: HashMap::new(),
+                    window_ids: HashMap::new(),
+                    timers: HashMap::new(),
+                    timer_hwnd: HWND::default(),
+                    broadcast_hwnd: HWND::default(),
+                    notes: Vec::new(),
+                    closed_windows: Default::default(),
+                },
+                content: state::ContentState {
+                    widgets: HashMap::new(),
+                    widget_ids: HashMap::new(),
+                    modals: Default::default(),
+                    skipped: SkippedWidgets::default(),
+                    pending_frames: Vec::new(),
+                    backdrops: HashMap::new(),
+                    reveal: Vec::new(),
+                    lifted: Default::default(),
+                    cuts: Default::default(),
+                    top_order: Default::default(),
+                    restack: Default::default(),
+                    stack_passes: 0,
+                    brushes: Default::default(),
+                    shadowed: HashMap::new(),
+                    snapshots: Default::default(),
+                    cell_fills: HashMap::new(),
+                },
                 fonts: fonts::FontCache::default(),
                 face,
-                timers: HashMap::new(),
-                timer_hwnd: HWND::default(),
-                broadcast_hwnd: HWND::default(),
-                skipped: SkippedWidgets::default(),
-                pending_frames: Vec::new(),
-                backdrops: HashMap::new(),
-                reveal: Vec::new(),
-                lifted: Default::default(),
-                cuts: Default::default(),
-                top_order: Default::default(),
-                restack: Default::default(),
-                stack_passes: 0,
-                notes: Vec::new(),
-                closed_windows: Default::default(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 light_face_brush: unsafe { CreateSolidBrush(colorref(palette::LIGHT_FACE)) },
                 // SAFETY: as above.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_CONTROL)) },
-                brushes: Default::default(),
-                shadowed: HashMap::new(),
-                snapshots: Default::default(),
-                cell_fills: HashMap::new(),
             }),
             suppress: Cell::new(0),
             cut: Default::default(),
@@ -479,12 +483,12 @@ impl Session {
             )
         }
         .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
-        session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
+        session.shared.state.borrow_mut().shell.timer_hwnd = timer_hwnd;
         // UiHandle posts from other threads wake the loop through it.
         lifecycle::install_waker(&session.shared, timer_hwnd);
         // Logoff and shutdown requests, even with no app window open.
         if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
-            session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
+            session.shared.state.borrow_mut().shell.broadcast_hwnd = hwnd;
         }
 
         // A test driver's session stubs the clipboard and URLs (and answers
@@ -576,6 +580,7 @@ fn close_open_windows(shared: &Rc<Shared>) {
     let mut windows: Vec<WindowId> = shared
         .state
         .borrow()
+        .shell
         .windows
         .keys()
         .map(|id| WindowId(*id))
@@ -630,6 +635,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
     let (owned, hwnds) = {
         let mut st = shared.state.borrow_mut();
         let owned: Vec<HGDIOBJ> = st
+            .content
             .widgets
             .values_mut()
             .flat_map(|w| {
@@ -644,10 +650,11 @@ fn release_leftovers(shared: &Rc<Shared>) {
             .filter(|h| !h.0.is_null())
             .collect();
         let hwnds: Vec<HWND> = st
+            .shell
             .windows
             .values()
             .map(|w| w.hwnd)
-            .chain([st.timer_hwnd, st.broadcast_hwnd])
+            .chain([st.shell.timer_hwnd, st.shell.broadcast_hwnd])
             .filter(|h| !h.0.is_null())
             .collect();
         (owned, hwnds)
@@ -722,7 +729,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
             let ours = shared
                 .state
                 .try_borrow()
-                .is_ok_and(|st| st.window_ids.contains_key(&util::key(root)));
+                .is_ok_and(|st| st.shell.window_ids.contains_key(&util::key(root)));
             ours.then_some(root)
         })
         .flatten();

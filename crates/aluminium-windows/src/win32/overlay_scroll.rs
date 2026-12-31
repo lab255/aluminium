@@ -294,8 +294,8 @@ fn create(shared: &Rc<Shared>, id: WidgetId, target: HWND) -> Option<HWND> {
 pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
     let Some((target, kind, existing, dpi, classic)) = ({
         let st = shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| {
-            let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        st.content.widgets.get(&id.0).map(|w| {
+            let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
             (w.hwnd, w.kind, w.indicator, dpi, w.classic_bars)
         })
     }) else {
@@ -315,7 +315,7 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
             let Some(made) = create(shared, id, target) else {
                 return;
             };
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.indicator = made;
             }
             made
@@ -427,6 +427,7 @@ pub(super) fn update_all(shared: &Rc<Shared>) {
     let ids: Vec<WidgetId> = shared
         .state
         .borrow()
+        .content
         .widgets
         .iter()
         .filter(|(_, w)| matches!(w.kind, WidgetKind::Scroll | WidgetKind::TextArea))
@@ -455,7 +456,7 @@ pub(super) fn destroy(indicator: HWND) {
 /// The widget whose thumb `hwnd` is, if it is one.
 pub(super) fn scrolled_by(st: &super::state::State, hwnd: HWND) -> Option<WidgetId> {
     let id = WidgetId(prop(hwnd, OF) as u64);
-    let w = st.widgets.get(&id.0)?;
+    let w = st.content.widgets.get(&id.0)?;
     (w.indicator == hwnd).then_some(id)
 }
 
@@ -487,7 +488,7 @@ fn indicator_message(
     let id = WidgetId(prop(hwnd, OF) as u64);
     let target = {
         let st = shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| (w.hwnd, w.kind))
+        st.content.widgets.get(&id.0).map(|w| (w.hwnd, w.kind))
     };
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),
@@ -550,9 +551,10 @@ fn indicator_message(
                 let (dpi, track) = {
                     let st = shared.state.borrow();
                     let dpi = st
+                        .content
                         .widgets
                         .get(&id.0)
-                        .and_then(|w| st.windows.get(&w.window.0))
+                        .and_then(|w| st.shell.windows.get(&w.window.0))
                         .map_or(96, |d| d.dpi);
                     let mut r = RECT::default();
                     // SAFETY: a plain query.

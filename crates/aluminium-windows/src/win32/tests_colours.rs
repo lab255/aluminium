@@ -228,7 +228,7 @@ fn the_search_fields_placeholder_reads_on_its_field_in_light_and_dark() {
     let search = search_id(&driver);
     let edit = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&W.0]
+        st.shell.windows[&W.0]
             .bar
             .as_ref()
             .and_then(|b| b.field(search))

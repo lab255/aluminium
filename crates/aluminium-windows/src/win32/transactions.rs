@@ -128,7 +128,7 @@ pub(super) fn end_batch(shared: &Shared) {
         start
     };
     if start {
-        let hwnd = shared.state.borrow().broadcast_hwnd;
+        let hwnd = shared.state.borrow().shell.broadcast_hwnd;
         // SAFETY: a timer on the session's live broadcast window.
         unsafe {
             SetTimer(Some(hwnd), ANIMATION_TIMER, FRAME_MS, None);
@@ -296,7 +296,7 @@ fn on_screen(
     if let Some(a) = t.animations.get(&(id, channel)) {
         return Some(interpolate(a.from, a.to, progress(a, now)));
     }
-    let w = st.widgets.get(&id)?;
+    let w = st.content.widgets.get(&id)?;
     Some(value_in_state(w, channel, Palette::of(st, w.window)))
 }
 
@@ -322,6 +322,7 @@ pub(super) fn set_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) -> bool 
     let framed = shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.framed);
@@ -343,7 +344,7 @@ pub(super) fn set_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) -> bool 
     }
     // The layout's frame is final now; the window follows it on screen.
     apply_frame(shared, id, frame);
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.presented = Some(from);
     }
     shared.transactions.borrow_mut().animations.insert(
@@ -375,7 +376,7 @@ pub(super) fn set_prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
     let (from, to) = {
         let t = shared.transactions.borrow();
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return false;
         };
         let palette = Palette::of(&st, w.window);
@@ -415,7 +416,7 @@ fn stop(shared: &Shared, id: WidgetId, channel: Channel) {
         .animations
         .remove(&(id.0, channel));
     if removed.is_some() && channel == Channel::Frame {
-        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
             w.presented = None;
         }
     }
@@ -447,11 +448,11 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         match (channel, value) {
             (Channel::Frame, Value::Frame(frame)) => {
                 let mut st = shared.state.borrow_mut();
-                if let Some(w) = st.widgets.get_mut(&id) {
+                if let Some(w) = st.content.widgets.get_mut(&id) {
                     w.presented = (!done).then_some(frame);
                     let parent = w.parent;
-                    if !st.pending_frames.contains(&widget) {
-                        st.pending_frames.push(widget);
+                    if !st.content.pending_frames.contains(&widget) {
+                        st.content.pending_frames.push(widget);
                     }
                     // What it overlaps, and what it covers, change.
                     super::order::touch(&mut st, parent);
@@ -465,7 +466,7 @@ pub(super) fn tick(shared: &Rc<Shared>) {
                     prop_for(channel, value, last.as_ref())
                 };
                 if let Some(prop) = prop {
-                    if shared.state.borrow().widgets.contains_key(&id) {
+                    if shared.state.borrow().content.widgets.contains_key(&id) {
                         // A step changes the look of what snapshots show, as
                         // a batch's change does.
                         super::behind::changed(&mut shared.state.borrow_mut(), Some(widget));
@@ -498,7 +499,7 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         stop
     };
     if stop_timer {
-        let hwnd = shared.state.borrow().broadcast_hwnd;
+        let hwnd = shared.state.borrow().shell.broadcast_hwnd;
         // SAFETY: killing the session's own timer.
         unsafe {
             let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);

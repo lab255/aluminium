@@ -133,7 +133,7 @@ pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool 
 /// kind, and its window is enabled and visible (an ancestor's `Hidden`
 /// counts: `IsWindowVisible` checks the whole parent chain).
 pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
-    let Some(w) = st.widgets.get(&id.0) else {
+    let Some(w) = st.content.widgets.get(&id.0) else {
         return false;
     };
     // SAFETY: plain queries on a live window of this thread.
@@ -147,10 +147,10 @@ pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
 /// not this session's.
 pub(super) fn focus_owner(st: &State, mut hwnd: HWND) -> Option<WidgetId> {
     while !hwnd.0.is_null() {
-        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+        if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
             return Some(*id);
         }
-        if st.window_ids.contains_key(&key(hwnd)) {
+        if st.shell.window_ids.contains_key(&key(hwnd)) {
             return None;
         }
         // SAFETY: plain window-manager query.
@@ -171,7 +171,8 @@ fn native_focus(shared: &Shared, st: &State) -> Option<Option<WidgetId>> {
     }
     // SAFETY: plain window-manager query.
     let root = unsafe { GetAncestor(focus, GA_ROOT) };
-    st.window_ids
+    st.shell
+        .window_ids
         .contains_key(&key(root))
         .then(|| match focus == root {
             // None, or one behind a dialog, which keeps it for the core.
@@ -201,7 +202,7 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
     let (event, clear_native) = {
         let st = shared.state.try_borrow().ok()?;
         let mut reported = shared.reported_focus.get();
-        if reported.is_some_and(|id| !st.widgets.contains_key(&id.0)) {
+        if reported.is_some_and(|id| !st.content.widgets.contains_key(&id.0)) {
             // Destroyed: its loss is not reported.
             reported = None;
             shared.reported_focus.set(None);
@@ -249,7 +250,7 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
     // what is already under the pointer, and a held one goes on under it.
     if let Event::FocusChanged { id, focused: true } = event {
         if !shared.pointer_press.get() && !pointer_holds(shared, id) {
-            shared.state.borrow_mut().reveal.push(id);
+            shared.state.borrow_mut().content.reveal.push(id);
         }
     }
     Some(event)
@@ -257,8 +258,8 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
 
 /// The top-level window holding widget `id`.
 fn root_of(st: &State, id: WidgetId) -> Option<HWND> {
-    let w = st.widgets.get(&id.0)?;
-    st.windows.get(&w.window.0).map(|d| d.hwnd)
+    let w = st.content.widgets.get(&id.0)?;
+    st.shell.windows.get(&w.window.0).map(|d| d.hwnd)
 }
 
 /// Record a `Focus { id }` request; the last one in a batch wins and is
@@ -279,10 +280,10 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         if !can_take_focus(&st, id) {
             return;
         }
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
-        let Some(root) = st.windows.get(&w.window.0).map(|d| d.hwnd) else {
+        let Some(root) = st.shell.windows.get(&w.window.0).map(|d| d.hwnd) else {
             return;
         };
         (focus_window(w), root)
@@ -315,7 +316,14 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
 /// in, from the press until its release, its cancellation or the loss of
 /// the capture: the capture says so, whichever message is being handled.
 fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
-    let Some(hwnd) = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd) else {
+    let Some(hwnd) = shared
+        .state
+        .borrow()
+        .content
+        .widgets
+        .get(&id.0)
+        .map(|w| w.hwnd)
+    else {
         return false;
     };
     // SAFETY: plain queries.
@@ -331,7 +339,14 @@ fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
 pub(super) fn apply_window_focus_requests(shared: &Rc<Shared>) {
     let requests = shared.window_focus_requests.take();
     for id in requests {
-        let Some(hwnd) = shared.state.borrow().windows.get(&id.0).map(|w| w.hwnd) else {
+        let Some(hwnd) = shared
+            .state
+            .borrow()
+            .shell
+            .windows
+            .get(&id.0)
+            .map(|w| w.hwnd)
+        else {
             continue; // closed in the same batch
         };
         let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;

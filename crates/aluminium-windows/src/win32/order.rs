@@ -69,12 +69,12 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
     record_order(&mut shared.state.borrow_mut(), id, before);
     let (hwnd, satellite, anchor, backdrop, backdrops) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             debug_assert!(false, "place: unknown widget {id}");
             return;
         };
         let anchor = before.and_then(|b| {
-            let sibling = st.widgets.get(&b.0)?;
+            let sibling = st.content.widgets.get(&b.0)?;
             (sibling.parent == w.parent && b != id).then_some((sibling.hwnd, sibling.backdrop))
         });
         debug_assert!(
@@ -84,12 +84,13 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
         // The siblings' backdrops, from the per-parent index: placing a
         // widget costs its parent's backdrop count, not the widget count.
         let backdrops: Vec<HWND> = st
+            .content
             .backdrops
             .get(&w.parent)
             .into_iter()
             .flatten()
             .filter(|other| **other != id.0)
-            .filter_map(|other| st.widgets.get(other).map(|s| s.hwnd))
+            .filter_map(|other| st.content.widgets.get(other).map(|s| s.hwnd))
             .collect();
         (
             w.hwnd,
@@ -135,10 +136,10 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
 /// Keep a parent's document order (`State::top_order`) for widget `id`
 /// placed before `before` (or last).
 fn record_order(st: &mut State, id: WidgetId, before: Option<WidgetId>) {
-    let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
+    let Some(parent) = st.content.widgets.get(&id.0).map(|w| w.parent) else {
         return;
     };
-    let order = st.top_order.entry(parent).or_default();
+    let order = st.content.top_order.entry(parent).or_default();
     if let Some(at) = order.iter().rposition(|o| *o == id) {
         order.remove(at);
     }
@@ -146,18 +147,18 @@ fn record_order(st: &mut State, id: WidgetId, before: Option<WidgetId>) {
         .and_then(|b| order.iter().position(|o| *o == b))
         .unwrap_or(order.len());
     order.insert(at, id);
-    st.restack.insert(parent);
+    st.content.restack.insert(parent);
 }
 
 /// A widget under `parent` changed geometry, visibility or order: its
 /// siblings' overlaps are stacked again after the batch.
 pub(super) fn touch(st: &mut State, parent: NativeParent) {
-    st.restack.insert(parent);
+    st.content.restack.insert(parent);
 }
 
 /// Widget `id` under `parent` is being destroyed (its children are gone).
 pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
-    if let Some(order) = st.top_order.get_mut(&parent) {
+    if let Some(order) = st.content.top_order.get_mut(&parent) {
         if let Some(at) = order.iter().position(|o| *o == id) {
             order.remove(at);
         }
@@ -166,13 +167,13 @@ pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
         NativeParent::SurfaceContent(id),
         NativeParent::ScrollContent(id),
     ] {
-        st.top_order.remove(&own);
-        st.restack.remove(&own);
-        st.shadowed.remove(&own);
+        st.content.top_order.remove(&own);
+        st.content.restack.remove(&own);
+        st.content.shadowed.remove(&own);
     }
-    st.restack.insert(parent);
-    st.lifted.remove(&id.0);
-    st.cuts.remove(&id.0);
+    st.content.restack.insert(parent);
+    st.content.lifted.remove(&id.0);
+    st.content.cuts.remove(&id.0);
 }
 
 /// Lift overlapping siblings above the earlier ones they overlap (see the
@@ -181,7 +182,7 @@ pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
 pub(super) fn stack_overlaps(shared: &Shared) {
     let parents: Vec<NativeParent> = {
         let mut st = shared.state.borrow_mut();
-        let dirty = std::mem::take(&mut st.restack);
+        let dirty = std::mem::take(&mut st.content.restack);
         dirty
             .into_iter()
             .filter(|p| parent_hwnd(&st, *p).is_some())
@@ -225,31 +226,32 @@ fn overlapping(frames: &[Option<Rect>]) -> Vec<usize> {
 }
 
 fn stack_parent(shared: &Shared, parent: NativeParent) {
-    shared.state.borrow_mut().stack_passes += 1;
+    shared.state.borrow_mut().content.stack_passes += 1;
     let (doc, lifted, cuts) = {
         let st = shared.state.borrow();
-        let Some(order) = st.top_order.get(&parent) else {
+        let Some(order) = st.content.top_order.get(&parent) else {
             return;
         };
         // The movable siblings (not backdrops, which stay at the bottom).
         let doc: Vec<WidgetId> = order
             .iter()
             .copied()
-            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
+            .filter(|id| st.content.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
             .collect();
         // Shown: not hidden itself (an ancestor may be, or a window not
         // shown yet in its creating batch). An animating frame counts
         // over its whole path.
         let shown = |id: &WidgetId| -> Option<Rect> {
-            let w = st.widgets.get(&id.0)?;
+            let w = st.content.widgets.get(&id.0)?;
             let frame = super::transactions::frame_sweep(shared, *id)
                 .map_or(w.frame, |sweep| union(sweep, w.frame));
             (!w.hidden && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
         };
         let frames: Vec<Option<Rect>> = doc.iter().map(shown).collect();
         let lifted: HashSet<u64> = overlapping(&frames).into_iter().map(|i| doc[i].0).collect();
-        let was_cut = doc.iter().any(|id| st.cuts.contains_key(&id.0));
-        if lifted.is_empty() && !was_cut && !doc.iter().any(|id| st.lifted.contains(&id.0)) {
+        let was_cut = doc.iter().any(|id| st.content.cuts.contains_key(&id.0));
+        if lifted.is_empty() && !was_cut && !doc.iter().any(|id| st.content.lifted.contains(&id.0))
+        {
             return; // nothing overlaps, nothing did
         }
         // What each sibling must leave to the lifted ones after it, as
@@ -259,7 +261,7 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
             .enumerate()
             .map(|(i, id)| {
                 let mut cut = Vec::new();
-                if let Some(w) = st.widgets.get(&id.0).filter(|w| !w.hidden) {
+                if let Some(w) = st.content.widgets.get(&id.0).filter(|w| !w.hidden) {
                     let own = super::behind::rect_px(&st, w);
                     for later in doc[i + 1..].iter().filter(|l| lifted.contains(&l.0)) {
                         for part in footprint(&st, *later) {
@@ -278,9 +280,9 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
         let mut st = shared.state.borrow_mut();
         for id in &doc {
             if lifted.contains(&id.0) {
-                st.lifted.insert(id.0);
+                st.content.lifted.insert(id.0);
             } else {
-                st.lifted.remove(&id.0);
+                st.content.lifted.remove(&id.0);
             }
         }
     }
@@ -316,7 +318,7 @@ fn meet(a: Px, b: Px) -> Option<Px> {
 /// border or shadow, and no input: the pointer passes through it) what its
 /// children cover.
 pub(super) fn footprint(st: &State, id: WidgetId) -> Vec<Px> {
-    let Some(w) = st.widgets.get(&id.0).filter(|w| !w.hidden) else {
+    let Some(w) = st.content.widgets.get(&id.0).filter(|w| !w.hidden) else {
         return Vec::new();
     };
     let own = super::behind::rect_px(st, w);
@@ -335,6 +337,7 @@ pub(super) fn footprint(st: &State, id: WidgetId) -> Vec<Px> {
         return vec![own];
     }
     let children = st
+        .content
         .top_order
         .get(&NativeParent::SurfaceContent(id))
         .into_iter()
@@ -352,13 +355,17 @@ pub(super) fn over(st: &State, id: WidgetId, within: NativeParent) -> Vec<Px> {
     let mut at = id;
     // `id`'s corner in the pixels of what `at` is in.
     let (mut dx, mut dy) = (0, 0);
-    while let Some(w) = st.widgets.get(&at.0) {
+    while let Some(w) = st.content.widgets.get(&at.0) {
         let inside = (dx, dy);
         let (x, y, ..) = super::behind::rect_px(st, w);
         (dx, dy) = (dx + x, dy + y);
-        let order = st.top_order.get(&w.parent).map_or(&[][..], |o| &o[..]);
+        let order = st
+            .content
+            .top_order
+            .get(&w.parent)
+            .map_or(&[][..], |o| &o[..]);
         let later = order.iter().skip_while(|o| **o != at).skip(1);
-        for sibling in later.filter(|s| st.lifted.contains(&s.0)) {
+        for sibling in later.filter(|s| st.content.lifted.contains(&s.0)) {
             let parts = footprint(st, *sibling).into_iter();
             over.extend(parts.map(|(x, y, w, h)| (x - dx, y - dy, w, h)));
         }
@@ -368,7 +375,7 @@ pub(super) fn over(st: &State, id: WidgetId, within: NativeParent) -> Vec<Px> {
         at = match w.parent {
             NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
             NativeParent::TableCell(cell) => {
-                let Some(table) = st.widgets.get(&cell.table.0) else {
+                let Some(table) = st.content.widgets.get(&cell.table.0) else {
                     break;
                 };
                 (dx, dy) = super::behind::in_table(w, table, inside);
@@ -385,20 +392,20 @@ pub(super) fn over(st: &State, id: WidgetId, within: NativeParent) -> Vec<Px> {
 fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
     let hwnd = {
         let mut st = shared.state.borrow_mut();
-        let same = match st.cuts.get(&id.0) {
+        let same = match st.content.cuts.get(&id.0) {
             Some(old) => *old == cut,
             None => cut.is_empty(),
         };
         if same {
             return;
         }
-        let Some(hwnd) = st.widgets.get(&id.0).map(|w| w.hwnd) else {
+        let Some(hwnd) = st.content.widgets.get(&id.0).map(|w| w.hwnd) else {
             return;
         };
         if cut.is_empty() {
-            st.cuts.remove(&id.0);
+            st.content.cuts.remove(&id.0);
         } else {
-            st.cuts.insert(id.0, cut);
+            st.content.cuts.insert(id.0, cut);
         }
         hwnd
     };
@@ -413,9 +420,9 @@ pub(super) fn apply_region(shared: &Shared, id: WidgetId, hwnd: HWND) {
     let mut cut = Vec::new();
     {
         let st = shared.state.borrow();
-        if st.widgets.get(&id.0).is_none_or(|w| w.hwnd == hwnd) {
+        if st.content.widgets.get(&id.0).is_none_or(|w| w.hwnd == hwnd) {
             cut = super::list_focus::strips_over(shared, id);
-            cut.extend(st.cuts.get(&id.0).into_iter().flatten());
+            cut.extend(st.content.cuts.get(&id.0).into_iter().flatten());
         }
         let curves = shared.curves.borrow();
         cut.extend(curves.get(&(id.0, key(hwnd))).into_iter().flatten());
@@ -469,7 +476,7 @@ fn above_backdrops(hwnd: HWND, satellite: Option<HWND>, backdrops: &[HWND]) -> O
 /// Set widget `id`'s `Backdrop` flag and keep the per-parent index
 /// (`State::backdrops`) in step. Returns whether the flag changed.
 pub(super) fn set_backdrop(st: &mut State, id: WidgetId, backdrop: bool) -> bool {
-    let Some(w) = st.widgets.get_mut(&id.0) else {
+    let Some(w) = st.content.widgets.get_mut(&id.0) else {
         return false;
     };
     if std::mem::replace(&mut w.backdrop, backdrop) == backdrop {
@@ -477,7 +484,7 @@ pub(super) fn set_backdrop(st: &mut State, id: WidgetId, backdrop: bool) -> bool
     }
     let parent = w.parent;
     if backdrop {
-        st.backdrops.entry(parent).or_default().insert(id.0);
+        st.content.backdrops.entry(parent).or_default().insert(id.0);
     } else {
         forget_backdrop(st, parent, id);
     }
@@ -487,10 +494,10 @@ pub(super) fn set_backdrop(st: &mut State, id: WidgetId, backdrop: bool) -> bool
 /// Drop widget `id` from `parent`'s backdrop index (it stopped being a
 /// backdrop, or it is being destroyed).
 pub(super) fn forget_backdrop(st: &mut State, parent: NativeParent, id: WidgetId) {
-    if let Some(set) = st.backdrops.get_mut(&parent) {
+    if let Some(set) = st.content.backdrops.get_mut(&parent) {
         set.remove(&id.0);
         if set.is_empty() {
-            st.backdrops.remove(&parent);
+            st.content.backdrops.remove(&parent);
         }
     }
 }
@@ -538,9 +545,9 @@ fn set_z(hwnd: HWND, after: HWND) {
 /// The native parent window of a protocol parent.
 pub(super) fn parent_hwnd(st: &State, parent: NativeParent) -> Option<HWND> {
     match parent {
-        NativeParent::Window(w) => st.windows.get(&w.0).map(|d| d.hwnd),
+        NativeParent::Window(w) => st.shell.windows.get(&w.0).map(|d| d.hwnd),
         NativeParent::ScrollContent(s) | NativeParent::SurfaceContent(s) => {
-            st.widgets.get(&s.0).map(|d| d.hwnd)
+            st.content.widgets.get(&s.0).map(|d| d.hwnd)
         }
         _ => None,
     }
@@ -549,7 +556,7 @@ pub(super) fn parent_hwnd(st: &State, parent: NativeParent) -> Option<HWND> {
 /// Siblings listed in z-order (top first) put back in the recorded
 /// document order (`State::top_order`).
 fn in_document_order(st: &State, parent: NativeParent, z: Vec<WidgetId>) -> Vec<WidgetId> {
-    let Some(order) = st.top_order.get(&parent) else {
+    let Some(order) = st.content.top_order.get(&parent) else {
         return z;
     };
     let present: HashSet<WidgetId> = z.iter().copied().collect();
@@ -580,8 +587,12 @@ pub(super) fn native_children(st: &State, parent: NativeParent) -> Vec<WidgetId>
     // SAFETY: plain window-manager queries on live windows.
     let mut child = unsafe { GetWindow(parent_hwnd, GW_CHILD) }.ok();
     while let Some(hwnd) = child.filter(|h| !h.0.is_null()) {
-        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
-            let ours = st.widgets.get(&id.0).is_some_and(|w| w.parent == parent);
+        if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
+            let ours = st
+                .content
+                .widgets
+                .get(&id.0)
+                .is_some_and(|w| w.parent == parent);
             if ours && out.last() != Some(id) {
                 out.push(*id);
             }

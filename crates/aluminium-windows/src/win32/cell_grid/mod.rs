@@ -571,7 +571,11 @@ pub(super) fn dpi(shared: &Shared, id: WidgetId) -> u32 {
         .state
         .try_borrow()
         .ok()
-        .and_then(|st| window.and_then(|w| st.windows.get(&w.0)).map(|d| d.dpi))
+        .and_then(|st| {
+            window
+                .and_then(|w| st.shell.windows.get(&w.0))
+                .map(|d| d.dpi)
+        })
         .unwrap_or(96)
 }
 

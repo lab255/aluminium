@@ -164,7 +164,7 @@ pub(super) fn wake_loop(shared: &Shared) {
     let hwnd = shared
         .state
         .try_borrow()
-        .map(|st| st.timer_hwnd)
+        .map(|st| st.shell.timer_hwnd)
         .unwrap_or_default();
     if !hwnd.0.is_null() {
         // SAFETY: posts a private message to this session's live
@@ -227,9 +227,10 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
 /// Whether `hwnd` is the window of a widget with the `Heading` role.
 pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.widget_ids
+    st.content
+        .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .is_some_and(|w| w.a11y.role == Some(aluminium_core::protocol::AccessibilityRole::Heading))
 }
 
@@ -416,7 +417,7 @@ pub(super) unsafe extern "system" fn surface_proc(
 /// The brush behind child `control`: of the colour under it
 /// (`behind.rs`), or its window's.
 fn brush_behind(st: &State, control: HWND) -> HBRUSH {
-    let id = st.widget_ids.get(&key(control)).copied();
+    let id = st.content.widget_ids.get(&key(control)).copied();
     if let Some(brush) = id.and_then(|id| super::behind::brush_behind(st, id)) {
         return brush;
     }
@@ -430,7 +431,7 @@ fn brush_behind(st: &State, control: HWND) -> HBRUSH {
 
 /// The colour behind child window `hwnd`.
 pub(super) fn color_behind(st: &State, hwnd: HWND) -> Rgba {
-    match st.widget_ids.get(&key(hwnd)) {
+    match st.content.widget_ids.get(&key(hwnd)) {
         Some(id) => super::behind::color_behind(st, *id),
         None => palette_at(st, hwnd).face(),
     }
@@ -440,7 +441,8 @@ pub(super) fn color_behind(st: &State, hwnd: HWND) -> Rgba {
 pub(super) fn palette_at(st: &State, hwnd: HWND) -> Palette {
     // SAFETY: plain window-manager query.
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    st.window_ids
+    st.shell
+        .window_ids
         .get(&key(root))
         .map_or(Palette::Light, |w| Palette::of(st, *w))
 }
@@ -456,8 +458,8 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
     let _ = unsafe { GetClientRect(hwnd, &mut rect) };
     let (job, brush) = {
         let st = shared.state.borrow();
-        let id = st.widget_ids.get(&key(hwnd)).copied();
-        let window = st.window_ids.get(&key(hwnd)).copied();
+        let id = st.content.widget_ids.get(&key(hwnd)).copied();
+        let window = st.shell.window_ids.get(&key(hwnd)).copied();
         let shadows = match (id, window) {
             (Some(id), _) => super::behind::shadows_in(&st, NativeParent::ScrollContent(id), None),
             (_, Some(window)) => super::behind::shadows_in(&st, NativeParent::Window(window), None),
@@ -522,9 +524,10 @@ pub(super) fn handle_surface_message(
     }
     let clickable = || {
         let st = shared.state.borrow();
-        st.widget_ids
+        st.content
+            .widget_ids
             .get(&key(hwnd))
-            .and_then(|id| st.widgets.get(&id.0))
+            .and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| w.clickable)
     };
     if msg == WM_GETOBJECT {
@@ -552,7 +555,13 @@ pub(super) fn handle_surface_message(
     if msg == surface_acc::invoke_message() {
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
-        let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
+        let id = shared
+            .state
+            .borrow()
+            .content
+            .widget_ids
+            .get(&key(hwnd))
+            .copied();
         if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
             dispatch_event(shared, Event::Clicked { id });
         }
@@ -609,9 +618,10 @@ pub(super) fn handle_surface_message(
             invalidate_border_strips(shared, hwnd, loword_l(lparam), hiword_l(lparam));
             let scaled = {
                 let st = shared.state.borrow();
-                st.widget_ids
+                st.content
+                    .widget_ids
                     .get(&key(hwnd))
-                    .and_then(|id| st.widgets.get(&id.0))
+                    .and_then(|id| st.content.widgets.get(&id.0))
                     .is_some_and(super::draw::paints_with_d2d)
             };
             if scaled {
@@ -636,15 +646,16 @@ pub(super) fn handle_surface_message(
 fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height: i32) {
     let (old, border_px) = {
         let mut st = shared.state.borrow_mut();
-        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+        let Some(id) = st.content.widget_ids.get(&key(hwnd)).copied() else {
             return;
         };
         let dpi = st
+            .content
             .widgets
             .get(&id.0)
-            .and_then(|w| st.windows.get(&w.window.0))
+            .and_then(|w| st.shell.windows.get(&w.window.0))
             .map_or(96, |d| d.dpi);
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let old = std::mem::replace(&mut w.surface_px, (width, height));
@@ -727,14 +738,14 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
     }
     let (job, shape, corners, dpi, palette, focus_visual, apart) = {
         let st = shared.state.borrow();
-        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+        let Some(id) = st.content.widget_ids.get(&key(hwnd)).copied() else {
             return;
         };
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         let palette = Palette::of(&st, w.window);
-        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let border = super::behind::border(w, dpi);
         // A text field's chrome draws Fluent's bottom stroke over its
         // border (`field_frame.rs`); no border, no stroke.
@@ -862,7 +873,7 @@ fn refuse_change(shared: &Rc<Shared>, control: HWND, id: WidgetId, kind: WidgetK
             WidgetKind::Slider => update_trackbar_pos(shared, id),
             WidgetKind::Select => {
                 let state = shared.state.borrow();
-                let shown = state.widgets.get(&id.0).map_or(-1, |w| w.selection);
+                let shown = state.content.widgets.get(&id.0).map_or(-1, |w| w.selection);
                 drop(state);
                 super::widgets::choose_item(shared, control, shown as usize);
             }
@@ -892,8 +903,8 @@ pub(super) fn handle_group_message(
             }
             let (id, index, buttons) = {
                 let mut st = shared.state.borrow_mut();
-                let id = st.widget_ids.get(&key(hwnd)).copied()?;
-                let r = st.widgets.get_mut(&id.0)?.radio.as_mut()?;
+                let id = st.content.widget_ids.get(&key(hwnd)).copied()?;
+                let r = st.content.widgets.get_mut(&id.0)?.radio.as_mut()?;
                 let index = r.buttons.iter().position(|b| *b == control)?;
                 r.selected = index;
                 (id, index, r.buttons.clone())
@@ -938,7 +949,7 @@ pub(super) fn handle_top_level(
     if msg == super::ui_thread::run_message() {
         return Some(super::ui_thread::run(hwnd, wparam, lparam));
     }
-    let broadcast = shared.state.borrow().broadcast_hwnd;
+    let broadcast = shared.state.borrow().shell.broadcast_hwnd;
     if hwnd == broadcast {
         if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam, lparam) {
             return Some(result);
@@ -1049,7 +1060,13 @@ pub(super) fn handle_top_level(
             refused.then_some(LRESULT(0))
         }
         WM_CLOSE => {
-            let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+            let id = shared
+                .state
+                .borrow()
+                .shell
+                .window_ids
+                .get(&key(hwnd))
+                .copied()?;
             // The core decides whether the window actually closes; do NOT
             // let DefWindowProcW destroy it. Under an alert it is not asked:
             // the close button is as blocked as the rest of the window. A
@@ -1078,7 +1095,7 @@ pub(super) fn handle_top_level(
             // The content is the client area below the command bar.
             let (id, (width, height)) = {
                 let st = shared.state.borrow();
-                let id = st.window_ids.get(&key(hwnd)).copied()?;
+                let id = st.shell.window_ids.get(&key(hwnd)).copied()?;
                 let size =
                     super::command_bar::content_size(&st, id, loword_l(lparam), hiword_l(lparam));
                 (id, size)
@@ -1128,7 +1145,7 @@ pub(super) fn handle_top_level(
         }
         WM_TIMER => {
             let id = wparam.0 as u64;
-            if !shared.timers_held.get() && shared.state.borrow().timers.contains_key(&id) {
+            if !shared.timers_held.get() && shared.state.borrow().shell.timers.contains_key(&id) {
                 dispatch_event(shared, Event::Tick { id });
             }
             Some(LRESULT(0))
@@ -1168,7 +1185,13 @@ pub(super) fn is_shown_in(window: HWND, child: HWND) -> bool {
 /// that is hidden is neither remembered nor given the focus: what the user
 /// types would go where nobody sees it.
 fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
-    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+    let id = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(hwnd))
+        .copied()?;
     if loword_w(wparam) == WA_INACTIVE {
         super::pointer::window_deactivated(shared, hwnd);
         super::tray::window_deactivated(shared, hwnd);
@@ -1177,7 +1200,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {
-            if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&id.0) {
                 w.last_focus = if is_shown_in(hwnd, focus) {
                     focus
                 } else {
@@ -1190,6 +1213,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     let saved = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
@@ -1216,7 +1240,13 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
 /// or the app asks (`Focus`), as in the headless reference and AppKit.
 /// Tab from the window focuses the first control (`keyboard.rs`).
 fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
-    if !shared.state.borrow().window_ids.contains_key(&key(hwnd)) {
+    if !shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .contains_key(&key(hwnd))
+    {
         return None; // the message-only timer window
     }
     Some(LRESULT(0))
@@ -1238,7 +1268,13 @@ pub(super) fn handle_scroll_message(
             Some(LRESULT(0))
         }
         WM_VSCROLL if lparam.0 == 0 => {
-            let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
+            let id = shared
+                .state
+                .borrow()
+                .content
+                .widget_ids
+                .get(&key(hwnd))
+                .copied()?;
             let (offset, line, viewport, max_off) = snapshot_scroll(shared, id)?;
             let code = SCROLLBAR_COMMAND(loword_w(wparam) as i32);
             let target = if code == SB_LINEUP {
@@ -1300,8 +1336,8 @@ pub(super) fn control_message(
             let control = HWND(wparam.0 as *mut c_void);
             let known = {
                 let st = shared.state.borrow();
-                let id = st.widget_ids.get(&key(control)).copied();
-                id.and_then(|id| Some((id, st.widgets.get(&id.0)?.kind)))
+                let id = st.content.widget_ids.get(&key(control)).copied();
+                id.and_then(|id| Some((id, st.content.widgets.get(&id.0)?.kind)))
             };
             if let Some((id, kind @ (WidgetKind::Select | WidgetKind::Slider))) = known {
                 refuse_change(shared, control, id, kind);
@@ -1316,8 +1352,8 @@ pub(super) fn control_message(
             let control = HWND(lparam.0 as *mut c_void);
             let (id, kind) = {
                 let st = shared.state.borrow();
-                let id = st.widget_ids.get(&key(control)).copied()?;
-                (id, st.widgets.get(&id.0)?.kind)
+                let id = st.content.widget_ids.get(&key(control)).copied()?;
+                (id, st.content.widgets.get(&id.0)?.kind)
             };
             let code = hiword_w(wparam);
             if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !may_change(shared, control) {
@@ -1341,8 +1377,8 @@ pub(super) fn control_message(
                     // the `number_edit_proc` subclass). While the input method
                     // composes, the field does not have the whole number
                     // yet: `subclass.rs` commits when it does.
-                    let composing =
-                        (shared.state.borrow().widgets.get(&id.0)).is_some_and(|w| w.composing);
+                    let composing = (shared.state.borrow().content.widgets.get(&id.0))
+                        .is_some_and(|w| w.composing);
                     if !composing {
                         commit_number_edit(shared, id);
                     }
@@ -1364,6 +1400,7 @@ pub(super) fn control_message(
                     let (composing, ending) = shared
                         .state
                         .borrow()
+                        .content
                         .widgets
                         .get(&id.0)
                         .map_or((false, false), |w| (w.composing, w.ime_ending));
@@ -1407,8 +1444,8 @@ pub(super) fn control_message(
             }
             let id = {
                 let st = shared.state.borrow();
-                let id = st.widget_ids.get(&key(from)).copied()?;
-                match st.widgets.get(&id.0) {
+                let id = st.content.widget_ids.get(&key(from)).copied()?;
+                match st.content.widgets.get(&id.0) {
                     Some(w) if w.kind == WidgetKind::NumberInput => id,
                     _ => return None,
                 }
@@ -1430,8 +1467,8 @@ pub(super) fn control_message(
             let control = HWND(lparam.0 as *mut c_void);
             let (id, min, max, was, step) = {
                 let st = shared.state.borrow();
-                let id = st.widget_ids.get(&key(control)).copied()?;
-                let w = st.widgets.get(&id.0)?;
+                let id = st.content.widget_ids.get(&key(control)).copied()?;
+                let w = st.content.widgets.get(&id.0)?;
                 if w.kind != WidgetKind::Slider {
                     return None;
                 }
@@ -1470,7 +1507,7 @@ pub(super) fn control_message(
             // The stored value must track the drag: a later Range re-send
             // recomputes the tick from it, and the SetProp(Value) echo only
             // arrives when the app binds the value signal back.
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                 w.value = value;
             }
             dispatch_event(shared, Event::ValueChanged { id, value });
@@ -1499,8 +1536,8 @@ pub(super) fn control_message(
             }
             let (color, brush) = {
                 let st = shared.state.borrow();
-                let id = st.widget_ids.get(&key(control)).copied()?;
-                let w = st.widgets.get(&id.0)?;
+                let id = st.content.widget_ids.get(&key(control)).copied()?;
+                let w = st.content.widgets.get(&id.0)?;
                 let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
                 (color, brush_behind(&st, control))
             };
@@ -1579,8 +1616,8 @@ fn top_level_controls(
     hwnd: HWND,
 ) -> Option<aluminium_core::protocol::WindowControls> {
     let st = shared.state.borrow();
-    let id = st.window_ids.get(&key(hwnd))?;
-    st.windows.get(&id.0).map(|w| w.controls)
+    let id = st.shell.window_ids.get(&key(hwnd))?;
+    st.shell.windows.get(&id.0).map(|w| w.controls)
 }
 
 /// Enforce the window's minimum *content* size (plus frame) during resize.
@@ -1590,8 +1627,8 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     }
     let (min_w, min_h, dpi, style, controls, bar) = {
         let st = shared.state.borrow();
-        let id = st.window_ids.get(&key(hwnd)).copied()?;
-        let w = st.windows.get(&id.0)?;
+        let id = st.shell.window_ids.get(&key(hwnd)).copied()?;
+        let w = st.shell.windows.get(&id.0)?;
         let bar = super::command_bar::content_top_px(&st, id);
         (w.min_width, w.min_height, w.dpi, w.style, w.controls, bar)
     };
@@ -1636,16 +1673,28 @@ pub(super) fn on_dpi_changed(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+    let id = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(hwnd))
+        .copied()?;
     let new_dpi = loword_w(wparam).max(1);
     {
         let mut st = shared.state.borrow_mut();
-        let old_dpi = st.windows.get(&id.0).map(|w| w.dpi).unwrap_or(96).max(1);
-        if let Some(w) = st.windows.get_mut(&id.0) {
+        let old_dpi = st
+            .shell
+            .windows
+            .get(&id.0)
+            .map(|w| w.dpi)
+            .unwrap_or(96)
+            .max(1);
+        if let Some(w) = st.shell.windows.get_mut(&id.0) {
             w.dpi = new_dpi;
         }
         // Keep scroll positions stable across the DPI switch.
-        for w in st.widgets.values_mut().filter(|w| w.window == id) {
+        for w in st.content.widgets.values_mut().filter(|w| w.window == id) {
             if let Some(sc) = w.scroll.as_mut() {
                 sc.offset_px = (sc.offset_px as i64 * new_dpi as i64 / old_dpi as i64) as i32;
             }
@@ -1699,7 +1748,8 @@ pub(super) fn on_dpi_changed(
 pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
     let ids: Vec<u64> = {
         let st = shared.state.borrow();
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| w.window == window)
             .map(|(id, _)| *id)
@@ -1709,7 +1759,7 @@ pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
         let id = WidgetId(raw_id);
         let frame = {
             let st = shared.state.borrow();
-            match st.widgets.get(&raw_id) {
+            match st.content.widgets.get(&raw_id) {
                 Some(w) => w.frame,
                 None => continue,
             }
@@ -1739,7 +1789,13 @@ pub(super) fn on_top_level_wheel(
     // the visible top-level window at the cursor; a null/foreign result
     // simply fails the id lookup below.
     let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: px, y: py }), GA_ROOT) };
-    let window = shared.state.borrow().window_ids.get(&key(root)).copied()?;
+    let window = shared
+        .state
+        .borrow()
+        .shell
+        .window_ids
+        .get(&key(root))
+        .copied()?;
     // A table under the cursor scrolls its own rows (`table/input.rs`): it
     // is inside any scroll view that holds it.
     if let Some(done) = super::table::input::wheel_at(shared, (px, py), wparam, false) {
@@ -1751,7 +1807,8 @@ pub(super) fn on_top_level_wheel(
     }
     let scrolls: Vec<(u64, HWND)> = {
         let st = shared.state.borrow();
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Scroll && w.window == window)
             // Behind a dialog nothing scrolls.
@@ -1795,6 +1852,7 @@ pub(super) fn on_top_level_wheel(
         let change = shared
             .state
             .borrow_mut()
+            .content
             .widgets
             .get_mut(&raw_id)
             .and_then(|w| w.scroll.as_mut())
@@ -1860,7 +1918,7 @@ fn stepped_slider(
     // TB_ENDTRACK follows every change: the value was decided already.
     const TB_ENDTRACK: u32 = 8;
     let value = if code == TB_ENDTRACK { was } else { value };
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.value = value;
     }
     // On the step: also while a drag goes on, so the thumb jumps between

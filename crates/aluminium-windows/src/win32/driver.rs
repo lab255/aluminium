@@ -174,6 +174,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .keys()
             .map(|id| WindowId(*id))
@@ -221,6 +222,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .keys()
             .map(|id| WidgetId(*id))
@@ -238,10 +240,10 @@ impl Win32TestDriver {
         let mut hwnd = unsafe { GetFocus() };
         let st = self.session.shared.state.borrow();
         while !hwnd.0.is_null() {
-            if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+            if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
                 return Some(*id);
             }
-            if st.window_ids.contains_key(&key(hwnd)) {
+            if st.shell.window_ids.contains_key(&key(hwnd)) {
                 // The top-level window: none, or one behind a dialog.
                 return super::set_aside::focused(&self.session.shared, &st, hwnd);
             }
@@ -287,6 +289,7 @@ impl Win32TestDriver {
         let windows: Vec<HWND> = shared
             .state
             .borrow()
+            .shell
             .windows
             .values()
             .map(|w| w.hwnd)
@@ -409,7 +412,7 @@ impl Win32TestDriver {
     /// The window widget `id` is in.
     pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
         let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| w.window)
+        st.content.widgets.get(&id.0).map(|w| w.window)
     }
 
     pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
@@ -417,6 +420,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .get(&id.0)
             .map(|w| w.hwnd)
@@ -428,10 +432,10 @@ impl Win32TestDriver {
 
     fn first_window(&self) -> Option<HWND> {
         let st = self.session.shared.state.borrow();
-        let mut ids: Vec<&u32> = st.windows.keys().collect();
+        let mut ids: Vec<&u32> = st.shell.windows.keys().collect();
         ids.sort();
         ids.first()
-            .and_then(|id| st.windows.get(id))
+            .and_then(|id| st.shell.windows.get(id))
             .map(|w| w.hwnd)
     }
 
@@ -455,13 +459,13 @@ impl Win32TestDriver {
     /// the content by is counted), is not empty. `None`: not a widget.
     pub fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
         let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         let mut shown = screen_rect(w.hwnd)?;
         let mut parent = w.parent;
         loop {
             let above = match parent {
                 NativeParent::ScrollContent(s) => {
-                    let scroll = st.widgets.get(&s.0)?;
+                    let scroll = st.content.widgets.get(&s.0)?;
                     let view = screen_rect(scroll.hwnd)?;
                     shown = RECT {
                         left: shown.left.max(view.left),
@@ -475,7 +479,7 @@ impl Win32TestDriver {
                     scroll
                 }
                 NativeParent::SurfaceContent(s) | NativeParent::SplitPane { split: s, .. } => {
-                    st.widgets.get(&s.0)?
+                    st.content.widgets.get(&s.0)?
                 }
                 // The window, which does not scroll.
                 _ => return Some(true),
@@ -487,21 +491,21 @@ impl Win32TestDriver {
     /// [`Self::native_frame`], or with `in_window` [`Self::window_frame`].
     fn placed_frame(&self, id: WidgetId, in_window: bool) -> Option<Rect> {
         let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-        let window = st.windows.get(&w.window.0)?;
+        let w = st.content.widgets.get(&id.0)?;
+        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let window = st.shell.windows.get(&w.window.0)?;
         // The parent's origin in its own client pixels: its content's
         // origin is that far up (a scroll offset) or in (a table cell).
         let mut cell_x_px = 0;
         let (parent, scroll_offset_px) = match w.parent {
             // The window's content starts below its command bar.
             NativeParent::Window(win) => (
-                st.windows.get(&win.0)?.hwnd,
+                st.shell.windows.get(&win.0)?.hwnd,
                 -super::command_bar::content_top_px(&st, win),
             ),
-            NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
+            NativeParent::SurfaceContent(s) => (st.content.widgets.get(&s.0)?.hwnd, 0),
             NativeParent::ScrollContent(s) => {
-                let p = st.widgets.get(&s.0)?;
+                let p = st.content.widgets.get(&s.0)?;
                 (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
             }
             // A hosted cell's root is placed from its cell's content box
@@ -665,7 +669,7 @@ fn owns(shared: &Shared, hwnd: HWND) -> bool {
     shared
         .state
         .try_borrow()
-        .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
+        .is_ok_and(|st| st.shell.window_ids.contains_key(&super::util::key(root)))
         || super::drawn_menu::is_popup(shared, root)
 }
 
@@ -846,6 +850,7 @@ impl BackendTestDriver for Win32TestDriver {
                 .shared
                 .state
                 .borrow()
+                .shell
                 .closed_windows
                 .contains(&window.0)
             {
@@ -1082,7 +1087,7 @@ impl BackendTestDriver for Win32TestDriver {
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let (kind, min, max, radio_buttons, value) = {
             let st = self.session.shared.state.borrow();
-            let w = st.widgets.get(&id.0)?;
+            let w = st.content.widgets.get(&id.0)?;
             (
                 w.kind,
                 w.min,
@@ -1165,7 +1170,7 @@ impl BackendTestDriver for Win32TestDriver {
         };
         let (kind, min, max, rows) = {
             let st = self.session.shared.state.borrow();
-            let Some(w) = st.widgets.get(&id.0) else {
+            let Some(w) = st.content.widgets.get(&id.0) else {
                 return;
             };
             (
@@ -1381,6 +1386,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .window_ids
             .get(&key(root))
             .copied()
@@ -1411,7 +1417,7 @@ impl Win32TestDriver {
             WidgetKind::Surface => Some(super::draw::presented_opacity(hwnd)),
             WidgetKind::Shape => {
                 let st = self.session.shared.state.borrow();
-                st.widgets.get(&id.0).map(|w| w.opacity)
+                st.content.widgets.get(&id.0).map(|w| w.opacity)
             }
             _ => None,
         }
@@ -1434,7 +1440,7 @@ impl Win32TestDriver {
             return Some(ScrollBars::Classic);
         }
         let st = self.session.shared.state.borrow();
-        Some(match st.widgets.get(&id.0)?.scroll_bars {
+        Some(match st.content.widgets.get(&id.0)?.scroll_bars {
             ScrollBars::Classic => ScrollBars::Auto,
             asked => asked,
         })
@@ -1484,6 +1490,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .get(&window.0)
             .and_then(|w| w.insets)
@@ -1494,6 +1501,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .get(&window.0)
             .map(|w| w.hwnd)
@@ -1624,7 +1632,7 @@ impl Win32TestDriver {
     pub fn simulate_environment(&mut self, environment: Option<Environment>) {
         let shared = self.session.shared.clone();
         shared.environment_override.set(environment);
-        let broadcast = shared.state.borrow().broadcast_hwnd;
+        let broadcast = shared.state.borrow().shell.broadcast_hwnd;
         // SAFETY: a message to the session's live broadcast window (sent:
         // Windows refuses to post WM_SETTINGCHANGE).
         unsafe {
@@ -1818,7 +1826,7 @@ impl Win32TestDriver {
         let dpi = (scale * 96.0).round() as usize;
         let old = {
             let st = self.session.shared.state.borrow();
-            st.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
+            st.shell.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
         };
         let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
         let mut client = RECT::default();
@@ -1886,7 +1894,7 @@ impl Win32TestDriver {
             return Some(rendered.limit);
         }
         let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         (w.kind == WidgetKind::Label).then_some(w.line_limit)
     }
 
@@ -1905,7 +1913,7 @@ impl Win32TestDriver {
 
     /// Requests the backend refused, with the reason (each once).
     pub fn refusals(&self) -> Vec<String> {
-        self.session.shared.state.borrow().notes.clone()
+        self.session.shared.state.borrow().shell.notes.clone()
     }
 
     fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
@@ -1919,7 +1927,7 @@ impl Win32TestDriver {
             let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
         }
         let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0)?.rendered.clone()
+        st.content.widgets.get(&id.0)?.rendered.clone()
     }
 
     /// A Label's truncation: `End` for a label that painted its own final
@@ -1961,7 +1969,8 @@ impl Win32TestDriver {
     /// that is not open.
     pub fn window_scale(&self, window: WindowId) -> f32 {
         let st = self.session.shared.state.borrow();
-        st.windows
+        st.shell
+            .windows
             .get(&window.0)
             .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
     }
@@ -1977,7 +1986,7 @@ impl Win32TestDriver {
         color: aluminium_core::protocol::SystemColor,
     ) -> Option<aluminium_core::Rgba> {
         let st = self.session.shared.state.borrow();
-        let palette = st.windows.get(&window.0)?.palette;
+        let palette = st.shell.windows.get(&window.0)?.palette;
         Some(super::palette::resolve(
             aluminium_core::protocol::ColorValue::System(color),
             palette,
@@ -2009,7 +2018,7 @@ impl Win32TestDriver {
     /// other kinds.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
         let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         (w.kind == WidgetKind::Button).then(|| {
             if super::button::installed(w.hwnd, id) {
                 w.button_style
@@ -2021,12 +2030,12 @@ impl Win32TestDriver {
 
     fn kind(&self, id: WidgetId) -> Option<WidgetKind> {
         let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| w.kind)
+        st.content.widgets.get(&id.0).map(|w| w.kind)
     }
 
     fn composing(&self, id: WidgetId) -> bool {
         let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).is_some_and(|w| w.composing)
+        st.content.widgets.get(&id.0).is_some_and(|w| w.composing)
     }
 
     /// The EDIT of a text widget, refusing what a user could not type into.

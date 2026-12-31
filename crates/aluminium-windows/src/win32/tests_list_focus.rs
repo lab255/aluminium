@@ -64,9 +64,9 @@ fn parts(driver: &Win32TestDriver) -> (WidgetId, Vec<WidgetId>) {
         let mut found: Vec<WidgetId> = driver
             .widgets()
             .into_iter()
-            .filter(|id| st.widgets[&id.0].a11y.role == Some(role))
+            .filter(|id| st.content.widgets[&id.0].a11y.role == Some(role))
             .collect();
-        found.sort_by_key(|id| screen_rect(st.widgets[&id.0].hwnd).top);
+        found.sort_by_key(|id| screen_rect(st.content.widgets[&id.0].hwnd).top);
         found
     };
     (

@@ -947,8 +947,8 @@ pub(in super::super) fn announce(
             return;
         };
         let hwnd = window
-            .and_then(|w| st.windows.get(&w.0))
-            .or_else(|| st.windows.values().next())
+            .and_then(|w| st.shell.windows.get(&w.0))
+            .or_else(|| st.shell.windows.values().next())
             .map(|w| w.hwnd);
         hwnd
     };

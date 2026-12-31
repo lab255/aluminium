@@ -44,8 +44,8 @@ fn tool_info(owner: HWND, tool: HWND, text: &mut [u16]) -> TTTOOLINFOW {
 fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
     let (window, top) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let data = st.windows.get(&w.window.0)?;
+        let w = st.content.widgets.get(&id.0)?;
+        let data = st.shell.windows.get(&w.window.0)?;
         if !data.tooltip.0.is_null() {
             return Some(data.tooltip);
         }
@@ -73,6 +73,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
     let dpi = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map_or(96, |d| d.dpi);
@@ -85,7 +86,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
             Some(LPARAM(crate::logic::to_px(MAX_TIP_WIDTH_PT, dpi) as isize)),
         );
     }
-    if let Some(data) = shared.state.borrow_mut().windows.get_mut(&window.0) {
+    if let Some(data) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
         data.tooltip = created;
     }
     Some(created)
@@ -96,7 +97,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
 pub(super) fn set_tooltip(shared: &Rc<Shared>, id: WidgetId, text: String) {
     let (tool, had) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let had = !w.tooltip.is_empty();
@@ -147,6 +148,7 @@ pub(super) fn remove_tooltip(shared: &Rc<Shared>, id: WidgetId) {
     if shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| !w.tooltip.is_empty())
@@ -160,8 +162,8 @@ pub(super) fn remove_tooltip(shared: &Rc<Shared>, id: WidgetId) {
 pub(super) fn tooltip_text(shared: &Rc<Shared>, id: WidgetId) -> Option<String> {
     let (tip, tool) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let tip = st.windows.get(&w.window.0)?.tooltip;
+        let w = st.content.widgets.get(&id.0)?;
+        let tip = st.shell.windows.get(&w.window.0)?.tooltip;
         (tip, w.hwnd)
     };
     if tip.0.is_null() {

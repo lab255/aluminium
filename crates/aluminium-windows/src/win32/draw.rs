@@ -1187,7 +1187,7 @@ fn shape_geometry_at(
 /// Surface `id`'s shadow, or where it falls, changed: repaint what it
 /// falls on, its parent and the siblings it lies over.
 pub(super) fn repaint_shadow(st: &State, id: u64) {
-    let Some(w) = st.widgets.get(&id) else {
+    let Some(w) = st.content.widgets.get(&id) else {
         return;
     };
     // SAFETY: plain window-manager calls on live windows.
@@ -1196,7 +1196,7 @@ pub(super) fn repaint_shadow(st: &State, id: u64) {
             let _ = InvalidateRect(Some(parent), None, true);
         }
         for below in super::behind::siblings_below(st, WidgetId(id)) {
-            if let Some(b) = st.widgets.get(&below.0) {
+            if let Some(b) = st.content.widgets.get(&below.0) {
                 let _ = InvalidateRect(Some(b.hwnd), None, false);
             }
         }
@@ -1205,7 +1205,12 @@ pub(super) fn repaint_shadow(st: &State, id: u64) {
 
 /// After a change that moves or reshapes widget `id`'s shadow.
 pub(super) fn shadow_changed(st: &State, id: u64) {
-    if st.widgets.get(&id).is_some_and(|w| w.shadow.is_some()) {
+    if st
+        .content
+        .widgets
+        .get(&id)
+        .is_some_and(|w| w.shadow.is_some())
+    {
         repaint_shadow(st, id);
     }
 }

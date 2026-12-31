@@ -850,7 +850,7 @@ fn context_menu(shared: &Rc<Shared>, id: WidgetId, lparam: LPARAM) -> LRESULT {
         let Ok(st) = shared.state.try_borrow() else {
             return LRESULT(0);
         };
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) => (w.context_menu, w.window),
             None => return LRESULT(0),
         }

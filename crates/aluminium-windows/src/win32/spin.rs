@@ -144,10 +144,11 @@ fn part_under_pointer(hwnd: HWND) -> Option<Part> {
 fn look(shared: &Shared, hwnd: HWND) -> SpinLook {
     let st = shared.state.borrow();
     let dpi = st
+        .content
         .widget_ids
         .get(&super::util::key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
-        .and_then(|w| st.windows.get(&w.window.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|w| st.shell.windows.get(&w.window.0))
         .map_or(96, |w| w.dpi);
     SpinLook {
         behind: color_behind(&st, hwnd),
