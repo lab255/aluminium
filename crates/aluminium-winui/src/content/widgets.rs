@@ -185,6 +185,7 @@ fn create(
     let front = content.me.clone();
     let held = content.me.clone();
     let covered = content.me.clone();
+    let placed = content.me.clone();
     let tell = tell
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
@@ -196,6 +197,10 @@ fn create(
         .when_covered(move |args| {
             let content = covered.upgrade();
             content.is_some_and(|content| super::pointer::is_covered(&content, window, id, args))
+        })
+        .when_placed(move |args| {
+            let content = placed.upgrade()?;
+            super::pointer::on_screen(&content, window, args)
         })
         .when_let_go(move |args| {
             if let Some(content) = held.upgrade() {
@@ -438,6 +443,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
+    content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();
         let siblings = order.entry(widget.parent).or_default();
@@ -469,7 +475,7 @@ pub(super) fn around<'c>(
 }
 
 /// Whether nothing hides `widget`, not what it is in either.
-fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
+pub(super) fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
     !widget.hidden.get() && !around(content, widget).any(|around| around.hidden.get())
 }
 

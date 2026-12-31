@@ -20,9 +20,9 @@ use super::*;
 /// The app hides the card (1), takes it away (2).
 static WRITE: AtomicU32 = AtomicU32::new(0);
 
-const RED: Rgba = Rgba::rgb(220, 0, 0);
+pub(super) const RED: Rgba = Rgba::rgb(220, 0, 0);
 const BLUE: Rgba = Rgba::rgb(0, 0, 220);
-const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+pub(super) const WHITE: Rgba = Rgba::rgb(255, 255, 255);
 
 fn four(r: [f32; 4]) -> CornerRadii {
     let mut radii = CornerRadii::all(0.0);
@@ -34,15 +34,20 @@ fn four(r: [f32; 4]) -> CornerRadii {
 }
 
 /// A pointer's event in a line, whole units.
-fn told(name: &'static str) -> impl Fn(PointerEvent) {
+pub(super) fn told(name: &'static str) -> impl Fn(PointerEvent) {
     move |e| {
         let button = e.button.map(|b| format!(" {b:?}")).unwrap_or_default();
         let count = match e.click_count {
             0 => String::new(),
             n => format!(" x{n}"),
         };
+        let with = match e.modifiers {
+            Modifiers::NONE => "",
+            Modifiers::SHIFT => " with Shift",
+            _ => " with more",
+        };
         say(format!(
-            "{name} {:?} {},{}{button}{count}",
+            "{name} {:?} {},{}{button}{count}{with}",
             e.phase,
             e.x.floor(),
             e.y.floor()
@@ -54,7 +59,7 @@ fn hovers(name: &'static str) -> impl Fn(bool) {
     move |on| say(format!("over {name} {on}"))
 }
 
-fn clicked(name: &'static str) -> impl Fn() {
+pub(super) fn clicked(name: &'static str) -> impl Fn() {
     move || say(format!("clicked {name}"))
 }
 
@@ -165,7 +170,7 @@ fn drive(cases: fn(&Driver)) {
 
 impl Driver {
     /// The point `(x, y)` of widget `id`, in its units.
-    fn at(&self, id: &str, x: f64, y: f64) -> POINT {
+    pub(super) fn at(&self, id: &str, x: f64, y: f64) -> POINT {
         let (r, scale) = (self.rect(id), self.scale());
         POINT {
             x: r.left + (x * scale).round() as i32,
@@ -179,13 +184,13 @@ impl Driver {
 }
 
 /// Between two events of the pointer.
-fn beat() {
+pub(super) fn beat() {
     std::thread::sleep(Duration::from_millis(60));
 }
 
 /// Rest there first, as a hand does: Windows makes one event of a move and a
 /// press in the same moment, and that is no move without a button.
-fn press(at: POINT) {
+pub(super) fn press(at: POINT) {
     desk::move_to(at);
     beat();
     desk::press(at);
@@ -388,6 +393,26 @@ pub fn ends() {
         d.told("and the release tells nothing", at, &[]);
         pause();
         desk::click(d.at("outer", 180.0, 30.0));
+        pause();
+
+        d.away();
+        desk::key_half(VK_SHIFT, false);
+        press(d.at("card", 40.0, 40.0));
+        let at = d.mark();
+        WRITE.store(1, Ordering::SeqCst);
+        d.ends(
+            "it is hidden while Shift is down",
+            at,
+            &[
+                "hid",
+                "card Cancel 40,40 Primary with Shift",
+                "over outer true",
+            ],
+        );
+        desk::release();
+        desk::key_half(VK_SHIFT, true);
+        d.settle();
+        WRITE.store(3, Ordering::SeqCst);
         pause();
 
         d.away();
@@ -1004,6 +1029,14 @@ fn covered() -> View {
                         .test_id("in it"),
                 ),
         )
+        // It takes the focus, and has no use for the press itself.
+        .child(row(
+            under("h").on_focus(focused("h")).into(),
+            over("keys")
+                .focusable(true)
+                .on_focus(focused("keys"))
+                .into(),
+        ))
         // Nothing presses a control of XAML's but XAML.
         .child(row(
             plain("button").width(200.0).height(40.0).into(),
@@ -1013,7 +1046,7 @@ fn covered() -> View {
 }
 
 pub fn through() {
-    let window = Window::new("Content", covered).size(420.0, 420.0);
+    let window = Window::new("Content", covered).size(420.0, 480.0);
     let done = run(App::new().window(window), WinUiBackend::new(), |d| {
         for (what, id, lines) in [
             ("a label", "label", &["clicked a"][..]),
@@ -1025,6 +1058,11 @@ pub fn through() {
             ("one with a cursor", "cursor", &["clicked c"]),
             ("a progress bar", "bar", &["clicked d"]),
             ("one for the looks", "plain", &["clicked e"]),
+            (
+                "one that takes the focus",
+                "keys",
+                &["focus keys true", "clicked h"],
+            ),
             (
                 "one before a button",
                 "lid",
@@ -1069,7 +1107,13 @@ pub fn through() {
         d.told(
             "a click on one inside",
             at,
-            &["over in it true", "clicked g", "over in it false"],
+            &[
+                "over in it true",
+                // What can be clicked can have the focus.
+                "focus keys false",
+                "clicked g",
+                "over in it false",
+            ],
         );
         d.look("through");
     });
@@ -1104,7 +1148,7 @@ fn ringed() -> View {
                             if key == Key::ArrowDown {
                                 to_second.focus();
                             }
-                            key == Key::ArrowDown
+                            matches!(key, Key::ArrowDown | Key::Character('x'))
                         })
                         .on_click(clicked("first"))
                         .test_id("first"),
@@ -1155,6 +1199,10 @@ pub fn ring() {
         };
         click(d.at("first", 100.0, 20.0));
         rings("none after a click", [false, false]);
+        d.key(VIRTUAL_KEY(b'Y'.into()));
+        rings("nor after a key without a use", [false, false]);
+        d.key(VIRTUAL_KEY(b'X'.into()));
+        rings("after one that the app used", [true, false]);
         d.key(VK_TAB);
         let shot = rings("after Tab", [false, true]);
         // Round as the surface is: its corner stays the shadow's.

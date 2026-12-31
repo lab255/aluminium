@@ -5,27 +5,139 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 
 use super::widgets::{self, Widget};
 use super::WinUiContent;
 use crate::bindings::PointerRoutedEventArgs;
+use crate::kinds::pointer::Release;
+use crate::xaml::Result;
 
 /// The surface or shape in `window` that an event of the pointer is for, if
 /// XAML gave it to nobody. A control that something in front lets it through
-/// to does not get it: nothing can press it but XAML.
+/// to does not get it: nothing can press it but XAML. Nothing does while a press
+/// is held, whichever finger or button this is: that one has its events itself.
 pub(super) fn target(
     content: &WinUiContent,
     window: WindowId,
     args: &PointerRoutedEventArgs,
 ) -> Option<Rc<Widget>> {
+    if is_held(content, window) {
+        return None;
+    }
     let at = content.window(window)?.at(args).ok()?;
-    let presses = |widget: &Widget| match widget.control.pointer() {
+    let takes = |widget: &Widget| match widget.control.pointer() {
+        Some(pointer) => pointer.takes_press(),
+        None => !lets_through(widget.kind),
+    };
+    let id = topmost(content, NativeParent::Window(window), at, &takes)?;
+    content.widget(id)
+}
+
+/// A press in `window` that no control of XAML's took. The topmost surface that
+/// has any use for it gets the focus; if that is all it wants, the press goes on
+/// to what is beneath it, and the focus stays.
+pub(super) fn pressed(
+    content: &WinUiContent,
+    window: WindowId,
+    args: &PointerRoutedEventArgs,
+) -> Result<()> {
+    if is_held(content, window) {
+        return Ok(());
+    }
+    let Some(at) = content.window(window).map(|window| window.at(args)) else {
+        return Ok(());
+    };
+    let receives = |widget: &Widget| match widget.control.pointer() {
         Some(pointer) => pointer.receives_press(),
         None => !lets_through(widget.kind),
     };
-    let id = topmost(content, NativeParent::Window(window), at, &presses)?;
-    content.widget(id)
+    let front = topmost(content, NativeParent::Window(window), at?, &receives);
+    let front = front.and_then(|id| content.widget(id));
+    if let Some(pointer) = front.as_ref().and_then(|front| front.control.pointer()) {
+        pointer.focus(args)?;
+    }
+    let taker = target(content, window, args);
+    match taker.as_ref().and_then(|taker| taker.control.pointer()) {
+        Some(pointer) => pointer.pressed(args),
+        None => Ok(()),
+    }
+}
+
+fn is_held(content: &WinUiContent, window: WindowId) -> bool {
+    // It asks nothing of XAML.
+    let widgets = content.widgets.borrow();
+    let mut all = widgets.values().filter(|widget| widget.window == window);
+    all.any(|widget| widget.control.pointer().is_some_and(|p| p.is_held()))
+}
+
+/// `event` of a surface or a shape as the core gets it, now that its turn has
+/// come; `late`: whether a dialog has come over a widget since it happened.
+pub(super) fn telling(
+    content: &WinUiContent,
+    late: impl Fn(WidgetId) -> bool,
+    event: Event,
+) -> Option<Event> {
+    let Event::Pointer(mut event) = event else {
+        return Some(event);
+    };
+    if let Some(release) = Release::from_event(&event) {
+        let id = release.id;
+        let clicks = !late(id) && is_click(content, release);
+        return clicks.then_some(Event::Clicked { id });
+    }
+    let mut presses = content.presses.borrow_mut();
+    let told = presses.told(event.id, event.phase, late(event.id))?;
+    if told != event.phase {
+        // The end that a press has without a release.
+        event.phase = told;
+        event.click_count = 0;
+    }
+    Some(Event::Pointer(event))
+}
+
+/// Whether a release is a click by what is there now: the app may have moved,
+/// hidden or removed the widget when it heard of the release itself.
+fn is_click(content: &WinUiContent, Release { id, at }: Release) -> bool {
+    let Some(widget) = content.widget(id) else {
+        return false;
+    };
+    let clicks = widget.control.pointer();
+    clicks.is_some_and(|pointer| pointer.is_clickable() && pointer.is_enabled())
+        && widgets::is_shown(content, &widget)
+        && from_screen(content, widget.window, at).is_some_and(|at| is_in(content, &widget, at))
+}
+
+/// Where the pointer of `args` is on the screen, in pixels.
+pub(super) fn on_screen(
+    content: &WinUiContent,
+    window: WindowId,
+    args: &PointerRoutedEventArgs,
+) -> Option<(i32, i32)> {
+    let window = content.window(window)?;
+    let (place, (x, y)) = (window.placed.get()?, window.at(args).ok()?);
+    let pixels = |units: f32| (units * place.dpi as f32 / 96.0).round() as i32;
+    let mut at = POINT {
+        x: place.rect.left + pixels(x),
+        y: place.rect.top + pixels(y),
+    };
+    // SAFETY: a live window of this thread; `at` is ours.
+    let done = unsafe { ClientToScreen(window.hwnd, &mut at) };
+    done.as_bool().then_some((at.x, at.y))
+}
+
+/// The same place in the units of the core, as `window` is now.
+fn from_screen(content: &WinUiContent, window: WindowId, (x, y): (i32, i32)) -> Option<(f32, f32)> {
+    let window = content.window(window)?;
+    let place = window.placed.get()?;
+    let mut at = POINT { x, y };
+    // SAFETY: as above.
+    let done = unsafe { ScreenToClient(window.hwnd, &mut at) };
+    let units = |pixels: i32| pixels as f32 * 96.0 / place.dpi as f32;
+    let at = (units(at.x - place.rect.left), units(at.y - place.rect.top));
+    done.as_bool().then_some(at)
 }
 
 /// Whether a press and the hover go through a `kind` to what is behind it.
@@ -137,16 +249,18 @@ pub(super) fn let_go(content: &WinUiContent, window: WindowId, args: &PointerRou
     }
 }
 
-/// Whether `(x, y)` in the window is in the frame of `widget`, where no scroll
-/// view cuts it.
+/// Whether `(x, y)` in the window is on `widget`, where nothing it is in cuts it.
 fn is_in(content: &WinUiContent, widget: &Widget, (x, y): (f32, f32)) -> bool {
-    let has = |widget: &Widget| {
+    let within = |widget: &Widget| {
         let frame = widgets::in_window(content, widget);
         let at = (x - frame.x, y - frame.y);
-        at.0 >= 0.0 && at.1 >= 0.0 && at.0 < frame.width && at.1 < frame.height
+        let inside = at.0 >= 0.0 && at.1 >= 0.0 && at.0 < frame.width && at.1 < frame.height;
+        inside.then_some(at)
     };
-    let mut views = widgets::around(content, widget).filter(|w| w.kind == WidgetKind::Scroll);
-    has(widget) && views.all(|view| has(&view))
+    let on = |at| widget.control.pointer().is_none_or(|p| p.is_on(at));
+    within(widget).is_some_and(on)
+        && widgets::around(content, widget)
+            .all(|around| within(&around).is_some_and(|at| around.control.shows_inside(at)))
 }
 
 /// The topmost widget at `(x, y)` in `parent` that `takes` what is asked.
@@ -173,6 +287,11 @@ fn topmost(
             }
             _ => (NativeParent::SurfaceContent(id), at),
         };
-        topmost(content, within, at, takes).or_else(|| takes(&widget).then_some(id))
+        // What the border covers is not there for the pointer either.
+        let inside = widget.control.shows_inside(at);
+        let inside = inside
+            .then(|| topmost(content, within, at, takes))
+            .flatten();
+        inside.or_else(|| takes(&widget).then_some(id))
     })
 }

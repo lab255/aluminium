@@ -26,12 +26,24 @@ pub fn inner_radii(r: CornerRadii, width: f32) -> Four {
     four(r).map(|r| (r - width).max(0.0))
 }
 
+/// Whether `(x, y)` is on a surface of this size, inside its border of `width`:
+/// where the children show.
+pub fn is_within((x, y): (f32, f32), (w, h): (f32, f32), radii: CornerRadii, width: f32) -> bool {
+    let at = (x - width, y - width);
+    let size = (w - 2.0 * width, h - 2.0 * width);
+    is_in_corners(at, size, inner_radii(radii, width))
+}
+
 /// Whether `(x, y)` is on a surface of this size with rounded corners.
-pub fn is_inside((x, y): (f32, f32), (w, h): (f32, f32), radii: CornerRadii) -> bool {
+pub fn is_inside(at: (f32, f32), size: (f32, f32), radii: CornerRadii) -> bool {
+    is_in_corners(at, size, four(radii))
+}
+
+fn is_in_corners((x, y): (f32, f32), (w, h): (f32, f32), radii: Four) -> bool {
     if !(x >= 0.0 && y >= 0.0 && x < w && y < h) {
         return false;
     }
-    let [top_left, top_right, bottom_right, bottom_left] = four(radii);
+    let [top_left, top_right, bottom_right, bottom_left] = radii;
     // How far in from a corner's two sides.
     let cut =
         |r: f32, dx: f32, dy: f32| dx < r && dy < r && (r - dx).powi(2) + (r - dy).powi(2) > r * r;
@@ -181,6 +193,23 @@ mod tests {
             (80.0, 100.0, false),
             (-0.1, 50.0, false),
             (160.0, 50.0, false),
+        ] {
+            assert_eq!(on(x, y), want, "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn the_border_is_no_place_for_a_child() {
+        let r = radii([30.0, 0.0, 0.0, 0.0]);
+        let on = |x: f32, y: f32| is_within((x, y), (160.0, 100.0), r, 10.0);
+        for (x, y, want) in [
+            (2.0, 50.0, false),
+            (10.0, 50.0, true),
+            (149.0, 89.0, true),
+            (150.0, 50.0, false),
+            // The inner arc has a radius of 20.
+            (15.0, 15.0, false),
+            (16.0, 16.0, true),
         ] {
             assert_eq!(on(x, y), want, "{x}, {y}");
         }

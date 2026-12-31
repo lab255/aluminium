@@ -27,6 +27,7 @@ pub mod image;
 pub mod label;
 #[cfg(target_os = "windows")]
 pub mod pointer;
+pub(crate) mod presses;
 #[cfg(target_os = "windows")]
 pub mod progress_bar;
 #[cfg(target_os = "windows")]
@@ -84,6 +85,7 @@ mod windows_only {
         event: Rc<dyn Fn(Event)>,
         usable: Usable,
         in_front: InFront,
+        on_screen: OnScreen,
         let_go: LetGo,
         covered: InFront,
         drawn: Rc<dyn Drawn>,
@@ -120,6 +122,9 @@ mod windows_only {
     /// Whether the widget is what a press of this pointer would go to.
     type InFront = Rc<dyn Fn(&PointerRoutedEventArgs) -> bool>;
 
+    /// Where on the screen this pointer is, in pixels.
+    type OnScreen = Rc<dyn Fn(&PointerRoutedEventArgs) -> Option<(i32, i32)>>;
+
     /// What held this pointer has let go of it.
     type LetGo = Rc<dyn Fn(&PointerRoutedEventArgs)>;
 
@@ -135,6 +140,7 @@ mod windows_only {
                 event: Rc::new(event),
                 usable: Rc::new(usable),
                 in_front: Rc::new(|_| true),
+                on_screen: Rc::new(|_| None),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
@@ -154,6 +160,20 @@ mod windows_only {
         ) -> Self {
             self.in_front = Rc::new(in_front);
             self
+        }
+
+        /// `on_screen`: whether a release is a click is decided when its turn
+        /// comes, by where it was on the screen. Without one it is at once.
+        pub fn when_placed(
+            mut self,
+            on_screen: impl Fn(&PointerRoutedEventArgs) -> Option<(i32, i32)> + 'static,
+        ) -> Self {
+            self.on_screen = Rc::new(on_screen);
+            self
+        }
+
+        pub(super) fn on_screen(&self, args: &PointerRoutedEventArgs) -> Option<(i32, i32)> {
+            (self.on_screen)(args)
         }
 
         /// `let_go`: the widget held the pointer, and does not any more.
@@ -278,6 +298,11 @@ mod windows_only {
         /// control of XAML's, which has them itself, or nothing takes them.
         fn pointer(&self) -> Option<&Pointer> {
             None
+        }
+        /// Whether what is in it shows at this place of it: a surface cuts
+        /// that inside its border.
+        fn shows_inside(&self, _at: (f32, f32)) -> bool {
+            true
         }
         /// Show the focus ring so, or none. A kind of XAML's shows its own.
         fn ring(&self, _ring: Option<Ring>) -> Result<()> {

@@ -304,7 +304,7 @@ Microsoft.UI.Xaml.Automation.Provider.IValueProvider
 Microsoft.UI.Xaml.Automation.AutomationProperty::{}
 Microsoft.UI.Xaml.Automation.TogglePatternIdentifiers::{ToggleStateProperty}
 Microsoft.UI.Xaml.Automation.SelectionItemPatternIdentifiers::{IsSelectedProperty}
-Microsoft.UI.Xaml.Automation.RangeValuePatternIdentifiers::{ValueProperty}
+Microsoft.UI.Xaml.Automation.RangeValuePatternIdentifiers::{ValueProperty,MinimumProperty,MaximumProperty,SmallChangeProperty,LargeChangeProperty}
 Microsoft.UI.Xaml.Automation.ValuePatternIdentifiers::{ValueProperty}
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{RaisePropertyChangedEvent,RaiseAutomationEvent,RaiseStructureChangedEvent,ProviderFromPeer,ListenerExists}
 Microsoft.UI.Xaml.Automation.Peers.AutomationEvents

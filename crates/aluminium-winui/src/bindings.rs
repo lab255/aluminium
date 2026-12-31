@@ -15658,10 +15658,22 @@ windows_core::imp::define_winrt_interface!(
 pub struct IRangeValuePatternIdentifiersStatics_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
     IsReadOnlyProperty: usize,
-    LargeChangeProperty: usize,
-    MaximumProperty: usize,
-    MinimumProperty: usize,
-    SmallChangeProperty: usize,
+    pub LargeChangeProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub MaximumProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub MinimumProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SmallChangeProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub ValueProperty: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
@@ -25623,6 +25635,46 @@ windows_core::imp::interface_hierarchy!(
     windows_core::IInspectable
 );
 impl RangeValuePatternIdentifiers {
+    pub fn LargeChangeProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IRangeValuePatternIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).LargeChangeProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn MaximumProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IRangeValuePatternIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).MaximumProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn MinimumProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IRangeValuePatternIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).MinimumProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn SmallChangeProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IRangeValuePatternIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).SmallChangeProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
     pub fn ValueProperty() -> windows_core::Result<AutomationProperty> {
         Self::IRangeValuePatternIdentifiersStatics(|this| unsafe {
             let mut result__ = core::mem::zeroed();

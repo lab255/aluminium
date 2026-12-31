@@ -50,6 +50,7 @@ use aluminium_windows::line::{
 };
 
 use crate::bindings::FocusState;
+use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
@@ -79,6 +80,8 @@ struct WinUiContent {
     /// The surfaces the pointer is over that XAML does not tell so: something
     /// before them lets it through.
     behind: RefCell<Vec<WidgetId>>,
+    /// The presses that a dialog came over before they were told.
+    presses: RefCell<Presses>,
     /// The widgets to be scrolled into view as soon as XAML can, in the order
     /// of the app's wishes.
     unshown: RefCell<Vec<Wish>>,
@@ -87,6 +90,9 @@ struct WinUiContent {
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
+    /// The window of a surface whose key was told, until the app's answer to it
+    /// is looked at.
+    asked: Cell<Option<WindowId>>,
     shell: Shell,
     /// What the core measures with, when it is ours.
     measurer: Measurer,
@@ -155,11 +161,13 @@ impl WinUiContent {
             windows: Default::default(),
             texts: Default::default(),
             behind: Default::default(),
+            presses: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
             ring: Default::default(),
             by_key: Cell::new(false),
             by_own_key: Cell::new(false),
+            asked: Cell::new(None),
             shell,
             measurer,
             _runtime: runtime,
@@ -423,6 +431,19 @@ impl Content for WinUiContent {
     /// then what the user did is not done any more, and what shows it is put
     /// back.
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
+        ring::answered(self);
+        let late = |id| self.is_late(began, id);
+        let event = pointer::telling(self, late, event)?;
+        match &event {
+            // Of a surface: nothing shows it yet, so nothing is to be put back.
+            Event::KeyDown { id, .. } | Event::AccessibilityAdjusted { id, .. } if late(*id) => {
+                return None;
+            }
+            Event::KeyDown { id, .. } => {
+                self.asked.set(self.widget(*id).map(|widget| widget.window));
+            }
+            _ => {}
+        }
         let Some(id) = widgets::used(&event) else {
             return Some(event);
         };
@@ -445,6 +466,7 @@ impl Content for WinUiContent {
             // One that fails now is no more than a wish that is not met.
             let _ = self.show(wish);
         }
+        ring::answered(self);
         ring::update(self);
         Vec::new()
     }

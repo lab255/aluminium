@@ -28,8 +28,23 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// The app gives the month other limits and another step (1), or the group
+/// that has no names some (2), and none again (3).
+static CHANGE: AtomicU32 = AtomicU32::new(0);
+
 /// The controls that are drawn, each a surface in its role.
 fn drawn() -> View {
+    let wide = signal(false);
+    let named = signal(false);
+    interval(20, move || match CHANGE.swap(0, Ordering::SeqCst) {
+        0 => {}
+        1 => wide.set(true),
+        what => {
+            named.set(what == 2);
+            say(format!("named {}", what == 2));
+        }
+    })
+    .detach();
     let checked = signal(false);
     let on = signal(true);
     let level = signal(4.0);
@@ -68,6 +83,14 @@ fn drawn() -> View {
                 .test_id("off"),
         )
         .child(
+            RadioGroup::dynamic(move || match named.get() {
+                true => vec!["Here".into(), "There".into()],
+                false => Vec::new(),
+            })
+            .control_style(themed)
+            .test_id("empty"),
+        )
+        .child(
             Slider::new(0.0, 10.0)
                 .control_style(themed)
                 .step(1.0)
@@ -97,7 +120,8 @@ fn drawn() -> View {
                 .a11y_range(
                     move || {
                         let at = month.get();
-                        AccessibilityRange::new(at, 1.0, 12.0, 1.0).text(MONTHS[at as usize - 1])
+                        let (max, step) = if wide.get() { (24.0, 2.0) } else { (12.0, 1.0) };
+                        AccessibilityRange::new(at, 1.0, max, step).text(MONTHS[at as usize - 1])
                     },
                     move |to| {
                         say(format!("month {to}"));
@@ -129,7 +153,7 @@ impl Driver {
             .is_ok_and(|p| p.cast::<windows::core::IUnknown>().is_ok())
     }
 
-    fn range(&self, id: &str) -> IUIAutomationRangeValuePattern {
+    pub(super) fn range(&self, id: &str) -> IUIAutomationRangeValuePattern {
         self.pattern(id, UIA_RangeValuePatternId)
     }
 
@@ -172,7 +196,7 @@ fn is_selected(item: &IUIAutomationSelectionItemPattern) -> bool {
 }
 
 fn drawn_with(drive: fn(&Driver)) {
-    let window = Window::new("Content", drawn).size(420.0, 420.0);
+    let window = Window::new("Content", drawn).size(420.0, 520.0);
     let done = run(App::new().window(window), WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
@@ -337,6 +361,7 @@ unsafe extern "system" fn query(
         let ours = [
             windows::core::IUnknown::IID,
             IUIAutomationPropertyChangedEventHandler::IID,
+            IUIAutomationStructureChangedEventHandler::IID,
         ];
         let known = ours.contains(&*id);
         *out = if known { this } else { std::ptr::null_mut() };
@@ -373,34 +398,125 @@ unsafe extern "system" fn changed(
     let of = if id.is_empty() { name } else { id };
     let line = format!("{of} {} ", property.0);
     println!("HEARD {line}");
-    HEARD.lock().unwrap().push(line);
     windows::Win32::Foundation::S_OK
+}
+
+#[repr(C)]
+struct Structure(&'static IUIAutomationStructureChangedEventHandler_Vtbl);
+
+static STRUCTURE: Structure = Structure(&IUIAutomationStructureChangedEventHandler_Vtbl {
+    base__: windows::core::IUnknown_Vtbl {
+        QueryInterface: query,
+        AddRef: count,
+        Release: count,
+    },
+    HandleStructureChangedEvent: restructured,
+});
+
+unsafe extern "system" fn restructured(
+    _this: *mut c_void,
+    sender: *mut c_void,
+    change: StructureChangeType,
+    _runtime_id: *const windows::Win32::System::Com::SAFEARRAY,
+) -> windows::core::HRESULT {
+    // SAFETY: the element is the caller's for the length of the call.
+    let id = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }
+        .and_then(|sender| unsafe { sender.CurrentAutomationId() }.ok());
+    let line = format!("{} structure {}", id.unwrap_or_default(), change.0);
+    println!("HEARD {line}");
+    windows::Win32::Foundation::S_OK
+}
+
+fn heard(line: &str) -> usize {
+    let all = HEARD.lock().unwrap();
+    all.iter().filter(|heard| heard.trim_end() == line).count()
+}
+
+/// A client hears `line`, once.
+fn once(what: &str, line: &str) {
+    let told = wait(|| heard(line) > 0);
+    // A second one would be there by then.
+    std::thread::sleep(Duration::from_millis(100));
+    check(what, told && heard(line) == 1, heard(line));
+}
+
+/// `content_probe listen <window>`: say what a client hears of a window of
+/// another process, until its input ends. In the app's own process each event
+/// comes twice.
+pub fn listen() {
+    let hwnd = std::env::args().nth(2).and_then(|at| at.parse().ok());
+    let hwnd = HWND(hwnd.unwrap_or(0_isize) as *mut c_void);
+    let automation = desk::automation().unwrap();
+    // SAFETY: a UI Automation client; the listeners are there for good, and
+    // count no references.
+    unsafe {
+        let root = automation.ElementFromHandle(hwnd).unwrap();
+        // As a screen reader has them all before anything changes.
+        let all = automation.CreateTrueCondition().unwrap();
+        let known = root.FindAll(TreeScope_Subtree, &all).unwrap();
+        let object: *const Listener = &LISTENER;
+        let listener = IUIAutomationPropertyChangedEventHandler::from_raw(object as *mut c_void);
+        automation
+            .AddPropertyChangedEventHandlerNativeArray(
+                &root,
+                TreeScope_Subtree,
+                None,
+                &listener,
+                &[TOGGLE, NUMBER, WORDS, SELECTED, LEAST, MOST, SMALL, LARGE],
+            )
+            .unwrap();
+        let object: *const Structure = &STRUCTURE;
+        let structure = IUIAutomationStructureChangedEventHandler::from_raw(object as *mut c_void);
+        automation
+            .AddStructureChangedEventHandler(&root, TreeScope_Subtree, None, &structure)
+            .unwrap();
+        println!("LISTENS to {}", known.Length().unwrap_or_default());
+    }
+    let _ = std::io::stdin().read_line(&mut String::new());
+    std::process::exit(0);
+}
+
+const TOGGLE: UIA_PROPERTY_ID = UIA_ToggleToggleStatePropertyId;
+const NUMBER: UIA_PROPERTY_ID = UIA_RangeValueValuePropertyId;
+const WORDS: UIA_PROPERTY_ID = UIA_ValueValuePropertyId;
+const SELECTED: UIA_PROPERTY_ID = UIA_SelectionItemIsSelectedPropertyId;
+const LEAST: UIA_PROPERTY_ID = UIA_RangeValueMinimumPropertyId;
+const MOST: UIA_PROPERTY_ID = UIA_RangeValueMaximumPropertyId;
+const SMALL: UIA_PROPERTY_ID = UIA_RangeValueSmallChangePropertyId;
+const LARGE: UIA_PROPERTY_ID = UIA_RangeValueLargeChangePropertyId;
+
+/// Start one for `window`, and keep what it says in [`HEARD`].
+fn listener(window: HWND) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["listen", &(window.0 as isize).to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    check(
+        "another process listens",
+        first.starts_with("LISTENS"),
+        first,
+    );
+    std::thread::spawn(move || {
+        for line in lines.map_while(Result::ok) {
+            println!("{line}");
+            if let Some(line) = line.strip_prefix("HEARD ") {
+                HEARD.lock().unwrap().push(line.into());
+            }
+        }
+    });
+    child
 }
 
 pub fn told() {
     drawn_with(|d| {
-        let object: *const Listener = &LISTENER;
-        // SAFETY: the object is there for good, and counts no references.
-        let listener =
-            unsafe { IUIAutomationPropertyChangedEventHandler::from_raw(object as *mut c_void) };
-        let toggle = UIA_ToggleToggleStatePropertyId;
-        let number = UIA_RangeValueValuePropertyId;
-        let words = UIA_ValueValuePropertyId;
-        let selected = UIA_SelectionItemIsSelectedPropertyId;
-        // As a screen reader has them all before anything changes.
-        d.print();
-        let _ = d.options("radio");
-        // SAFETY: a UI Automation client; the listener is on the heap.
-        let done = unsafe {
-            d.automation.AddPropertyChangedEventHandlerNativeArray(
-                &d.root,
-                TreeScope_Subtree,
-                None,
-                &listener,
-                &[toggle, number, words, selected],
-            )
-        };
-        check("listen", done.is_ok(), done);
+        d.settle();
+        let mut client = listener(d.hwnd);
         // SAFETY: a UI Automation client.
         unsafe {
             let check_it: IUIAutomationTogglePattern = d.pattern("check", UIA_TogglePatternId);
@@ -413,23 +529,43 @@ pub fn told() {
             let _ = Driver::item_of(&d.element("row")).Select();
         }
         for (what, id, property) in [
-            ("the box", "check", toggle),
-            ("the slider", "slider", number),
-            ("the month", "month", number),
-            ("its words", "month", words),
-            ("the option", "Blue", selected),
-            ("the one before it", "Red", selected),
-            ("the row", "row", selected),
+            ("the box", "check", TOGGLE),
+            ("the slider", "slider", NUMBER),
+            ("the month", "month", NUMBER),
+            ("its words", "month", WORDS),
+            ("the option", "Blue", SELECTED),
+            ("the one before it", "Red", SELECTED),
+            ("the row", "row", SELECTED),
         ] {
-            let of = format!("{id} {} ", property.0);
-            let heard = || (HEARD.lock().unwrap().iter()).any(|line| line.starts_with(&of));
-            check(what, wait(heard), ());
+            once(what, &format!("{id} {}", property.0));
         }
-        // SAFETY: a UI Automation client.
-        let _ = unsafe {
-            d.automation
-                .RemovePropertyChangedEventHandler(&d.root, &listener)
-        };
+        CHANGE.store(1, Ordering::SeqCst);
+        for (what, property) in [
+            ("its upper limit", MOST),
+            ("its step", SMALL),
+            ("its large step", LARGE),
+        ] {
+            once(what, &format!("month {}", property.0));
+        }
+        let more = [NUMBER, LEAST].map(|other| heard(&format!("month {}", other.0)));
+        check("and nothing else of it", more == [1, 0], more);
+
+        let line = format!(
+            "empty structure {}",
+            StructureChangeType_ChildrenInvalidated.0
+        );
+        for (what, change, count) in [("a group gets names", 2, 2), ("and loses them", 3, 0)] {
+            let was = heard(&line);
+            let at = d.mark();
+            CHANGE.store(change, Ordering::SeqCst);
+            d.ends(what, at, &[&format!("named {}", change == 2)]);
+            let told = wait(|| heard(&line) > was);
+            check("a client hears it", told, heard(&line) - was);
+            d.until("and finds them", || d.options("empty").len() == count);
+        }
+        drop(client.stdin.take());
+        let done = client.wait();
+        check("the listener ends", done.is_ok(), done);
     });
 }
 

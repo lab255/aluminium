@@ -22,7 +22,7 @@ use aluminium_core::protocol::{
 };
 use windows_core::Interface;
 
-use super::outline::{drawn_radii, inner_radii, is_inside};
+use super::outline::{drawn_radii, inner_radii, is_inside, is_within};
 use super::pointer::Pointer;
 use super::ring::{Ring, Strokes};
 use super::states::{Limits, Said, States};
@@ -228,6 +228,11 @@ impl Control for Surface {
         Some(&self.pointer)
     }
 
+    fn shows_inside(&self, at: (f32, f32)) -> bool {
+        let look = &self.look;
+        is_within(at, look.size.get(), look.radii.get(), look.width.get())
+    }
+
     fn ring(&self, ring: Option<Ring>) -> Result<()> {
         self.ring.show(&self.panel, ring)
     }
@@ -264,12 +269,15 @@ impl Surface {
         }
         let panel = self.element()?;
         panel::tell(&panel, &was, &look.said())?;
-        if let (Some((names, was)), Some((now_names, now))) = (options, look.choice()) {
-            if names != now_names {
-                panel::tell_options(&panel)?;
-            } else if was != now {
-                panel::tell_chosen(&look.options(), was, now)?;
+        match (options, look.choice()) {
+            (None, None) => {}
+            (Some((names, was)), Some((now_names, now))) if names == now_names => {
+                if was != now {
+                    panel::tell_chosen(&look.options(), was, now)?;
+                }
             }
+            // Others, or the first, or none any more.
+            _ => panel::tell_options(&panel)?,
         }
         Ok(None)
     }

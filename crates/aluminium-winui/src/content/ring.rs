@@ -43,6 +43,15 @@ pub(super) fn pressed(content: &WinUiContent, window: &Window) {
     set_cues(window.hwnd, false);
 }
 
+/// The app has answered the last key: one that it used for something shows
+/// where that was, whichever key it is.
+pub(super) fn answered(content: &WinUiContent) {
+    let window = content.asked.take().and_then(|id| content.window(id));
+    if let Some(window) = window.filter(|_| content.shell.core().key_consumed()) {
+        set_cues(window.hwnd, true);
+    }
+}
+
 /// Show the ring where it goes now. In a turn of the loop, with nothing
 /// borrowed.
 pub(super) fn update(content: &WinUiContent) {

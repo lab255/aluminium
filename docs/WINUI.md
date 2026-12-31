@@ -146,6 +146,11 @@ that names it ("not supported yet: …"), it does not run without:
 - A surface's `Material` has no effect: its background is all there is.
 - Screen readers are not told which list a drawn row belongs to, nor that a
   native control or a `Text` is selected (`a11y_selected`).
+- A drawn slider tells screen readers its value and limits, but not its step: what
+  they hear of is a hundredth of the range. A program that goes by that may not
+  move a slider with larger steps. The arrow keys go by the real step.
+- While a finger or a button holds a surface, no other surface in the window can be
+  pressed. One of WinUI's own controls still can, with a second finger.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - Scroll bars always lie over the content, also with `ScrollBars::Classic`.

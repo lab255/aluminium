@@ -8,6 +8,14 @@
 //! gives a press that no control took to [`Pointer::pressed`], and the moves
 //! that nobody saw to [`Pointer::hovered_at`].
 //!
+//! One press at a time: while one is held in a window the host gives no other to
+//! anything there.
+//!
+//! **A click is decided late.** The app hears of the release first, and what it
+//! does then may take the widget from under the pointer. So a release over it is
+//! queued as a `Release`, with its place on the screen, and the host looks
+//! again when its turn comes.
+//!
 //! While one button is down XAML tells of another only as a move, and of the
 //! first one's release too: what is down is read from every event.
 
@@ -17,7 +25,9 @@ use std::rc::{Rc, Weak};
 use aluminium_core::protocol::{
     Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK};
 use windows_core::{EventRevoker, Interface};
 
@@ -64,6 +74,31 @@ struct Held {
     count: u32,
     /// Where it was last told to be.
     at: (f32, f32),
+}
+
+/// The queue's word for a release over widget `id` that may be a click, at a
+/// place on the screen, in pixels. In the queue it is an `Up` of no button, which
+/// nothing else is; it is never told.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Release {
+    pub id: WidgetId,
+    pub at: (i32, i32),
+}
+
+impl From<Release> for Event {
+    fn from(Release { id, at: (x, y) }: Release) -> Self {
+        Event::Pointer(PointerEvent::new(id, PointerPhase::Up, x as f32, y as f32))
+    }
+}
+
+impl Release {
+    pub(crate) fn from_event(event: &PointerEvent) -> Option<Self> {
+        let is_one = event.phase == PointerPhase::Up && event.button.is_none();
+        is_one.then_some(Self {
+            id: event.id,
+            at: (event.x as i32, event.y as i32),
+        })
+    }
 }
 
 /// What an event says of its pointer.
@@ -186,6 +221,20 @@ impl Pointer {
         }
     }
 
+    /// A press of it is not over.
+    pub fn is_held(&self) -> bool {
+        self.held.get().is_some()
+    }
+
+    /// The press of `args` is on it, whoever takes it: it has the focus now, if
+    /// it can. A day of the calendar takes it also while it is disabled.
+    pub fn focus(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        if self.focusable.get() && self.now(args)?.pressed == Some(PointerButton::Primary) {
+            (self.element.cast::<IUIElement>()?).Focus(FocusState::Pointer)?;
+        }
+        Ok(())
+    }
+
     pub fn is_hovered(&self) -> bool {
         self.hovered.get()
     }
@@ -289,24 +338,18 @@ impl Pointer {
 
     fn press(&self, args: &PointerRoutedEventArgs, now: &Now) -> Result<()> {
         let events = args.cast::<IPointerRoutedEventArgs>()?;
-        if self.held.get().is_some() {
-            // Another button, or another finger: not told, and nobody else's.
-            return events.SetHandled(true);
-        }
         events.SetHandled(true)?;
-        let Some(button) = now.pressed else {
+        let Some(button) = now.pressed.filter(|_| self.enabled.get()) else {
             return Ok(());
         };
-        // A day of the calendar takes the focus also while it is disabled.
-        if self.focusable.get() && button == PointerButton::Primary {
-            (self.element.cast::<IUIElement>()?).Focus(FocusState::Pointer)?;
-        }
-        if !self.enabled.get() {
-            return Ok(());
-        }
         let told = self.mask.get().contains(PointerMask::PRESS);
         let clicks = self.clickable.get() && button == PointerButton::Primary;
         if !told && !clicks {
+            return Ok(());
+        }
+        // Nothing would tell of its end without the capture: no press then.
+        let ui = self.element.cast::<IUIElement>()?;
+        if !ui.CapturePointer(&events.Pointer()?)? {
             return Ok(());
         }
         let mut counted = self.clicks.get();
@@ -321,9 +364,6 @@ impl Pointer {
             count,
             at: now.at,
         }));
-        self.element
-            .cast::<IUIElement>()?
-            .CapturePointer(&events.Pointer()?)?;
         if told {
             let modifiers = modifiers(&events)?;
             self.send(PointerPhase::Down, now.at, Some(button), modifiers, count);
@@ -340,11 +380,11 @@ impl Pointer {
             // something else: XAML repeats its last event for what comes
             // under a pointer that rests, with the button in it.
             let pressed = now.pressed.is_some() && down_at.is_some_and(|time| time != now.time);
-            if !self.receives_press() || !self.tell.is_in_front(args) {
+            if !self.takes_press() || !self.tell.is_in_front(args) {
                 return Ok(());
             }
             return match pressed {
-                true => self.press(args, &now),
+                true => self.focus(args).and_then(|()| self.press(args, &now)),
                 false => self.hover_at(&events, &now),
             };
         };
@@ -353,7 +393,7 @@ impl Pointer {
         }
         events.SetHandled(true)?;
         if !now.down.contains(&held.button) {
-            self.release(&events, held, now.at)?;
+            self.release(args, held, now.at)?;
             self.tell.let_go(args);
             return Ok(());
         }
@@ -388,7 +428,7 @@ impl Pointer {
         match self.held.get() {
             Some(held) if held.pointer == now.pointer => {
                 events.SetHandled(true)?;
-                self.release(&events, held, now.at)?;
+                self.release(args, held, now.at)?;
                 self.tell.let_go(args);
                 Ok(())
             }
@@ -396,18 +436,22 @@ impl Pointer {
         }
     }
 
-    fn release(&self, events: &IPointerRoutedEventArgs, held: Held, at: (f32, f32)) -> Result<()> {
+    fn release(&self, args: &PointerRoutedEventArgs, held: Held, at: (f32, f32)) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
         // First: giving the pointer back tells that it was lost.
         self.held.set(None);
         self.element
             .cast::<IUIElement>()?
             .ReleasePointerCaptures()?;
         if held.told {
-            let (button, modifiers) = (Some(held.button), modifiers(events)?);
+            let (button, modifiers) = (Some(held.button), modifiers(&events)?);
             self.send(PointerPhase::Up, at, button, modifiers, held.count);
         }
         if held.clicks && self.clickable.get() && self.enabled.get() && (self.is_on)(at) {
-            self.click();
+            match self.tell.on_screen(args) {
+                Some(at) => (self.tell)(Release { id: self.id, at }.into()),
+                None => self.click(),
+            }
         }
         Ok(())
     }
@@ -435,7 +479,7 @@ impl Pointer {
         }
         if held.told {
             let button = Some(held.button);
-            self.send(PointerPhase::Cancel, held.at, button, Modifiers::NONE, 0);
+            self.send(PointerPhase::Cancel, held.at, button, held_down(), 0);
         }
     }
 
@@ -492,6 +536,24 @@ fn limits() -> Limits {
             ),
         }
     }
+}
+
+/// The modifiers now, where there is no event of the pointer's to say.
+fn held_down() -> Modifiers {
+    let mut modifiers = Modifiers::NONE;
+    for (key, modifier) in [
+        (VK_SHIFT, Modifiers::SHIFT),
+        (VK_CONTROL, Modifiers::CONTROL),
+        (VK_MENU, Modifiers::ALT),
+        (VK_LWIN, Modifiers::META),
+        (VK_RWIN, Modifiers::META),
+    ] {
+        // SAFETY: a plain query.
+        if unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0 {
+            modifiers |= modifier;
+        }
+    }
+    modifiers
 }
 
 fn modifiers(events: &IPointerRoutedEventArgs) -> Result<Modifiers> {

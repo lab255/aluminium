@@ -79,9 +79,8 @@ impl Window {
             }
             // The move there may be in it.
             pointer::passed(&of, id, args);
-            if let Some(widget) = pointer::target(&of, id, args) {
-                let _ = widget.control.pointer().map(|p| p.pressed(args));
-            }
+            // An event XAML cannot say anything about any more is no event.
+            let _ = pointer::pressed(&of, id, args);
         }))?;
         let of = content.clone();
         let moved = ui.PointerMoved(handler!(move |args: PointerRoutedEventArgs| {

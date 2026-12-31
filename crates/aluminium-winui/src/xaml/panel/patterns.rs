@@ -245,12 +245,19 @@ pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) -> Result<()> {
         }
     }
     if let (Some(was), Some(now)) = (was.range, now.range) {
-        if was.value != now.value {
-            peer.RaisePropertyChangedEvent(
-                &RangeValuePatternIdentifiers::ValueProperty()?,
-                &IReference::from(was.value),
-                &IReference::from(now.value),
-            )?;
+        type Range = RangeValuePatternIdentifiers;
+        // The limits first: a client may hold the value against them.
+        for (property, was, now) in [
+            (Range::MinimumProperty()?, was.min, now.min),
+            (Range::MaximumProperty()?, was.max, now.max),
+            (Range::SmallChangeProperty()?, was.small, now.small),
+            (Range::LargeChangeProperty()?, was.large, now.large),
+            (Range::ValueProperty()?, was.value, now.value),
+        ] {
+            if was != now {
+                let (was, now) = (IReference::from(was), IReference::from(now));
+                peer.RaisePropertyChangedEvent(&property, &was, &now)?;
+            }
         }
     }
     if was.text != now.text {
