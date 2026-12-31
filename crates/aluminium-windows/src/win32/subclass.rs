@@ -28,7 +28,9 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 use super::comctl::comctl32;
 use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
+use super::set_aside::in_reach;
 use super::state::Shared;
+use super::util::key;
 use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -36,7 +38,7 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, FillRect, GetDC, GetSysColorBrush, GetTextMetricsW, GetWindowDC, ReleaseDC,
     SelectObject, COLOR_WINDOW, HBRUSH, HGDIOBJ, TEXTMETRICW,
 };
-use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
+use windows::Win32::UI::Controls::{EM_LINESCROLL, EM_REPLACESEL, EM_SCROLL, EM_SETSEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
@@ -48,11 +50,67 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
     HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
-    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
-    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+    WM_GETDLGCODE, WM_GETFONT, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE,
+    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
+
+/// Whether an `EDIT`'s text changes, or may, with `msg`.
+fn writes(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_SETTEXT
+            | EM_REPLACESEL
+            | WM_CHAR
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | EM_UNDO
+    )
+}
+
+/// Whether an `EDIT` shows or selects something else with `msg`, though its
+/// text stays.
+fn moves_view(msg: u32) -> bool {
+    matches!(
+        msg,
+        EM_SETSEL | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | EM_SCROLL | EM_LINESCROLL
+    )
+}
+
+/// Whether text field `hwnd` does nothing at `msg`, which is not the backend's
+/// own: it takes no edit now, or a dialog is over it, and what the user has
+/// selected and sees there stays.
+pub(super) fn refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
+    writes(msg) && refuses_edit(shared, hwnd) || moves_view(msg) && refuses_view(shared, hwnd)
+}
+
+/// Whether the text control `hwnd` keeps its selection and what it shows: a
+/// dialog is over it, and the message is not the backend's own.
+fn refuses_view(shared: &Shared, hwnd: HWND) -> bool {
+    shared.suppress.get() == 0 && !in_reach(shared, hwnd)
+}
+
+/// Whether text field `hwnd` takes no edit now that is not the backend's own
+/// (those come under `suppress`): the user may not change it. What an input
+/// method commits in a window an alert disabled is from before the alert; a
+/// dialog has cancelled that (`set_aside.rs`).
+pub(super) fn refuses_edit(shared: &Shared, hwnd: HWND) -> bool {
+    shared.suppress.get() == 0
+        && (!in_reach(shared, hwnd) || !usable(hwnd) && !composes(shared, hwnd))
+}
+
+fn composes(shared: &Shared, hwnd: HWND) -> bool {
+    shared.state.try_borrow().is_ok_and(|st| {
+        let id = st.widget_ids.get(&key(hwnd));
+        id.and_then(|id| st.widgets.get(&id.0))
+            .is_some_and(|w| w.composing)
+            || super::command_bar::composing_field(&st, hwnd)
+    })
+}
 
 /// Whether widget `id`'s input method has marked text.
 fn is_composing(shared: &Shared, id: WidgetId) -> bool {
@@ -173,15 +231,15 @@ unsafe fn edit_subclass(
         let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
-            // alert disabled. The backend's own come under `suppress`, and
-            // what the input method commits is from before the alert.
-            WM_KEYDOWN | WM_SETTEXT | EM_REPLACESEL | WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR
-            | WM_UNDO | EM_UNDO
-                if !usable(hwnd)
-                    && shared
-                        .as_deref()
-                        .is_some_and(|s| s.suppress.get() == 0 && !is_composing(s, id)) =>
-            {
+            // alert disabled, or behind a dialog.
+            _ if shared.as_deref().is_some_and(|s| refuses(s, hwnd, msg)) => LRESULT(0),
+            // The focus went while the state was borrowed ([`left`]).
+            _ if msg == super::procs::later_message() => {
+                if let Some(shared) = shared.as_ref() {
+                    if super::procs::still_so(hwnd, wparam.0 as u32) {
+                        left(shared, id, hwnd);
+                    }
+                }
                 LRESULT(0)
             }
             // An editor without a frame is as tall as its field: its one line
@@ -346,7 +404,7 @@ unsafe fn edit_subclass(
 /// overlay one, `overlay_scroll.rs`): after anything that can change its
 /// text, size or first visible line, the indicator follows.
 fn text_area_moved(shared: &Rc<Shared>, id: WidgetId, edit: HWND, msg: u32, wparam: WPARAM) {
-    use windows::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET, EM_SETSEL};
+    use windows::Win32::UI::Controls::EM_SCROLLCARET;
     let moves = matches!(
         msg,
         WM_KEYDOWN
@@ -369,8 +427,8 @@ fn text_area_moved(shared: &Rc<Shared>, id: WidgetId, edit: HWND, msg: u32, wpar
             | WM_LBUTTONDOWN
             | WM_LBUTTONUP
     ) || (msg == WM_MOUSEMOVE && wparam.0 & 0x0001 != 0/* MK_LBUTTON */);
-    // SAFETY: a plain query on a live window.
-    if moves && is_multiline(edit) {
+    // With the state borrowed the message was refused, or the backend's own.
+    if moves && is_multiline(edit) && shared.state.try_borrow().is_ok() {
         super::overlay_scroll::update(shared, id);
     }
 }
@@ -387,7 +445,6 @@ const WHEEL_REST: windows::core::PCWSTR = windows::core::w!("AluminiumWheelRest"
 /// Scroll multi-line `edit` for a `WM_MOUSEWHEEL` with `wparam`.
 fn wheel_lines(edit: HWND, wparam: WPARAM) {
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::UI::Controls::EM_LINESCROLL;
     use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW, WHEEL_DELTA};
     let delta = (wparam.0 >> 16) as u16 as i16 as i32;
     let mut client = RECT::default();
@@ -581,6 +638,10 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 /// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
 /// has no edit left. The app hears of both after the message.
 fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    if shared.state.try_borrow_mut().is_err() {
+        super::procs::later(hwnd, WM_KILLFOCUS);
+        return;
+    }
     end_composition(shared, id, hwnd);
     commit_number_edit(shared, id);
 }

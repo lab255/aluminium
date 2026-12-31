@@ -5,6 +5,7 @@
   // examples/tsconfig.json does).
   "compilerOptions": {
     "paths": {
+      "@able.online/aluminium": ["../.."],
       "aluminium": ["../.."]
     }
   }

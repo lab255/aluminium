@@ -603,6 +603,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 super::keys::refresh_default_later(shared, &entry.native.root());
             }
         }
+        Prop::ModalToolbar(toolbar) => entry.state.modal_toolbar = toolbar,
         Prop::SurfaceRole(role) => {
             // Declared with libadwaita only, whose stylesheet paints them.
             if let Native::Surface { canvas, .. } = &entry.native {

@@ -22,8 +22,8 @@
 import {
   batch, Column, computed, createHandle, Dyn, effect, invokeCommand, onCleanup, Row, run, Show, showAlert, showDialog, showToast,
   signal, TextArea, TextInput, ui, untrack, useWindow, useWindowSize,
-} from 'aluminium';
-import type { View } from 'aluminium';
+} from '@able.online/aluminium';
+import type { View } from '@able.online/aluminium';
 
 // --- Dates -------------------------------------------------------------------
 

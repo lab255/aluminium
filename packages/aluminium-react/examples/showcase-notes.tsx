@@ -20,7 +20,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import {
   Button, computed, Dialog, EmptyState, Field, invokeCommand, List, NavigationSplit, Page, Pane, run, Select, showAlert,
   showToast, Sidebar, signal, SplitView, StatusBar, Surface, Text, TextInput, useSignal, useWindow, useWindowSize, VStack,
-} from '@aluminium/react';
+} from '@able.online/aluminium-react';
 
 // --- Dates -------------------------------------------------------------------
 

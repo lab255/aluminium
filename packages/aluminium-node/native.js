@@ -1,5 +1,5 @@
 // Loads the aluminium-node addon (crates/aluminium-node) for this platform:
-// from the @aluminium/node-<platform> package npm installed, a binary staged
+// from the @able.online/aluminium-node-<platform> package npm installed, a binary staged
 // in npm/<platform>/, or a Cargo build in the repository's target/. Set
 // ALUMINIUM_NODE_ADDON to load a specific file. Works on the main thread
 // and in workers (the addon is context-aware).
@@ -13,7 +13,7 @@ export function loadNative() {
   if (addon) return addon;
   const path = findNativeLibrary({
     env: 'ALUMINIUM_NODE_ADDON',
-    scope: '@aluminium/node',
+    scope: '@able.online/aluminium-node',
     file: 'aluminium.node',
     stem: 'aluminium_node',
     packageUrl: import.meta.url,

@@ -695,3 +695,71 @@ fn a_box_the_backend_cannot_show_is_never_reported_ticked() {
     assert_eq!(got.len(), 1);
     assert_eq!((got[0].button, got[0].suppressed), (Some(0), false));
 }
+
+// ---- the toolbar behind a dialog -------------------------------------------
+
+/// Nothing in it reacts, unless every modal surface shown says it does; and
+/// then its buttons do, not its search field, as the keyboard stays in the
+/// dialog.
+#[test]
+fn a_toolbar_works_behind_a_dialog_only_where_that_says_so() {
+    use aluminium_core::view::{ModalOverlay, OverlayPlacement};
+    let (blocked, active) = (ModalToolbar::Blocked, ModalToolbar::Active);
+    let dialog = |toolbar: Option<ModalToolbar>| {
+        let dialog = Dialog::new("Edit", || Text::new("dialog"));
+        match toolbar {
+            Some(toolbar) => dialog.toolbar(toolbar),
+            None => dialog,
+        }
+        .show();
+    };
+    let overlay = |toolbar: Option<ModalToolbar>| {
+        let shown = || Text::new("overlay").into();
+        let overlay = ModalOverlay::new(OverlayPlacement::Center, shown);
+        match toolbar {
+            Some(toolbar) => overlay.toolbar(toolbar),
+            None => overlay,
+        }
+        .show();
+    };
+    // What the dialog says, and the overlay shown over it; what works.
+    for (first, second, works) in [
+        (Some(None), None, false),
+        (Some(Some(blocked)), None, false),
+        (Some(Some(active)), None, true),
+        (None, Some(None), false),
+        (None, Some(Some(active)), true),
+        (Some(Some(active)), Some(Some(active)), true),
+        (Some(Some(active)), Some(None), false),
+        (Some(None), Some(Some(active)), false),
+    ] {
+        let name = format!("{first:?}, {second:?}");
+        let ran = signal(0);
+        let content = move || {
+            let open = Button::new("Open").on_click(move || {
+                if let Some(first) = first {
+                    dialog(first);
+                }
+                if let Some(second) = second {
+                    overlay(second);
+                }
+            });
+            open.into()
+        };
+        let window = Window::new("w", content).size(500.0, 400.0);
+        let app = App::new().window(window.toolbar(move || {
+            Toolbar::new()
+                .item(ToolbarItem::button("Run").on_action(move || ran.update(|n| *n += 1)))
+                .item(ToolbarItem::search("Find"))
+        }));
+        let mut ui = HeadlessUi::new(app);
+        let items = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+        let (run, find) = (items.items[0].id, items.items[1].id);
+        ui.click_toolbar(W, run).expect("nothing is over it");
+        ui.click("Open");
+        assert_eq!(ui.click_toolbar(W, run).is_ok(), works, "{name}");
+        assert_eq!(ran.get_untracked(), 1 + u32::from(works), "{name}");
+        let over = ui.over_toolbar(W);
+        assert!(!ModalToolbar::lets_through(over, true), "{name}: {find:?}");
+    }
+}

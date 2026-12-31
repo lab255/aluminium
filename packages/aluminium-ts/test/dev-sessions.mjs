@@ -181,7 +181,7 @@ export class DevApp {
   }
 }
 
-export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks'];
+export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks', 'names'];
 
 /** Play test/dev/<name>.json. */
 export async function playDevSession(host, name) {

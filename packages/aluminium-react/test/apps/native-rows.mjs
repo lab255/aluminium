@@ -2,7 +2,7 @@
 // row's text, so that the core asks for the button again, and counts for itself.
 // Another hides the list, with something in its place, and shows it again.
 import { Activity, createElement as h, useState } from 'react';
-import { Button, List, run, Text, VStack } from '@aluminium/react';
+import { Button, List, run, Text, VStack } from '@able.online/aluminium-react';
 
 function Add({ item, add }) {
   const [own, setOwn] = useState(0);

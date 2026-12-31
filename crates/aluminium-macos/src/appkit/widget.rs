@@ -848,6 +848,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Surface(surface) => surface.set_modal(modal),
             _ => violation(format_args!("Modal on a {:?}", entry.kind)),
         },
+        Prop::ModalToolbar(toolbar) => match &entry.widget {
+            NativeWidget::Surface(surface) => surface.set_modal_toolbar(toolbar),
+            _ => violation(format_args!("ModalToolbar on a {:?}", entry.kind)),
+        },
         Prop::SplitPanes(panes) => match &entry.widget {
             NativeWidget::SplitView(split) => split.set_panes(panes),
             _ => violation(format_args!("SplitPanes on a {:?}", entry.kind)),

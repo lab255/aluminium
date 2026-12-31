@@ -1,6 +1,6 @@
 // One `List` with the props that the test gives it: `rows.mjs?strict` in
 // StrictMode, `rows.mjs?with=ui` its twin with signals.
-import { computed, run, RowStore, signal, ui } from 'aluminium';
+import { computed, run, RowStore, signal, ui } from '@able.online/aluminium';
 import { log, offer, params, untilCollected } from './tools.mjs';
 
 const store = new RowStore();
@@ -56,7 +56,7 @@ if (params.get('with') === 'ui') {
   });
 } else {
   const React = await import('react');
-  const kit = await import('@aluminium/react');
+  const kit = await import('@able.online/aluminium-react');
   offer({ taken: (await import('../../renderer.js')).takenNodes });
   const { Activity, createElement: h, Component, createContext, StrictMode, Suspense, use, useEffect, useRef, useState } = React;
   const { Button, EmptyState, flushSync, HStack, List, Text, TextInput, ThemeScope, useSignal, VStack } = kit;

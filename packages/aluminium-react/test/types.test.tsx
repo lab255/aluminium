@@ -4,7 +4,7 @@ import {
   Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
   StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
   type Handle, type ListProps, type RowsHandle,
-} from '@aluminium/react';
+} from '@able.online/aluminium-react';
 
 const count = signal(0);
 const name = signal('');

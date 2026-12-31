@@ -6,7 +6,7 @@
 //           node ../aluminium-node/bin/alu-node.js run dist/counter.js
 // Without a window: the same, with --headless.
 
-import { Button, HStack, Page, run, signal, Text, useSignal, VStack } from '@aluminium/react';
+import { Button, HStack, Page, run, signal, Text, useSignal, VStack } from '@able.online/aluminium-react';
 
 // The count is the app's: the window and the menu bar both use it. What only
 // one component uses is `useState`'s; a signal is for what is outside of them.

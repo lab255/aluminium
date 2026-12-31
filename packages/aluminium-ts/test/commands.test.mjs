@@ -197,6 +197,17 @@ test('a dialog shown by a builder that throws sends its own', async () => {
   assert.deepEqual(messages(now), [[made(now)[0], 'in the dialog']]);
 });
 
+test('a dialog says what the toolbar does behind it', async () => {
+  const opens = async (options) => {
+    const now = await sent(() => shown.set(() => scope(() => (showDialog({ title: 'Dialog', content: () => Text(''), ...options }), Text('')))));
+    return now.flatMap(({ ShowDialog: d }) => (d ? [d.dialog.toolbar] : []));
+  };
+  assert.deepEqual(await opens({}), ['Blocked']);
+  assert.deepEqual(await opens({ toolbar: 'blocked' }), ['Blocked']);
+  assert.deepEqual(await opens({ toolbar: 'active' }), ['Active']);
+  assert.throws(() => showDialog({ title: 'Dialog', content: () => Text(''), toolbar: 'alive' }), /toolbar/);
+});
+
 test('a scope that writes what its list reads starts the next build after its own', async () => {
   const web = ui.WebView.handle();
   const keys = signal([0, 1]);
