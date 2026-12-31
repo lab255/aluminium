@@ -19,7 +19,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, LayoutMetrics, PlatformMetrics};
 
-use super::appearance::{system_rgba, Palette};
+use super::palette::{system_rgba, Palette};
 use super::text::{create_font, text_metrics};
 use crate::logic::{fluent_body, to_pt};
 

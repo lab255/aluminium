@@ -237,6 +237,7 @@ fn field_out_of_view(driver: &Win32TestDriver) -> (HWND, HWND, RECT) {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .values()
             .any(|w| w.hwnd == field && w.field_chrome),
@@ -431,7 +432,7 @@ fn focus_during_a_drag_does_not_scroll_until_the_pointer_is_let_go() {
         assert_eq!(offset(), 0, "{end}: scrolled as it ended");
         let id = inner.widget().expect("the inner surface");
         super::focus::request_focus(&shared, id);
-        super::focus::apply_focus_request(&shared);
+        super::focus::apply_focus_request(&shared.shell.shared);
         driver.pump(SETTLE);
         assert!(offset() > 0, "{end}: not revealed afterwards");
     }
@@ -570,8 +571,8 @@ fn a_themed_slider_exposes_its_range_to_ui_automation() {
         .into_iter()
         .find(|&id| driver.hwnd(id).is_some_and(|h| h.0 as isize == handle))
         .expect("the slider's widget");
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![
             Mutation::SetProp {
                 id,
@@ -833,8 +834,8 @@ fn required_on_a_themed_control_reaches_ui_automation() {
         let id = widget_of(&driver, uia_handle(window, name));
         assert!(!required(name), "{name} starts optional");
         for on in [true, false] {
-            super::dispatch::apply_batch(
-                &driver.session().shared,
+            super::batch::apply_batch(
+                &driver.session().shared.shell.shared,
                 vec![Mutation::SetProp {
                     id,
                     prop: Prop::AccessibilityRequired(on),
@@ -870,8 +871,8 @@ fn a_themed_checkboxs_own_accessible_object_reports_its_state() {
         .into_iter()
         .find(|&id| driver.hwnd(id) == Some(agree))
         .expect("the checkbox's surface");
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id,
             prop: Prop::Enabled(false),
@@ -931,8 +932,8 @@ fn a_disabled_themed_surface_is_disabled_natively() {
         "disabled window"
     );
     assert!(!uia_enabled(), "UIA reports it disabled");
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id: surface,
             prop: Prop::Enabled(true),

@@ -1,7 +1,7 @@
 //! Drawing a table: shapes through the session's Direct2D DC render target
 //! (`draw::paint_marks`), all text through GDI in the theme's fonts (the
 //! owner's wave-6 ruling: Win32 text is GDI-only), each frame drawn into a
-//! back buffer (`behind::buffered`) and copied in one blit.
+//! back buffer (`buffer::buffered`) and copied in one blit.
 //!
 //! The table window paints what is behind it, its background, border and
 //! header; the body paints the rows over its own client area. Colours are
@@ -17,25 +17,22 @@ use aluminium_core::theme::{
     focused_row, row_inset, ControlState, FocusRow, Space, TextRole, ThemePlace, ThemeSnapshot,
 };
 
-use super::super::appearance::{resolve, Palette};
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
-use super::super::drawn_menu::{make_font, Font};
-use super::super::state::Shared;
+use super::super::fonts::{make_font, Font};
+use super::super::palette::{resolve, Palette};
 use super::super::util::colorref;
 use super::Table;
 use crate::scroll_indicator::{Bar, Extent, Track};
+use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DrawTextW, GetTextMetricsW, SelectObject, SetBkMode, SetTextColor,
-    DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, TEXTMETRICW,
-    TRANSPARENT,
-};
-use windows::Win32::Graphics::Gdi::{
-    InvalidateRect, MapWindowPoints, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE,
+    CreateRoundRectRgn, DrawTextW, GetTextMetricsW, InvalidateRect, MapWindowPoints, RedrawWindow,
+    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+    DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT,
+    DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -74,7 +71,7 @@ pub(in super::super) struct Look {
 }
 
 /// Make table `t`'s look for `dpi` from its theme (or keep it).
-pub(super) fn ensure_look(shared: &Shared, t: &mut Table, dpi: u32) {
+pub(super) fn ensure_look(shared: &Win32Content, t: &mut Table, dpi: u32) {
     if t.look.as_ref().is_some_and(|l| l.dpi == dpi) {
         return;
     }
@@ -101,7 +98,7 @@ pub(super) fn ensure_look(shared: &Shared, t: &mut Table, dpi: u32) {
 }
 
 fn look_from(
-    shared: &Shared,
+    shared: &Win32Content,
     theme: &ThemeSnapshot,
     dpi: u32,
     header: bool,
@@ -113,10 +110,10 @@ fn look_from(
     digits.figures = aluminium_core::protocol::Figures::Tabular;
     let footnote = theme.type_style(TextRole::Footnote);
     let (title, title_digits, detail, head) = (
-        make_font(shared, &body, dpi),
-        make_font(shared, &digits, dpi),
-        make_font(shared, &footnote, dpi),
-        make_font(shared, &body, dpi),
+        make_font(&shared.kit, &body, dpi),
+        make_font(&shared.kit, &digits, dpi),
+        make_font(&shared.kit, &footnote, dpi),
+        make_font(&shared.kit, &body, dpi),
     );
     let step = |f: HFONT| line_height(f).max(1);
     let (title_step, detail_step, header_step) =
@@ -347,7 +344,7 @@ struct RowColors {
 // ---------------------------------------------------------------------------
 
 /// Paint the table window into `hdc`.
-pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
+pub(super) fn paint_table(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let Some(id) = super::table_of(shared, hwnd) else {
         return;
     };
@@ -359,7 +356,7 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
         };
         (
             super::super::behind::behind_whole(&st, id),
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
         )
     };
     let _ = super::with(shared, id, |t| ensure_look(shared, t, dpi));
@@ -523,7 +520,7 @@ pub(super) fn table_marks(
 // ---------------------------------------------------------------------------
 
 /// Paint the body window into `hdc`.
-pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
+pub(super) fn paint_body(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let Some(id) = super::table_of(shared, hwnd) else {
         return;
     };
@@ -533,7 +530,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     let (mut behind, palette) = match shared.state.try_borrow() {
         Ok(st) => (
             super::super::behind::behind_whole(&st, id),
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
         ),
         Err(_) => return,
     };
@@ -604,10 +601,10 @@ pub(super) enum RingAt {
 }
 
 /// Table `id`'s ring. Its theme is read: not while tables are borrowed.
-fn ring(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
+fn ring(shared: &Win32Content, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
     let on = super::read(shared, id, |t| t.state.look.as_ref().map(|l| l.background)).flatten();
     let on = on.map_or(palette.face(), |c| {
-        super::super::widgets::composite(resolve(c, palette), palette.face())
+        super::super::palette::composite(resolve(c, palette), palette.face())
     });
     Ring::of(shared, id, palette, dpi, on)
 }
@@ -706,7 +703,7 @@ fn host_strips(
 /// Keep what the body painted under its hosted cells for their own
 /// backgrounds (`behind.rs`), and repaint the hosts on a row whose fill
 /// changed (a hover, a selection).
-fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
+fn record_fills(shared: &Win32Content, t: &Table, palette: Palette) {
     use super::super::state::CellFills;
     let Some(look) = t.state.look.as_ref() else {
         return;
@@ -727,12 +724,18 @@ fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
     let Ok(mut st) = shared.state.try_borrow_mut() else {
         return;
     };
-    let old = st.cell_fills.get(&t.id.0).cloned().unwrap_or_default();
+    let old = st
+        .content
+        .cell_fills
+        .get(&t.id.0)
+        .cloned()
+        .unwrap_or_default();
     if old == fills {
         return;
     }
     let all = old.background != fills.background;
     let stale: Vec<HWND> = st
+        .content
         .widgets
         .values()
         .filter(|w| match w.parent {
@@ -743,7 +746,7 @@ fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
         })
         .map(|w| w.hwnd)
         .collect();
-    st.cell_fills.insert(t.id.0, fills);
+    st.content.cell_fills.insert(t.id.0, fills);
     drop(st);
     for hwnd in stale {
         // SAFETY: live child windows of this thread.

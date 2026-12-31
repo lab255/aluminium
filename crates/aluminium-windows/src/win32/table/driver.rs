@@ -7,9 +7,9 @@ use std::rc::Rc;
 use aluminium_core::inspect::{PresentedFrame, TableRowSnapshot, TableSelectionSnapshot};
 use aluminium_core::protocol::WidgetId;
 
-use super::super::state::Shared;
 use super::{read, table_dpi, with};
 use crate::logic::to_px;
+use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -23,14 +23,14 @@ fn missing(id: WidgetId) -> String {
 }
 
 pub(in super::super) fn rows(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
 ) -> Result<Vec<TableRowSnapshot>, String> {
     read(shared, id, |t| t.state.snapshot_rows()).ok_or_else(|| missing(id))
 }
 
 pub(in super::super) fn selection(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
 ) -> Result<TableSelectionSnapshot, String> {
     read(shared, id, |t| {
@@ -39,12 +39,15 @@ pub(in super::super) fn selection(
     .ok_or_else(|| missing(id))
 }
 
-pub(in super::super) fn rows_in_view(shared: &Shared, id: WidgetId) -> Result<Vec<u32>, String> {
+pub(in super::super) fn rows_in_view(
+    shared: &Win32Content,
+    id: WidgetId,
+) -> Result<Vec<u32>, String> {
     read(shared, id, |t| t.state.rows_in_view()).ok_or_else(|| missing(id))
 }
 
 pub(in super::super) fn presented(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
 ) -> Result<Vec<PresentedFrame>, String> {
     with(shared, id, |t| t.state.take_frames()).ok_or_else(|| missing(id))
@@ -52,7 +55,7 @@ pub(in super::super) fn presented(
 
 /// Where table `id` is scrolled to, for an error: its offset, how far it
 /// goes and its height, points, and the rows in view.
-pub(in super::super) fn scrolled(shared: &Shared, id: WidgetId) -> Result<String, String> {
+pub(in super::super) fn scrolled(shared: &Win32Content, id: WidgetId) -> Result<String, String> {
     read(shared, id, |t| {
         let rows = t.state.rows_in_view();
         format!(
@@ -69,7 +72,10 @@ pub(in super::super) fn scrolled(shared: &Shared, id: WidgetId) -> Result<String
 
 /// The windows that decide where a wheel over table `id` goes, for an error:
 /// the one under the middle of its rows, and the one in the foreground.
-pub(in super::super) fn wheel_goes_to(shared: &Shared, id: WidgetId) -> Result<String, String> {
+pub(in super::super) fn wheel_goes_to(
+    shared: &Win32Content,
+    id: WidgetId,
+) -> Result<String, String> {
     use super::super::driver_front::describe_window;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
     let body = read(shared, id, |t| t.body).ok_or_else(|| missing(id))?;
@@ -98,7 +104,7 @@ pub(in super::super) fn wheel_goes_to(shared: &Shared, id: WidgetId) -> Result<S
 /// selection indicator and any hosted view); `Err` when the row is not in
 /// view.
 pub(in super::super) fn row_point(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
     index: u32,
 ) -> Result<(POINT, HWND), String> {
@@ -136,7 +142,11 @@ pub(in super::super) fn row_point(
 
 /// Where table `id` stands against scrolling row `top` to its top edge:
 /// `Ok(true)` when it is there.
-pub(in super::super) fn at_top(shared: &Shared, id: WidgetId, top: u32) -> Result<bool, String> {
+pub(in super::super) fn at_top(
+    shared: &Win32Content,
+    id: WidgetId,
+    top: u32,
+) -> Result<bool, String> {
     read(shared, id, |t| {
         let offset = t.state.offset();
         let target = t.state.top_of(top).min(t.state.max_offset());
@@ -152,13 +162,13 @@ pub(in super::super) fn at_top(shared: &Shared, id: WidgetId, top: u32) -> Resul
 /// table keeps what does not make a whole pixel). `Ok(false)` when the
 /// table cannot move closer.
 pub(in super::super) fn wheel_toward(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     top: u32,
 ) -> Result<bool, String> {
     let dpi = table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
-    let lines = super::super::procs::wheel_scroll_lines();
+    let lines = super::super::widget_procs::wheel_scroll_lines();
     if lines == 0 {
         return Err("the system scrolls no lines a wheel notch".into());
     }

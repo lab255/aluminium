@@ -25,18 +25,19 @@
 //! and the app's answer to the first be a dialog: the second is not told
 //! ([`too_late`]). That holds when the dialog is gone again by then: what the
 //! user did before it is not done after it. So an input that goes on after the
-//! app was told of it asks whether one came since it [`Began`].
+//! app was told of it asks whether one came since it [`Began`] (`modals.rs`).
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, ModalToolbar, PointerPhase, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
 
-use super::focus::{can_take_focus, focus_owner, focus_window};
-use super::keyboard::{behind_modal, over_toolbar, topmost_modal};
-use super::state::{Shared, State};
+use super::modals::Began;
+use super::state::State;
 use super::util::key;
+use super::widget_focus::{can_take_focus, focus_owner, focus_window};
+use super::widget_keys::{behind_modal, topmost_modal};
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -69,87 +70,54 @@ struct Control {
     widget: Option<WidgetId>,
 }
 
-/// The modal surfaces that came, counted.
-#[derive(Default)]
-pub(super) struct Came {
-    count: Cell<u64>,
-    /// By window, the count as the last one came there.
-    last: RefCell<HashMap<u32, u64>>,
-    /// The same of those that leave the toolbar nothing (`Prop::ModalToolbar`).
-    last_over_bar: RefCell<HashMap<u32, u64>>,
-    /// Those that were shown as the last batch ended.
-    shown: RefCell<HashSet<u64>>,
-}
-
-impl Came {
-    /// A batch is applied: count the modal surfaces it showed.
-    fn note(&self, st: &State) {
-        let mut shown = self.shown.borrow_mut();
-        if st.modals.is_empty() && shown.is_empty() {
-            return;
-        }
-        let mut now = HashSet::new();
-        for id in &st.modals {
-            let Some(w) = st.widgets.get(id) else {
-                continue;
-            };
-            // SAFETY: a plain query.
-            if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
-                continue;
-            }
-            if !shown.contains(id) {
-                self.count.set(self.count.get() + 1);
-                let came = (w.window.0, self.count.get());
-                self.last.borrow_mut().extend([came]);
-                if !ModalToolbar::lets_through(Some(w.modal_toolbar), false) {
-                    self.last_over_bar.borrow_mut().extend([came]);
-                }
-            }
-            now.insert(*id);
-        }
-        *shown = now;
+/// A batch is applied: count the modal surfaces it showed.
+fn note_came(shared: &Win32Content, st: &State) {
+    let mut shown = shared.modals_shown.borrow_mut();
+    if st.content.modals.is_empty() && shown.is_empty() {
+        return;
     }
+    let mut now = HashSet::new();
+    for id in &st.content.modals {
+        let Some(w) = st.content.widgets.get(id) else {
+            continue;
+        };
+        // SAFETY: a plain query.
+        if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
+            continue;
+        }
+        if !shown.contains(id) {
+            shared.shell.modal_came(w.window, w.modal_toolbar);
+        }
+        now.insert(*id);
+    }
+    *shown = now;
 }
-
-/// When an input began: how many modal surfaces had come by then.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Began(u64);
 
 impl Began {
-    pub(super) fn now(shared: &Shared) -> Self {
-        Began(shared.came.count.get())
-    }
-
     /// Whether the input still goes on on `hwnd`: that is [`in_reach`], and
     /// no modal surface came to its window since, gone again or not.
-    pub(super) fn goes_on(self, shared: &Shared, hwnd: HWND) -> bool {
+    pub(super) fn goes_on(self, shared: &Win32Content, hwnd: HWND) -> bool {
         // SAFETY: a plain query.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         let state = shared.state.try_borrow();
         state.is_ok_and(|st| {
-            let window = st.window_ids.get(&key(root));
+            let window = st.shell.window_ids.get(&key(root));
             !is_covered(shared, &st, hwnd) && !window.is_some_and(|w| self.is_over(shared, *w))
         })
     }
 
-    /// Whether a modal surface came to `window` since.
-    fn is_over(self, shared: &Shared, window: WindowId) -> bool {
-        let last = shared.came.last.borrow();
-        last.get(&window.0).is_some_and(|at| *at > self.0)
-    }
-
     /// Whether what the user did to widget `id` is from before a modal surface
     /// that came over it.
-    pub(super) fn is_late(self, shared: &Shared, st: &State, id: WidgetId) -> bool {
-        let window = st.widgets.get(&id.0).map(|w| w.window);
+    pub(super) fn is_late(self, shared: &Win32Content, st: &State, id: WidgetId) -> bool {
+        let window = st.content.widgets.get(&id.0).map(|w| w.window);
         behind_modal(st, id) || window.is_some_and(|w| self.is_over(shared, w))
     }
 }
 
 /// Whether `hwnd`, in one of the session's windows, is behind a modal
 /// surface: it is (in) a widget there, or in the command bar.
-fn is_covered(shared: &Shared, st: &State, hwnd: HWND) -> bool {
-    if st.modals.is_empty() {
+fn is_covered(shared: &Win32Content, st: &State, hwnd: HWND) -> bool {
+    if st.content.modals.is_empty() {
         return false;
     }
     // A scroll bar's thumb is beside what it scrolls, not in it.
@@ -157,27 +125,25 @@ fn is_covered(shared: &Shared, st: &State, hwnd: HWND) -> bool {
     if let Some(id) = owner {
         return behind_modal(st, id);
     }
-    let mut windows = st.windows.iter();
-    let bar = windows.find(|(_, w)| w.bar.as_ref().is_some_and(|b| b.contains(hwnd)));
-    bar.is_some_and(|(id, _)| {
-        let window = WindowId(*id);
-        topmost_modal(st, window).is_some() && super::command_bar::blocked(shared, window)
-    })
+    shared
+        .shell
+        .strip_window(hwnd)
+        .is_some_and(|window| topmost_modal(st, window).is_some() && shared.shell.blocked(window))
 }
 
 /// Whether the keyboard may go to `hwnd`: no modal surface is over it. What
 /// cannot be checked, with the state borrowed, may not.
-pub(super) fn in_reach(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn in_reach(shared: &Win32Content, hwnd: HWND) -> bool {
     let state = shared.state.try_borrow();
     state.is_ok_and(|st| !is_covered(shared, &st, hwnd))
 }
 
 /// Whether the user may change control `hwnd` now, directly or through
 /// assistive technology: it is enabled, as is its window
-/// ([`usable`](super::procs::usable)), and it is [`in_reach`]. Asked where the
+/// ([`usable`](super::window::usable)), and it is [`in_reach`]. Asked where the
 /// change is made; the app's own do not ask.
-pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
-    super::procs::usable(hwnd) && in_reach(shared, hwnd)
+pub(super) fn may_change(shared: &Win32Content, hwnd: HWND) -> bool {
+    super::window::usable(hwnd) && in_reach(shared, hwnd)
 }
 
 /// A batch is applied, and what it asks the focus for has not got it yet. What
@@ -185,10 +151,10 @@ pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
 /// be about to take the focus, with which a field would commit what is being
 /// composed. And what is set aside and can have the focus no more has lost it,
 /// in the windows that are not active too.
-pub(super) fn dialog_came(shared: &Rc<Shared>) {
-    shared.came.note(&shared.state.borrow());
+pub(super) fn dialog_came(shared: &Rc<Win32Content>) {
+    note_came(shared, &shared.state.borrow());
     forget_unusable(shared);
-    if shared.state.borrow().modals.is_empty() {
+    if shared.state.borrow().content.modals.is_empty() {
         return;
     }
     // SAFETY: plain queries.
@@ -212,13 +178,13 @@ pub(super) fn dialog_came(shared: &Rc<Shared>) {
 
 /// What is set aside and was disabled, hidden or removed has lost the focus
 /// for good: enabled again it does not have it back.
-fn forget_unusable(shared: &Shared) {
+fn forget_unusable(shared: &Win32Content) {
     let st = shared.state.borrow();
     for aside in shared.set_aside.borrow_mut().iter_mut() {
-        let root = st.windows.get(&aside.window.0).map(|w| w.hwnd);
-        aside.control = aside
-            .control
-            .filter(|control| root.is_some_and(|root| still_usable(&st, root, *control).is_some()));
+        let root = st.shell.windows.get(&aside.window.0).map(|w| w.hwnd);
+        aside.control = aside.control.filter(|control| {
+            root.is_some_and(|root| still_usable(shared, &st, root, *control).is_some())
+        });
     }
 }
 
@@ -227,7 +193,7 @@ fn forget_unusable(shared: &Shared) {
 /// an event before it opened one. Only what changed nothing here, so that the
 /// app and the control do not come to differ; a change is asked for before it is
 /// made.
-pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
+pub(super) fn too_late(shared: &Win32Content, began: Began, event: &Event) -> bool {
     let st = shared.state.borrow();
     let late = |id: WidgetId| began.is_late(shared, &st, id);
     if let Event::Pointer(press) = event {
@@ -254,11 +220,6 @@ pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
         | Event::CellText { id, .. }
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
-        Event::ToolbarAction { window, .. } => {
-            let last = shared.came.last_over_bar.borrow();
-            !ModalToolbar::lets_through(over_toolbar(&st, *window), false)
-                || last.get(&window.0).is_some_and(|at| *at > began.0)
-        }
         _ => false,
     }
 }
@@ -274,7 +235,7 @@ enum Step {
 /// Set aside the control with the focus when it is behind a modal surface, or
 /// give the focus back to the one that was, when it no longer is. The other
 /// windows have their turn when they have the focus.
-pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
+pub(super) fn keep_in_reach(shared: &Rc<Win32Content>) {
     // SAFETY: a plain query.
     let focus = unsafe { GetFocus() };
     // Only a batch, or the focus moving, changes the answer.
@@ -288,24 +249,24 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
-        aside.retain(|aside| st.windows.contains_key(&aside.window.0));
-        if st.modals.is_empty() && aside.is_empty() {
+        aside.retain(|aside| st.shell.windows.contains_key(&aside.window.0));
+        if st.content.modals.is_empty() && aside.is_empty() {
             return;
         }
-        !st.modals.is_empty()
+        !st.content.modals.is_empty()
     };
     if covered {
         // Before the focus: a menu that has a page's gives it back.
-        super::menus::close_out_of_reach(shared);
+        shared.shell.hidden();
     }
-    if super::drawn_menu::borrows_focus(shared) || super::drawn_menu_bar::borrows_focus(shared) {
+    if shared.shell.has_lent() {
         return;
     }
     let step = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
         };
-        let Some(window) = st.window_ids.get(&key(root)).copied() else {
+        let Some(window) = st.shell.window_ids.get(&key(root)).copied() else {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
@@ -320,7 +281,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
         };
         let (now, step) = if focus == root {
             let control = was.and_then(|was| was.control);
-            let control = control.and_then(|control| still_usable(&st, root, control));
+            let control = control.and_then(|control| still_usable(shared, &st, root, control));
             match (control, modal) {
                 (Some(control), Some(modal)) if is_covered(shared, &st, control.hwnd) => {
                     let control = Some(control);
@@ -343,8 +304,8 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             // SAFETY: plain queries, on a window that may be gone.
             let usable = |hwnd: &HWND| unsafe {
                 IsChild(root, *hwnd).as_bool()
-                    && super::procs::usable(*hwnd)
-                    && super::procs::is_shown_in(root, *hwnd)
+                    && super::window::usable(*hwnd)
+                    && super::window::is_shown_in(root, *hwnd)
                     && !is_covered(shared, &st, *hwnd)
             };
             let within = first.and_then(|first| first.within).filter(usable);
@@ -386,7 +347,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
 fn control_at(st: &State, focus: HWND) -> Control {
     let widget = focus_owner(st, focus);
     let page = widget
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .filter(|w| w.kind == WidgetKind::WebView);
     Control {
         // The page's own window is the browser's.
@@ -397,13 +358,22 @@ fn control_at(st: &State, focus: HWND) -> Control {
 
 /// `control` of window `root` as it can have the focus now, unless it was
 /// disabled or hidden meanwhile, or is gone: then it has lost the focus.
-fn still_usable(st: &State, root: HWND, control: Control) -> Option<Control> {
+fn still_usable(
+    shared: &Win32Content,
+    st: &State,
+    root: HWND,
+    control: Control,
+) -> Option<Control> {
     let Control { hwnd, widget } = control;
     // SAFETY: plain queries, on a window that may be gone.
     let live = |hwnd| unsafe { IsChild(root, hwnd).as_bool() && IsWindowEnabled(hwnd).as_bool() };
     match widget {
         Some(id) => {
-            let w = st.widgets.get(&id.0).filter(|_| can_take_focus(st, id))?;
+            let w = st
+                .content
+                .widgets
+                .get(&id.0)
+                .filter(|_| can_take_focus(st, id))?;
             let same = live(hwnd) && focus_owner(st, hwnd) == Some(id);
             // A radio group's is the row chosen by now: Windows chooses the
             // one that gets the focus.
@@ -414,16 +384,15 @@ fn still_usable(st: &State, root: HWND, control: Control) -> Option<Control> {
             Some(Control { hwnd, widget })
         }
         None => {
-            let mut bars = st.windows.values().filter_map(|w| w.bar.as_ref());
-            let shown = live(hwnd) && super::procs::is_shown_in(root, hwnd);
-            (shown && bars.any(|bar| bar.contains(hwnd))).then_some(control)
+            let shown = live(hwnd) && super::window::is_shown_in(root, hwnd);
+            (shown && shared.shell.strip_window(hwnd).is_some()).then_some(control)
         }
     }
 }
 
 /// `focus` is about to lose the focus to a dialog: what it is composing is
 /// cancelled, and its own menu closes, whose Paste goes to it directly.
-fn leave(shared: &Shared, focus: HWND) {
+fn leave(shared: &Win32Content, focus: HWND) {
     let mut thread = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
@@ -438,7 +407,7 @@ fn leave(shared: &Shared, focus: HWND) {
     }
     // Before the focus goes, when the field would take the text. A field that
     // composes nothing is not touched: the user can undo in it after.
-    if super::keyboard::composing_focus(shared) {
+    if super::offer::composing(shared) || shared.shell.strip_composing() {
         super::input_method::cancel(focus);
     }
 }
@@ -447,12 +416,12 @@ fn leave(shared: &Shared, focus: HWND) {
 /// that is behind a modal surface, and so has it once nothing is over it.
 /// What is set aside already stays as it is. Where something in the dialog has
 /// the focus the core keeps the request, and gives it after.
-pub(super) fn ask(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
+pub(super) fn ask(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
     if !is_covered(shared, &st, hwnd) {
         return false;
     }
-    let Some(window) = st.widgets.get(&id.0).map(|w| w.window) else {
+    let Some(window) = st.content.widgets.get(&id.0).map(|w| w.window) else {
         return true;
     };
     let Some(modal) = topmost_modal(&st, window) else {
@@ -487,8 +456,8 @@ pub(super) fn ask(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
 
 /// The widget of the window `root` that is set aside, which has the focus for
 /// the core still.
-pub(super) fn focused(shared: &Shared, st: &State, root: HWND) -> Option<WidgetId> {
-    let window = st.window_ids.get(&key(root))?;
+pub(super) fn focused(shared: &Win32Content, st: &State, root: HWND) -> Option<WidgetId> {
+    let window = st.shell.window_ids.get(&key(root))?;
     let all = shared.set_aside.borrow();
     let aside = all.iter().find(|aside| aside.window == *window)?;
     aside.control?.widget
@@ -496,7 +465,7 @@ pub(super) fn focused(shared: &Shared, st: &State, root: HWND) -> Option<WidgetI
 
 /// Whether a control of `window` is set aside: activated, the window has the
 /// focus itself.
-pub(super) fn holds(shared: &Shared, window: WindowId) -> bool {
+pub(super) fn holds(shared: &Win32Content, window: WindowId) -> bool {
     let all = shared.set_aside.borrow();
     all.iter()
         .any(|aside| aside.window == window && aside.control.is_some())
