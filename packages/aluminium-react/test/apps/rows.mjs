@@ -52,8 +52,8 @@ if (params.get('with') === 'ui') {
 } else {
   const React = await import('react');
   const kit = await import('@aluminium/react');
-  const { createElement: h, Component, createContext, StrictMode, Suspense, use, useEffect, useRef, useState } = React;
-  const { Button, EmptyState, flushSync, HStack, List, Text, TextInput, ThemeScope, useSignal } = kit;
+  const { Activity, createElement: h, Component, createContext, StrictMode, Suspense, use, useEffect, useRef, useState } = React;
+  const { Button, EmptyState, flushSync, HStack, List, Text, TextInput, ThemeScope, useSignal, VStack } = kit;
   const Around = createContext('nothing');
   const answer = Promise.withResolvers();
 
@@ -85,6 +85,15 @@ if (params.get('with') === 'ui') {
   function Waits({ item }) {
     return `${item.name} ${item.waits ? use(answer.promise) : 'now'}`;
   }
+  /** The same without a boundary of its own, and with a count. */
+  function Asks({ item, mark }) {
+    if (item.waits) use(answer.promise);
+    return h(Count, { item, mark });
+  }
+  function Loading() {
+    log.push('loading');
+    return h(Text, null, 'loading');
+  }
   const Reads = ({ item }) => `${use(Around)} ${useSignal(word)} ${item.name}`;
   class Boundary extends Component {
     state = { error: null };
@@ -108,6 +117,7 @@ if (params.get('with') === 'ui') {
     themed: (it) => h(ThemeScope, { theme: 'fluent' }, h(Button, { label: `t${it.id}` })),
     bad: (item) => h(Bad, { item }),
     kept: (item) => h(Boundary, null, h(Bad, { item })),
+    asks: (item) => h(Asks, { item, mark: remember() }),
     waits: (item) => h(Suspense, { fallback: 'waiting' }, h(Waits, { item })),
     throws(it) {
       if (it.bad) throw new Error(`no accessory for ${it.name}`);
@@ -124,7 +134,7 @@ if (params.get('with') === 'ui') {
     api.again = () => flushSync(() => again((n) => n + 1));
     api.scrollTo = (key) => ref.current.scrollTo(key, 'start');
     api.handle = () => ref.current;
-    const { row, accessory, inline, selection, multiSelection, items, onSelect, menu, empty, around, listKey, shown = true, takes, ...others } = p;
+    const { row, accessory, inline, selection, multiSelection, items, onSelect, menu, empty, around, listKey, shown = true, beside, hides = false, ...others } = p;
     const props = { ...others, ref, rowKey: (it) => it.id, items: items === 'store' ? store : items, row: inline ? (it) => ROWS[row](it) : ROWS[row], contextMenu: MENUS[menu] };
     props.accessory = inline ? (it) => ACCESSORIES[accessory](it) : ACCESSORIES[accessory];
     if (selection !== undefined) props.selection = selection === 'signal' ? chosen : selection;
@@ -138,7 +148,10 @@ if (params.get('with') === 'ui') {
     props.onActivate = (keys) => log.push(`open ${keys}`);
     if (empty) props.empty = h(EmptyState, { title: 'Nothing here' });
     rendered++;
-    return h(Around, { value: around ?? 'nothing' }, shown && h(Boundary, null, h(List, { key: listKey, ...props })));
+    const list = shown && h(Activity, { mode: hides ? 'hidden' : 'visible' }, h(Boundary, null, h(List, { key: listKey, ...props })));
+    // `beside`: under a <Suspense> with something else, which may wait.
+    const under = beside === undefined ? list : h(VStack, null, h(Suspense, { fallback: h(Loading) }, list, h(Waits, { item: { name: 'beside', waits: beside } })));
+    return h(Around, { value: around ?? 'nothing' }, under);
   }
   const root = kit.run({ title: 'Rows', width: 400, height: 300 }, params.has('strict') ? h(StrictMode, null, h(App)) : h(App));
   Object.assign(api, {

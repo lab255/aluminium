@@ -13,6 +13,14 @@ const seen = (s) => {
   const native = new Map(widgets.map((w) => [w.id, typeof w.parent === 'string']));
   return native.size === 0 || ![...native.values()].includes(true) ? shown(s) : widgets.map(({ id, parent, ...w }) => JSON.stringify({ ...w, in: typeof parent === 'string' ? /row: \w+\((\d+)\)/.exec(parent)[1] : Object.keys(parent) })).sort();
 };
+/** Whether `text` is on screen: neither it nor what it is in is hidden. */
+const shows = (s, text) => {
+  const all = new Map(widgets(s).map((w) => [w.id, w]));
+  const hidden = (w) => w !== undefined && (w.hidden || Object.values(w.parent).some((id) => hidden(all.get(id))));
+  return [...all.values()].some((w) => w.text === text && !hidden(w));
+};
+/** The timer with which a list hears that the core has asked for all that it wants. */
+const timer = (s) => s.act({ cmd: 'timers', ms: 1 });
 const table = (s) => s.command({ cmd: 'table' });
 const select = (s, index, modifiers) => s.act({ cmd: 'row', index, do: 'click', ...(modifiers && { modifiers }) });
 /** The app's log since the last call, but for the renders and effects of cells unless they are asked for. */
@@ -242,6 +250,41 @@ test('several can be selected: said by the app, by a first value, by the mode', 
   await sound(both);
 });
 
+test('from any way to say the selection to any other', async () => {
+  const none = { selection: undefined, multiSelection: undefined, defaultSelection: undefined, defaultMultiSelection: undefined };
+  // What each shows, and what the user's row 1 makes of it.
+  const WAYS = {
+    nothing: [{}],
+    value: [{ selection: 3 }, [2]],
+    'no row': [{ selection: null }, []],
+    'a first value': [{ defaultSelection: 3 }],
+    several: [{ multiSelection: [3, 4] }, [2, 3]],
+    'none of several': [{ multiSelection: [] }, []],
+    'first values': [{ defaultMultiSelection: [3, 4] }],
+  };
+  const firsts = { 'a first value': [2], 'first values': [2, 3] };
+  for (const [from, [before, was]] of Object.entries(WAYS)) {
+    for (const [to, [after, is]] of Object.entries(WAYS)) {
+      if (from === to) continue;
+      const what = `${from}, then ${to}`;
+      const s = await rows(before);
+      const first = was ?? firsts[from] ?? [];
+      assert.deepEqual(selected(s), first, what);
+      await s.app('set', { ...none, ...after });
+      assert.ok(!texts(s).some((t) => t.startsWith('caught')), `${what}: ${texts(s)}`);
+      // A first value that comes later counts for nothing.
+      const kept = to === 'a first value' || (to === 'nothing' && first.length < 2) ? first.slice(0, 1) : first;
+      assert.deepEqual(selected(s), is ?? kept, what);
+      await select(s, 1);
+      if (to !== 'nothing') assert.deepEqual(selected(s), is ?? [1], `${what}, and the user`);
+      await s.app('set', { ...none, ...before });
+      if (was) assert.deepEqual(selected(s), was, `${what}, and back`);
+      await sound(s);
+      await s.close();
+    }
+  }
+});
+
 test('a signal as the selection is written to, and followed', async () => {
   const s = await rows({ selection: 'signal', onSelect: 'hears' });
   await select(s, 2);
@@ -257,6 +300,30 @@ test('a signal as the selection is written to, and followed', async () => {
 
 // ---------------------------------------------------------------------------
 // Late events.
+
+test('late: a row that went before the app could answer leaves nothing in the core', async () => {
+  const s = await rows({ items: some(60) });
+  await s.app('set', { items: some(60).toReversed() });
+  await sound(s);
+  await s.app('set', { items: some(60).map((it) => ({ ...it, name: `m${it.id}` })) });
+  await sound(s);
+  for (const perAnswer of [1, 2, 4]) {
+    const fast = await rows({ items: some(1000) });
+    for (let i = 0; i < 24; i++) {
+      for (let k = 0; k < perAnswer; k++) fast.command({ cmd: 'scrollRows', top: ((i * perAnswer + k) * 37) % 900 });
+      await fast.settle();
+      await sound(fast);
+    }
+    // And with rows that say something else, so that their cells are taken over.
+    for (let i = 0; i < 6; i++) {
+      await queued(fast, [{ cmd: 'scrollRows', top: i * 12 }, () => fast.app('set', { items: some(1000).map((it) => ({ ...it, name: `${it.name}.${i}` })) }), { cmd: 'scrollRows', top: i * 12 + 30 }]);
+      await sound(fast);
+    }
+    await fast.app('set', { shown: false });
+    await sound(fast);
+    assert.equal((await fast.app('held')).cells, 0);
+  }
+});
 
 test('late: what the user pressed in a row that is gone is for nothing, in one that is there for its item', async () => {
   for (const asOne of [true, false]) {
@@ -304,6 +371,89 @@ test('Suspense in a row: the row waits by itself', async () => {
   await s.app('answer', 'done');
   await until(s, () => seen().includes('n2 done'), 'what it waited for');
   assert.deepEqual(seen(), ['n1 now', 'n2 done', 'n3 now', 'n4 now']);
+  await sound(s);
+});
+
+test('a row that waits has an empty cell: the list stays, and the Suspense around it hears nothing', async () => {
+  for (const buildRows of ['all', 'visible']) {
+    const s = await rows({ buildRows, accessory: 'asks', beside: false });
+    await s.act(click('+3'));
+    await did(s);
+    const titles = () => (buildRows === 'visible' ? table(s).rows.map((r) => [r.cells].flat().join()) : texts(s).filter((t) => /^(n\d|X)$/.test(t)));
+    // The place of each button, by its row.
+    const at = () => widgets(s).filter((w) => /^\+[134]$/.test(w.text ?? w.label ?? '')).map((w) => w.frame);
+    const before = at();
+    assert.equal(before.length, 3);
+    const waits = renamed(FOUR, 2, 'X').map((it) => ({ ...it, waits: it.id === 2 }));
+    const mark = await s.app('mark');
+    await s.app('set', { items: waits });
+    for (let i = 0; i < 20; i++) await s.settle();
+    assert.ok((await s.app('since', mark)).length <= 3, 'it goes round');
+    assert.deepEqual(cells(s), ['n1: 0', 'n3: 1', 'n4: 0']);
+    assert.equal(titles().length, 4);
+    assert.ok(titles()[1].includes('X') && texts(s).includes('beside now'), `${titles()} and ${texts(s)}`);
+    assert.deepEqual(at(), before, 'the others are where they were');
+    await sound(s);
+    await s.app('answer', 'done');
+    await until(s, () => cells(s).includes('X: 0'), 'what it waited for');
+    assert.deepEqual(cells(s), ['X: 0', 'n1: 0', 'n3: 1', 'n4: 0']);
+    assert.deepEqual(await did(s), [], 'nothing was loading');
+    await sound(s);
+  }
+});
+
+test('what is in the rows keeps its state while a Suspense around the list hides it', async () => {
+  for (const buildRows of ['all', 'visible']) {
+    const s = await rows({ buildRows, items: some(200), beside: false });
+    for (const label of ['+2', '+3', '+4']) await s.act(click(label));
+    await did(s);
+    const start = await s.app('held');
+    await s.app('set', { beside: true });
+    assert.ok(texts(s).includes('loading') && !shows(s, 'n1'), 'the list is hidden');
+    await sound(s);
+    // Behind it one goes and one says something else: React shows that with the list.
+    await s.app('set', { items: renamed(some(200), 4, 'X').filter((it) => it.id !== 3) });
+    await s.app('answer', 'done');
+    await until(s, () => texts(s).includes('beside done') && cells(s).length > 0, 'what was beside it');
+    await timer(s);
+    assert.ok(!texts(s).includes('loading'));
+    assert.deepEqual((await did(s, true)).filter((l) => /^(in|out) [1-4]$/.test(l)), ['out 3']);
+    for (const cell of ['n1: 0', 'n2: 1', 'X: 1']) assert.ok(cells(s).includes(cell), `${cell} in ${cells(s)}`);
+    assert.ok(!cells(s).some((c) => c.startsWith('n3:')));
+    await s.act(click('+2'));
+    assert.ok(cells(s).includes('n2: 2'));
+    await sound(s);
+    if (buildRows === 'all') continue;
+    // Only for that: afterwards what scrolls away goes, as before.
+    await s.act({ cmd: 'scrollRows', top: 100 });
+    assert.ok((await did(s, true)).includes('out 2'));
+    await s.act({ cmd: 'scrollRows', top: 0 });
+    assert.ok(cells(s).includes('n2: 0'), cells(s).join());
+    // One that is hidden again before the core has asked.
+    await s.act(click('+2'));
+    await s.app('set', { hides: true });
+    await s.app('hold');
+    for (const hides of [false, true, false]) await s.app('set', { hides });
+    await s.act({ cmd: 'timers', ms: 1 });
+    await s.app('release', false);
+    await timer(s);
+    assert.ok(cells(s).includes('n2: 1'), cells(s).join());
+    assert.equal((await s.app('held')).cells, start.cells);
+    await sound(s);
+  }
+});
+
+test('rows that are elsewhere when a Suspense around the list shows it again are not kept', async () => {
+  const s = await rows({ buildRows: 'visible', items: some(200), beside: false });
+  await s.app('set', { beside: true });
+  await did(s);
+  // What was at the top is at the end now, far from the screen.
+  await s.app('set', { items: some(200).toReversed() });
+  await s.app('answer', 'done');
+  await until(s, () => cells(s).includes('n200: 0'), 'the list');
+  await timer(s);
+  assert.ok((await did(s, true)).includes('out 2'));
+  assert.equal((await s.app('held')).cells, cells(s).length);
   await sound(s);
 });
 

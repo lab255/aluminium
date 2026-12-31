@@ -368,8 +368,9 @@ class Rows {
      *  forgotten with the next write or event of the user, or when the core has
      *  said all that it had to (see `answered`). */
     this.left = null;
-    /** Whether the timer that ends this runs. */
+    /** Whether the timer that ends this runs, and whether to start it again then. */
     this.waiting = false;
+    this.asked = false;
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
     /** Whether some of what changed here was not sent. */
@@ -713,7 +714,7 @@ class Rows {
     if (gone.length > 0) {
       if (!this.gone.selects && gone.every((key) => this.gone.keys.has(key))) {
         this.left = named(keys.filter((key) => this.byKey.has(key)));
-        if (!this.waiting) I.emitApart({ StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } });
+        if (!this.waiting) this.startTimer();
         this.waiting = true;
       }
       return true;
@@ -731,8 +732,20 @@ class Rows {
 
   /** The core has had the timer that `late` asked for, and so all before it. */
   answered() {
-    this.waiting = false;
+    this.waiting = this.asked;
+    if (this.asked) return void ((this.asked = false), this.startTimer());
     this.left = null;
+    this.how.cells?.host.answered();
+  }
+
+  /** Have `answered` run once the core has had what is queued now. */
+  ask() {
+    if (this.waiting) this.asked = true;
+    else this.startTimer();
+    this.waiting = true;
+  }
+  startTimer() {
+    I.emitApart({ StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } });
   }
 
   /** The user did `event` in the list. A double click on a row that is gone is
@@ -1229,18 +1242,29 @@ function buildCell(m, cell, id) {
     content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(typeof build === 'function' ? build() : build.show(entry, id)), m.win));
   });
   m.cells ??= new Map();
-  m.cells.set(cellName(cell), { scope, content });
+  const name = cellName(cell);
+  const held = { scope, content, attached: false };
+  m.cells.set(name, held);
   cells++;
-  if (content) I.emit({ AttachCell: { cell, content: content.id } });
+  if (!content) return;
+  // With all that is in it. The row may be gone in the core: that takes the
+  // cell out as it is attached, and what came later would be put nowhere.
+  const attach = () => {
+    if (held.attached || m.cells.get(name) !== held) return;
+    held.attached = true;
+    I.emit({ AttachCell: { cell, content: content.id } });
+  };
+  if (typeof build === 'function') attach();
+  else build.whenFilled(id, attach);
 }
 
-/** The core has released the cell, and removed what was in it. */
+/** The core has released the cell, and removed what was in it if it had that. */
 function endCell(m, name) {
   const held = m.cells?.get(name);
   if (!held) return;
   m.cells.delete(name);
   cells--;
-  if (held.content) I.forget(held.content);
+  if (held.content) (held.attached ? I.forget : I.remove)(held.content);
   I.dispose(held.scope, 'a cell');
 }
 

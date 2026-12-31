@@ -3942,7 +3942,8 @@ export const __renderer = Object.freeze({
    * The component `kind` with `props`, checked. Its children are not given. Of a
    * list, `cells` renders the views in its rows: `accessory(item)` gives what one
    * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
-   * row is on screen. `host.settled(cells, isRow)` hears that rows changed: by
+   * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
+   * that is there. `host.settled(cells, isRow)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says
    * that its row is still of the last item, as this one could not be shown.
@@ -4043,6 +4044,8 @@ export const __renderer = Object.freeze({
   /** Take out all that is in the node `id`, known here or not, and the nodes `also`. */
   empty: (id, also) => emit({ RemoveChildren: { id, also } }),
   focus: (m) => emit({ Focus: { id: m.id } }),
+  /** Have the `host` of the list `m` hear (`answered`) that the core has had what is queued now. */
+  askRows: (m) => m.rows?.ask(),
   /** Have `who` hear of what is sent and refused (see `outsider`). */
   watch(who) {
     outsider = who;
