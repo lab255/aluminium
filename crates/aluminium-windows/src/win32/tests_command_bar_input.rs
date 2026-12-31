@@ -268,19 +268,19 @@ fn a_dialog_may_leave_the_commands_alive() {
     let _serial = serial();
     let log = Log::default();
     let l = log.clone();
-    let another: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
-    let slot = another.clone();
     let app = App::new().window(
-        Window::new("Alive", move || {
-            let slot = slot.clone();
-            let open = Button::new("Open dialog").on_click(move || {
-                let slot = slot.clone();
-                ModalOverlay::new(OverlayPlacement::Center, move || {
-                    let slot = slot.clone();
-                    let more = Button::new("Another").on_click(move || {
-                        let text = || Text::new("Notice").into();
-                        let shown = show_modal_overlay(OverlayPlacement::Center, text);
-                        *slot.borrow_mut() = Some(shown);
+        Window::new("Alive", || {
+            let open = Button::new("Open dialog").on_click(|| {
+                ModalOverlay::new(OverlayPlacement::Center, || {
+                    let more = Button::new("Another").on_click(|| {
+                        let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                        let slot = handle.clone();
+                        let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+                            let slot = slot.clone();
+                            let close = move || slot.borrow().as_ref().unwrap().close();
+                            Button::new("Close").on_click(close).into()
+                        });
+                        *handle.borrow_mut() = Some(shown);
                     });
                     Column::new().padding(16.0).child(more).into()
                 })
@@ -343,9 +343,14 @@ fn a_dialog_may_leave_the_commands_alive() {
     driver.click_toolbar_item(W, add).unwrap();
     driver.pump(SETTLE);
     assert_eq!(log.borrow().len(), 2, "under a second dialog");
-    another.take().expect("the second dialog").close();
+    // Its own button closes it. (`close` called from here would reach the
+    // window only with the next event: no handler runs, so nothing flushes.)
+    driver.perform(nth(&driver, WidgetKind::Button, 2), NativeAction::Click);
     driver.pump(SETTLE);
     assert_eq!(dimmed(), (false, true));
+    driver.click_toolbar_item(W, add).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(log.borrow().len(), 3, "the second dialog is gone");
     assert!(driver.take_error().is_none());
 }
 
