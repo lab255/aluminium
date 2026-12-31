@@ -1968,7 +1968,16 @@ that widget until the `Up` of the same button:
 * If the capturing widget is hidden (itself or an ancestor), or the system
   takes the pointer away (the window loses key status, a system gesture
   begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
-  last reported position, and end the capture. No `Up` follows.
+  last reported position, and end the capture. No `Up` follows. The same if
+  it is disabled where the system sends nothing more to what is (GTK), or if
+  `PRESS` is taken out of its mask: every `Down` ends once, with an `Up` or a
+  `Cancel`. What a batch of the app's ends so is told once the batch is
+  applied, also if that batch undoes it again. (`Clickable(false)` leaves a
+  press that is reported to its `Up`, and no `Clicked` follows it, whatever
+  `Clickable` is by then.)
+  (Not yet everywhere: on AppKit and in `HeadlessUi`, `Clicked` still comes
+  where `Clickable` is off and on again before the release, and there and on
+  Win32 a press whose `PRESS` is taken out ends with its `Up`.)
 * If a modal surface (`Prop::Modal`) comes over the capturing widget, its
   capture ends in the same way, in the batch that shows the surface. The
   release reports nothing, not even once the surface has gone. A cell grid's
@@ -1979,6 +1988,46 @@ that widget until the `Up` of the same button:
   cancelled, or whose surface was hidden or destroyed while it was held,
   never reports `Clicked`, even if the surface is shown again before the
   release.
+
+**Touch.** A finger on what the backend takes presses for itself (surfaces,
+shapes, cell grids, and with them the lists, tables and sliders the core
+composes) follows one rule. A native control handles its own.
+
+* A *tap* is a press and a release of the primary button: `Down`, `Up` and
+  `Clicked`, by the same hit testing.
+* A *pan* that scrolls what the widget is in scrolls it, and is no press.
+  Where something scrolls, a press therefore waits until the finger has shown
+  what it does. It is reported, at the point where the finger came down, when
+  the finger lifts; when it moves in a direction nothing scrolls in, if the
+  widget takes drags (`DRAG`, a cell grid); or when it has been held still
+  for the platform's long press time and no context menu is there. Where
+  nothing scrolls, `Down` comes at once.
+* A *long press* opens the context menu where there is one, and is no press:
+  nothing is selected, activated or clicked when the finger lifts.
+* A press that was reported before a scroll or a menu takes the finger ends
+  with `Cancel`.
+* What the press is for may be hidden or disabled, or take no more presses,
+  while it waits: then nothing comes of the finger, no menu either, also if
+  that is back by the time it lifts.
+* There is one press at a time in a window, and the first input to come down
+  on such a widget has it: a finger from that moment on, also while its press
+  waits. Another that comes down on one meanwhile, a finger or the mouse, does
+  nothing for as long as it is down. A finger gives the window back when it
+  lifts, when a scroll or a menu takes it, and when its press ends. Each input
+  moves, ends and cancels its own press only.
+* Of the fingers the first counts until it lifts, also once a scroll has it.
+  While it is on such a widget, another on a native control *inside* that
+  widget does nothing either, and the platform's gestures hear nothing of it:
+  a second finger there would end the first one's long press. On a control
+  elsewhere in the window it works as always, its long press too.
+* Where the system has several seats, a finger is its seat's: what one seat's
+  fingers do ends nothing of another's.
+* A window that closes takes its fingers and its press with it.
+
+GTK sends fingers as events of their own, and the backend follows this rule
+(`touch.rs`). Windows turns a finger and a pen into mouse messages for a
+window that does not ask for them, a long press into a secondary click; the
+Win32 backend relies on that. A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
@@ -2668,8 +2717,8 @@ page may revoke its blob URL immediately. A plain blob or data URL still
 navigates normally. An app can also return `NavigationAnswer::Download`
 from `on_navigation`. Without `web_navigation_downloads` this denies the
 navigation. A download leaves the page in place and causes no load failure.
-On macOS 26, if a page starts several downloads in one turn of the event
-loop, WebKit may begin only the last one.
+Before macOS 27, if a page starts several downloads in one turn of the event
+loop, WebKit begins only the last one (measured on macOS 15 and 26).
 
 Any frame may ask. No path or result goes back to the page. Set `trusted`
 only for a main frame entitled to exchange messages with the app, and
@@ -2741,10 +2790,15 @@ WebView::new(url).on_download(move |request| {
   `NavigationAnswer::Download` from `on_navigation` for a same-origin URL.
   WebKit may already have sent the request before identifying a download
   by its response.
-  On macOS 26 a new download click from the main frame targeting itself
-  replaces the previous unconverted click's reservation. Check the new
-  click against its own limits. Keep separate reservations for subframes,
-  new windows and responses.
+  Before macOS 27 a new download click from the main frame targeting itself
+  replaces the previous unconverted click's reservation: of a turn's clicks
+  WebKit starts only the last, and refusing that one would lose them all.
+  Check the new click against its own limits. Keep separate reservations for
+  subframes, new windows and responses.
+  macOS 14 is not measured. If WebKit starts only the last click there too,
+  that one gets its slot, as on 15 and 26. If it starts each click, those
+  that find no free slot when they start are cancelled then, not refused
+  before. In either case downloads start, and no more than the limit run.
   Exchange each reservation for its transfer when it starts. Release
   abandoned reservations after a short grace period and on page changes,
   process exit or shutdown. Check capacity again for a late conversion
@@ -2753,6 +2807,18 @@ WebView::new(url).on_download(move |request| {
   app load but WebKit has yet to convert it to a download, the transfer
   can still start afterward if a slot is available. Configure limits and
   prompts with `DownloadLimits` and `DownloadStrings`.
+* Report every download that a page asked for and that never starts with
+  `WebDownloadsMissed`: reason `Limit` for what the backend refuses because
+  `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
+  what it allowed and the engine has not started within the grace period above
+  (2 s, and one more turn). A page change ends the reservation, not this wait,
+  since the transfer can still start. One that starts later than the grace
+  period is a download like any other, although it was reported. Collect them: one report for each reason
+  at most every 100 ms, with the count and the last one's URL, origin and
+  trust. Send nothing more once the view is destroyed or the app quits: the
+  app has ended these downloads itself, and nobody is left to hear of it.
+  If the app does not listen, the core writes a line with the count, reason
+  and origin, and not the URL, which may hold a token.
 * For `Save`, stage in a private replacement directory on the destination
   volume. On macOS verify quarantine before installing, adding it if
   necessary and failing if that fails. Move only the completed file.
@@ -3169,7 +3235,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 26: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 31: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3219,7 +3285,11 @@ because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
 and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 (W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
 `Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
-say more; backends see none of it.
+say more; backends see none of it. Version 27 (KB-4) adds
+`Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
+(WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
+Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
+Version 32 adds the capability `native_controls_preferred`.
 A message with any other version is refused
 with a version error.
 

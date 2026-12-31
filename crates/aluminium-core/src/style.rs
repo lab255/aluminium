@@ -105,6 +105,8 @@ pub struct Style {
     pub min_height: Dim,
     pub max_width: Dim,
     pub max_height: Dim,
+    /// 0 is a view that the app said nothing of: one that fills its space by
+    /// default does. `.flex_grow(0.0)` says that it does not.
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Dim,
@@ -137,7 +139,9 @@ pub struct Style {
     /// It fills the space left along its parent's main axis unless the app
     /// says otherwise: a size along that axis, or a grow factor of its own
     /// (`layout::fill_rest`).
-    pub(crate) fills: bool,
+    pub(crate) fills: Fills,
+    /// The app said the grow factor, and said 0 ([`Style::grow_said`]).
+    pub(crate) no_grow: bool,
     /// The native control this element stands in for (a themed control's
     /// outer surface): layout gives it that control's default width and
     /// minimum width from the platform's [`ControlMetrics`], and a window
@@ -321,6 +325,32 @@ impl std::fmt::Debug for Sizer {
     }
 }
 
+/// What a view does with the space left along its parent's main axis while the
+/// app says nothing of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Fills {
+    /// It has its content's size.
+    #[default]
+    No,
+    /// It grows from its content's size.
+    Rest,
+    /// It grows from nothing: what is beside it keeps its own size, however
+    /// much is in this view.
+    FromNothing,
+}
+
+impl Style {
+    /// The grow factor that the app said, if any: 0 too.
+    pub(crate) fn grow_said(&self) -> Option<f32> {
+        (self.flex_grow != 0.0 || self.no_grow).then_some(self.flex_grow)
+    }
+
+    pub(crate) fn say_grow(&mut self, grow: Option<f32>) {
+        self.flex_grow = grow.unwrap_or(0.0);
+        self.no_grow = grow == Some(0.0);
+    }
+}
+
 impl Default for Style {
     fn default() -> Self {
         Self {
@@ -348,7 +378,8 @@ impl Default for Style {
             wrap: false,
             text_align: TextAlign::Start,
             control_size: ControlSize::Regular,
-            fills: false,
+            fills: Fills::No,
+            no_grow: false,
             control_kind: None,
             tokens: None,
             absolute: None,

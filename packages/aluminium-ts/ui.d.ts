@@ -14,6 +14,7 @@ import type {
   Handle,
   InsetsValue,
   LengthValue,
+  DownloadsMissed,
   LoadFailure,
   MenuEntry,
   Size,
@@ -132,16 +133,18 @@ export interface CommonProps {
 
 /** How a component is placed in what holds it. */
 export interface LayoutProps {
-  width?: Dynamic<Size>;
-  height?: Dynamic<Size>;
+  width?: Dynamic<Size | undefined>;
+  height?: Dynamic<Size | undefined>;
   minWidth?: Dynamic<Size>;
   minHeight?: Dynamic<Size>;
   maxWidth?: Dynamic<Size>;
   maxHeight?: Dynamic<Size>;
   /** Space around it. */
   margin?: Dynamic<Edges>;
-  /** Its share of the space left along the stack (`true` for 1). */
-  grow?: Dynamic<number | boolean>;
+  /** Its share of the space left along the stack (`true` for 1). A view that
+   *  fills its space by default (a list, a table, a web view) does so while this
+   *  and its size along the stack are not given; 0 is given. */
+  grow?: Dynamic<number | boolean | undefined>;
   /** How much it gives way when the stack is too small. */
   shrink?: Dynamic<number>;
   /** Its own alignment across the stack. */
@@ -1357,6 +1360,8 @@ export interface WebViewProps extends CommonProps, LayoutProps {
   onMessage?: (text: string) => void;
   /** The page did not load. */
   onLoadFailed?: (failure: LoadFailure) => void;
+  /** Downloads that the page asked for will not come. Without a handler they are a line on stderr. */
+  onDownloadsMissed?: (missed: DownloadsMissed) => void;
   /** For acting on it from outside its props. */
   handle?: WebViewHandle;
 }

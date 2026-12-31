@@ -89,7 +89,7 @@ impl WebView {
             };
         }
         let mut el = Box::new(Element::new(ElementKind::WebView));
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.push_reactive(url, Prop::Url);
         Self { el, fallback: None }
     }
@@ -99,6 +99,24 @@ impl WebView {
     pub fn on_download(mut self, f: impl Fn(crate::DownloadRequest) + 'static) -> Self {
         super::chrome::supports(|c| c.web_downloads, "web_downloads", "web downloads");
         self.download_config().handler = Some(Rc::new(f));
+        self
+    }
+    /// Hear of downloads that the page asked for and that will not come:
+    /// more at once than [`download_limits`](Self::download_limits) allows,
+    /// or never started by the web engine (before macOS 27 it starts only
+    /// the last that a page begins in one turn). They are collected: at most
+    /// one call for each reason every 100 ms, with their count and the last
+    /// one's address, to offer that file again. What the engine did not
+    /// start is known about two seconds after it was asked for; rarely, it
+    /// starts such a file later still, and [`on_download`](Self::on_download)
+    /// hears of it.
+    ///
+    /// Without a handler each report is a line on stderr, and the user is
+    /// told nothing. Closing or removing the view, or quitting, ends the
+    /// reports still to come.
+    pub fn on_downloads_missed(mut self, f: impl Fn(crate::DownloadsMissed) + 'static) -> Self {
+        super::chrome::supports(|c| c.web_downloads, "web_downloads", "web downloads");
+        self.download_config().missed = Some(Rc::new(f));
         self
     }
     pub fn download_limits(mut self, limits: crate::DownloadLimits) -> Self {
@@ -378,7 +396,7 @@ impl LogView {
     pub fn new(handle: &LogHandle) -> Self {
         let native = super::chrome::supports(|c| c.log_view, "log_view", "a log view");
         let mut el = Box::new(Element::new(ElementKind::LogView));
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.interaction.focus_handle = Some(handle.0.focus.clone());
         Self {
             el,

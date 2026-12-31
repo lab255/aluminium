@@ -840,6 +840,11 @@ impl WebView {
         self.delegate.ivars().downloads.borrow().ended
     }
 
+    /// The reports of missed downloads, for the test driver.
+    pub fn missed_downloads_reported(&self) -> u64 {
+        self.delegate.ivars().downloads.borrow().missed_reported
+    }
+
     /// How many of the page's navigations the core refused, for a test
     /// driver.
     pub fn navigations_refused(&self) -> u32 {

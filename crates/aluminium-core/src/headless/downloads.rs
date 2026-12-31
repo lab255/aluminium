@@ -82,6 +82,14 @@ impl HeadlessUi {
         })));
         download
     }
+    /// The page in `id` asked for downloads that will not come.
+    pub fn miss_downloads(&mut self, id: WidgetId, missed: DownloadsMissed) {
+        assert_eq!(self.widgets[&id].kind, WidgetKind::WebView);
+        self.event(Event::WebDownloadsMissed {
+            id,
+            missed: Box::new(missed),
+        });
+    }
     pub fn download_answer(&self, download: u64) -> Option<&WebDownloadAnswer> {
         self.downloads.answers.get(&download)
     }

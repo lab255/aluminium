@@ -71,7 +71,7 @@ pub fn adapter(name: &str) -> Option<&'static Adapter> {
 /// How each composite event reaches an app: the event, the handler prop's
 /// name, the [`EventMask`](aluminium_core::tree::EventMask) bit that asks
 /// for it, the handler's parameters in TypeScript, and when it runs.
-pub const HANDLERS: [(&str, &str, &str, &str, &str); 24] = [
+pub const HANDLERS: [(&str, &str, &str, &str, &str); 25] = [
     (
         "DownloadRequested",
         "onDownload",
@@ -186,6 +186,13 @@ pub const HANDLERS: [(&str, &str, &str, &str, &str); 24] = [
         "CONTENT",
         "failure: LoadFailure",
         "The page did not load.",
+    ),
+    (
+        "DownloadsMissed",
+        "onDownloadsMissed",
+        "DOWNLOADS_MISSED",
+        "missed: DownloadsMissed",
+        "Downloads that the page asked for will not come. Without a handler they are a line on stderr.",
     ),
     (
         "DateChanged",
@@ -348,7 +355,7 @@ pub fn ui_types() -> String {
          // also writes the user's change back to a signal. Children that are `null`,\n\
          // `undefined` or `false` are left out.\n\n\
          import type {{\n  Alignment,\n  Bound,\n  Dynamic,\n  Edges,\n  Handle,\n  InsetsValue,\n  LengthValue,\n  \
-         LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
+         DownloadsMissed,\n  LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
          export {{ ThemeScope }} from './index.js';\n\n"
     );
     icons(&mut out);
@@ -493,16 +500,18 @@ export interface CommonProps {
 
 /** How a component is placed in what holds it. */
 export interface LayoutProps {
-  width?: Dynamic<Size>;
-  height?: Dynamic<Size>;
+  width?: Dynamic<Size | undefined>;
+  height?: Dynamic<Size | undefined>;
   minWidth?: Dynamic<Size>;
   minHeight?: Dynamic<Size>;
   maxWidth?: Dynamic<Size>;
   maxHeight?: Dynamic<Size>;
   /** Space around it. */
   margin?: Dynamic<Edges>;
-  /** Its share of the space left along the stack (`true` for 1). */
-  grow?: Dynamic<number | boolean>;
+  /** Its share of the space left along the stack (`true` for 1). A view that
+   *  fills its space by default (a list, a table, a web view) does so while this
+   *  and its size along the stack are not given; 0 is given. */
+  grow?: Dynamic<number | boolean | undefined>;
   /** How much it gives way when the stack is too small. */
   shrink?: Dynamic<number>;
   /** Its own alignment across the stack. */

@@ -18,6 +18,7 @@ import { basename, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
+import { COMPILER } from '../../aluminium-ts/host/jsx.js';
 import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS, newerThan } from '../../../.github/scripts/macos-oldest.mjs';
 import { windowsOf } from './windows-of.mjs';
@@ -217,6 +218,7 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     await ok(dir, tool, [...add, '@able.online/aluminium@next', `${hostName}@next`, '@able.online/aluminium-react@next', `react@${react}`]);
     await ok(dir, tool, [...add, dev, 'typescript@7.0.2', '@types/react@~19.3.0', types]);
     assert.ok(!asked.includes('aluminium'), `${tool} asked for the package of somebody else`);
+    assert.ok(!existsSync(join(dir, 'node_modules', 'oxc-transform')), 'the compiler comes only when it is asked for');
     const fetched = asked.filter((p) => p.startsWith('files/') && /-(darwin|linux|win32)-/.test(p));
     assert.deepEqual([...new Set(fetched)], [`files/@able.online-aluminium-${host}-${key}-${VERSION}.tgz`]);
     const text = readFileSync(join(dir, lock), 'utf8');
@@ -260,6 +262,16 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     assert.deepEqual(await say('app.ts'), [['count is 0'], ['count is 1'], 0]);
     assert.deepEqual(await say(tool === 'bun' ? 'react.tsx' : join('out', 'react.js')), [['count is 0', 'twice is 0'], ['count is 1', 'twice is 2'], 0]);
   });
+
+  if (host === 'node') {
+    test(`${tool}: a .tsx file runs with the compiler that Node asks for`, async () => {
+      const { code, out } = await sh(dir, runtime, ['clicks.ts', 'react.tsx']);
+      assert.notEqual(code, 0);
+      assert.ok(out.includes(`npm install --save-dev ${COMPILER}`), out);
+      await ok(dir, 'npm', ['install', '--no-audit', '--no-fund', '--save-dev', COMPILER]);
+      assert.deepEqual(JSON.parse(await ok(dir, runtime, ['clicks.ts', 'react.tsx'])), [['count is 0', 'twice is 0'], ['count is 1', 'twice is 2'], 0]);
+    });
+  }
 
   if (onScreen) {
     test(`${tool}: both apps open a real window, and end by themselves`, async () => {

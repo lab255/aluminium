@@ -36,11 +36,12 @@
 // others; { dev } what the dev session says to dev.js of the package.
 
 import { parentPort, workerData } from 'node:worker_threads';
-import { writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import { format } from 'node:util';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { inPackage, NAMES, PACKAGE, SPECIFIER } from './names.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { compileJsx, isJsx } from './jsx.js';
+import { fileOfPosition, inPackage, NAMES, PACKAGE, SPECIFIER } from './names.js';
 
 const { entry, aluminium, adapter, handle, state, capabilities, dev } = workerData;
 /** The runtime's own: in dev mode the app's reads a stack, to know whose it is. */
@@ -54,8 +55,11 @@ const HANDLED = 1;
 // would wait for the app to quit. Write synchronously to the file
 // descriptors instead, as the QuickJS host does.
 
+/** In dev mode, stacks with the places on disk: what is compiled has others. */
+let onDisk = (text) => text;
+
 function print(fd, args) {
-  const text = format(...args);
+  const text = onDisk(format(...args));
   try {
     writeSync(fd, text.endsWith('\n') ? text : `${text}\n`);
   } catch {
@@ -118,6 +122,9 @@ Object.assign(console, {
 // exits non-zero (the QuickJS host does the same).
 
 function describe(error) {
+  // What Bun finds in a file that it cannot read has no stack, and several of them come in one error.
+  const found = (error?.errors ?? [error]).filter((e) => e?.position?.file);
+  if (found.length > 0) return found.map(({ position: { file, line, column }, message }) => `${fileOfPosition(file)}:${line}:${column}: ${message}`).join('\n');
   if (error instanceof Error) return error.stack || String(error);
   if (typeof error === 'string') return error;
   try {
@@ -197,7 +204,29 @@ async function installResolver() {
       const url = inPackage(specifier, aluminium);
       return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
     },
+    load(url, context, nextLoad) {
+      const file = url.startsWith('file:') ? url.replace(/[?#].*$/, '') : '';
+      return isJsx(file) ? loadJsx(module, fileURLToPath(file)) : nextLoad(url, context);
+    },
   });
+}
+
+/** The module in `file`, whose stacks have the places of that file. */
+function loadJsx(module, file) {
+  // Only once there is such a file: it makes every stack dearer.
+  module.setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
+  let compiled;
+  try {
+    compiled = compileJsx(file, readFileSync(file, 'utf8'));
+  } catch (e) {
+    const { line, column } = e.place ?? {};
+    // Without the stack of the compiler, which is no help.
+    e.stack = line === undefined ? `${file}: ${e.message}` : `${file}:${line}:${column}: ${e.name}: ${e.message}`;
+    throw e;
+  }
+  const map = JSON.stringify({ ...compiled.map, sources: [pathToFileURL(file).href] });
+  const comment = `//# sourceMappingURL=data:application/json;base64,${Buffer.from(map).toString('base64')}`;
+  return { format: 'module', source: `${compiled.code}\n${comment}`, shortCircuit: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -309,15 +338,15 @@ parentPort.on('message', (message) => {
 async function startDev() {
   const { devHost } = await import('./dev.js');
   const { install } = await import(new URL('dev.js', aluminium).href);
-  return install(
-    await devHost({
-      ...dev,
-      aluminium,
-      adapter,
-      ask: (message) => JSON.parse(native.devAsk(dev.handle, JSON.stringify(message))),
-      reply: (json) => native.devReply(dev.handle, json),
-    }),
-  );
+  const host = await devHost({
+    ...dev,
+    aluminium,
+    adapter,
+    ask: (message) => JSON.parse(native.devAsk(dev.handle, JSON.stringify(message))),
+    reply: (json) => native.devReply(dev.handle, json),
+  });
+  onDisk = host.mapStack;
+  return install(host);
 }
 
 async function main() {

@@ -2933,6 +2933,13 @@ pub enum Event {
     // Keep the strings for this rare event out of every input event.
     WebDownloadRequested(Box<WebDownloadRequest>),
     WebDownloadChanged(WebDownloadChange),
+    /// Downloads that the page in `id` asked for and that will not come. No
+    /// [`Event::WebDownloadRequested`] was sent for them, and none will be.
+    /// Collected: one report for each reason, at most every 100 ms.
+    WebDownloadsMissed {
+        id: WidgetId,
+        missed: Box<DownloadsMissed>,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -5366,6 +5373,38 @@ pub struct WebDownloadChange {
     pub id: WidgetId,
     pub download: u64,
     pub state: WebDownloadState,
+}
+
+/// Downloads that a page asked for and that never started: what
+/// [`WebView::on_downloads_missed`](crate::view::WebView::on_downloads_missed)
+/// is called with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct DownloadsMissed {
+    pub reason: DownloadsMissedReason,
+    /// How many. What follows is about the last of them.
+    pub count: u32,
+    /// The file's address, cut as
+    /// [`DownloadRequest::url`](crate::DownloadRequest::url) is. It may hold a
+    /// token: do not log it.
+    pub url: String,
+    /// Where the file would have come from.
+    pub origin: Option<String>,
+    /// Whether the page entitled to exchange messages with the app asked for
+    /// a file of its own origin.
+    pub trusted: bool,
+}
+
+/// Why downloads never started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum DownloadsMissedReason {
+    /// More at once than [`DownloadLimits`](crate::DownloadLimits) allows.
+    Limit,
+    /// The web engine started none, though it was allowed to. Before macOS 27
+    /// WebKit starts only the last of the downloads a page begins in one turn.
+    Dropped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

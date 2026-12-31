@@ -50,23 +50,27 @@ that change between minor releases, so `react-reconciler` and `scheduler` are
 pinned exactly, and another minor version of React needs a new version of this
 package.
 
-**On Bun** a `.tsx` file runs as it is:
+A `.tsx` file runs as it is, on Bun and on Node:
 
 ```sh
 cd packages/aluminium-react
 bun ../aluminium-bun/bin/alu-bun.js run examples/counter.tsx
+node ../aluminium-node/bin/alu-node.js run examples/counter.tsx
 ```
 
-**On Node** it has to be compiled first. Node strips types but does not read
-JSX, so running a `.tsx` file ends with `Unknown file extension ".tsx"`. Any
-compiler will do; the examples use `tsc`:
+Node reads no JSX itself. An app that has `.tsx` or `.jsx` files needs a compiler
+for them, which is not installed with this package:
 
 ```sh
-npm run build:examples      # examples/*.tsx to dist/*.js
-node ../aluminium-node/bin/alu-node.js run dist/counter.js
+npm install --save-dev oxc-transform@~0.165.1
 ```
 
-The compiler options that matter, for the editor too:
+`alu-node` finds it and compiles each file as it is loaded, with the automatic
+JSX runtime of React; errors name the places in your file. It does not check
+types. An app that is compiled to `.js` before does not need it. Neither does
+one on Bun.
+
+The compiler options that matter, for the editor and for `tsc`:
 
 ```json
 {
@@ -117,6 +121,35 @@ run({
   },
 }, <Add />);
 ```
+
+So **`commands`, `toolbar` and `theme` take a signal, not React state**: no
+component renders them. Where they depend on a component's state, let that write
+a signal in an effect, and have the option read it:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { Page, run, showToast, signal, TextInput } from '@able.online/aluminium-react';
+
+/** What the commands know of the note. */
+const draft = signal('');
+
+function Note() {
+  const [text, setText] = useState('');
+  useEffect(() => draft.set(text), [text]);
+  return <Page><TextInput a11yLabel="Note" text={text} onInput={setText} /></Page>;
+}
+
+const send = () => showToast(`Sent: ${draft.peek()}`);
+run({
+  title: 'Note',
+  commands: () => ({
+    groups: [{ group: { title: 'Note' }, items: [{ id: 'note.send', title: 'Send', enabled: draft.get() !== '', onInvoke: send }] }],
+  }),
+}, <Note />);
+```
+
+If only the options and one component use it, keep it in the signal alone, as in
+the first example.
 
 One option is React's own. `updates` says when a state change that no handler
 made (a timer, an answer from a server) is rendered:
@@ -458,6 +491,60 @@ export function Terminal() {
   back for that time, so `grid.current` is `null`: keep what is printed meanwhile,
   and write it when the ref is there again, in a layout effect.
 
+### Boxes, scroll views and spacers
+
+`<Surface>` is the themed one (a card, a group, a toolbar), and `<Box>` the bare
+one that you draw yourself. A box stacks what is in it, and has no look but what
+you give it:
+
+```tsx
+import { useState } from 'react';
+import { Box, HStack, Scroll, Spacer, Text, VStack } from '@able.online/aluminium-react';
+
+export function Tag({ name, onRemove }: { name: string; onRemove: () => void }) {
+  const [over, setOver] = useState(false);
+  return (
+    <Box
+      a11yRole="button" a11yLabel={`Remove ${name}`} cursor="pointingHand"
+      padding={[10, 4]} cornerRadius={12} background={over ? { system: 'accent' } : '#88888833'}
+      onHover={setOver} onInvoke={onRemove}
+      onKeyDown={({ key }) => key === 'Backspace' && onRemove()}
+    >
+      <Text>{name}</Text>
+    </Box>
+  );
+}
+
+export function Tags({ names, remove }: { names: string[]; remove: (name: string) => void }) {
+  return (
+    <Scroll>
+      <VStack>
+        {names.map((name) => <HStack key={name}><Tag name={name} onRemove={() => remove(name)} /><Spacer /></HStack>)}
+      </VStack>
+    </Scroll>
+  );
+}
+```
+
+* **`<Box>`** is the builder `Surface()` of the signals API.
+  * Its layout: `padding`, `gap`, `align` and `justify`, in points.
+  * Its look: `background`, `borderColor` with `borderWidth`, `cornerRadius` (a
+    number, or `{ topLeft, … }`), `shadow`, `opacity` and `material`.
+  * What it tells of: `onInvoke` (a click, or Space), `onPointer` with
+    `pointerEvents`, `onHover`, `onKeyDown` and `onFocus`. With `onInvoke` or
+    `onKeyDown` it takes the keyboard, unless `focusable={false}`.
+  * For assistive technology: `a11yRole`, and for a control with a value
+    `a11yRange` and `onAdjust`. Give a box the role and the `onInvoke` that it
+    needs from the start: on Linux what it is said to be cannot change later.
+    When the role is taken away again, the box and what is in it are made anew.
+* **`<Scroll>`** shows one view and scrolls it up and down. It takes the space
+  there is, unless it has a `height` or `grow={false}`. `scrollBars` is `'auto'`,
+  `'overlay'` or `'classic'`. Only Windows can draw both of the last two. On macOS
+  and GNOME the user's system setting decides, whichever you give, and the log line
+  "unhandled Prop `ScrollBars` ignored" is no fault. A whole window that scrolls is
+  a `<Page>`.
+* **`<Spacer>`** is the space that is left in a stack, or `size` points of it.
+
 ### Text areas, images and shapes
 
 In the signals API these are builders, `TextArea()`, `Image()` and `Shape()`.
@@ -483,6 +570,8 @@ export function Post() {
 
 They take the size, margin, `grow`, `hidden`, `tooltip`, `testId` and the
 accessibility props that other components do, and `cursor` and `contextMenu`.
+To hear of the pointer over one of them, or to give an image the keyboard, put it
+in a `<Box>`. A text area keeps the keys typed in it to itself.
 
 * **`<TextArea>`** is an input as [above](#inputs): `text` and `onInput`, or
   `defaultText`. It also has `fontSize`, `fontFamily`, `figures`, `borderless`,
@@ -539,7 +628,9 @@ export function NewFolder() {
 ```
 
 `onClose` gets the index of the button, or `null` where the user closed it
-another way. The title and the buttons are those it opens with.
+another way. The window's toolbar does nothing meanwhile, unless you say
+`toolbar="active"`: then its buttons and menus work. The title, the buttons,
+`dismissal` and `toolbar` are those it opens with.
 
 `createPortal(children, handle)` shows children in another component, given
 that component's handle, and `createPortal(children, { in: handle, slot: 'leading' })`
@@ -581,8 +672,8 @@ There is no `window` and no `document`.
 
 * **`alu run`**, and with it apps in one file without Node or Bun.
 * **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
-  refuse an app that calls this package's `run`, and take no `.tsx` files. Start
-  a React app with `alu-node` or `alu-bun`, and again after a change.
+  refuse an app that calls this package's `run`. Start a React app with
+  `alu-node run` or `alu-bun run`, and again after a change.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each

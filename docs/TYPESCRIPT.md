@@ -220,6 +220,12 @@ each handler must listen for its event, in the ops the package really sends. Eac
 rather than a silently ignored call. `Spacer()` and `FixedSpacer(n)` have no
 methods at all. Bare strings anywhere a child is expected become `Text`.
 
+`Scroll` and `TextArea` take `scrollBars`: `'auto'`, `'overlay'` or
+`'classic'`. Only Windows can draw both of the last two. On macOS and GNOME
+the user's system setting decides, and the bars are the same whichever you
+give. A line in the log there, "unhandled Prop `ScrollBars` ignored", says
+that and is no fault.
+
 Two rules that trip up newcomers:
 
 * **Dynamic props are closures, not values**: `Text(() => …)`,
@@ -430,6 +436,9 @@ An `onDownload(request)` handler returns `'ask'`, `'refuse'` or
 `request.onChange(f)` reports progress and the end, and `request.cancel()`
 stops the transfer. Configure panel frequency, limits and wording with
 `downloadLimits` and `downloadStrings`. Check `webDownloads` for support.
+`onDownloadsMissed({ reason, count, url, origin, trusted })` hears of downloads
+that never started, above the limit or dropped by the web engine; without it
+they are a line on stderr.
 See [web downloads](BACKEND_CONTRACT.md#web-downloads).
 
 **A surface that can be pressed** is a `ui.Surface` with `onInvoke`. It is

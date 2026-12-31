@@ -589,7 +589,11 @@ has (`DriverHooks::unified_input`): AppKit's `choose_menu_item(path)`,
 `context_click` and `pointer_down_with`; Win32's `(x, y)` pointer methods
 and `cancel_pointer`; GTK's window-and-path `choose_menu_item`,
 `secondary_click(id)` (at the widget's centre), and its widget-relative
-`pointer_move` and `pointer_button`. GTK's context menus and alerts are
+`pointer_move` and `pointer_button`. GTK alone has fingers:
+`GtkTestDriver::touch(window, finger, step, at)` gives GDK a touch screen's
+events, which the virtual X server cannot. X has none for a finger the
+system takes away: `touch_cancelled(window, finger)` does what the backend
+does on one, below GDK. GTK's context menus and alerts are
 answered by the test kit as they open, from the armed answers, through
 `choose_context_menu_item`, `dismiss_context_menu` and `respond_to_alert`.
 `respond_to_next_file_panel` goes to `respond_to_next_file_dialog`, which
@@ -1164,7 +1168,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too), `@able.online/aluminium-react`'s own tests and examples on both, the Node addon with the native test driver for `native`; on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule, and `test-parts.sh`, which fails when a part of `test` builds one of our crates with other features than the whole workspace does; on macOS also check, clippy and rustdoc for the iOS backend |
 | `test (os, part)` | macOS, Ubuntu, Windows | yes | beside `check`, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`); the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run. macOS and Windows have one part, `all`. Linux has three: `gtk` (aluminium-gtk, with libadwaita and without), `core` (aluminium-core, also with `--features wire`, that is the binary encoding and its tag table; and the build without dev mode) and `rest` (every other crate, a new one too). `ci-plan.sh` lists the parts |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then two apps in JavaScript, of the signals API and of React, typed in and pressed under Node; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
-| `oldest macOS` | macOS 15 | yes | on the binaries `check` built: `alu run` headless, then every Rust example and every conformance scenario on the AppKit backend as in `native`. Runs with macOS's `native`; see "Oldest macOS" below |
+| `oldest macOS` | macOS 15 | yes | on the binaries `check` built: `alu run` headless, then every Rust example and every conformance scenario on the AppKit backend as in `native`, and the backend's own tests of web downloads. Runs with macOS's `native`; see "Oldest macOS" below |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts, the base measured again before each repeat; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
@@ -1225,7 +1229,7 @@ macOS 14 is the floor: the oldest macOS that Aluminium is for
 | macOS | What we know |
 |---|---|
 | 26 | the full suites run on it |
-| 15 | the oldest that is tested: in the job `oldest macOS` programs start, headless and with every Rust example's window, and the conformance scenarios pass; the backend's own suite does not run there in CI |
+| 15 | the oldest that is tested: in the job `oldest macOS` programs start, headless and with every Rust example's window, and the conformance scenarios pass; of the backend's own suite only the tests of web downloads run there in CI |
 | 14 | the floor: expected to work, never run, as GitHub has no runner for it any more |
 | before 14 | not supported, even where a program starts |
 

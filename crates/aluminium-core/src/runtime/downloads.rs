@@ -92,6 +92,7 @@ pub(crate) struct Settings {
     pub limits: DownloadLimits,
     pub strings: DownloadStrings,
     pub handler: Option<Rc<dyn Fn(DownloadRequest)>>,
+    pub missed: Option<Rc<dyn Fn(DownloadsMissed)>>,
     pub node: Option<NodeId>,
 }
 
@@ -245,7 +246,6 @@ struct Panels {
 #[derive(Default)]
 pub(super) struct Downloads {
     next: u64,
-    logged_limit: bool,
     entries: BTreeMap<u64, Entry>,
     panels: HashMap<(WidgetId, bool), Panels>,
     clock: Option<Duration>,
@@ -258,11 +258,6 @@ impl Downloads {
         self.panels.remove(&(id, true));
         self.panels.remove(&(id, false));
     }
-    fn warn_limit(&mut self) {
-        if !std::mem::replace(&mut self.logged_limit, true) {
-            eprintln!("Aluminium: refusing web download above the live limit");
-        }
-    }
     fn now(&mut self) -> Duration {
         self.clock
             .unwrap_or_else(|| self.start.get_or_insert_with(Instant::now).elapsed())
@@ -273,7 +268,8 @@ impl UiCore {
         self.inner.borrow_mut().downloads.clock = Some(Duration::from_millis(ms));
     }
     /// Apply the same live limits while the engine is still awaiting
-    /// response headers. Counts include pending and running transfers.
+    /// response headers. Counts include pending and running transfers. The
+    /// backend reports what is refused with [`Event::WebDownloadsMissed`].
     pub fn can_begin_download(
         &self,
         id: WidgetId,
@@ -281,16 +277,10 @@ impl UiCore {
         in_view: usize,
         in_app: usize,
     ) -> bool {
-        let mut c = self.inner.borrow_mut();
-        if !c.running() || c.window_of_widget(id).is_none() {
-            return false;
-        }
-        let cfg = settings(&c, id);
-        if !cfg.limits.admits(trusted, in_view, in_app) {
-            c.downloads.warn_limit();
-            return false;
-        }
-        true
+        let c = self.inner.borrow();
+        c.running()
+            && c.window_of_widget(id).is_some()
+            && settings(&c, id).limits.admits(trusted, in_view, in_app)
     }
 
     /// A native sheet can outlive its requesting view.
@@ -338,6 +328,69 @@ fn emit(core: &Core, node: NodeId, kind: NodeEventKind) {
     crate::tree::composite::host::emit(&Rc::downgrade(core), node, kind);
 }
 
+/// What an app is told of an address: no more of a data URL than its header.
+fn short_url(mut url: String) -> String {
+    if url
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        url.truncate(url.find(',').unwrap_or(5));
+    }
+    url.chars().take(2048).collect()
+}
+
+/// Tell the app of downloads that will not come. If nobody listens, or the
+/// page may be of another record and so asks nobody, stderr hears of them.
+pub(super) fn missed(core: &Core, id: WidgetId, mut missed: DownloadsMissed) {
+    let c = core.borrow();
+    if missed.count == 0 || c.window_of_widget(id).is_none() {
+        return;
+    }
+    let cfg = settings(&c, id);
+    let gated = (cfg.node).is_some_and(|node| crate::tree::composite::record::is_gated(&c, node));
+    let client = cfg.node.filter(|&node| {
+        c.tree.key(node).is_ok_and(|k| {
+            let listen = c.tree.nodes[k].listen;
+            listen.contains(EventMask::DOWNLOADS_MISSED)
+        })
+    });
+    drop(c);
+    missed.url = short_url(missed.url);
+    match (client, &cfg.missed) {
+        (Some(node), _) if !gated => {
+            emit(core, node, NodeEventKind::DownloadsMissed(Box::new(missed)))
+        }
+        (None, Some(handler)) if !gated => crate::batch(|| handler(missed)),
+        _ => log_missed(&missed),
+    }
+}
+
+fn log_missed(missed: &DownloadsMissed) {
+    #[cfg(test)]
+    LOGGED.with_borrow_mut(|lines| lines.push(missed_line(missed)));
+    eprintln!("{}", missed_line(missed));
+}
+
+/// Without the address, which may hold a token.
+fn missed_line(missed: &DownloadsMissed) -> String {
+    let count = missed.count;
+    let files = if count == 1 { "download" } else { "downloads" };
+    let origin = missed.origin.as_deref().unwrap_or("an unknown origin");
+    let why = match missed.reason {
+        DownloadsMissedReason::Limit => "refused, more at once than the web view's limit",
+        DownloadsMissedReason::Dropped => {
+            "never started by the web engine, which may start only the last of several at once"
+        }
+    };
+    format!("Aluminium: {count} web {files} from {origin} {why}")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What was written to stderr of downloads that will not come.
+    pub(crate) static LOGGED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 pub(super) fn request(core: &Core, mut req: WebDownloadRequest) {
     let mut c = core.borrow_mut();
     let id = req.id;
@@ -366,27 +419,27 @@ pub(super) fn request(core: &Core, mut req: WebDownloadRequest) {
             .values()
             .any(|e| e.req.id == id && e.req.download == req.download)
     {
-        d.warn_limit();
         c.tree.mutations.push(Mutation::AnswerWebDownload {
             id,
             download: req.download,
             answer: WebDownloadAnswer::Refuse,
         });
-        return;
+        drop(c);
+        let missed = DownloadsMissed {
+            reason: DownloadsMissedReason::Limit,
+            count: 1,
+            url: req.url,
+            origin: req.origin,
+            trusted: req.trusted,
+        };
+        return self::missed(core, id, missed);
     }
     d.next += 1;
     let download = d.next;
     req.mime = req.mime.chars().take(255).collect();
     req.size = req.size.filter(|n| *n <= MAX);
     req.name = crate::clean_file_name(&req.name, &req.mime);
-    if req
-        .url
-        .get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-    {
-        req.url.truncate(req.url.find(',').unwrap_or(5));
-    }
-    req.url = req.url.chars().take(2048).collect();
+    req.url = short_url(req.url);
     let client = cfg.node.filter(|&node| {
         c.tree
             .key(node)

@@ -221,10 +221,17 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
 /// [`DialogSpec`] ends with `toolbar`.
 ///
-/// Version 28 (wave 7): `Capabilities` has `native_controls_preferred`: the
+/// Version 28 (wave 7, WS-7M): a [`Style`]'s grow factor is optional. Without
+/// one a view that fills its space does so; 0 is said, and keeps it from that.
+///
+/// Version 31 (wave 7, WS-7M): `Event::WebDownloadsMissed`,
+/// `NodeEventKind::DownloadsMissed` and `EventMask::DOWNLOADS_MISSED`, which is
+/// in `EventMask::ALL`, are new.
+///
+/// Version 32 (wave 7): `Capabilities` has `native_controls_preferred`: the
 /// automatic control style gives the platform's own controls, also where they
 /// do not follow the theme. No published backend says so.
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -403,8 +410,11 @@ impl EventMask {
     pub const CELLS: EventMask = EventMask(1 << 15);
     /// Accept responsibility for answering each download request.
     pub const DOWNLOADS: EventMask = EventMask(1 << 16);
+    /// [`NodeEventKind::DownloadsMissed`]. Without it the core writes a line
+    /// to stderr.
+    pub const DOWNLOADS_MISSED: EventMask = EventMask(1 << 17);
     /// All reporting events. Bits that require an answer are always opt-in.
-    pub const ALL: EventMask = EventMask((1 << 16) - 1);
+    pub const ALL: EventMask = EventMask(((1 << 16) - 1) | (1 << 17));
 
     /// Whether every event in `other` is in `self`.
     pub const fn contains(self, other: EventMask) -> bool {
@@ -1182,6 +1192,8 @@ pub enum NodeEventKind {
         download: u64,
         state: crate::protocol::WebDownloadState,
     },
+    /// Downloads that a web view's page asked for and that will not come.
+    DownloadsMissed(Box<crate::protocol::DownloadsMissed>),
 }
 
 /// What happened to a window. See the matching [`Event`] variants.
