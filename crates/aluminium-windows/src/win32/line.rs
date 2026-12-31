@@ -434,7 +434,11 @@ impl Shell {
 
     /// Queue `event`, and tell the core all that is queued unless something
     /// is being told already or a [`Hold`] is there: then as [`Shell::emit`].
-    pub fn deliver_now(&self, event: Event) {
+    ///
+    /// Not for a content of another crate, whose handlers its toolkit calls
+    /// from inside its own code: a handler of the app's would change the
+    /// widgets there. It has [`Shell::emit`] and [`Shell::push`].
+    pub(super) fn deliver_now(&self, event: Event) {
         super::dispatch::dispatch_event(&self.shared, event);
     }
 
@@ -445,7 +449,8 @@ impl Shell {
 
     /// Tell the core now what is queued, and do what is due with the queue
     /// empty ([`Content::idle`]), unless something is being told already.
-    pub fn deliver_queued(&self) {
+    /// Not for a content of another crate, as [`Shell::deliver_now`].
+    pub(super) fn deliver_queued(&self) {
         super::dispatch::pump(&self.shared);
     }
 
