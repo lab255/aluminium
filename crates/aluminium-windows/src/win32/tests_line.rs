@@ -114,6 +114,8 @@ struct Recorder {
     kinds: RefCell<HashMap<u64, WidgetKind>>,
     /// Its widget with the focus.
     focused: Cell<Option<WidgetId>>,
+    /// The widgets it was asked about a key of that waited.
+    asked: RefCell<Vec<WidgetId>>,
     answers: RefCell<Answers>,
 }
 
@@ -127,6 +129,7 @@ impl Recorder {
             widgets: Default::default(),
             kinds: Default::default(),
             focused: Cell::new(None),
+            asked: Default::default(),
             answers: RefCell::new(Answers {
                 offer: Offered::Pass { walk: false },
                 walk: false,
@@ -329,13 +332,15 @@ impl Content for Recorder {
         self.answers.borrow().offer
     }
 
-    fn declined(&self, _window: WindowId, _key: Key, _modifiers: Modifiers) -> bool {
+    fn declined(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
         note("declined");
+        self.asked.borrow_mut().push(widget);
         self.answers.borrow().declined
     }
 
-    fn untaken(&self, _window: WindowId, _key: Key, _modifiers: Modifiers) {
+    fn untaken(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) {
         note("untaken");
+        self.asked.borrow_mut().push(widget);
     }
 
     fn key_target(
@@ -1334,20 +1339,20 @@ fn a_key_that_waits_has_its_steps_in_its_turn() {
     let all = Rest::StepsThenUntaken;
 
     // Nobody uses it: everybody is asked, in this order.
-    shell.emit_key(W, Some(down(Key::Tab)), Key::Tab, none, all);
+    shell.emit_key(W, surface, Some(down(Key::Tab)), Key::Tab, none, all);
     let nobody = "telling KeyDown, declined, Equivalent, Role, untaken";
     assert_eq!(steps(), nobody);
     assert_eq!(run.events(), [down(Key::Tab)]);
     // The control had it: only the steps are left.
-    shell.emit_key(W, None, Key::Tab, none, Rest::Steps);
+    shell.emit_key(W, surface, None, Key::Tab, none, Rest::Steps);
     assert_eq!(steps(), "Equivalent, Role");
     // The control takes it now.
     run.answer(|a| a.declined = true);
-    shell.emit_key(W, None, Key::Space, none, all);
+    shell.emit_key(W, surface, None, Key::Space, none, all);
     assert_eq!(steps(), "declined");
     run.answer(|a| a.declined = false);
     // The menu has it, between the two steps.
-    shell.emit_key(W, None, Key::F(5), none, all);
+    shell.emit_key(W, surface, None, Key::F(5), none, all);
     assert_eq!(steps(), "declined, Equivalent, telling MenuAction");
     assert_eq!(chosen.get(), 1);
 
@@ -1356,8 +1361,8 @@ fn a_key_that_waits_has_its_steps_in_its_turn() {
     run.answer(|a| a.role = Ok(Some(go)));
     run.events();
     let a = Key::Character('a');
-    shell.emit_key(W, Some(down(a)), a, none, all);
-    shell.emit_key(W, None, Key::Enter, none, all);
+    shell.emit_key(W, surface, Some(down(a)), a, none, all);
+    shell.emit_key(W, surface, None, Key::Enter, none, all);
     let second = "declined, Equivalent, Role, telling Clicked";
     assert_eq!(steps(), format!("telling KeyDown, {second}"));
     assert_eq!(run.events(), [down(a), Event::Clicked { id: go }]);
@@ -1369,10 +1374,43 @@ fn a_key_that_waits_has_its_steps_in_its_turn() {
         hovered: true,
     };
     shell.emit(first.clone());
-    shell.emit_key(W, None, Key::Enter, none, all);
+    shell.emit_key(W, surface, None, Key::Enter, none, all);
     shell.emit(last.clone());
     steps();
     assert_eq!(run.events(), [first, Event::Clicked { id: go }, last]);
+}
+
+/// The app's handler moves the focus and leaves the key: it is still the one's
+/// that it was pressed for, not of what has the focus in its turn.
+#[test]
+fn a_key_that_waits_stays_its_widgets() {
+    let _serial = serial();
+    let to = FocusHandle::new();
+    let view = move || {
+        let (there, on_key) = (to.clone(), to.clone());
+        let surface = || Surface::new().width(200.0).height(40.0).focusable(true);
+        let first = surface().on_key_press(move |_, _| {
+            on_key.focus();
+            false
+        });
+        let second = surface().focus_handle(&there).on_click(|| {});
+        Column::new().child(first).child(second).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Keys", view))));
+    let (first, second) = (run.widget(0), run.widget(1));
+    let (key, modifiers) = (Key::Space, Modifiers::NONE);
+    run.content.take_focus(W, first);
+    run.pump();
+    let shell = &run.content.shell;
+    let down = Event::KeyDown {
+        id: first,
+        key,
+        modifiers,
+    };
+    shell.emit_key(W, first, Some(down), key, modifiers, Rest::StepsThenUntaken);
+    run.pump();
+    assert_eq!(run.content.focused.get(), Some(second));
+    assert_eq!(run.content.asked.take(), [first, first]);
 }
 
 #[test]
@@ -1384,7 +1422,7 @@ fn a_key_that_waits_ends_with_the_dialog_or_the_window() {
     let all = Rest::StepsThenUntaken;
     let id = run.widget(0);
     let clicked = Event::Clicked { id };
-    let press = || shell.emit_key(W, Some(clicked.clone()), Key::Tab, none, all);
+    let press = || shell.emit_key(W, id, Some(clicked.clone()), Key::Tab, none, all);
     let steps = || {
         run.pump();
         only(&["telling", "declined", "Equivalent", "Role", "untaken"]).join(", ")
@@ -1417,7 +1455,7 @@ fn a_key_that_waits_ends_with_the_dialog_or_the_window() {
     assert_eq!(steps(), every);
     // Its window is gone: nothing is told or asked.
     run.events();
-    shell.emit_key(WindowId(9), Some(clicked.clone()), Key::Tab, none, all);
+    shell.emit_key(WindowId(9), id, Some(clicked.clone()), Key::Tab, none, all);
     assert_eq!((steps(), run.events()), (String::new(), vec![]));
 }
 

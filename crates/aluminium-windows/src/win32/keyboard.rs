@@ -192,6 +192,8 @@ fn steps(
 /// A key in the queue ([`Shell::emit_key`](super::line::Shell::emit_key)).
 pub(super) struct Waiting {
     window: WindowId,
+    /// The one it was for.
+    widget: WidgetId,
     event: Option<Event>,
     key: Key,
     modifiers: Modifiers,
@@ -203,7 +205,7 @@ pub(super) struct Waiting {
 impl Waiting {
     pub(super) fn now(
         shared: &Shared,
-        window: WindowId,
+        (window, widget): (WindowId, WidgetId),
         event: Option<Event>,
         (key, modifiers): (Key, Modifiers),
         rest: Rest,
@@ -211,6 +213,7 @@ impl Waiting {
         let before = Before::now(shared, window);
         Waiting {
             window,
+            widget,
             event,
             key,
             modifiers,
@@ -225,6 +228,7 @@ impl Waiting {
 pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiting) {
     let Waiting {
         window,
+        widget,
         event,
         key,
         modifiers,
@@ -255,9 +259,9 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     // What the key does comes before what was queued after it.
     let after = shared.pending.take();
     let untaken = rest == Rest::StepsThenUntaken;
-    let taken = untaken && content.declined(window, key, modifiers);
+    let taken = untaken && content.declined(widget, key, modifiers);
     if !taken && !steps(shared, content, window, root, key, modifiers) && untaken {
-        content.untaken(window, key, modifiers);
+        content.untaken(widget, key, modifiers);
     }
     shared.pending.borrow_mut().extend(after);
 }

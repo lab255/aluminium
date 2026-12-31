@@ -126,13 +126,15 @@ pub trait Content {
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered;
 
     /// A key of [`Shell::emit_key`] that the app's handler left has its turn:
-    /// whether the control with the focus takes it itself, before the steps of
-    /// the window (Space presses it).
-    fn declined(&self, window: WindowId, key: Key, modifiers: Modifiers) -> bool;
+    /// whether `widget`, which it was for, takes it itself, before the steps of
+    /// the window (Space presses it). It may have lost the focus meanwhile, by
+    /// that handler too: the key does nothing to what has it now.
+    fn declined(&self, widget: WidgetId, key: Key, modifiers: Modifiers) -> bool;
 
-    /// No step took it either: do what the key does by itself (Tab moves the
-    /// focus). It is not sent into the system again.
-    fn untaken(&self, window: WindowId, key: Key, modifiers: Modifiers);
+    /// No step took it either: do what the key does by itself in `widget`, which
+    /// it was for (Tab moves the focus on from there). It is not sent into the
+    /// system again.
+    fn untaken(&self, widget: WidgetId, key: Key, modifiers: Modifiers);
 
     /// What in `window`, in reach of its modal surfaces, a key clicks.
     fn key_target(
@@ -411,20 +413,23 @@ impl Shell {
         super::dispatch::queue_event(&self.shared, event);
     }
 
-    /// Queue the key that a handler of the content's marks as used, for the
-    /// core to answer: `event`, if there is one to tell, and then `rest`. It
-    /// keeps its place among the events. A dialog that comes before its turn
-    /// ends it, but for the event.
+    /// Queue the key for `widget` that a handler of the content's marks as used,
+    /// for the core to answer: `event`, if there is one to tell, and then
+    /// `rest`. It keeps its place among the events. A dialog that comes before
+    /// its turn ends it, but for the event. So does an `InUse` of
+    /// [`Content::modal`], asked here and then: call it where the content can
+    /// tell.
     pub fn emit_key(
         &self,
         window: WindowId,
+        widget: WidgetId,
         event: Option<Event>,
         key: Key,
         modifiers: Modifiers,
         rest: Rest,
     ) {
-        let key = (key, modifiers);
-        let waiting = super::keyboard::Waiting::now(&self.shared, window, event, key, rest);
+        let (whose, key) = ((window, widget), (key, modifiers));
+        let waiting = super::keyboard::Waiting::now(&self.shared, whose, event, key, rest);
         super::dispatch::queue_key(&self.shared, waiting);
     }
 
