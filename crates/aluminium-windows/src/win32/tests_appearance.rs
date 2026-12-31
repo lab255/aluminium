@@ -479,7 +479,7 @@ fn a_progress_bar_keeps_the_contrast_themes_colours() {
             "dark sets its own"
         );
     }
-    super::appearance::style_progress_bar(bar, Palette::HighContrast);
+    super::widget_look::style_progress_bar(bar, Palette::HighContrast);
     assert_eq!(colors(), (CLR_DEFAULT as u32, CLR_DEFAULT as u32));
 }
 

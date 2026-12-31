@@ -12,7 +12,6 @@ use aluminium_core::protocol::{
 use aluminium_core::AluError;
 
 use super::a11y;
-use super::appearance::theme_subtree;
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
@@ -26,6 +25,7 @@ use super::subclass::{edit_proc, number_edit_proc, text_area_proc};
 use super::text::{create_font, get_window_text, text_metrics};
 use super::tooltip::{remove_tooltip, set_tooltip};
 use super::util::{colorref, key, static_style_bits, wide};
+use super::widget_look::theme_subtree;
 use super::{
     ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
     SLIDER_TICKS, UPDOWN_RANGE,
