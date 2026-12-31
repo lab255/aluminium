@@ -280,4 +280,45 @@ impl Text {
         );
         self
     }
+
+    /// Draw in the last of `families`, and with `figures`, where the app gave
+    /// them, in place of the role's. The platform's own families are the
+    /// theme's fonts for them ([`FontSlots`]), now and whenever it changes; a
+    /// family by its name is that one.
+    pub(crate) fn themed_font(mut self, families: &[FontFamily], figures: Option<Figures>) -> Self {
+        match families.last() {
+            None => {}
+            Some(FontFamily::Named(_)) => {
+                // Those before it are for a backend without it.
+                for family in families {
+                    self = self.font_family(*family);
+                }
+            }
+            Some(&family) => {
+                let theme = Rc::new(LazyTheme::default());
+                let resolve = move || {
+                    let fonts = theme.get().with(|t| t.type_scale.fonts);
+                    fonts.resolve(family, Figures::Proportional)
+                };
+                let resolve = Rc::new(resolve);
+                let el = self.el_mut();
+                let shown = resolve.clone();
+                el.push_dyn_prop(
+                    Prop::FontFamily(family),
+                    Rc::new(move || Prop::FontFamily(shown().0)),
+                );
+                // A theme's own font shows its tabular digits by the figures.
+                if family == FontFamily::MonoDigits {
+                    el.push_dyn_prop(
+                        Prop::Figures(Figures::Proportional),
+                        Rc::new(move || Prop::Figures(resolve().1)),
+                    );
+                }
+            }
+        }
+        match figures {
+            Some(figures) => self.figures(figures),
+            None => self,
+        }
+    }
 }

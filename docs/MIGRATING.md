@@ -2,6 +2,13 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## A themed control keeps the theme's font beside the app's
+
+`Button::font_size` on a control drawn by the theme changed the weight to
+regular as well, and a `font_family` counted only together with a size. Each
+now changes what it names, and the theme's rest stays. An app that wants the
+old look sets `font_weight: Some(FontWeight::REGULAR)` in the control's `Style`.
+
 ## The toolbar is behind a dialog
 
 While an in-window dialog (`Dialog`, `show_modal_overlay`) is shown, nothing
