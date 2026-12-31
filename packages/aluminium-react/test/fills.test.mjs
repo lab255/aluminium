@@ -12,7 +12,7 @@ assert.ok(KINDS.includes('List') && KINDS.length >= 6, KINDS.join());
 /** Of each view in the app only the first widget has the size. */
 const size = (s) => widgets(s)[0].frame.slice(2);
 
-for (const [api, kinds] of [['react', KINDS], ['ui', [...KINDS, 'Scroll']]]) {
+for (const [api, kinds] of ['react', 'ui'].map((api) => [api, [...KINDS, 'Scroll']])) {
   for (const [line, along, across, filled] of [['column', 'height', 'width', 300], ['row', 'width', 'height', 500]]) {
     test(`${api}: in a ${line} a said grow wins over a size, and a size over filling`, async () => {
       for (const kind of kinds) {
@@ -28,8 +28,8 @@ for (const [api, kinds] of [['react', KINDS], ['ui', [...KINDS, 'Scroll']]]) {
           [{ [along]: 120, grow: false }, 120],
           [{ [across]: 90 }, filled],
         ];
-        // The builder is made with them: it follows no signal.
-        const live = kind === 'Scroll' ? null : await open(query);
+        // With `ui` that is the builder, made with them: it follows no signal.
+        const live = api === 'ui' && kind === 'Scroll' ? null : await open(query);
         const shown = async (said) => {
           if (live === null) return main(await open(`${query}&props=${JSON.stringify(said)}`));
           await live.app('set', said);
@@ -59,3 +59,15 @@ for (const [api, kinds] of [['react', KINDS], ['ui', [...KINDS, 'Scroll']]]) {
     }
   });
 }
+
+test('a box takes the space that is left only where it says so', async () => {
+  for (const [row, along, filled] of [['', 1, 300], ['&row', 0, 500]]) {
+    const s = await open(`fills.mjs?kind=Box${row}`);
+    const own = size(s)[along];
+    assert.ok(own > 0 && own < 100, `its content's: ${own}`);
+    for (const [said, expected] of [[{ grow: 0 }, own], [{ grow: 1 }, filled], [{}, own], [{ grow: true }, filled], [{ grow: false }, own], [{ grow: undefined }, own]]) {
+      await s.app('set', said);
+      assert.equal(size(s)[along], expected, JSON.stringify(said));
+    }
+  }
+});

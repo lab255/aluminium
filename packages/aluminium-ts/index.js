@@ -1068,7 +1068,7 @@ function fillWindow(view) {
 const FILLING = { CellGrid: ['columns', 'rows'], List: ['sizing', 'maxVisibleRows'], LogView: [], NavigationSplit: [], SplitView: [], Table: [], WebView: [] };
 
 function fillsByDefault(view) {
-  if (view.kind === 'scroll') return true;
+  if (view.kind === 'scroll' || view.spec?.name === 'Scroll') return true;
   if (!(view instanceof Component) || !Object.hasOwn(FILLING, view.spec.name)) return false;
   return !FILLING[view.spec.name].some((name) => view.values.has(name));
 }
@@ -1893,6 +1893,13 @@ const LAYOUT_PROPS = {
   shrink: ['flex_shrink', (v) => num(v, 'shrink')],
   alignSelf: ['align_self', (v) => wireEnum('WireAlign', v, 'alignment')],
 };
+/** And those of a view that lays out its children itself (`BUILDERS`). */
+const INNER_LAYOUT = {
+  padding: ['padding', edges],
+  gap: ['gap', (v) => num(v, 'gap')],
+  align: ['align_items', (v) => wireEnum('WireAlign', v, 'alignment')],
+  justify: ['justify_content', (v) => wireEnum('WireJustify', v, 'justification')],
+};
 
 const specs = new Map();
 
@@ -1933,6 +1940,7 @@ function specOf(name) {
     main: kind.slots.length === 1 && !kind.slots[0].aside ? kind.slots[0] : null,
     hasView: kind.clientProps.length > 0,
     hasLayout: kind.outerLayout,
+    layout: LAYOUT_PROPS,
     hasMenu: kind.contextMenu,
     clears,
     streams: kind.props.filter((p) => p.stream).map((p) => p.name),
@@ -1959,6 +1967,9 @@ const PLAIN_PROPS = {
   contextMenu: ['contextMenu', 'ContextMenu', false], // `true`: the platform's own
   cursor: ['cursor', 'Cursor', 'Default'],
 };
+const CLEAR = wireColor('#00000000');
+/** As `onPointer()` of the builders: presses and drags, unless others are asked for. */
+const pressed = (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } });
 const BUILDERS = {
   TextArea: {
     builder: 'textArea',
@@ -2002,21 +2013,74 @@ const BUILDERS = {
     },
     needs: 'path',
     events: ['Pointer'],
-    // As `onPointer()` of the builder.
-    given: (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } }),
+    given: pressed,
+  },
+  Box: {
+    builder: 'surface',
+    props: {
+      background: ['background', 'Background', CLEAR],
+      borderColor: ['borderColor', 'BorderColor', CLEAR],
+      borderWidth: ['borderWidth', 'BorderWidth', 0],
+      // One radius, or one for each corner: they replace each other.
+      cornerRadius: [(radius) => (typeof radius === 'object' ? ['cornerRadii', 'CornerRadii'] : ['cornerRadius', 'CornerRadius']), 'CornerRadius', 0],
+      material: ['material', 'Material', null],
+      shadow: ['shadow', 'Shadow', null],
+      opacity: ['opacity', 'Opacity', 1],
+      focusable: ['focusable', 'Focusable', false],
+      pointerEvents: ['pointerEvents', 'PointerEvents', 0],
+      a11yRole: ['accessibilityRole', 'AccessibilityRole'],
+      a11yRange: ['accessibilityRange', 'AccessibilityRange', null],
+    },
+    events: ['Clicked', 'Pointer', 'HoverChanged', 'FocusChanged', 'KeyDown', 'AccessibilityAdjusted'],
+    slot: { name: 'content', single: false },
+    layout: { ...LAYOUT_PROPS, ...INNER_LAYOUT },
+    // The core gives a surface that is clicked or takes keys the focus, but not
+    // once `focusable` was given and taken back: so it is always said here.
+    given(props) {
+      const takesKeys = props.focusable === undefined && (props.onInvoke !== undefined || props.onKeyDown !== undefined);
+      return pressed(takesKeys ? { ...props, focusable: true } : props);
+    },
+  },
+  Scroll: {
+    builder: 'scroll',
+    props: { scrollBars: ['scrollBars', 'ScrollBars', 'Auto'] },
+    events: [],
+    slot: { name: 'content', single: true },
+    style: { align_self: 'Stretch' }, // as `Scroll()`: the core has it fill
+  },
+  // As `Spacer()`, and with a size as `FixedSpacer()`. The platform has nothing for it.
+  Spacer: {
+    builder: 'spacer',
+    props: {},
+    events: [],
+    given({ size, ...others }) {
+      const other = Object.keys(others).find((name) => others[name] !== undefined && name !== 'hidden' && name !== 'key');
+      if (other !== undefined) throw new ViewError(`ui.Spacer() has no prop '${other}': it takes a 'size'`);
+      return size === undefined ? { ...others, grow: 1 } : { ...others, width: size, height: size, shrink: 0 };
+    },
   },
 };
 /** By event: the handler and the mask bit. */
-const EVENTS = { ...schema.handlers, FocusChanged: { handler: 'onFocus', mask: 'FOCUS' }, Pointer: { handler: 'onPointer', mask: 'POINTER' } };
+const EVENTS = {
+  ...schema.handlers,
+  Clicked: { handler: 'onInvoke', mask: 'CLICKED' },
+  HoverChanged: { handler: 'onHover', mask: 'HOVER' },
+  FocusChanged: { handler: 'onFocus', mask: 'FOCUS' },
+  KeyDown: { handler: 'onKeyDown', mask: 'KEY_DOWN' },
+  Pointer: { handler: 'onPointer', mask: 'POINTER' },
+  AccessibilityAdjusted: { handler: 'onAdjust', mask: 'VALUE' },
+};
 
 function plainSpec(name) {
-  const { builder, props: own, events, needs, given } = BUILDERS[name];
+  const { builder, props: own, events, needs, given, slot, style, layout = LAYOUT_PROPS } = BUILDERS[name];
+  const drawn = !NO_TARGET.has(builder);
   const props = new Map();
-  for (const [prop, [method, wire, ...unset]] of Object.entries({ ...own, ...PLAIN_PROPS })) {
+  for (const [prop, [method, wire, ...unset]] of Object.entries({ ...own, ...(drawn && PLAIN_PROPS) })) {
     const convert = (value, what) => {
       if (prop === 'text') return { Text: value === null ? '' : String(value) };
       if (value === null && unset[0] !== null) throw new ViewError(`${what} must not be null`);
-      return { [wire]: new V(builder)[method](value).props.get(wire) };
+      const [by, as] = typeof method === 'function' ? method(value) : [method, wire];
+      return { [as]: new V(builder)[by](value).props.get(as) };
     };
     const reportedBy = prop === 'text' ? 'TextChanged' : null;
     props.set(prop, { name: prop, convert, unset: unset.length > 0 ? { [wire]: unset[0] } : null, required: prop === needs, reportedBy });
@@ -2026,13 +2090,15 @@ function plainSpec(name) {
     plain: KINDS[builder],
     given,
     props,
-    client: new Map(Object.entries(schema.clientProps).map(([wire, api]) => [api, wire])),
+    client: new Map(Object.entries(schema.clientProps).filter(([wire]) => drawn || wire === 'Hidden').map(([wire, api]) => [api, wire])),
     handlers: new Map(events.map((event) => [EVENTS[event].handler, event])),
-    slots: [],
-    main: null,
-    hasView: true,
+    slots: slot ? [slot] : [],
+    main: slot ?? null,
+    hasView: drawn,
     hasLayout: true,
-    hasMenu: true,
+    layout,
+    style,
+    hasMenu: drawn,
     clears: false,
     streams: [],
     reported: new Map([...props.values()].filter((p) => p.reportedBy).map((p) => [p.reportedBy, p])),
@@ -2158,7 +2224,7 @@ class Component {
   constructor(spec, props, children) {
     this.kind = 'component';
     this.spec = spec;
-    this.style = {};
+    this.style = { ...spec.style };
     this.layout = new Map(); // API name: a followed layout prop
     this.values = new Map(); // composite props, by name
     this.client = new Map(); // widget props, by wire name
@@ -2219,8 +2285,8 @@ class Component {
     } else if (!spec.main && spec.slots.some((s) => s.name === name)) {
       const slot = spec.slots.find((s) => s.name === name);
       this._slot(slot, Array.isArray(value) ? value : [value]);
-    } else if (spec.hasLayout && name in LAYOUT_PROPS) {
-      const [field, convert] = LAYOUT_PROPS[name];
+    } else if (spec.hasLayout && Object.hasOwn(spec.layout, name)) {
+      const [field, convert] = spec.layout[name];
       if (isReactive(value)) this.layout.set(name, value);
       else this.style[field] = convert(value);
     } else if (name === 'key') {
@@ -2558,7 +2624,7 @@ function configureComponent(m, view, win, fresh, content) {
   };
   if (!kept('layout')) {
     for (const [name, value] of view.layout) {
-      const [field, convert] = LAYOUT_PROPS[name];
+      const [field, convert] = spec.layout[name];
       // Undefined says nothing, as when the prop is not there.
       track(value, (v) => (v === undefined ? view.style[field] : convert(v)), (wire) => {
         if (wire === undefined) delete style[field];
@@ -4110,8 +4176,8 @@ export const __renderer = Object.freeze({
     if (view.menu === undefined && view.spec.hasMenu && record === NOBODYS) emit({ SetContextMenu: { id: m.id, entries: [] } });
   },
   /** Put `child`, or move it, before the node `before` (null: last) in the
-   *  node `id`, or in its slot `slot`. */
-  place: (id, slot, child, before) => insert({ id, slot }, child, before === null ? null : before.id),
+   *  node `id`, or in its slot `slot`. A builder's node has children, and no slots. */
+  place: (id, slot, child, before) => insert({ id, slot: nodes.get(id)?.view.spec?.plain ? undefined : slot }, child, before === null ? null : before.id),
   /** Take the node `id` out, with all that is in it. */
   remove: (id) => emit({ RemoveNode: { id } }),
   /** Take out all that is in the node `id`, known here or not, and the nodes `also`. */

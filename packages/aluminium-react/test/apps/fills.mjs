@@ -45,7 +45,7 @@ if (params.get('with') === 'ui') {
   if (props.items) props.rowKey = (it) => it.id;
   if (kind === 'NavigationSplit') Object.assign(props, { sidebar: h(kit.Text, null, 'a side'), content: h(kit.Text, null, 'the rest') });
   const pane = (text) => h(kit.Pane, { key: text }, h(kit.Text, null, text));
-  const inside = { SplitView: [pane('a pane'), pane('another')], ScrollView: [h(kit.Text, { key: 1 }, 'a line')] }[kind] ?? [];
+  const inside = { SplitView: [pane('a pane'), pane('another')], Scroll: [h(kit.Text, { key: 1 }, 'a line')], Box: [h(kit.Text, { key: 1 }, 'a line')] }[kind] ?? [];
   function App() {
     const [said, setSaid] = useState(given);
     api.set = (next) => kit.flushSync(() => setSaid(next));
