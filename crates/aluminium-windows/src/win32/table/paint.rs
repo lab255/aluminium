@@ -359,7 +359,7 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
         };
         (
             super::super::behind::behind_whole(&st, id),
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
         )
     };
     let _ = super::with(shared, id, |t| ensure_look(shared, t, dpi));
@@ -533,7 +533,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     let (mut behind, palette) = match shared.state.try_borrow() {
         Ok(st) => (
             super::super::behind::behind_whole(&st, id),
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
         ),
         Err(_) => return,
     };

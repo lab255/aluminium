@@ -158,7 +158,7 @@ pub(in super::super) fn wheel_toward(
 ) -> Result<bool, String> {
     let dpi = table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
-    let lines = super::super::procs::wheel_scroll_lines();
+    let lines = super::super::widget_procs::wheel_scroll_lines();
     if lines == 0 {
         return Err("the system scrolls no lines a wheel notch".into());
     }

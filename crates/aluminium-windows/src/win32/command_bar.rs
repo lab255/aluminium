@@ -540,7 +540,7 @@ pub(super) fn content_moved(
         }
     }
     // The widgets at the window's top level move by the bar's height.
-    super::procs::refresh_window_widgets(shared, window);
+    super::widget_procs::refresh_window_widgets(shared, window);
     report_size(shared, window, hwnd);
     super::chrome::refresh(shared, hwnd);
     // SAFETY: plain invalidation of a live window.

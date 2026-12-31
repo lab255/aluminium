@@ -9,10 +9,10 @@
 //! and high-contrast windows leave the button to itself.
 
 use super::palette::{composite, default_text};
-use super::procs::{color_behind, palette_at};
 use super::state::Shared;
 use super::text::get_window_text;
 use super::util::colorref;
+use super::widget_procs::{color_behind, palette_at};
 
 use aluminium_core::protocol::Rgba;
 use windows::core::w;

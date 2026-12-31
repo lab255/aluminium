@@ -499,7 +499,7 @@ fn indicator_message(
             // The curves that cut what it scrolls cut it too.
             let (palette, behind) = {
                 let st = shared.state.borrow();
-                let palette = super::procs::palette_at(&st, hwnd);
+                let palette = super::widget_procs::palette_at(&st, hwnd);
                 let behind = super::behind::behind_cut(&st, id, hwnd);
                 (
                     palette,

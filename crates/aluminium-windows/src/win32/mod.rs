@@ -216,6 +216,7 @@ mod uia_provider;
 mod uia_scroll;
 mod util;
 mod web_view;
+mod widget_procs;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -231,9 +232,10 @@ use metrics::Win32Metrics;
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
 use dispatch::{apply_batch, pump, Dispatching};
-use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
+use procs::{take_panic, window_proc};
 use state::{Shared, State};
 use text::{ui_font_face, Win32Measurer};
+use widget_procs::{group_proc, scroll_proc, surface_proc};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{

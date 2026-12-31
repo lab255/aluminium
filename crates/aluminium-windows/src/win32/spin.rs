@@ -33,8 +33,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::comctl::comctl32;
 use super::draw::{color, point, rounded_path, with_target};
 use super::palette::{sys_color, Palette};
-use super::procs::{color_behind, guarded, palette_at};
+use super::procs::guarded;
 use super::state::Shared;
+use super::widget_procs::{color_behind, palette_at};
 
 /// The window property holding which half the pointer is over (1 up, 2
 /// down, absent neither).

@@ -664,7 +664,7 @@ pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         return;
     }
     let dpi = dpi(shared, id);
-    let lines = super::procs::wheel_scroll_lines();
+    let lines = super::widget_procs::wheel_scroll_lines();
     let by = with(shared, id, |g| {
         g.wheels_seen += 1;
         let (_, h, _) = g.cell_px(dpi)?;
@@ -680,7 +680,7 @@ pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 }
 
 /// The wheel over a grid at screen point `(x, y)`, from the top-level
-/// window (`procs::on_top_level_wheel`): `None` when no grid is under it.
+/// window (`widget_procs::on_top_level_wheel`): `None` when no grid is under it.
 pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) -> Option<LRESULT> {
     let windows: Vec<(WidgetId, HWND)> = shared
         .cell_grids

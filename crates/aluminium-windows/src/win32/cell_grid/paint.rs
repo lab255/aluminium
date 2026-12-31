@@ -531,7 +531,7 @@ pub(super) fn rows_at(
     let (palette, behind) = {
         let st = shared.state.try_borrow().ok()?;
         (
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
             super::super::behind::color_behind(&st, id),
         )
     };
@@ -572,7 +572,7 @@ pub(super) fn paint(shared: &Shared, id: WidgetId, hdc: HDC, window: bool) {
     let client = super::client(hwnd);
     let (palette, behind) = match shared.state.try_borrow() {
         Ok(st) => (
-            super::super::procs::palette_at(&st, hwnd),
+            super::super::widget_procs::palette_at(&st, hwnd),
             super::super::behind::behind_whole(&st, id),
         ),
         Err(_) => return,

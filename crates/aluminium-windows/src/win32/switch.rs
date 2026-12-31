@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::button::drawn_proc;
 use super::draw::{paint_toggle, ToggleLook};
-use super::procs::{color_behind, palette_at};
 use super::state::Shared;
+use super::widget_procs::{color_behind, palette_at};
 
 const BST_CHECKED: usize = 0x1;
 const BST_PUSHED: usize = 0x4;

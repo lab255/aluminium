@@ -444,7 +444,7 @@ fn wheel_lines(edit: HWND, wparam: WPARAM) {
     // SAFETY: a plain query; client is valid for writes.
     let _ = unsafe { GetClientRect(edit, &mut client) };
     let visible = (client.bottom - client.top) / line_height(edit).unwrap_or(16).max(1);
-    let per_notch = lines_per_notch(super::procs::wheel_scroll_lines(), visible);
+    let per_notch = lines_per_notch(super::widget_procs::wheel_scroll_lines(), visible);
     // SAFETY: plain properties of a live window, removed with it by the
     // system; plain messages.
     unsafe {
@@ -477,7 +477,7 @@ fn lines_per_notch(setting: u32, visible: i32) -> i32 {
 fn centres_its_line(edit: HWND) -> bool {
     // SAFETY: a plain query on a live window.
     let style = unsafe { GetWindowLongPtrW(edit, GWL_STYLE) };
-    style & ES_MULTILINE as isize == 0 && super::procs::frameless(edit)
+    style & ES_MULTILINE as isize == 0 && super::widget_procs::frameless(edit)
 }
 
 /// The height of a line of `edit`'s text, pixels.

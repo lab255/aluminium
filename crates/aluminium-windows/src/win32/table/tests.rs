@@ -433,7 +433,7 @@ fn the_headers_background_is_laid_once() {
     let st = shared.state.borrow();
     let tables = shared.tables.borrow();
     let t = tables.tables.get(&id).expect("the table");
-    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let palette = super::super::widget_procs::palette_at(&st, t.hwnd);
     let mut all = windows::Win32::Foundation::RECT::default();
     // SAFETY: a live window of this thread.
     unsafe { GetClientRect(t.hwnd, &mut all).unwrap() };
@@ -509,7 +509,7 @@ fn a_hosted_view_lies_on_its_rows_fill() {
     let tables = shared.tables.borrow();
     let t = tables.tables.get(&id).expect("the table");
     let look = t.state.look.as_ref().expect("a look");
-    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let palette = super::super::widget_procs::palette_at(&st, t.hwnd);
     let table = composite(resolve(look.background, palette), palette.face());
     let on = |row| composite(resolve(row, palette), table);
     let behind = |w: WidgetId| super::super::behind::behind(&st, w).color(palette.face());

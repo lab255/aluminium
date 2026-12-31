@@ -307,7 +307,7 @@ pub(super) fn create_widget(
     };
     super::input_method::widget_created(kind, hwnd);
     if frameless {
-        super::procs::set_frameless(hwnd);
+        super::widget_procs::set_frameless(hwnd);
     }
     if drawn_frame {
         super::field_frame::set_drawn_frame(hwnd);
@@ -1500,7 +1500,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
 
 /// The nearest Surface enclosing a widget whose native parent is `parent`,
 /// looking through `Scroll` viewports (which paint their parent's
-/// background, see `procs::background_brush`), so fills inherit across
+/// background, see `widget_procs::background_brush`), so fills inherit across
 /// them.
 pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
     loop {

@@ -469,7 +469,7 @@ pub(super) fn body_message(
         WM_CONTEXTMENU => Some(context_menu(shared, id, lparam)),
         // The hosted controls' notifications and colours: the body is
         // their parent, as a scroll view's content is.
-        _ => super::super::procs::control_message(shared, hwnd, msg, wparam, lparam),
+        _ => super::super::widget_procs::control_message(shared, hwnd, msg, wparam, lparam),
     }
 }
 
@@ -730,7 +730,7 @@ pub(super) fn scroll(shared: &Rc<Shared>, id: WidgetId, how: Scroll) -> bool {
 }
 
 /// The wheel over the table at screen point `(x, y)` in window `window`,
-/// from the top-level window (`procs::on_top_level_wheel`): `None` when no
+/// from the top-level window (`widget_procs::on_top_level_wheel`): `None` when no
 /// table is under it.
 pub(in super::super) fn wheel_at(
     shared: &Rc<Shared>,
@@ -776,7 +776,7 @@ pub(in super::super) fn wheel_at(
 pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32, horizontal: bool) {
     let dpi = super::table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
-    let lines = super::super::procs::wheel_scroll_lines();
+    let lines = super::super::widget_procs::wheel_scroll_lines();
     let by = with(shared, id, |t| {
         let line = f64::from(t.state.estimate()) * scale;
         let (vw, vh) = t.state.viewport();

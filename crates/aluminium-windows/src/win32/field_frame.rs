@@ -14,7 +14,7 @@
 //!   pads it (`EM_SETMARGINS`, or `EM_SETRECTNP` on several lines).
 //! * **Themed field chrome** (`Prop::FieldChrome`, the core's surface
 //!   around an editor) keeps the theme's fill and border, and the backend
-//!   adds the bottom stroke (`procs::paint_surface`): the strong stroke at
+//!   adds the bottom stroke (`widget_procs::paint_surface`): the strong stroke at
 //!   rest, or the chrome's own border colour once the theme sets one that
 //!   is not a faint rest stroke (hover, focus, an error's critical
 //!   colour), 2 pixels while the editor inside has focus.
@@ -254,8 +254,8 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
     let (behind, palette) = {
         let st = shared.state.borrow();
         (
-            super::procs::color_behind(&st, edit),
-            super::procs::palette_at(&st, edit),
+            super::widget_procs::color_behind(&st, edit),
+            super::widget_procs::palette_at(&st, edit),
         )
     };
     let enabled = unsafe { IsWindowEnabled(edit) }.as_bool();
