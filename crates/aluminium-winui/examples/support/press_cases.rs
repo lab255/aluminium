@@ -263,7 +263,11 @@ pub fn touch() {
             // A finger's place is not exact to the pixel.
             d.settle();
             let said: Vec<_> = (d.since(at).into_iter())
-                .map(|line| line.replace("49,30", "50,30").replace("51,30", "50,30"))
+                .map(|line| {
+                    let near = [49, 50, 51].map(|x| [29, 30, 31].map(|y| format!(" {x},{y} ")));
+                    let place = near.iter().flatten().find(|at| line.contains(*at));
+                    place.map_or(line.clone(), |at| line.replace(at, " 50,30 "))
+                })
                 .collect();
             check(what, said == lines, said);
         };

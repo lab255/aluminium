@@ -81,6 +81,10 @@ mod probe {
 
     pub fn main() {
         let case = std::env::args().nth(1).unwrap_or_default();
+        // No case of its own: the other process of `surface-told`.
+        if case == "listen" {
+            return state_cases::listen();
+        }
         match case.as_str() {
             "first" => first(),
             "rows" => rows(),
@@ -118,7 +122,6 @@ mod probe {
             "surface" => surface_cases::pointer(),
             "surface-value" => press_cases::value(),
             "surface-stays" => press_cases::stays(),
-            "listen" => state_cases::listen(),
             "surface-up" => press_cases::up(),
             "surface-clip" => press_cases::clip(),
             "surface-touch" => press_cases::touch(),
@@ -633,8 +636,18 @@ mod probe {
             assert!(wait(|| window(title).is_some()), "no window");
             let hwnd = window(title).unwrap();
             let automation = desk::automation().unwrap();
-            // SAFETY: a UI Automation client on a thread of its own.
-            let root = unsafe { automation.ElementFromHandle(hwnd) }.unwrap();
+            // A window that has only just come may not answer yet.
+            let mut root = None;
+            wait(|| {
+                // SAFETY: a UI Automation client on a thread of its own.
+                let asked = unsafe { automation.ElementFromHandle(hwnd) };
+                if let Err(why) = &asked {
+                    println!("NOT YET {why}");
+                }
+                root = asked.ok();
+                root.is_some()
+            });
+            let root = root.expect("the window's element");
             let driver = Driver {
                 hwnd,
                 automation,
