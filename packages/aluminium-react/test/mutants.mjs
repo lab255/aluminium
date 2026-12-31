@@ -111,6 +111,8 @@ const mutants = {
   'a grid without a handler takes keys': [SEAM, 'return tellsHandle(ui.CellGrid(props));', "return tellsHandle(new Component(specOf(kind), props, []));", 'cells', 'it takes keys while'],
   'a grid is another one with its first onInput': [SEAM, "(view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view)", 'patchable(m, view)', 'cells', 'it takes keys while'],
   'a drawing ends where its grid is made anew': [CELLS, 'if (!handle._stays) draw = null;', 'draw = null;', 'cells', 'a grid that is made anew'],
+  'a grid of a fixed size that is made anew says nothing': [CELLS, 'if (shown && handle._stays) emptied(m);', '', 'cells', 'a grid of a fixed size'],
+  'every grid is kept': [CELLS, '  handle._end = () => {\n', '  handle._end = () => {\n    (globalThis.everyGrid ??= []).push({ ...handle });\n', 'cells', '4,800 grids'],
   'the handle of a grid that is gone keeps what is written': [CELLS, '    _end.call(handle);\n    edits = [];\n    draw = null;', '    _end.call(handle);', 'cells', 'a late write through'],
   'a signal is read once': [INDEX, '  return useSyncExternalStore(subscribe, () => signal.peek());', '  return signal.peek();', 'package', 'useSignal follows'],
 };

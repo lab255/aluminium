@@ -1,5 +1,5 @@
 // `CellGrid`: a program writes in it through its ref, so a frame costs no render.
-import { assert, growth, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
+import { assert, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
 
 const at = (props = {}, more = '') => open(`cells.mjs?props=${encodeURIComponent(JSON.stringify(props))}${more}`);
 const cells = (s) => s.command({ cmd: 'cells' });
@@ -343,19 +343,39 @@ test('a grid that is made anew: a drawing that asks for each next frame goes on'
   await sound(s);
 });
 
+for (const how of ['named', 'nameless']) {
+  test(`a grid of a fixed size that is made anew tells the app its size, once, ${how}`, async () => {
+    const s = await at({ columns: 20, rows: 3 });
+    await s.app('print', 'one');
+    await drawn(s, 2);
+    assert.deepEqual((await s.app('log')).filter((l) => l.startsWith('size')), [], 'not at first');
+    // By name it is the very op that makes it.
+    await s.app('set', { shown: false });
+    await s.app('lose', how === 'named' ? '"CreateNode"' : '"SetStyle"', how, 1);
+    await s.app('set', { shown: true });
+    await drawn(s, 2);
+    assert.deepEqual((await s.app('log')).filter((l) => l.startsWith('size')), ['size 20 by 3']);
+    assert.deepEqual(rows(s).filter(Boolean), ['$ make', 'ok', 'one']);
+    await s.app('again');
+    await s.app('set', { label: 'Terminal 2' });
+    assert.equal((await s.app('log')).filter((l) => l.startsWith('size')).length, 1);
+    await sound(s);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // The soak.
 
-test('1,600 grids that come and go, and 160,000 writes in 1,600 frames, keep nothing', async () => {
-  const s = await at({}, '');
+test('4,800 grids that come and go, and 160,000 writes in 1,600 frames, keep nothing', async () => {
+  const [ROUNDS, GRIDS] = [8, 300];
+  const s = await at();
   await drawn(s, 2);
-  await did(s);
   const round = async () => {
     for (let i = 0; i < 100; i++) {
       await s.app('write', 100);
       await drawn(s);
     }
-    await s.app('comeAndGo', 100);
+    await s.app('comeAndGo', GRIDS);
     await s.app('set', { shown: true });
     await drawn(s, 2);
     await s.app('clearLog');
@@ -364,14 +384,16 @@ test('1,600 grids that come and go, and 160,000 writes in 1,600 frames, keep not
     return s.app('heap');
   };
   // The engine has its own to settle first.
-  for (let i = 0; i < 9; i++) await round();
-  const heaps = [await round()];
+  for (let i = 0; i < ROUNDS; i++) await round();
   const [held, count] = [await s.app('held'), widgets(s).length];
-  for (let i = 0; i < 6; i++) heaps.push(await round());
+  const heaps = [];
+  for (let i = 0; i < ROUNDS; i++) heaps.push(await round());
   assert.deepEqual(await s.app('held'), held);
   assert.equal(widgets(s).length, count);
-  const grown = growth(heaps) / 100;
-  console.log(`     the heap grew by ${grown.toFixed(0)} bytes for a grid and a frame of 100 writes (${heaps.map((h) => (h / 1e6).toFixed(1)).join(', ')} MB)`);
+  // JavaScriptCore's goes up and down by a megabyte: what is kept is in the lowest too.
+  const [first, last] = [heaps.slice(0, ROUNDS / 2), heaps.slice(ROUNDS / 2)].map((half) => Math.min(...half));
+  const grown = (last - first) / (GRIDS * ROUNDS / 2);
+  console.log(`     the heap grew by ${grown.toFixed(0)} bytes for a grid (${heaps.map((h) => (h / 1e6).toFixed(1)).join(', ')} MB)`);
   assert.ok(grown < 500, `${grown} bytes`);
   await sound(s);
 });

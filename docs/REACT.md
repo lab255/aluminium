@@ -420,7 +420,7 @@ export function Terminal() {
   while React renders.
 * **Write the whole screen in `onResize` and in `onClear`.** The first `onResize`
   comes when the grid has its place, also when it is shown again after it was gone.
-  A grid of `columns` by `rows` has none: write its first frame in an effect. Under
+  A grid of `columns` by `rows` has none at first: write its first frame in an effect. Under
   `<StrictMode>` in development an effect runs twice, so write the whole screen
   there too.
 * **It takes keys while it has an `onInput`.** That may come and go: the grid keeps
@@ -537,7 +537,7 @@ package reports the error, and the renderer makes it good, once:
   scroll position. If it is not there it is made again, with all that is in it.
   A frame of a `CellGrid` that is lost is not written again: write the whole screen
   now and then if that matters. A grid that is made again is empty, and has its
-  `onResize` called as at first.
+  `onResize` called, one of `columns` by `rows` too.
 * If nobody can say it, or a component that is gone is still there, all that is in
   that window or dialog is made anew from what React has. State, effects and refs
   stay. Carets, scroll positions and what the user did in controls that are left

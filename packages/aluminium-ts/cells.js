@@ -344,11 +344,26 @@ function gridHandle() {
     // The last frame may have reached the grid after that.
     if (busy) edits.push('"ClearAll"', '"ClearHistory"');
   };
+  // The same component has another node, which is empty. The core tells the app the
+  // size of a grid that fits its frame, but not one that the app has set.
+  let shown = false;
+  const emptied = (m) =>
+    I.beforeFlush(m, () => {
+      if (handle._node !== m) return;
+      const [columns, rows] = ['columns', 'rows'].map((name) => {
+        const value = m.view.values.get(name);
+        return Math.trunc((I.isReactive(value) ? I.read(value) : value) ?? 0);
+      });
+      if (columns >= 1 && rows >= 1) m.view.user.get('CellsResized')?.({ columns, rows });
+    });
   const { _attach, _detach, _end } = handle;
   handle._attach = (m) => {
     const same = handle._node === m;
     _attach.call(handle, m);
-    if (!same) due();
+    if (same) return;
+    due();
+    if (shown && handle._stays) emptied(m);
+    shown = true;
   };
   handle._detach = (m) => {
     if (handle._node !== m) return;
