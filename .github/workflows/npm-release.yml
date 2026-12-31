@@ -1,0 +1,204 @@
+name: npm release
+
+# Builds the npm packages for all six platforms, packs them with one version,
+# installs and uses them on each, and leaves the tarballs as the artifact
+# `npm-<version>`, with release.json beside them (docs/TYPESCRIPT.md,
+# "Packaging"). Started by hand only.
+#
+# It does not publish: there is no step for that, no token, and no permission
+# to ask npm for one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version of all 16 packages, such as 0.1.0-next.1"
+        type: string
+        required: true
+      tag:
+        description: "The npm tag it is meant for; a pre-release cannot be latest"
+        type: choice
+        default: next
+        options: [next, latest]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # First, as it takes seconds.
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: The version and the tag go together
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          node --input-type=module -e "
+            import { releaseFault } from './packages/scripts/stage.mjs';
+            const fault = releaseFault(process.env.VERSION, process.env.TAG);
+            if (fault) { console.error('::error::' + fault); process.exit(1); }"
+          node packages/scripts/stage.mjs manifests --check
+
+  build:
+    needs: plan
+    name: build (${{ matrix.key }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux on the oldest image with GTK 4.14 and libadwaita 1.5, which
+        # the backend needs: its glibc is the oldest that the library runs on.
+        include:
+          - { key: darwin-arm64, os: macos-26, target: aarch64-apple-darwin }
+          - { key: darwin-x64, os: macos-26, target: x86_64-apple-darwin }
+          - { key: linux-x64-gnu, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { key: linux-arm64-gnu, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { key: win32-x64-msvc, os: windows-2025, target: x86_64-pc-windows-msvc }
+          - { key: win32-arm64-msvc, os: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      # On Windows the C runtime goes into the library: node.exe does not
+      # bring vcruntime140.dll, and a system may be without it.
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }} -p aluminium-node -p aluminium-capi
+
+      - name: Stage
+        run: node packages/scripts/stage.mjs binaries --profile release --target ${{ matrix.target }}
+
+      - name: What the libraries need of a system
+        run: node packages/scripts/needs.mjs ${{ matrix.key }} | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-${{ matrix.key }}
+          path: packages/*/npm/${{ matrix.key }}/
+          if-no-files-found: error
+          retention-days: 3
+
+  pack:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: staged-*
+          merge-multiple: true
+          path: packages
+      - name: Pack
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          node packages/scripts/stage.mjs release npm-release --version "$VERSION" --tag "$TAG" | tee sizes.txt
+          { echo '```'; cat sizes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ inputs.version }}
+          path: npm-release/
+          if-no-files-found: error
+
+  # The tarballs themselves, on the oldest image there is for each platform.
+  install:
+    needs: pack
+    name: install (${{ matrix.key }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: darwin-arm64, os: macos-15 }
+          - { key: darwin-x64, os: macos-15-intel }
+          - { key: linux-x64-gnu, os: ubuntu-24.04 }
+          - { key: linux-arm64-gnu, os: ubuntu-24.04-arm }
+          - { key: win32-x64-msvc, os: windows-2022 }
+          - { key: win32-arm64-msvc, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # What an app needs there, and no development files.
+      - name: Install GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4
+          # A screen without a monitor, and what lists the windows on it.
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils dbus-x11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-${{ inputs.version }}
+          path: npm-release
+      # A signals and a React app also open a real window there, on Node and
+      # on Bun: the system lists it by its title, and the app ends with 0.
+      - name: Install and use the packages
+        shell: bash
+        env:
+          GSK_RENDERER: cairo
+          GDK_BACKEND: ${{ runner.os == 'Linux' && 'x11' || '' }}
+        run: |
+          test=(node packages/scripts/test/install.test.mjs --release npm-release --windows)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" "${test[@]}"
+          else
+            "${test[@]}"
+          fi
+
+  # The oldest release of each distribution that the documentation names.
+  linux:
+    needs: pack
+    name: load (${{ matrix.image }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "debian:13", "fedora:40"]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-${{ inputs.version }}
+          path: npm-release
+      - run: .github/scripts/npm-linux-load.sh ${{ matrix.image }} npm-release

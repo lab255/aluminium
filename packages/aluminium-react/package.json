@@ -3,7 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "description": "React for Aluminium apps: components with hooks that show native windows and the design system",
+  "keywords": [
+    "aluminium",
+    "react",
+    "react-renderer",
+    "ui",
+    "gui",
+    "native",
+    "desktop"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-react"
+  },
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -25,8 +41,9 @@
     "ui.js",
     "ui.d.ts",
     "views.d.ts",
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md"
+    "THIRD_PARTY_NOTICES.md",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc -p test/tsconfig.json && node test/docs.mjs",
@@ -40,9 +57,9 @@
     "scheduler": "0.28.0"
   },
   "peerDependencies": {
-    "@types/react": "19.3.4",
+    "@types/react": "~19.3.0",
     "@able.online/aluminium": "0.1.0",
-    "react": "19.3.1"
+    "react": "~19.3.0"
   },
   "peerDependenciesMeta": {
     "@types/react": {

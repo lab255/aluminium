@@ -3,10 +3,12 @@
 
 use aluminium_core::protocol::{Rgba, TextAlign, Truncation};
 
+use windows::core::BSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemServices::{
     SS_CENTER, SS_ENDELLIPSIS, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_PATHELLIPSIS, SS_RIGHT,
 };
+use windows::Win32::System::Variant::VARIANT;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -15,6 +17,15 @@ use windows::Win32::System::SystemServices::{
 /// UTF-16 encode with a NUL terminator.
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A text as UI Automation takes it; none for an empty one.
+pub(super) fn text_variant(s: &str) -> VARIANT {
+    if s.is_empty() {
+        VARIANT::default()
+    } else {
+        VARIANT::from(BSTR::from(s))
+    }
 }
 
 /// Map key for an HWND.
@@ -120,10 +131,10 @@ impl ComGuard {
     }
 }
 
-/// Initialize COM for `shared`'s long-lived interfaces, once per session
-/// (see `Shared::com`).
-pub(super) fn session_com(shared: &super::state::Shared) {
-    let mut com = shared.com.borrow_mut();
+/// Initialize COM for the session's long-lived interfaces, once per session
+/// (see `Kit::com`).
+pub(super) fn session_com(kit: &super::kit::Kit) {
+    let mut com = kit.com.borrow_mut();
     if com.is_none() {
         *com = ComGuard::init();
     }

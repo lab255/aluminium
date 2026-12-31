@@ -157,7 +157,13 @@ fn hwnd(driver: &Win32TestDriver, window: WindowId) -> HWND {
 }
 
 fn of(shared: &Shared, window: WindowId) -> Option<HWND> {
-    shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd)
+    shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
 }
 
 /// Close the alert or file dialog with its Cancel.
@@ -338,7 +344,7 @@ fn non_blocking_takes_the_keyboard_from_its_own_window_only() {
         // Not a click, which would bring One forward.
         let ask = button(&driver, ONE, 1);
         super::dispatch::dispatch_event(
-            &driver.session().shared.clone(),
+            &driver.session().shared.shell.shared.clone(),
             aluminium_core::protocol::Event::Clicked { id: ask },
         );
         let dialog = notice(&mut driver, 0);
@@ -622,7 +628,9 @@ fn a_window_opened_under_a_modal_file_dialog_is_disabled_until_it_closes() {
         let _ = probe.ask(|_| {
             aluminium_core::runtime::open_window(Window::new("Later", || Text::new("hi").into()));
         });
-        let later = |s: &Rc<Shared>| of(s, WindowId(3)).filter(|h| visible(*h)).map(enabled);
+        let later = |s: &Rc<super::content::Win32Content>| {
+            of(s, WindowId(3)).filter(|h| visible(*h)).map(enabled)
+        };
         let shown = probe.wait(move |s| later(s).is_some());
         let later = probe.ask(later).flatten();
         cancel(dialog.map(|h| HWND(h as *mut _)));

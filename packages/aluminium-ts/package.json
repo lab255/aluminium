@@ -3,7 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "description": "TypeScript API for Aluminium apps: builders, reconciler and reactive runtime, emitting tree ops to a host",
+  "keywords": [
+    "aluminium",
+    "ui",
+    "gui",
+    "native",
+    "desktop",
+    "signals",
+    "typescript",
+    "appkit",
+    "gtk",
+    "win32"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-ts"
+  },
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -25,6 +44,7 @@
       "types": "./host/*.d.ts",
       "default": "./host/*.js"
     },
+    "./globals.d.ts": "./globals.d.ts",
     "./package.json": "./package.json"
   },
   "files": [
@@ -54,7 +74,9 @@
     "host/dev-cli.js",
     "host/dev-watch.js",
     "host/dev-mode.d.ts",
-    "dev.js"
+    "dev.js",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs && node test/host-types.mjs",

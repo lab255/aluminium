@@ -22,7 +22,7 @@ use aluminium_core::protocol::WindowId;
 use super::drawn_menu_bar::{self as bar};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::text;
+use super::util::text_variant as text;
 use crate::menu_bar_logic::Slot;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result};
@@ -98,7 +98,8 @@ fn none<T>() -> Result<T> {
 fn snapshot(shared: &Shared, hwnd: HWND) -> Option<Snapshot> {
     let window = {
         let st = shared.state.try_borrow().ok()?;
-        st.windows
+        st.shell
+            .windows
             .iter()
             .find(|(_, w)| w.strip.as_ref().is_some_and(|s| s.hwnd == hwnd))
             .map(|(id, _)| WindowId(*id))?

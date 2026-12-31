@@ -30,7 +30,7 @@ use aluminium_core::protocol::{ToolbarItemId, ToolbarItemKind, WindowId};
 use super::command_bar::{blocked, slot_blocked, window_of_bar, CommandBar, OVERFLOW_NAME};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::text;
+use super::util::text_variant as text;
 use crate::command_bar_logic::Slot;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result};
@@ -193,7 +193,7 @@ fn snapshot(bar: &CommandBar, dpi: u32) -> Snapshot {
 fn with_bar<T>(shared: &Shared, hwnd: HWND, work: impl FnOnce(&CommandBar, u32) -> T) -> Option<T> {
     let st = shared.state.try_borrow().ok()?;
     let (window, _) = window_of_bar(&st, hwnd)?;
-    let w = st.windows.get(&window.0)?;
+    let w = st.shell.windows.get(&window.0)?;
     w.bar.as_ref().map(|bar| work(bar, w.dpi))
 }
 
@@ -319,7 +319,12 @@ impl BarRef {
             .ok_or_else(gone)??;
             let had_focus = {
                 let mut st = shared.state.borrow_mut();
-                let Some(bar) = st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut()) else {
+                let Some(bar) = st
+                    .shell
+                    .windows
+                    .get_mut(&window.0)
+                    .and_then(|w| w.bar.as_mut())
+                else {
                     return Err(gone());
                 };
                 let had = bar.focus;
@@ -756,7 +761,12 @@ fn raise_property(
 
 fn bar_hwnd(shared: &Shared, window: WindowId) -> Option<HWND> {
     let st = shared.state.try_borrow().ok()?;
-    st.windows.get(&window.0)?.bar.as_ref().map(|b| b.hwnd)
+    st.shell
+        .windows
+        .get(&window.0)?
+        .bar
+        .as_ref()
+        .map(|b| b.hwnd)
 }
 
 /// The bar's items or layout changed: the elements a client holds are no
@@ -844,7 +854,7 @@ fn with_bar_window<T>(
     work: impl FnOnce(&CommandBar) -> T,
 ) -> Option<T> {
     let st = shared.state.try_borrow().ok()?;
-    st.windows.get(&window.0)?.bar.as_ref().map(work)
+    st.shell.windows.get(&window.0)?.bar.as_ref().map(work)
 }
 
 /// The keyboard moved within the bar (or into it).
