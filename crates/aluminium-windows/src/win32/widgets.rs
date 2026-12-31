@@ -406,7 +406,6 @@ pub(super) fn create_widget(
                 ime_result: false,
                 ime_ending: false,
                 end_queued: false,
-                value_queued: false,
             },
         );
         st.content.widget_ids.insert(key(hwnd), id);
@@ -738,18 +737,6 @@ pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
                     update_progress_pos(shared, id);
                 }
             } else if kind == K::NumberInput {
-                // The user has committed a number the core has not heard yet:
-                // it wins, as a committed composition does.
-                let queued = shared
-                    .state
-                    .borrow()
-                    .content
-                    .widgets
-                    .get(&id.0)
-                    .is_some_and(|w| w.value_queued);
-                if queued {
-                    return;
-                }
                 // Clamped to the range on application (reference behavior);
                 // the display write is EN_CHANGE-suppressed, so nothing
                 // echoes.
@@ -2097,7 +2084,6 @@ pub(super) fn commit_number_edit(shared: &Rc<Win32Content>, id: WidgetId) {
                 };
                 // Exactly the reference commit: clamped, never quantized.
                 w.value = commit_number(value, w.min, w.max);
-                w.value_queued = true;
                 w.value
             };
             update_number_display(shared, id);

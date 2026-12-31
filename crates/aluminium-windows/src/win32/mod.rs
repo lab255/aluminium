@@ -420,6 +420,7 @@ impl Session {
             leaving: Cell::new(0),
             turn_refused: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
+            untold: RefCell::default(),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             timers_held: Cell::new(false),

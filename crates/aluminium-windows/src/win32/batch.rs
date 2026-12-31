@@ -24,6 +24,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     let mut touched: Vec<WindowId> = Vec::new();
     content.begin_batch();
     for mutation in batch {
+        // The user's value is newer, though the core has yet to hear it.
+        if shared.untold.borrow_mut().holds_back(&mutation) {
+            continue;
+        }
         touched.extend(window_touched(&*content, &mutation));
         apply_one(shared, &*content, mutation)?;
     }

@@ -88,15 +88,8 @@ impl Tree {
     /// Note what a control shows after the user changed it (see
     /// [`Tree::user_changed`]).
     pub(crate) fn record_user_value(&mut self, event: &Event) {
-        match *event {
-            Event::Toggled { id, value } => self.user_changed(id, Prop::Checked(value)),
-            Event::ValueChanged { id, value } => self.user_changed(id, Prop::Value(value)),
-            Event::SelectionChanged { id, index } => self.user_changed(id, Prop::Selected(index)),
-            Event::DateChanged { id, value } => self.user_changed(id, Prop::DateValue(value)),
-            Event::ColorChanged { id, color, .. } => {
-                self.user_changed(id, Prop::WellColor(color));
-            }
-            _ => {}
+        if let Some((id, prop)) = event.user_value() {
+            self.user_changed(id, prop);
         }
     }
 
