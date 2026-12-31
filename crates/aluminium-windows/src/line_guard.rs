@@ -265,6 +265,20 @@ fn each_half_keeps_to_its_side_of_the_line() {
     );
 }
 
+/// A content of another crate is called by its toolkit from inside that one's
+/// code, where the app must not be: it can queue, and not tell. So the
+/// compiler keeps it, as long as these are not `pub`.
+#[test]
+fn another_crate_cannot_tell_the_core_at_once() {
+    let line = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/win32/line.rs");
+    let line = tokens(&std::fs::read_to_string(line).expect("the source"));
+    for tells in ["deliver_now", "deliver_queued", "menu_asked_now"] {
+        let at = line.iter().position(|t| t == tells).expect(tells);
+        let before = line[..at].join(" ");
+        assert!(before.ends_with("pub ( super ) fn"), "{tells} is public");
+    }
+}
+
 #[test]
 fn a_crossing_is_found_however_it_is_written() {
     let names = ["menus", "procs", "content", "table"].map(String::from);

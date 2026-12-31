@@ -418,6 +418,7 @@ impl Session {
             }),
             dispatching: Cell::new(false),
             leaving: Cell::new(0),
+            turn_refused: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
@@ -428,6 +429,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            focus_wish: Cell::new(None),
             came: Default::default(),
             pointer_press: Cell::new(false),
             system_override: Cell::new(None),
@@ -446,6 +448,11 @@ impl Session {
             content: RefCell::new(None),
             kit: Rc::new(kit::Kit::new(hinstance, face, measure_dpi)),
         });
+        if measuring == Measuring::Platform {
+            let kit = &shared.kit;
+            let size = metrics::body_font_size(kit.measure_dpi.get());
+            kit.body_size.set(size);
+        }
         // No window is there yet: after an error nothing is left to clean up.
         let content = start(Shell::new(shared.clone()), measuring)?;
         let offered = crate::capabilities::of_the_shell(alerts::supported());

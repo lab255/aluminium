@@ -13,6 +13,8 @@ use std::{
     fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 struct Staged {
@@ -133,9 +135,43 @@ fn volume_space(dir: &Path) -> Option<(u64, bool)> {
         info.f_flags & libc::MNT_LOCAL as u32 != 0,
     ))
 }
+
+/// Remove the staging folder `dir`. WebKit writes in it from another process,
+/// and may still be making the file of a transfer that is cancelled: one that
+/// comes while the folder is being emptied keeps it. It is made once, so the
+/// next try has it. What still does not go, as on a network volume that keeps
+/// a file while it is open, is tried again for a minute, without the app
+/// waiting.
+fn clear(dir: PathBuf) {
+    for _ in 0..8 {
+        match fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() != io::ErrorKind::NotFound => break,
+            _ => return,
+        }
+    }
+    let later = move || {
+        let mut wait = Duration::from_millis(50);
+        for _ in 0..10 {
+            thread::sleep(wait);
+            match fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => wait *= 2,
+                _ => return,
+            }
+        }
+        eprintln!(
+            "aluminium: a download's temporary folder stays: {}",
+            dir.display()
+        );
+    };
+    let _ = thread::Builder::new()
+        .name("aluminium-download-folder".into())
+        .spawn(later);
+}
+
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        clear(std::mem::take(&mut self.dir));
     }
 }
 impl DownloadTarget for Staged {
@@ -233,5 +269,55 @@ fn quarantine(url: &NSURL) -> Result<(), FileError> {
             Failure::NotWritable,
             "The file could not be marked as downloaded".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aluminium-{}-{name}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    /// The file is made by another process at any moment of the removal, once.
+    #[test]
+    fn a_file_made_while_its_folder_goes_does_not_keep_it() {
+        let base = folder("race");
+        for i in 0..2_000u64 {
+            let dir = base.join(i.to_string());
+            fs::create_dir(&dir).unwrap();
+            let (file, start) = (dir.join("payload"), Instant::now());
+            let begin = start + Duration::from_micros(200);
+            let engine = thread::spawn(move || {
+                while Instant::now() < begin + Duration::from_nanos(i % 200 * 500) {}
+                let _ = fs::write(file, b"abc");
+            });
+            while Instant::now() < begin {}
+            clear(dir.clone());
+            engine.join().unwrap();
+            assert!(!dir.exists(), "folder {i} stays");
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    /// What cannot be removed at once is when it can be.
+    #[test]
+    fn a_folder_that_cannot_go_yet_goes_later() {
+        let dir = folder("later");
+        fs::write(dir.join("payload"), b"abc").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        clear(dir.clone());
+        assert!(dir.exists(), "the test's folder can be removed");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while dir.exists() {
+            assert!(Instant::now() < end, "it stays");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }

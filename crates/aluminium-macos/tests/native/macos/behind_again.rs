@@ -17,10 +17,10 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSButton, NSColor, NSColorPanel, NSEvent, NSEventModifierFlags, NSEventType,
-    NSStepper, NSTableHeaderView, NSTableView, NSView, NSWindow,
+    NSApplication, NSButton, NSColor, NSColorPanel, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSStepper, NSTableHeaderView, NSTableView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
+use objc2_foundation::{ns_string, NSDate, NSDefaultRunLoopMode, NSPoint, NSRunLoop};
 
 use super::behind::inside;
 use super::common::{driver, make_key, only, SETTLE};
@@ -82,6 +82,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("behind_again::a_slider_stays", a_slider_stays),
     ("behind_again::a_colour_stays", a_colour_stays),
+    (
+        "behind_again::a_colour_waits_for_its_own_drag",
+        a_colour_waits_for_its_own_drag,
+    ),
     ("behind_again::a_divider_stays", a_divider_stays),
 ];
 
@@ -356,6 +360,93 @@ fn a_colour_stays() {
         driver.run_for(SETTLE);
         assert_eq!(heard.borrow().last(), Some(&red(100)), "flashes: {flashes}");
     }
+}
+
+/// A drag in the colour panel is over, and the app is busy: events wait as it
+/// looks whether the button is up. The last of that drag give no colour. But
+/// those of a third drag do not keep the second from its colour.
+fn a_colour_waits_for_its_own_drag() {
+    use aluminium_core::protocol::{ColorUpdate, Rgba};
+    let heard: Heard<Rgba> = Rc::default();
+    let hears = heard.clone();
+    let (mut driver, _) = boot(move || {
+        let hears = hears.clone();
+        let well = ColorPicker::new(signal(Rgba::rgb(1, 2, 3))).update(ColorUpdate::OnCommit);
+        let well = well.on_change(move |c| hears.borrow_mut().push(c));
+        let open = Button::new("Open").on_click(flash);
+        Column::new().child(well).child(open).into()
+    });
+    let id = only(&driver, WidgetKind::ColorWell);
+    let open = only(&driver, WidgetKind::Button);
+    let red = |red| Rgba::rgb(red, 2, 3);
+    let choose = |driver: &mut MacosTestDriver, color, committed| {
+        driver.perform(id, NativeAction::SetColor { color, committed });
+    };
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let post = |kind| app.postEvent_atStart(&mouse(kind, NSPoint::ZERO, 0), false);
+    // The app's next event of a kind becomes its current one, and nothing else
+    // has its turn.
+    let next = |kind: NSEventType| {
+        let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask(1 << kind.0),
+            Some(&NSDate::distantPast()),
+            ns_string!("AluminiumTestPoll"),
+            true,
+        );
+        assert_eq!(event.expect("an event").r#type(), kind);
+    };
+    // The timers have their turn, and no event.
+    let timers = || {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < until {
+            let slice = NSDate::dateWithTimeIntervalSinceNow(0.02);
+            // SAFETY: Foundation's constant.
+            NSRunLoop::currentRunLoop().runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &slice);
+        }
+    };
+    choose(&mut driver, red(10), true);
+    driver.run_for(SETTLE);
+    assert_eq!(heard.take(), [red(10)]);
+
+    // The first drag's last events still wait.
+    driver.press_color_panel(id, true);
+    driver.perform(open, NativeAction::Click);
+    assert!(FLASHED.get(), "no dialog");
+    driver.press_color_panel(id, false);
+    next(NSEventType::LeftMouseUp);
+    post(NSEventType::MouseMoved);
+    next(NSEventType::MouseMoved);
+    post(NSEventType::LeftMouseDragged);
+    post(NSEventType::LeftMouseUp);
+    timers();
+    next(NSEventType::LeftMouseDragged);
+    let panel = NSColorPanel::sharedColorPanel(MainThreadMarker::new().unwrap());
+    let (r, g, b) = (20.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0);
+    panel.setColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+    next(NSEventType::LeftMouseUp);
+    driver.run_for(SETTLE);
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+
+    // A second drag, right after one that is over, and a third that waits.
+    QUIET.set(false);
+    FLASHED.set(false);
+    driver.press_color_panel(id, true);
+    driver.perform(open, NativeAction::Click);
+    assert!(FLASHED.get(), "no dialog");
+    driver.press_color_panel(id, false);
+    next(NSEventType::LeftMouseUp);
+    driver.press_color_panel(id, true);
+    choose(&mut driver, red(30), false);
+    driver.press_color_panel(id, false);
+    next(NSEventType::LeftMouseUp);
+    assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+    post(NSEventType::LeftMouseDown);
+    post(NSEventType::LeftMouseDragged);
+    post(NSEventType::LeftMouseUp);
+    timers();
+    assert_eq!(*heard.borrow(), [red(30)]);
+    driver.run_for(SETTLE);
+    assert_eq!(*heard.borrow(), [red(30)]);
 }
 
 /// One click selects a row and activates it: never with a dialog there, which
