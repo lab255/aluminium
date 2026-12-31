@@ -279,7 +279,12 @@ for these:
   for the reason [above](#keys-and-records).
 
 **`accessory`** shows components at the trailing edge of a row. They have the
-context, the error boundaries and the `<Suspense>` that are around the list.
+context and the error boundaries that are around the list.
+
+A component in a row that waits for its data (`use(promise)`) leaves its cell
+empty until the data is there. The other rows stay, and a `<Suspense>` around the
+list does not show its fallback for it. To show something in the meantime, put a
+`<Suspense fallback={…}>` inside `accessory`.
 
 It is called for each item, and what it gives is rendered for the rows on screen
 only. For a row without an accessory return `null`, `undefined` or `false`: such a

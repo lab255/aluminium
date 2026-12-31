@@ -5,7 +5,7 @@
 // a node of its own, rendered by `CellViews` beside the list. It renders when the
 // rows have changed, not with the list's parent: until then there may be cells of
 // items that the new functions do not know.
-import { createElement, Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { signal, __renderer as seam } from 'aluminium';
 import { host, ThemeContext } from './host.js';
 import { CELLS, Container, containerView, handled, portalInto } from './renderer.js';
@@ -18,6 +18,9 @@ class Cells {
     this.version = 0;
     this.listeners = new Set();
     this.count = 0;
+    this.hidden = false; // with the list, by Suspense or Activity
+    this.keeps = false; // see `hide`
+    this.ask = null;
     this.subscribe = (listener) => {
       this.listeners.add(listener);
       return () => this.listeners.delete(listener);
@@ -28,19 +31,57 @@ class Cells {
    *  the row's text changed, and before it releases what the row had: that is made
    *  anew then, of the same components. */
   show(entry, id) {
+    this.asks();
     let cell = this.shown.get(id);
     if (cell === undefined) {
-      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new Container(), view: null };
+      // `filled`: React has put in what it shows. `attach`: what waits for that.
+      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new Container(), view: null, filled: false, attach: null };
       this.shown.set(id, cell);
       this.render(cell);
       this.changed();
     } else cell.container.close();
     const view = containerView(cell.container, () => {
       if (cell.view !== view || this.shown.get(id) !== cell) return;
+      cell.view = null;
+      if (this.keeps) return this.asks();
       this.shown.delete(id);
       this.changed();
     });
     return (cell.view = view);
+  }
+  whenFilled(id, attach) {
+    const cell = this.shown.get(id);
+    if (cell.filled) attach();
+    else cell.attach = attach;
+  }
+  /** React has rendered `cells`, and what they show is in their containers. */
+  filled(cells) {
+    for (const cell of cells) {
+      cell.filled = true;
+      cell.attach?.();
+      cell.attach = null;
+    }
+  }
+  /** The core releases the cells of a list that is hidden, and asks for them when
+   *  it is shown again. Their components stay for that, as React has it for all
+   *  that it hides. The core does both at once for all that are on screen, however
+   *  long after: with the first, `ask` is called, to have `answered` after the last. */
+  hide(hidden, ask) {
+    if (hidden === this.hidden) return;
+    this.hidden = hidden;
+    this.keeps = true;
+    this.ask = hidden ? null : ask;
+  }
+  asks() {
+    this.ask?.();
+    this.ask = null;
+  }
+  answered() {
+    if (this.hidden || !this.keeps) return;
+    this.keeps = false;
+    let changed = false;
+    for (const [id, cell] of this.shown) if (cell.view === null) changed = this.shown.delete(id);
+    if (changed) this.changed();
   }
   render(cell) {
     cell.made = cell.entry.made;
@@ -77,50 +118,65 @@ class Cells {
 
 const CellViews = memo(function CellViews({ cells }) {
   useSyncExternalStore(cells.subscribe, cells.now);
-  return Array.from(cells.shown.values(), (cell) => portalInto(cell.element, cell.container, cell.key));
+  const shown = [...cells.shown.values()];
+  useLayoutEffect(() => cells.filled(shown));
+  // A row that waits for its data has an empty cell: the others stay, and so does the list.
+  return shown.map((cell) => portalInto(createElement(Suspense, null, cell.element), cell.container, cell.key));
 });
 
 const isSignal = (value) => typeof value?.get === 'function' && typeof value.set === 'function';
 const defaultOf = (name) => `default${name[0].toUpperCase()}${name.slice(1)}`;
 
-/** The two-way props of a component of rows. In the `aluminium` package these are
- *  signals: there is one for each here, which has what the app says, or what the
- *  user did where the app only gave a first value. */
-class TwoWay {
-  constructor(names) {
-    this.names = names;
-    this.signals = new Map();
+const SELECTIONS = ['selection', 'multiSelection'];
+
+/** What is selected in a list: one row or several, whichever prop says so. In the
+ *  `aluminium` package that is a signal. There is one here, which has what the app
+ *  says, or what the user did where the app only gave a first value. */
+class Selection {
+  constructor() {
+    this.kind = undefined; // the prop of the last commit, or null
+    this.source = null; // the signal of that
+    this.own = false; // whether it is ours
   }
-  /** What the package is given for them, from `props`. */
+  /** What the package is given for `props`: `{ kind, source, own }`, or null. React
+   *  may render and not commit: nothing changes here until `commit`. */
   of(props) {
-    const given = {};
-    for (const name of this.names) {
-      const value = props[name];
-      const first = value === undefined ? props[defaultOf(name)] : value;
-      if (isSignal(value)) given[name] = value;
-      else if (this.signals.has(name)) given[name] = this.signals.get(name);
-      else if (first !== undefined) this.signals.set(name, (given[name] = signal(first)));
-    }
-    return given;
+    const before = this.own ? this.kind : undefined; // taken away, it stays
+    const kind = SELECTIONS.find((name) => props[name] !== undefined) ?? SELECTIONS.find((name) => props[defaultOf(name)] !== undefined) ?? before;
+    if (kind === undefined) return null;
+    const value = props[kind];
+    if (isSignal(value)) return { kind, source: value, own: false };
+    if (this.own && kind === this.kind) return { kind, source: this.source, own: true };
+    return { kind, source: signal(value ?? (this.kind === undefined ? props[defaultOf(kind)] : this.kept(kind))), own: true };
+  }
+  /** A first value that comes later counts for nothing: what is selected stays. */
+  kept(kind) {
+    const now = this.source?.peek() ?? null;
+    if (kind === this.kind) return now;
+    if (kind === 'multiSelection') return now === null ? [] : [now];
+    return now?.[0] ?? null;
+  }
+  /** React shows `props`, for which `of` gave `selected`. */
+  commit(props, selected) {
+    this.kind = selected?.kind ?? null;
+    this.source = selected?.source ?? null;
+    this.own = selected?.own ?? false;
+    this.write(props);
   }
   /** Show what the app says, whatever the user did. */
   write(props) {
-    for (const [name, own] of this.signals) if (props[name] !== undefined && !isSignal(props[name])) own.set(props[name]);
+    const value = props[this.kind];
+    if (value !== undefined && !isSignal(value)) this.source.set(value);
   }
 }
 
 const HostList = host('List');
-const SELECTIONS = ['selection', 'multiSelection'];
 
 /** Rows of a title and more, from data. */
 export function List(props) {
   const [cells] = useState(() => new Cells());
-  const [selections] = useState(() => new TwoWay(SELECTIONS));
+  const [selection] = useState(() => new Selection());
   const latest = useRef(props);
-  useLayoutEffect(() => {
-    latest.current = props;
-    selections.write(props);
-  });
   const { accessory, onSelect, onActivate, ...given } = props;
   if (given.rowKey === undefined) throw new TypeError("<List> needs 'rowKey': what names a row, as (item) => item.id");
   if (accessory !== undefined && accessory !== null && typeof accessory !== 'function') {
@@ -129,22 +185,23 @@ export function List(props) {
   if (SELECTIONS.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
     throw new TypeError("<List>: give a 'selection' or a 'multiSelection', not both");
   }
-  const own = selections.of(given);
-  // One that it had before the other kind was given.
-  const now = SELECTIONS.find((name) => given[name] !== undefined);
-  if (now !== undefined) for (const name in own) if (name !== now) delete own[name];
+  const selected = selection.of(given);
+  useLayoutEffect(() => {
+    latest.current = props;
+    selection.commit(props, selected);
+  });
   for (const name of SELECTIONS) {
     delete given[name];
     delete given[defaultOf(name)];
   }
-  Object.assign(given, own);
-  if (onSelect !== undefined || Object.keys(own).length > 0) {
+  if (selected !== null) given[selected.kind] = selected.source;
+  if (onSelect !== undefined || selected !== null) {
     if (onSelect !== undefined && typeof onSelect !== 'function') throw new TypeError('<List> onSelect must be a function');
     given.onSelect = (keys) => {
       try {
         handled(() => latest.current.onSelect?.(keys));
       } finally {
-        selections.write(latest.current);
+        selection.write(latest.current);
       }
     };
   }
