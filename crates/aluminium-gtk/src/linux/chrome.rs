@@ -174,7 +174,7 @@ pub(crate) enum ItemWidget {
 }
 
 impl ItemWidget {
-    fn widget(&self) -> Option<gtk4::Widget> {
+    pub(crate) fn widget(&self) -> Option<gtk4::Widget> {
         match self {
             ItemWidget::Button(b) => Some(b.clone().upcast()),
             ItemWidget::Toggle(b) => Some(b.clone().upcast()),
@@ -206,6 +206,9 @@ pub(crate) struct Chrome {
     actions: gio::SimpleActionGroup,
     /// The last insets reported (full-size windows).
     insets: Cell<Option<WindowInsets>>,
+    /// A modal surface is over the window: the toolbar and the primary menu
+    /// are shown insensitive.
+    covered: Cell<bool>,
     /// A programmatic toggle is under way: its `toggled` is not the user's.
     quiet: Rc<Cell<bool>>,
 }
@@ -249,6 +252,7 @@ pub(crate) fn build(
             parts: RefCell::default(),
             actions,
             insets: Cell::new(None),
+            covered: Cell::new(false),
             quiet: Rc::default(),
         };
     }
@@ -283,6 +287,7 @@ pub(crate) fn build(
         parts: RefCell::default(),
         actions,
         insets: Cell::new(None),
+        covered: Cell::new(false),
         quiet: Rc::default(),
     }
 }
@@ -391,6 +396,7 @@ impl Chrome {
             button.set_icon_name("open-menu-symbolic");
             button.set_primary(true);
             button.set_tooltip_text(Some("Main Menu"));
+            button.set_sensitive(!self.covered.get());
             self.header.pack_end(&button);
             button
         });
@@ -665,7 +671,7 @@ fn build_item(
             }
             None => gio::SimpleAction::new(&action_name(id), None),
         };
-        action.set_enabled(item.enabled);
+        action.set_enabled(item.enabled && !chrome.covered.get());
         action.connect_activate(move |_, _| report());
         chrome.actions.add_action(&action);
         return ItemWidget::MenuEntry(action);
@@ -674,7 +680,7 @@ fn build_item(
         ToolbarItemKind::Search { placeholder } => {
             let entry = gtk4::SearchEntry::new();
             entry.set_placeholder_text(Some(placeholder));
-            entry.set_sensitive(item.enabled);
+            entry.set_sensitive(item.enabled && !chrome.covered.get());
             entry.update_property(&[gtk4::accessible::Property::Label(&item.title)]);
             let weak = Rc::downgrade(shared);
             // Every edit (`search-changed` waits 150 ms).
@@ -694,6 +700,9 @@ fn build_item(
             });
             entry.connect_activate(move |_| report());
             super::refuse::guard_editable(shared, &entry, |_| false);
+            if let Some(text) = entry.delegate() {
+                super::ime::mark(&text);
+            }
             ItemWidget::Search(entry)
         }
         ToolbarItemKind::Separator => {
@@ -708,7 +717,7 @@ fn build_item(
             Some(checked) => {
                 let toggle = gtk4::ToggleButton::new();
                 dress(toggle.upcast_ref(), item);
-                toggle.set_sensitive(item.enabled);
+                toggle.set_sensitive(item.enabled && !chrome.covered.get());
                 toggle.set_active(checked);
                 let quiet = chrome.quiet.clone();
                 toggle.connect_toggled(move |_| {
@@ -721,7 +730,7 @@ fn build_item(
             None => {
                 let button = gtk4::Button::new();
                 dress(&button, item);
-                button.set_sensitive(item.enabled);
+                button.set_sensitive(item.enabled && !chrome.covered.get());
                 button.connect_clicked(move |_| report());
                 ItemWidget::Button(button)
             }
@@ -765,7 +774,35 @@ pub(crate) fn set_item_state(
     show_state(chrome, widget, enabled, checked);
 }
 
+/// Disable the toolbar and the primary menu of each window a modal surface
+/// has come over (`covered`), or enable those nothing is over any more, as
+/// far as the app has them enabled. The window's own buttons stay.
+pub(crate) fn sync_covered(shared: &Shared, covered: bool) {
+    let any = super::behind::has_modals(shared);
+    let mut menus = Vec::new();
+    let state = shared.state.borrow();
+    for (id, entry) in &state.windows {
+        let chrome = &entry.chrome;
+        let now = any && super::keys::topmost_modal(shared, *id).is_some();
+        if now != covered || chrome.covered.replace(now) == now {
+            continue;
+        }
+        for (item, widget) in chrome.items.borrow().iter() {
+            show_state(chrome, widget, item.enabled, item.checked);
+        }
+        if let Some(button) = chrome.primary.borrow().as_ref() {
+            menus.push(button.clone());
+        }
+    }
+    drop(state);
+    for button in menus {
+        // An open menu closes as its button is disabled.
+        super::pointer::set_sensitive(&button, !covered);
+    }
+}
+
 fn show_state(chrome: &Chrome, widget: &ItemWidget, enabled: bool, checked: Option<bool>) {
+    let enabled = enabled && !chrome.covered.get();
     match widget {
         ItemWidget::Button(b) => super::pointer::set_sensitive(b, enabled),
         ItemWidget::Toggle(t) => {

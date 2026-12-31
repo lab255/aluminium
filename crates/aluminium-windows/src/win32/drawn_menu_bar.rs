@@ -400,6 +400,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             return false;
         }
     };
+    super::input_method::keep_out(strip);
     if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
         w.strip = Some(Strip {
             hwnd: strip,

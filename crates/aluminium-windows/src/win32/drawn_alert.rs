@@ -648,7 +648,10 @@ fn create_dialog(shared: &Rc<Shared>, owner: HWND) -> Option<HWND> {
         )
     };
     match popup {
-        Ok(popup) if !popup.0.is_null() => Some(popup),
+        Ok(popup) if !popup.0.is_null() => {
+            super::input_method::keep_out(popup);
+            Some(popup)
+        }
         _ => {
             if !ADOPTED.get() {
                 // SAFETY: not taken by any window.
@@ -670,7 +673,7 @@ fn create_controls(
     let make = |class: PCWSTR, text: &str, style: u32, id: i32| {
         let text = wide(text);
         // SAFETY: a child of the live dialog; the text outlives the call.
-        unsafe {
+        let control = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
@@ -686,7 +689,9 @@ fn create_controls(
                 None,
             )
         }
-        .unwrap_or_default()
+        .unwrap_or_default();
+        super::input_method::keep_out(control);
+        control
     };
     let stat = windows::core::w!("STATIC");
     let button = windows::core::w!("BUTTON");

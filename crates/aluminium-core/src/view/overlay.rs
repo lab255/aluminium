@@ -209,8 +209,8 @@ impl OverlayHandle {
         let refocus = self.mount.holds_focus();
         let elsewhere = self.mount.asked_elsewhere();
         if self.mount.close() {
+            self.mount.give_focus_back(refocus);
             if refocus {
-                self.mount.give_focus_back();
                 if let Some(focus) = &self.focus {
                     // What was asked for meanwhile has it, but only the end
                     // of the batch tells whether that can take it.

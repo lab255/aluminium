@@ -6,6 +6,7 @@ use crate::harness::{self, Case};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{ActivationPolicy, AlertBehavior, WidgetKind, WindowActivation};
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{AlertOptions, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -46,6 +47,10 @@ pub const CASES: &[Case] = &[
         a_blocked_window_refuses_assistive_input,
     ),
     (
+        "a_dialog_refuses_assistive_input_behind_it",
+        a_dialog_refuses_assistive_input_behind_it,
+    ),
+    (
         "an_app_wide_alert_refuses_assistive_answers_to_others",
         an_app_wide_alert_refuses_assistive_answers_to_others,
     ),
@@ -64,6 +69,8 @@ thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The alert the next "Ask" shows.
     static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
+    /// The dialog "Cover" shows.
+    static COVER: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
 }
 
 fn log(entry: impl Into<String>) {
@@ -366,6 +373,11 @@ fn form() -> GtkTestDriver {
         Column::new()
             .child(Button::new("Press").on_click(|| log("press")))
             .child(ask("One"))
+            .child(Button::new("Cover").on_click(|| {
+                let notice = || Text::new("Notice").into();
+                let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+                COVER.with(|c| c.replace(Some(notice)));
+            }))
             .child(Checkbox::new("Check").on_toggle(|on| log(format!("check {on}"))))
             .child(Switch::new().on_toggle(|on| log(format!("switch {on}"))))
             .child(Slider::new(0.0, 10.0).on_change(|v| log(format!("slider {v}"))))
@@ -416,6 +428,26 @@ fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
     found.next().expect("one of them").0
 }
 
+/// What the form logs of [`assistive_input`], sorted.
+const ALL_OF_IT: [&str; 15] = [
+    // GTK deletes the old text, then inserts the new.
+    "area ",
+    "area dictated",
+    "card",
+    "check true",
+    "field ",
+    "field spoken",
+    "find x",
+    "menu",
+    "number 3",
+    "pin",
+    "press",
+    "radio 1",
+    "select 1",
+    "slider 7",
+    "switch true",
+];
+
 /// Everything assistive technology can do to window One.
 fn assistive_input(driver: &mut GtkTestDriver) {
     use WidgetKind as K;
@@ -437,7 +469,7 @@ fn assistive_input(driver: &mut GtkTestDriver) {
         let id = only(driver, kind);
         driver.a11y_set_text(id, text).expect("AT-SPI");
     }
-    driver.a11y_press_named("Pin").expect("a toolbar button");
+    let _ = driver.a11y_press_named("Pin");
     // GTK offers no action on these yet: what one would do.
     let check = driver.native_widget(only(driver, K::Checkbox));
     let check = check.and_downcast::<gtk4::CheckButton>();
@@ -517,6 +549,34 @@ fn values(driver: &GtkTestDriver) -> Vec<String> {
         .collect()
 }
 
+/// The same behind an in-window dialog. The app's menu works.
+fn a_dialog_refuses_assistive_input_behind_it() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let mut driver = form();
+    let before = values(&driver);
+    let cover = find_text(&driver, "Cover");
+    driver.perform(cover, NativeAction::Click);
+    driver.pump(SETTLE);
+    assistive_input(&mut driver);
+    assert_eq!(values(&driver), before);
+    drop_down(&driver).activate();
+    driver.pump(SETTLE);
+    let list = drop_down(&driver).last_child().expect("its list");
+    assert!(!list.is_visible(), "the list");
+    assert_eq!(logged(), ["menu"]);
+
+    COVER.with(|c| c.take()).expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(values(&driver), before);
+    assistive_input(&mut driver);
+    let mut now = logged();
+    now.sort();
+    assert_eq!(now, ALL_OF_IT);
+}
+
 /// AT-SPI acts on the widget itself, past the grab and libadwaita's
 /// overlay: the backend refuses it in a window an alert blocks, whatever
 /// blocks it. The control keeps its value, the app hears nothing, and the
@@ -573,28 +633,7 @@ fn a_blocked_window_refuses_assistive_input() {
         assistive_input(&mut driver);
         let mut now = logged();
         now.sort();
-        assert_eq!(
-            now,
-            [
-                // GTK deletes the old text, then inserts the new.
-                "area ",
-                "area dictated",
-                "card",
-                "check true",
-                "field ",
-                "field spoken",
-                "find x",
-                "menu",
-                "number 3",
-                "pin",
-                "press",
-                "radio 1",
-                "select 1",
-                "slider 7",
-                "switch true"
-            ],
-            "{whose}, answered"
-        );
+        assert_eq!(now, ALL_OF_IT, "{whose}, answered");
     }
 }
 

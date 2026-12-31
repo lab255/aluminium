@@ -76,7 +76,7 @@ use aluminium_core::protocol::{
 use aluminium_core::theme::ReturnKey;
 
 use super::appearance::{sys_color, Palette};
-use super::dispatch::dispatch_event;
+use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::draw::Mark;
 use super::keyboard::KeyRoute;
 use super::state::{Shared, State};
@@ -210,6 +210,9 @@ pub(super) struct SearchField {
     /// What the app wrote while it was composing, written when the
     /// composition is cancelled (a commit's text wins).
     pending: Option<String>,
+    /// The end of the composition is in `Shared::pending`, committed or not:
+    /// until the core hears it, what the app writes waits as well.
+    end_queued: Option<bool>,
 }
 
 impl CommandBar {
@@ -590,6 +593,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             return false;
         }
     };
+    super::input_method::keep_out(bar);
     // Made before the state is borrowed: creating it sends the window
     // messages (`WM_NOTIFYFORMAT`) its procedure reads the state for.
     let tooltip = create_tooltip(shared, hwnd);
@@ -696,6 +700,7 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) -> Vec<(ToolbarItemId, HWN
                         composing: false,
                         ime_result: false,
                         pending: None,
+                        end_queued: None,
                     });
                 }
                 edit
@@ -763,6 +768,7 @@ fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
         )
     }
     .ok()?;
+    super::input_method::settle_in_field(edit);
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the subclass releases `raw` on WM_NCDESTROY; if installing
     // it fails, it is released here.
@@ -872,7 +878,7 @@ pub(super) fn set_search_text(
         let Some(field) = bar_mut(&mut st, window).and_then(|bar| bar.field_mut(item)) else {
             return;
         };
-        if field.composing {
+        if field.composing || field.end_queued.is_some() {
             field.pending = Some(text.to_owned());
             return;
         }
@@ -2561,33 +2567,31 @@ fn on_focus(shared: &Rc<Shared>, window: WindowId, previous: HWND) {
 /// the input method is composing in it (the text is reported once the
 /// composition ends).
 fn search_changed(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
-    report_search(shared, window, edit, false);
+    if let Some(event) = search_report(shared, window, edit, false) {
+        dispatch_event(shared, event);
+    }
 }
 
-/// [`search_changed`]. A disabled item takes no new input; what the field had
-/// `taken` before is reported all the same.
-fn report_search(shared: &Rc<Shared>, window: WindowId, edit: HWND, taken: bool) {
+/// What [`search_changed`] reports. A disabled item takes no new input; what
+/// the field had `taken` before is reported all the same.
+fn search_report(shared: &Shared, window: WindowId, edit: HWND, taken: bool) -> Option<Event> {
     if shared.suppress.get() > 0 {
-        return;
+        return None;
     }
     let item = {
         let st = shared.state.borrow();
-        let Some(bar) = bar_of(&st, window) else {
-            return;
-        };
-        let Some(field) = bar.field_of_edit(edit).filter(|f| !f.composing) else {
-            return;
-        };
+        let bar = bar_of(&st, window)?;
+        let field = bar.field_of_edit(edit).filter(|f| !f.composing)?;
         let enabled = bar
             .index_of(field.item)
             .is_some_and(|i| bar.items[i].enabled);
         if !enabled && !taken {
-            return;
+            return None;
         }
         field.item
     };
     let text = super::widgets::get_window_text(edit);
-    dispatch_event(shared, Event::ToolbarSearchChanged { window, item, text });
+    Some(Event::ToolbarSearchChanged { window, item, text })
 }
 
 /// A search field lost the focus: an opened search closes when it is
@@ -3431,6 +3435,15 @@ unsafe extern "system" fn field_proc(
                 end_field_composition(shared, window, hwnd);
                 result
             }
+            // A composition is over with the focus, whether or not the input
+            // method told this field (`subclass.rs`).
+            WM_KILLFOCUS => {
+                // Nothing of the app's runs until this message is done with.
+                let _leaving = Leaving::enter(shared);
+                let result = forward();
+                end_field_composition(shared, window, hwnd);
+                result
+            }
             _ => forward(),
         }
     })
@@ -3468,8 +3481,34 @@ fn end_field_composition(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
     match ended {
         None => {}
         Some((Some(text), false)) => write_field(shared, edit, &text),
-        Some((_, committed)) => report_search(shared, window, edit, committed),
+        Some((_, committed)) => {
+            if let Some(event) = search_report(shared, window, edit, committed) {
+                set_field_ime(shared, window, edit, |f| f.end_queued = Some(committed));
+                // The input method may be in the middle of a call of its own.
+                queue_event(shared, event);
+            }
+        }
     }
+}
+
+/// The core is about to hear of search item `item`'s text. Whether it is to:
+/// a composition was cancelled, and what the app wrote before its end was
+/// told shows instead, as if written during it.
+pub(super) fn search_told(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) -> bool {
+    let waited = {
+        let mut st = shared.state.borrow_mut();
+        let field = bar_mut(&mut st, window).and_then(|bar| bar.field_mut(item));
+        field.and_then(|f| {
+            let committed = f.end_queued.take()?;
+            // What is held now is the next composition's.
+            let text = if f.composing { None } else { f.pending.take() }?;
+            (!committed).then_some((f.edit, text))
+        })
+    };
+    if let Some((edit, text)) = &waited {
+        write_field(shared, *edit, text);
+    }
+    waited.is_none()
 }
 
 // ---------------------------------------------------------------------------

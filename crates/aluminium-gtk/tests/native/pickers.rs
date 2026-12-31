@@ -194,7 +194,7 @@ fn click(driver: &mut GtkTestDriver, widget: &gtk4::Widget) {
 }
 
 /// The dialog a colour well opened.
-fn dialog() -> Option<gtk4::Window> {
+pub(crate) fn dialog() -> Option<gtk4::Window> {
     gtk4::Window::list_toplevels()
         .into_iter()
         .filter(|w| w.type_().name() == "GtkColorChooserDialog" && w.is_visible())

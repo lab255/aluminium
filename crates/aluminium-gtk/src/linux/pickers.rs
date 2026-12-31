@@ -330,10 +330,14 @@ impl Well {
             }
         });
         // After GTK's own handler, which opens the dialog.
-        let state = Rc::downgrade(&well.0);
+        let (state, weak) = (Rc::downgrade(&well.0), Rc::downgrade(shared));
         well.button().connect_local("clicked", true, move |_| {
-            if let Some(state) = state.upgrade() {
-                Well(state).watch_dialog();
+            if let Some(well) = state.upgrade().map(Well) {
+                let shared = weak.upgrade();
+                if shared.is_some_and(|s| super::refuse::widget_refused(&s, id)) {
+                    well.close_dialog();
+                }
+                well.watch_dialog();
             }
             None
         });
