@@ -203,7 +203,7 @@ pub(super) fn taken_away(shared: &Win32Content, began: Began, event: &Event) -> 
     if up.phase != PointerPhase::Up || !heard || !began.is_late(shared, &st, up.id) {
         return None;
     }
-    // Where the app last heard of it, as any other `Cancel`.
+    // Where it was before the release, as any other `Cancel`.
     let (x, y) = st.content.widgets.get(&up.id.0)?.last_pointer;
     let cancel = PointerEvent::new(up.id, PointerPhase::Cancel, x, y);
     Some(Event::Pointer(cancel.button(up.button)))

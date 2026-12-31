@@ -330,7 +330,7 @@ fn a_release_that_opens_a_dialog_is_no_click() {
 #[test]
 fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
     let _serial = serial();
-    use PointerPhase::{Cancel, Down, Up};
+    use PointerPhase::{Cancel, Down, Move, Up};
     for kind in [WidgetKind::Surface, WidgetKind::CellGrid] {
         for heard in [true, false] {
             for answer in Answer::ALL {
@@ -342,7 +342,8 @@ fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
                     let counts = counts.clone();
                     let pressed = move |phase| {
                         if heard && phase == PointerPhase::Down {
-                            send(of_press.get(), WM_LBUTTONUP, 0, at(30, 9));
+                            send(of_press.get(), WM_MOUSEMOVE, 1, at(60, 9));
+                            send(of_press.get(), WM_LBUTTONUP, 0, at(90, 9));
                             answer.give();
                         }
                     };
@@ -370,7 +371,8 @@ fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
                     };
                     let go = Button::new("Go").on_click(move || {
                         send(of_go.get(), WM_LBUTTONDOWN, 1, at(20, 8));
-                        send(of_go.get(), WM_LBUTTONUP, 0, at(30, 9));
+                        send(of_go.get(), WM_MOUSEMOVE, 1, at(60, 9));
+                        send(of_go.get(), WM_LBUTTONUP, 0, at(90, 9));
                         answer.give();
                     });
                     Column::new().child(go).child(below).into()
@@ -386,21 +388,22 @@ fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
                 answer.was_given(&on, &what);
                 let events = on.driver.take_events();
                 let expected: &[PointerPhase] = match (answer.comes(), heard) {
-                    (false, _) => &[Down, Up],
+                    (false, _) => &[Down, Move, Up],
                     (true, true) => &[Down, Cancel],
                     (true, false) => &[],
                 };
                 assert_eq!(phases(&events), expected, "{what}");
                 let click = kind == WidgetKind::Surface && !answer.comes();
                 assert_eq!(clicks.get(), u32::from(click), "{what}");
-                let at = |phase| {
-                    events.iter().find_map(|e| match e {
-                        Event::Pointer(e) if e.phase == phase => Some((e.x, e.y, e.button)),
-                        _ => None,
-                    })
-                };
+                // Where the pointer was before the release.
                 if kind == WidgetKind::Surface && heard && answer.comes() {
-                    assert_eq!(at(Cancel), at(Down), "{what}: where it was last");
+                    let told = events.iter().find_map(|e| match e {
+                        Event::Pointer(e) if e.phase == Cancel => Some((e.x, e.y, e.button)),
+                        _ => None,
+                    });
+                    let scale = on.driver.window_scale(W);
+                    let place = (60.0 / scale, 9.0 / scale, Some(PointerButton::Primary));
+                    assert_eq!(told, Some(place), "{what}");
                 }
             }
         }
