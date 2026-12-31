@@ -29,8 +29,8 @@ use windows::Win32::UI::Controls::EM_REPLACESEL;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetWindowRect, SendMessageW, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_ERR,
     CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN, OBJID_CLIENT,
-    WM_CHAR, WM_COMMAND, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PASTE,
-    WM_SETTEXT, WM_VSCROLL,
+    WM_CHAR, WM_COMMAND, WM_DEADCHAR, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+    WM_PASTE, WM_SETTEXT, WM_VSCROLL,
 };
 
 pub(super) fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -558,10 +558,12 @@ fn a_cell_grid_takes_nothing() {
         format!("{:?}", said.borrow())
     });
     assert_eq!(heard.take(), ["x"]);
-    let select = move |_: &mut Win32TestDriver| {
+    let select = move |driver: &mut Win32TestDriver| {
+        let covered = !driver.session().shared.state.borrow().modals.is_empty();
         let text: IUIAutomationTextPattern = pattern(&element(hwnd, None), UIA_TextPatternId);
         // SAFETY: plain calls on live objects.
-        let _ = unsafe { text.DocumentRange().unwrap().Select() };
+        let done = unsafe { text.DocumentRange().unwrap().Select() };
+        assert_eq!(done.is_err(), covered, "the client is told: {done:?}");
     };
     under.refused("a selection", select, move |driver| {
         format!("{:?}", driver.cells(grid).unwrap().selection)
@@ -580,6 +582,12 @@ fn a_cell_grid_takes_nothing() {
             under.close();
         }
     }
+    let accent = move |_: &mut Win32TestDriver| {
+        send(hwnd, WM_DEADCHAR, '^' as usize, 1);
+    };
+    under.refused("a dead key", accent, move |driver| {
+        format!("{:?}", driver.cells_marked_text(grid).unwrap())
+    });
 }
 
 /// Nothing scrolls behind the dialog, by the wheel over it or by UI Automation.

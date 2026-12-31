@@ -381,10 +381,6 @@ pub(super) fn ime_composition(shared: &Rc<Shared>, id: WidgetId, flags: u32) {
         let result = ime_string(shared, id, hwnd, GCS_RESULTSTR);
         if !result.is_empty() {
             send(shared, id, Event::CellText { id, text: result });
-            // The app may have opened a dialog at that.
-            if !takes(shared, id) {
-                return;
-            }
         }
     }
     if flags & GCS_COMPSTR.0 != 0 {
