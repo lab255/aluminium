@@ -369,7 +369,7 @@ fn a_colour_waits_for_its_own_drag() {
     use aluminium_core::protocol::{ColorUpdate, Rgba};
     let heard: Heard<Rgba> = Rc::default();
     let hears = heard.clone();
-    let (mut driver, _) = boot(move || {
+    let (mut driver, window) = boot(move || {
         let hears = hears.clone();
         let well = ColorPicker::new(signal(Rgba::rgb(1, 2, 3))).update(ColorUpdate::OnCommit);
         let well = well.on_change(move |c| hears.borrow_mut().push(c));
@@ -383,7 +383,12 @@ fn a_colour_waits_for_its_own_drag() {
         driver.perform(id, NativeAction::SetColor { color, committed });
     };
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-    let post = |kind| app.postEvent_atStart(&mouse(kind, NSPoint::ZERO, 0), false);
+    // In our window, below what is in it. AppKit makes a session for the menu
+    // bar with every app's main menu. On macOS 26 that one looks at each event
+    // the app takes from the queue, and a press of no window opens the menu bar
+    // for it: the app then waits in the menu's loop for ever.
+    let (nothing, number) = (NSPoint::new(250.0, 40.0), window.windowNumber());
+    let post = |kind| app.postEvent_atStart(&mouse(kind, nothing, number), false);
     // The app's next event of a kind becomes its current one, and nothing else
     // has its turn.
     let next = |kind: NSEventType| {
