@@ -16,7 +16,7 @@ use super::widgets::get_window_text;
 use windows::core::BSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Controls::{EM_UNDO, TBM_SETPOS};
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL, EM_UNDO, TBM_SETPOS};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, BM_CLICK, BM_GETCHECK, BM_SETCHECK, CBN_SELCHANGE, CB_GETCURSEL, CB_SELECTSTRING,
     CB_SETCURSEL, WM_COMMAND, WM_HSCROLL, WM_SETTEXT,
@@ -53,12 +53,21 @@ fn a_text_from_outside_is_an_edit() {
         let mut on = covered(kind);
         let hwnd = on.hwnd();
         changes(&mut on.driver);
-        // Windows keeps no password to go back to, nor does it when one is
-        // typed over by hand.
+        // Windows keeps no password to go back to.
         let undone = match kind {
             WidgetKind::SecureInput => "",
             _ => "a kept text",
         };
+        // What the app hears of undoing the same change made by hand: from a
+        // field with several lines first of none, then of the old text.
+        send(hwnd, EM_SETSEL, 0, -1);
+        send_text(hwnd, EM_REPLACESEL, 1, "typed");
+        assert_eq!(texts(&mut on.driver).last().unwrap(), "typed", "{kind:?}");
+        send(hwnd, EM_UNDO, 0, 0);
+        let by_hand = texts(&mut on.driver);
+        assert_eq!(by_hand.last().unwrap(), undone, "{kind:?}: by hand");
+        on.order(Order::Write("a kept text"));
+        changes(&mut on.driver);
         for by_message in [false, true] {
             let what = format!("{kind:?}, by a message: {by_message}");
             match by_message {
@@ -69,7 +78,7 @@ fn a_text_from_outside_is_an_edit() {
             assert_eq!(on.value.get_untracked(), "spoken", "{what}");
             assert_eq!(on.text(), "spoken", "{what}");
             send(hwnd, EM_UNDO, 0, 0);
-            assert_eq!(texts(&mut on.driver), [undone], "{what}: undone");
+            assert_eq!(texts(&mut on.driver), by_hand, "{what}: undone");
             assert_eq!(on.value.get_untracked(), undone, "{what}");
         }
         // The same text is no edit, an empty one is.
