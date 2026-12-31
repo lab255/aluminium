@@ -23,9 +23,21 @@ $manifest = Get-ChildItem -Recurse (Join-Path $Built 'build') -Filter winui.mani
   Sort-Object LastWriteTime | Select-Object -Last 1
 $text = Get-Content -Raw $manifest.FullName
 [IO.File]::WriteAllText((Join-Path $runtime 'runtime.manifest'), $text)
-$placed = [regex]::Replace($text, '(<(?:\w+:)?file\b[^>]*?\bname="([^"]+)")',
-  { param($m) "$($m.Groups[1].Value) loadFrom=`"$runtime\$($m.Groups[2].Value)`"" })
-[IO.File]::WriteAllText((Join-Path $runtime 'runtime-loadfrom.manifest'), $placed)
+# The same as an assembly: a manifest that asks for it, and its own, which has
+# WinUI's part (every `<file>`) and the DLLs that no class names.
+$parts = [regex]::Matches($text, '(?s)<(?<p>\w+:)?file\b[^>]*?(/>|>.*?</(\w+:)?file>)') | ForEach-Object Value
+$named = [regex]::Matches(($parts -join "`n"), '\bname="([^"]+\.dll)"') | ForEach-Object { $_.Groups[1].Value }
+$rest = Get-ChildItem $runtime -Filter *.dll | Where-Object { $named -notcontains $_.Name } |
+  ForEach-Object { "<file name=`"$($_.Name)`"/>" }
+"In the manifest: $($named.Count) DLLs with classes, $($rest.Count) without: $($rest -join ' ')"
+"The first: $($parts[0].Substring(0, [Math]::Min(300, $parts[0].Length)))"
+$identity = 'type="win32" name="Aluminium.WinUI" version="1.0.0.0" processorArchitecture="amd64"'
+$head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`n" +
+  '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">' + "`n"
+[IO.File]::WriteAllText((Join-Path $runtime 'program.manifest'),
+  "$head<dependency><dependentAssembly><assemblyIdentity $identity/></dependentAssembly></dependency>`n</assembly>")
+[IO.File]::WriteAllText((Join-Path $runtime 'Aluminium.WinUI.manifest'),
+  "$head<assemblyIdentity $identity/>`n$($parts -join "`n")`n$($rest -join "`n")`n</assembly>")
 "The runtime: $((Get-ChildItem -Recurse -File $runtime).Count) files in $runtime"
 
 function Beside([string]$program) {

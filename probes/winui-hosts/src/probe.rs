@@ -11,8 +11,13 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
     ActivateActCtx, CreateActCtxW, DeactivateActCtx, GetCurrentActCtx, ReleaseActCtx, ACTCTXW,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, RtlCaptureStackBackTrace,
+    EXCEPTION_POINTERS,
+};
 use windows::Win32::System::LibraryLoader::{
-    GetDllDirectoryW, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH,
+    GetDllDirectoryW, GetModuleHandleExW, LoadLibraryExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, LOAD_WITH_ALTERED_SEARCH_PATH,
 };
 use windows::Win32::System::ProcessStatus::EnumProcessModules;
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -39,6 +44,8 @@ const BASE: &str = "MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY";
 /// as it was.
 pub fn run(runtime: &str, route: &str, sessions: u32) -> i32 {
     let runtime = PathBuf::from(runtime);
+    // SAFETY: the function only reads and prints.
+    let watch = unsafe { AddVectoredExceptionHandler(1, Some(crashed)) };
     let before = Process::now();
     let mut failed = 0;
     for n in 1..=sessions {
@@ -66,7 +73,51 @@ pub fn run(runtime: &str, route: &str, sessions: u32) -> i32 {
     if failed == 0 && !modules(&runtime) {
         failed += 1;
     }
+    // SAFETY: the handle of above.
+    unsafe { RemoveVectoredExceptionHandler(watch) };
     failed
+}
+
+/// Says where an access violation is, for the log.
+unsafe extern "system" fn crashed(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: what Windows passes, for the length of this call.
+    let record = unsafe { &*(*info).ExceptionRecord };
+    if record.ExceptionCode.0 as u32 == 0xc000_0005 {
+        let address = record.ExceptionInformation[1];
+        println!(
+            "RESULT CRASH: {} {} {address:#x} ({})",
+            place(record.ExceptionAddress as usize),
+            if record.ExceptionInformation[0] == 0 {
+                "reads"
+            } else {
+                "writes or runs"
+            },
+            place(address),
+        );
+        let mut frames = [std::ptr::null_mut(); 24];
+        // SAFETY: the buffer says its size.
+        let n = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) } as usize;
+        for frame in &frames[..n] {
+            println!("RESULT CRASH:   {}", place(*frame as usize));
+        }
+    }
+    0 // go on searching
+}
+
+/// A module and an offset in it.
+fn place(address: usize) -> String {
+    let mut module = HMODULE::default();
+    let flags =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: with these flags the "name" is an address, and no text.
+    match unsafe { GetModuleHandleExW(flags, PCWSTR(address as *const u16), &mut module) } {
+        Ok(()) => {
+            let path = desk::path_of(module);
+            let name = path.rsplit('\\').next().unwrap_or_default().to_string();
+            format!("{name}+{:#x}", address - module.0 as usize)
+        }
+        Err(_) => "no module".into(),
+    }
 }
 
 /// What of the process a library can change under its host, as far as Windows
@@ -143,16 +194,16 @@ impl Drop for Context {
 }
 
 /// The thread's apartment and scaling, given back at the end.
-struct Thread(bool, windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+struct Thread(bool, bool, windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
 
 impl Thread {
-    fn begin() -> Self {
+    fn begin(stay: bool) -> Self {
         // SAFETY: both are undone in `drop`.
         unsafe {
             let apartment = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             result("apartment", format!("{:?}", apartment));
             let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            Self(apartment.is_ok(), before)
+            Self(apartment.is_ok(), stay, before)
         }
     }
 }
@@ -161,8 +212,8 @@ impl Drop for Thread {
     fn drop(&mut self) {
         // SAFETY: what `begin` did.
         unsafe {
-            SetThreadDpiAwarenessContext(self.1);
-            if self.0 {
+            SetThreadDpiAwarenessContext(self.2);
+            if self.0 && !self.1 {
                 CoUninitialize();
             }
         }
@@ -179,7 +230,8 @@ impl Drop for Base {
 }
 
 fn session(runtime: &Path, route: &str, n: u32) -> Result<(), String> {
-    let _thread = Thread::begin();
+    // `-stay`: the thread's apartment stays, as an app of ours leaves it.
+    let _thread = Thread::begin(route.ends_with("-stay"));
     let mut _context = None;
     let mut _base = None;
     let resources = runtime.join("resources.pri");
@@ -191,28 +243,29 @@ fn session(runtime: &Path, route: &str, n: u32) -> Result<(), String> {
             _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
             use_resources(Some(resources));
         }
-        // The files' places in the manifest itself.
-        "loadfrom" => {
-            _context = Some(Context::of(&runtime.join("runtime-loadfrom.manifest"))?);
+        // The manifest names an assembly in the runtime's folder, and that
+        // one has the files: Windows then knows the folder.
+        "assembly" | "assembly-stay" => {
+            _context = Some(Context::of(&runtime.join("program.manifest"))?);
             use_resources(Some(resources));
         }
         // Each DLL loaded by its full path before anything asks for it.
-        "preload" => {
+        "preload" | "preload-stay" => {
             _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
             preload(runtime);
             use_resources(Some(resources));
         }
         // Is the event needed at all?
-        "no-resources" => {
-            _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
+        "assembly-no-resources" => {
+            _context = Some(Context::of(&runtime.join("program.manifest"))?);
         }
         // Microsoft's own variable in the place of the event.
-        "variable" => {
+        "assembly-variable" => {
             let mut folder = runtime.as_os_str().to_owned();
             folder.push("\\");
             std::env::set_var(BASE, folder);
             _base = Some(Base);
-            _context = Some(Context::of(&runtime.join("runtime.manifest"))?);
+            _context = Some(Context::of(&runtime.join("program.manifest"))?);
         }
         other => return Err(format!("no route {other}")),
     }
@@ -252,6 +305,7 @@ fn classes() -> bool {
 }
 
 fn preload(runtime: &Path) {
+    let began = std::time::Instant::now();
     let files = std::fs::read_dir(runtime).into_iter().flatten().flatten();
     for file in files.map(|f| f.path()) {
         if file
@@ -268,9 +322,11 @@ fn preload(runtime: &Path) {
             }
         }
     }
+    result("preload", format!("{:?}", began.elapsed()));
 }
 
 fn show(n: u32) -> Outcome {
+    let began = std::time::Instant::now();
     let stage = stage(rect(0, 0, 600, 420))?;
     let field = TextBox::new()?;
     stage.add(&field, "field", rect(20, 20, 200, 32))?;
@@ -299,6 +355,7 @@ fn show(n: u32) -> Outcome {
     if !pump_until(15_000, || loaded.get()) {
         return Err("the content did not load in 15 seconds".into());
     }
+    result("until it is loaded", format!("{:?}", began.elapsed()));
     // The key goes to the window in front, so ours has to be.
     let hwnd = stage.hwnd;
     let in_front = pump_until(10_000, || unsafe {

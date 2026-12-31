@@ -39,7 +39,7 @@ jobs:
         run: >
           probes/winui-hosts/run.ps1 -Built target/debug
           -Library target/probe/debug/winui_hosts_probe.dll -Pictures pictures
-          -Routes none,context,loadfrom,preload,no-resources,variable
+          -Routes none,assembly,assembly-stay,preload,preload-stay,assembly-no-resources,assembly-variable
       - name: Pictures as PNG
         if: always()
         shell: pwsh
