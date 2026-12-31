@@ -194,6 +194,8 @@ pub(crate) struct Shared {
     held: pointer::Held,
     /// The first finger on each window.
     fingers: RefCell<Vec<Rc<touch::Finger>>>,
+    /// The fingers that are down and GTK hears nothing of.
+    unheard: RefCell<Vec<pointer::By>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -653,6 +655,7 @@ impl Shared {
             set_aside: RefCell::default(),
             held: pointer::Held::default(),
             fingers: RefCell::default(),
+            unheard: RefCell::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),

@@ -45,6 +45,10 @@ pub const CASES: &[Case] = &[
         a_grid_with_nothing_to_scroll_selects,
     ),
     (
+        "touch_a_grid_with_nothing_to_scroll_is_in_a_scroller",
+        a_grid_with_nothing_to_scroll_is_in_a_scroller,
+    ),
+    (
         "touch_a_finger_that_moves_is_not_held",
         a_finger_that_moves_is_not_held,
     ),
@@ -1072,12 +1076,22 @@ fn two_fingers_on_one_widget() {
 fn a_second_finger_leaves_a_long_press() {
     let open = |rows: Vec<u32>| Menu::new("Row").item(MenuItem::new(format!("{rows:?}"), || {}));
     let mut d = rows(move |list| list.context_menu(open));
-    finger(&mut d, 1, TouchStep::Begin, (100.0, 60.0));
-    finger(&mut d, 2, TouchStep::Begin, (150.0, 62.0));
-    finger(&mut d, 2, TouchStep::End, (150.0, 62.0));
-    wait(&mut d, LONG);
-    assert!(d.context_menu().is_some());
-    finger(&mut d, 1, TouchStep::End, (100.0, 60.0));
+    let row = middle(&d, text(&d, "Row 1"));
+    for lifts in [true, false] {
+        finger(&mut d, 1, TouchStep::Begin, row);
+        finger(&mut d, 2, TouchStep::Begin, (row.0 + 50.0, row.1));
+        if lifts {
+            finger(&mut d, 2, TouchStep::End, (row.0 + 50.0, row.1));
+        }
+        wait(&mut d, LONG);
+        assert_eq!(d.context_menu_lines(), ["[1]"], "lifts: {lifts}");
+        finger(&mut d, 1, TouchStep::End, row);
+        if !lifts {
+            finger(&mut d, 2, TouchStep::End, (row.0 + 50.0, row.1));
+        }
+        d.choose_context_menu_item(&["[1]"]).expect("the item");
+        wait(&mut d, LONG);
+    }
 }
 
 /// The first to press a widget has it until it lets go, and the other does
@@ -1412,6 +1426,32 @@ fn a_grid_with_nothing_to_scroll_selects() {
     pan(&mut d, (40.0, 30.0), (40.0, 130.0));
     assert_eq!(pointer_events(&d), []);
     assert!(top(&d) + 2 < end, "it scrolled");
+}
+
+/// Nor does such a grid keep the wheel, or a finger that goes down it, from
+/// what it is in.
+fn a_grid_with_nothing_to_scroll_is_in_a_scroller() {
+    let mut d = boot(|| {
+        let grid = CellGrid::new(&CellGridHandle::new()).height(200.0);
+        let below = Text::new("below");
+        let column = Column::new().child(grid).child(below);
+        let column = column.child(Surface::new().height(900.0));
+        Scroll::new(column).grow().into()
+    });
+    let below = text(&d, "below");
+    let at = middle(&d, below);
+    d.clear_events();
+    d.wheel(W, (40.0, 60.0), false, 2).unwrap();
+    wait(&mut d, LONG);
+    let turned = middle(&d, below);
+    assert!(turned.1 < at.1 - 20.0, "the wheel: {at:?} {turned:?}");
+    d.wheel(W, (40.0, 60.0), true, 4).unwrap();
+    wait(&mut d, LONG);
+    assert_eq!(middle(&d, below), at);
+    pan(&mut d, (40.0, 150.0), (40.0, 50.0));
+    let panned = middle(&d, below);
+    assert!(panned.1 < at.1 - 60.0, "a finger: {at:?} {panned:?}");
+    assert_eq!(pointer_events(&d), []);
 }
 
 /// A finger that moves across what takes no drags is not held still, however

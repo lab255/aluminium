@@ -361,8 +361,17 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
         if let Some(finger) = &first {
             finger.settle();
         }
-        match event.event_type() {
-            gdk::EventType::TouchBegin => {
+        use gdk::EventType as T;
+        let kind = event.event_type();
+        if !matches!(
+            kind,
+            T::TouchBegin | T::TouchUpdate | T::TouchEnd | T::TouchCancel
+        ) {
+            return glib::Propagation::Proceed;
+        }
+        let by = By::finger(&event.event_sequence());
+        match kind {
+            T::TouchBegin => {
                 // None is down any more if this is the first there is. (One
                 // whose window went away under it is not seen to lift.)
                 let touch = event.downcast_ref::<gdk::TouchEvent>();
@@ -373,23 +382,32 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
                     before.forget();
                 }
                 let first = first.filter(|_| !alone);
+                let mut unheard = shared.unheard.take();
+                unheard.retain(|other| !alone && *other != by);
                 if !begin(&shared, &window, event, first.is_some()) {
-                    // Nothing else hears of it: GTK's gestures end as a second
-                    // finger, or one beside the mouse, comes on their widget.
-                    return glib::Propagation::Stop;
+                    // GTK's gestures end as a second finger, or one beside the
+                    // mouse, comes on their widget.
+                    unheard.push(by);
                 }
+                shared.unheard.replace(unheard);
             }
-            gdk::EventType::TouchUpdate | gdk::EventType::TouchEnd => {
-                if let Some(finger) = first.filter(|finger| finger.input.is_of(event)) {
+            T::TouchUpdate | T::TouchEnd => {
+                if let Some(finger) = first.filter(|finger| finger.input.is_by(by)) {
                     finger.came(event);
                 }
             }
-            gdk::EventType::TouchCancel => {
-                cancelled(&shared, &window, By::finger(&event.event_sequence()));
-            }
-            _ => {}
+            _ => cancelled(&shared, &window, by),
         }
-        glib::Propagation::Proceed
+        // All of it or nothing: a finger that lifts and never came down has
+        // GTK's long press forget where its own is.
+        let unheard = shared.unheard.borrow().contains(&by);
+        if matches!(kind, T::TouchEnd | T::TouchCancel) {
+            shared.unheard.borrow_mut().retain(|other| *other != by);
+        }
+        match unheard {
+            true => glib::Propagation::Stop,
+            false => glib::Propagation::Proceed,
+        }
     });
     window.add_controller(controller);
 }
