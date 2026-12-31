@@ -1793,7 +1793,9 @@ WebView::new("https://example.com")
 
   They are collected into at most one report for each reason every 100 ms. What
   the engine dropped is reported about two seconds after the click, also if the
-  page has changed since. Once the app removes the view or quits, nothing more
+  page has changed since. Rarely, a file reported as dropped still comes, if the
+  engine starts it later than that; `on_download` then hears of it as of any
+  other. Once the app removes the view or quits, nothing more
   of it is reported.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page. The page calls `window.aluminium.postMessage(text)` to send back.

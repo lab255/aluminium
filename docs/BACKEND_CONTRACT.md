@@ -2762,7 +2762,8 @@ WebView::new(url).on_download(move |request| {
   `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
   what it allowed and the engine has not started within the grace period above
   (2 s, and one more turn). A page change ends the reservation, not this wait,
-  since the transfer can still start. Collect them: one report for each reason
+  since the transfer can still start. One that starts later than the grace
+  period is a download like any other, although it was reported. Collect them: one report for each reason
   at most every 100 ms, with the count and the last one's URL, origin and
   trust. Send nothing more once the view is destroyed or the app quits: the
   app has ended these downloads itself, and nobody is left to hear of it.

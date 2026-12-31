@@ -107,7 +107,9 @@ impl WebView {
     /// the last that a page begins in one turn). They are collected: at most
     /// one call for each reason every 100 ms, with their count and the last
     /// one's address, to offer that file again. What the engine did not
-    /// start is known about two seconds after it was asked for.
+    /// start is known about two seconds after it was asked for; rarely, it
+    /// starts such a file later still, and [`on_download`](Self::on_download)
+    /// hears of it.
     ///
     /// Without a handler each report is a line on stderr, and the user is
     /// told nothing. Closing or removing the view, or quitting, ends the

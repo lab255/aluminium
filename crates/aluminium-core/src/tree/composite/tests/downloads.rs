@@ -655,6 +655,16 @@ fn a_client_hears_of_missed_downloads_or_stderr_does() {
     );
 }
 
+/// `ALL` was 65535 before the bit was new, and a client may have it as a number.
+#[test]
+fn a_client_with_the_all_of_an_older_version_is_sent_no_missed_downloads() {
+    LOGGED.take();
+    let mut ui = page(EventMask(0xffff));
+    ui.miss_downloads(ui.only(WidgetKind::WebView), missed(49));
+    assert!(ui.core().take_app_events().is_empty());
+    assert_eq!(LOGGED.take().len(), 1);
+}
+
 #[test]
 fn a_request_that_the_core_refuses_for_the_limit_is_missed_too() {
     LOGGED.take();

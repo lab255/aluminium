@@ -517,7 +517,8 @@ export type DownloadHandler = (request: DownloadRequest) => DownloadAnswer | Pro
 /** Downloads that a page asked for and that never started. */
 export interface DownloadsMissed {
   /** `limit`: more at once than `downloadLimits` allows. `dropped`: the web engine started none,
-   *  though it was allowed to (before macOS 27 it starts only the last that a page begins in one turn). */
+   *  though it was allowed to (before macOS 27 it starts only the last that a page begins in one turn).
+   *  Rarely, a dropped file still comes later, to `onDownload`. */
   reason: 'limit' | 'dropped';
   /** How many. What follows is about the last of them. */
   count: number;
