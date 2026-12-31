@@ -233,7 +233,7 @@ impl From<SplitView> for View {
         } else {
             ElementKind::Row
         });
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.style.align_self = Some(Align::Stretch);
         // A native split draws its dividers in the gap; without one a
         // divider line (as thick as the gap) stands between the panes

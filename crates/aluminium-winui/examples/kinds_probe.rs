@@ -30,6 +30,9 @@ mod kinds_sizes;
 #[cfg(target_os = "windows")]
 #[path = "support/kinds_surface.rs"]
 mod kinds_surface;
+#[cfg(target_os = "windows")]
+#[path = "support/kinds_text.rs"]
+mod kinds_text;
 
 #[cfg(target_os = "windows")]
 mod probe {
@@ -42,7 +45,7 @@ mod probe {
     use windows_core::Interface;
 
     use super::stage::*;
-    use super::{kinds_first, kinds_sizes, kinds_surface};
+    use super::{kinds_first, kinds_sizes, kinds_surface, kinds_text};
 
     pub fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +58,7 @@ mod probe {
                 "first" => kinds_first::all(),
                 "second" => kinds_first::second(),
                 "third" => kinds_first::third(),
+                "text" => kinds_text::text(),
                 "sizes" => kinds_sizes::sizes(rest),
                 "colours" => kinds_sizes::colours(rest),
                 "images" => kinds_sizes::images(rest),

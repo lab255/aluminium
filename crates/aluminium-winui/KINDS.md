@@ -285,6 +285,20 @@ input: `kinds_probe first`, `second` and `third`.
 - A synthetic drag needs `SendInput` with the place in it: XAML does not follow
   `SetCursorPos` while a button is down.
 
+**Behind a dialog** (`content_probe late`, `behind`):
+
+- **What waits in the queue is asked again in its turn.** One input can do two
+  things, and the app's answer to the first can be a dialog: the second is not told
+  then, and the control shows what the core knows. The dialog counts from when
+  the app asks for it, as it comes on the screen only when the queue is empty.
+  So it is with an input method's draft, and with its end if the core has heard
+  of no draft: that may come of the dialog, and so after it. While it composes,
+  nothing is written into the field. A draft that the core has heard of always
+  gets its end.
+- **A press or a drag ends.** XAML goes on with both when the window is disabled, so
+  the content takes the pointer from whatever holds it when another window is
+  active.
+
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
 
@@ -300,7 +314,45 @@ input: `kinds_probe first`, `second` and `third`.
   focus goes, the group gives it to its first row; ours lets the group's layout run and then focuses the
   chosen row.
 
-## 5. For docs/WINUI.md: restrictions of the preview
+## 5. `TextInput` and `Scroll`
+
+Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
+`behind`, and by `kinds_probe text`.
+
+- **Each edit is told in its place.** `TextChanging` comes in the call that
+  changes the text, also for a write by UI Automation, so that an edit stands in
+  the queue before what the user does next, in this field or another one.
+  `TextChanged` comes in a later turn and is not used. Where XAML makes one
+  change of several keys, the app hears of one edit.
+- **A write that crosses an edit is not applied**: one that comes while edits
+  wait in the queue, while an input method composes, or while the field has half
+  a character (an emoji is two units, and may come in two key presses). The last
+  edit says so in its turn (`discarded_text`), and the core writes again.
+- **The end of a composition has its place in the queue, and its text later.**
+  `TextCompositionEnded` comes with the last draft in the field, also when it
+  was cancelled. The next change, or the end's own turn, settles it: it was
+  cancelled if its last draft is empty, or if the text changes after it to the
+  one from before, with or without what was selected then. A write by UI
+  Automation and a command of the Edit menu settle it before they change
+  anything: they are edits of their own, also back to the text from before. A key
+  or a paste into the field is not told apart so. It comes in a turn after the
+  end's; were it in the same one and brought back exactly that text, it would
+  count as the cancellation.
+- **A field that loses the focus ends its composition**, whichever comes first,
+  that or XAML's event. An end without a start does nothing.
+- **`composing` answers for the field with the focus** only.
+- **The field's value** is given to UI Automation by our own peer. It refuses a
+  write while a dialog blocks the window, holds the field weakly, and refuses
+  everything once the field is gone.
+- **Wishes to show a widget** are carried out in the order they were made. One
+  that waits for its view to be loaded is void in each view that a later one has
+  moved.
+- Without its box (`Borderless`) the field keeps the width of its border, so that
+  the text stays in its place, and its colours are transparent.
+- `ScrollViewer` puts content that is smaller than the view in its middle; ours is
+  at the top left.
+
+## 6. For docs/WINUI.md: restrictions of the preview
 
 - A surface with round corners and a background costs about 0.4 MB while it is
   on screen, a shadow 0.5 to 0.75 MB more; square surfaces cost next to nothing.

@@ -306,7 +306,8 @@ flexbox vocabulary applies, with Aluminium's spellings:
 | `flex-shrink`     | `.flex_shrink(f32)` (default `1.0`) |
 | `gap`             | `.gap(f32 or Space)` on the container |
 
-Defaults: `flex_grow` is `0.0`, `flex_shrink` is `1.0`, and when a container
+Defaults: `flex_grow` is `0.0` (the views that fill their space do so without
+one), `flex_shrink` is `1.0`, and when a container
 sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
 `Column` stretches children to its full width unless told otherwise.
 
@@ -637,9 +638,10 @@ Scroll::new(
 Scroll(Column(...rows).padding(12).gap(8))
 ```
 
-`Scroll` defaults to `flex_grow = 1.0` and `align_self: Stretch`, so it
-fills whatever space its parent has left over — the common case needs no
-extra styling. It has the shared style methods but no `child`/`gap`/
+`Scroll` defaults to `align_self: Stretch`, and fills whatever space its
+parent has left over while the app says neither a size nor a grow factor (the
+rule is in [WIDGETS.md](WIDGETS.md#shared-chainable-methods)) — the common case
+needs no extra styling. It has the shared style methods but no `child`/`gap`/
 `align`/`justify`, and scrolling is vertical only. Children inside a scroll
 are positioned in the scroll content's own coordinate space; the core also
 tells the backend the total content size so the native scrollbar is right.

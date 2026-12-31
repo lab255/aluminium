@@ -2,8 +2,7 @@
 // layout is as it is. The two show the same widgets.
 //
 // On Bun:   bun ../aluminium-bun/bin/alu-bun.js run examples/counter.tsx
-// On Node:  npm run build:examples
-//           node ../aluminium-node/bin/alu-node.js run dist/counter.js
+// On Node:  node ../aluminium-node/bin/alu-node.js run examples/counter.tsx
 // Without a window: the same, with --headless.
 
 import { Button, HStack, Page, run, signal, Text, useSignal, VStack } from '@able.online/aluminium-react';
