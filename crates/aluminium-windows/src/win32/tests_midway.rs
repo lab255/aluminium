@@ -12,7 +12,9 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, Key, Modifiers, PointerPhase, WidgetKind};
+use aluminium_core::protocol::{
+    CellPointerAction, Event, Key, Modifiers, PointerPhase, WidgetKind,
+};
 use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
@@ -265,6 +267,13 @@ fn ends(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> Stri
     told
 }
 
+/// How the press ended: the runner's own pointer may have moved before.
+fn ending(events: &[Event]) -> Vec<PointerPhase> {
+    let mut all = phases(events);
+    all.retain(|phase| *phase != PointerPhase::Move);
+    all
+}
+
 /// Drags that the app hears of: `Cancel`, once.
 #[test]
 fn a_drag_is_cancelled_as_the_dialog_comes() {
@@ -280,7 +289,7 @@ fn a_drag_is_cancelled_as_the_dialog_comes() {
     send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
     send(hwnd, WM_MOUSEMOVE, 1, at(25, 10));
     let told = ends(&mut on, hwnd, "a surface", |_| String::new());
-    assert_eq!(phases(&told), [PointerPhase::Cancel]);
+    assert_eq!(ending(&told), [PointerPhase::Cancel]);
 
     let heard: Rc<RefCell<Vec<CellInput>>> = Rc::default();
     let hears = heard.clone();
@@ -300,12 +309,12 @@ fn a_drag_is_cancelled_as_the_dialog_comes() {
     send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
     let pointer = |heard: &RefCell<Vec<CellInput>>| {
         let heard = heard.borrow();
-        let pointer = |input: &&CellInput| matches!(input, CellInput::Pointer(_));
+        let pointer = |input: &&CellInput| matches!(input, CellInput::Pointer(e) if !matches!(e.action, CellPointerAction::Move { .. }));
         heard.iter().filter(pointer).count()
     };
     assert_eq!(pointer(&heard), 1, "{heard:?}");
     let told = ends(&mut on, hwnd, "a grid", |_| String::new());
-    assert_eq!(phases(&told), [PointerPhase::Cancel]);
+    assert_eq!(ending(&told), [PointerPhase::Cancel]);
     assert_eq!(pointer(&heard), 1, "{heard:?}");
 }
 
@@ -546,6 +555,10 @@ fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
                 let _ = unsafe { element(root, Some("Row 0")).SetFocus() };
             } else {
                 send(hwnd, WM_LBUTTONDOWN, 1, at(8, 8));
+                if opens && kind == WidgetKind::Table {
+                    // The next batch would let go of it too.
+                    assert_eq!(capture(), HWND::default(), "{what}: at once");
+                }
                 on.driver.pump(SETTLE);
                 if opens {
                     assert_eq!(capture(), HWND::default(), "{what} holds the pointer");

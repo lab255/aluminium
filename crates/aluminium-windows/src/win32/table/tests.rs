@@ -516,7 +516,11 @@ fn a_hosted_view_lies_on_its_rows_fill() {
     let row = look.selected_unfocused.background;
     assert_ne!(on(row), table, "the selection has a fill of its own");
     assert_eq!(behind(selected), on(row), "the selected row's view");
-    assert_eq!(behind(other), on(look.row.background), "another row's view");
+    // The runner's own pointer may rest on it.
+    let hovered = t.state.hovered == Some(1);
+    let row = if hovered { &look.hovered } else { &look.row };
+    let expected = on(row.background);
+    assert_eq!(behind(other), expected, "another row's view: {hovered}");
 }
 
 /// With one click to activate: a press dragged to another row, or let go
