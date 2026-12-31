@@ -34,8 +34,12 @@ const selected = signal<number | null>(null);
 const editing = signal<number | 'new' | null>(null);
 const draftName = signal('');
 const draftSurname = signal('');
-/** A new contact's form comes next, and the user starts in it. */
+/** A new contact's form comes next in place of another's, whose fields take the
+ *  keyboard with them: the user starts in it. */
 let starts = false;
+/** Which form it is. A contact that was just created goes on in the form of the new one. */
+let forms = 0;
+let created: number | null = null;
 /** Delete… waits for the answer it asked for, so there is never a second alert. */
 const confirming = signal(false);
 
@@ -49,6 +53,8 @@ function draft() {
 }
 
 function edit(what: number | 'new' | null, name = '', surname = '') {
+  if (what !== created) forms++;
+  created = null;
   batch(() => {
     editing.set(what);
     draftName.set(name);
@@ -57,7 +63,7 @@ function edit(what: number | 'new' | null, name = '', surname = '') {
 }
 
 function startNew() {
-  starts = editing.peek() !== 'new';
+  starts = typeof editing.peek() === 'number';
   batch(() => {
     edit('new');
     selected.set(null);
@@ -72,6 +78,7 @@ function create() {
     if (!filled.surname.toLowerCase().startsWith(filter.peek().toLowerCase())) filter.set('');
     const id = nextId++;
     contacts.update((all) => [...all, { id, ...filled }]);
+    created = id;
     selected.set(id);
   });
 }
@@ -136,9 +143,9 @@ function contactList(grow?: boolean) {
   );
 }
 
-/** `key`: the contact it is for. Another one has fields of its own, so what was typed
- *  for the one before is never in its draft. */
-function form(key: number | 'new') {
+/** `key`: each contact has a form with fields of its own, so what was typed for the
+ *  one before is never in its draft. */
+function form(key: number) {
   const firstName = createHandle();
   if (starts) firstName.focus();
   starts = false;
@@ -192,7 +199,7 @@ function editor() {
           action: 'New Contact',
           onInvoke: startNew,
         })
-      : form(what);
+      : form(forms);
   });
 }
 

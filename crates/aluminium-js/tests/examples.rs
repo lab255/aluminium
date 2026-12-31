@@ -224,7 +224,6 @@ fn crud() {
     assert!(ui.has_text("No Results"), "{:?}", ui.texts());
     // A new contact the filter would hide clears it.
     menu(&mut ui, &["File", "New Contact"]);
-    assert_eq!(focused(&mut ui).as_deref(), Some("First name"));
     ui.type_text(labelled(&ui, "First name"), "Ada");
     ui.type_text(labelled(&ui, "Surname"), "Lovelace");
     press(&mut ui, "Create");

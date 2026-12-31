@@ -184,7 +184,6 @@ export const SESSIONS = {
     assert.ok(ui.view().has('No Results'), ui.view().texts().join(' | '));
     // A new contact the filter would hide clears it.
     await ui.menu('File', 'New Contact');
-    assert.equal(ui.focused(), 'First name');
     await ui.type(ui.view().labelled('First name').id, 'Ada');
     await ui.type(ui.view().labelled('Surname').id, 'Lovelace');
     await ui.click('Create');
