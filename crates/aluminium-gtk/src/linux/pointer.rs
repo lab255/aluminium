@@ -28,6 +28,11 @@
 //!   distance settings, as `GtkGestureClick` counts `n_press`; the `Up`
 //!   repeats its press's count.
 //!
+//! A modal surface (`Prop::Modal`) that comes over what is pressed or dragged
+//! ends that, whoever handles it ([`end_covered`]): the capture reports
+//! `Cancel`, and GTK's own gestures (a button's, a slider's, a scroll bar's,
+//! a column's edge) are over as on a broken grab.
+//!
 //! A widget with an empty mask has no controller; a clickable surface then
 //! keeps its `GtkGestureClick` (see `props::set_clickable`). With a mask,
 //! this controller reports its `Clicked` instead, under the same capture
@@ -86,6 +91,8 @@ pub(crate) struct PointerState {
     mask: Cell<PointerMask>,
     clickable: Cell<bool>,
     capture: Cell<Option<Capture>>,
+    /// The press the capture is of.
+    input: RefCell<Option<Rc<Input>>>,
     last_press: Cell<Option<LastPress>>,
     /// The widget is being destroyed: end silently.
     gone: Cell<bool>,
@@ -229,6 +236,7 @@ impl PointerState {
             mask: Cell::new(mask),
             clickable: Cell::new(clickable),
             capture: Cell::new(None),
+            input: RefCell::default(),
             last_press: Cell::new(None),
             gone: Cell::new(false),
         })
@@ -301,6 +309,9 @@ impl PointerState {
                     // owns the press; the surface does not capture it.
                     return glib::Propagation::Proceed;
                 }
+                let Some(input) = self.shared.upgrade().map(|s| s.held.input(widget)) else {
+                    return glib::Propagation::Proceed;
+                };
                 let clicks = self.count_click(event.time(), x, y, button);
                 let at = (x as f32, y as f32);
                 self.capture.set(Some(Capture {
@@ -308,6 +319,7 @@ impl PointerState {
                     clicks,
                     last: at,
                 }));
+                self.input.replace(Some(input));
                 if mask.contains(PointerMask::PRESS) {
                     self.report(PointerPhase::Down, at, Some(button), mods, clicks);
                 }
@@ -378,6 +390,7 @@ impl PointerState {
                     return glib::Propagation::Stop;
                 }
                 self.capture.set(None);
+                let input = self.input.take();
                 let at = Self::position(widget, event)
                     .map(|(x, y)| (x as f32, y as f32))
                     .unwrap_or(capture.last);
@@ -389,6 +402,7 @@ impl PointerState {
                     && button == gdk::BUTTON_PRIMARY
                     && inside
                     && !self.gone.get()
+                    && !input.is_some_and(|input| input.is_over())
                 {
                     if let Some(shared) = self.shared.upgrade() {
                         dispatch(&shared, Event::Clicked { id: self.id });
@@ -432,9 +446,18 @@ impl PointerState {
         count
     }
 
+    /// Whether it has a capture whose press is over.
+    fn is_over(&self) -> bool {
+        let input = self.input.borrow();
+        self.capture.get().is_some() && input.as_ref().is_some_and(|input| input.is_over())
+    }
+
     /// End the capture with `Cancel`, at once (outside batch application).
     fn cancel_now(&self) {
         if let Some(capture) = self.capture.take() {
+            if let Some(input) = self.input.take() {
+                input.over.set(true);
+            }
             if self.mask.get().contains(PointerMask::PRESS) && !self.gone.get() {
                 self.report(
                     PointerPhase::Cancel,
@@ -557,6 +580,410 @@ fn taker(
     })
 }
 
+/// The class GTK gives a button that a key, or assistive technology, has
+/// pressed: it clicks when the key is let go, or a quarter of a second later.
+const ACTIVATING: &str = "keyboard-activating";
+
+/// How long a window is inactive before what it had of a key is let go.
+const AWAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What the user does with a button of the pointer, a finger or a key: from
+/// its press, before anything hears of it, to the last event it can cause,
+/// which may come once GTK is done with the release. Whoever has events of it
+/// to tell holds it, and asks before each whether it is over. What a control
+/// of GTK's has still to do by itself is not here: see [`end_pending`].
+pub(super) struct Input {
+    /// What it is on, and what that is in, up to the window.
+    on: Vec<glib::WeakRef<gtk4::Widget>>,
+    by: Option<By>,
+    /// A modal surface has come over that, or it was cancelled. It stays
+    /// over, also when the surface has gone again: only another press begins.
+    over: Cell<bool>,
+    /// The gestures at work on it were told, or are about to be.
+    told: Cell<bool>,
+}
+
+impl Input {
+    pub(super) fn is_over(&self) -> bool {
+        self.over.get()
+    }
+
+    /// Whether `event` is of the button or the finger this is of.
+    pub(super) fn is_of(&self, event: &gdk::Event) -> bool {
+        self.by == Some(By::of(event))
+    }
+
+    pub(super) fn is_on(&self, widget: &gtk4::Widget) -> bool {
+        self.around().any(|on| on == *widget)
+    }
+
+    /// The widgets it is on, those still there, innermost first.
+    fn around(&self) -> impl Iterator<Item = gtk4::Widget> + '_ {
+        let there = self.on.iter().filter_map(|on| on.upgrade());
+        there.filter(|on| on.root().is_some())
+    }
+}
+
+/// What the pointer's buttons and the fingers do, whoever handles it.
+#[derive(Default)]
+pub(super) struct Held {
+    /// All that someone has an event to tell of.
+    inputs: RefCell<Vec<Weak<Input>>>,
+    /// What is down in a window.
+    down: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, Rc<Input>)>>,
+    /// What the event GTK is delivering is of.
+    current: RefCell<Option<Rc<Input>>>,
+    /// That event, if there is one, is the press of a key.
+    pressing: Cell<bool>,
+    /// The buttons whose click by a key is still to come, and is over: each
+    /// with the control it belongs to.
+    clicking: RefCell<Vec<(gtk4::Widget, gtk4::Button)>>,
+    /// The presses windows handle.
+    handed: RefCell<Vec<HandedOn>>,
+    /// The gestures of what a modal surface came over are being ended.
+    ending: Cell<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Button(u32),
+    /// The hardware's code for it.
+    Key(u32),
+    /// The address GTK knows its touches by.
+    Finger(usize),
+}
+
+impl By {
+    fn of(event: &gdk::Event) -> Self {
+        use gtk4::glib::translate::ToGlibPtr;
+        if let Some(event) = event.downcast_ref::<gdk::KeyEvent>() {
+            return By::Key(event.keycode());
+        }
+        match event.downcast_ref::<gdk::ButtonEvent>() {
+            Some(event) => By::Button(event.button()),
+            None => {
+                let sequence = event.event_sequence();
+                let known: *mut gdk::ffi::GdkEventSequence = sequence.to_glib_none().0;
+                By::Finger(known as usize)
+            }
+        }
+    }
+}
+
+/// `event` of `window` comes, before anything handles it.
+fn begin_event(shared: &Rc<Shared>, window: &gtk4::Widget, event: &gdk::Event) {
+    use gdk::EventType as T;
+    let held = &shared.held;
+    let kind = event.event_type();
+    let here = |of: &glib::WeakRef<gtk4::Widget>| of.upgrade().as_ref() == Some(window);
+    let current = match kind {
+        T::ButtonPress | T::TouchBegin => {
+            let by = By::of(event);
+            let on = PointerState::position(window, event)
+                .and_then(|(x, y)| window.pick(x, y, gtk4::PickFlags::DEFAULT));
+            // What is gone, or let go unseen, is held no more.
+            held.down.borrow_mut().retain(|(of, input)| {
+                let there = input.around().next().is_some_and(|on| on.is_mapped());
+                there && !(here(of) && input.by == Some(by))
+            });
+            on.map(|on| {
+                let input = held.begin(&on, Some(by));
+                let mut down = held.down.borrow_mut();
+                down.push((window.downgrade(), input.clone()));
+                input
+            })
+        }
+        T::KeyRelease => {
+            // All that its presses began, wherever the focus was, is let go,
+            // in the app's other windows too.
+            let focus = window.root().and_then(|root| root.focus());
+            let mut down = held.down.borrow_mut();
+            let (of_it, others): (Vec<_>, Vec<_>) =
+                down.drain(..).partition(|(_, input)| input.is_of(event));
+            *down = others;
+            let mut its: Vec<_> = of_it.into_iter().filter(|(of, _)| here(of)).collect();
+            let focused = its
+                .iter()
+                .position(|(_, input)| input.around().next() == focus);
+            (!its.is_empty()).then(|| its.swap_remove(focused.unwrap_or(0)).1)
+        }
+        T::ButtonRelease | T::TouchEnd | T::TouchCancel | T::TouchUpdate => {
+            let mut down = held.down.borrow_mut();
+            let at = down
+                .iter()
+                .position(|(of, input)| here(of) && input.is_of(event));
+            at.map(|at| match kind {
+                T::TouchUpdate => down[at].1.clone(),
+                _ => down.remove(at).1,
+            })
+        }
+        // A drag with the button that went down first.
+        T::MotionNotify => {
+            let down = held.down.borrow();
+            let button = |input: &Input| matches!(input.by, Some(By::Button(_)));
+            let mut down = down.iter().filter(|(of, input)| here(of) && button(input));
+            down.next().map(|(_, input)| input.clone())
+        }
+        T::KeyPress => {
+            // On what has the focus. A key that is held presses again and
+            // again, which begins nothing new there.
+            let focus = window.root().and_then(|root| root.focus());
+            let by = By::of(event);
+            let mut down = held.down.borrow_mut();
+            // (One for each key is enough: what had the focus before it is
+            // out of its reach.)
+            let first = down.iter().position(|(of, input)| {
+                here(of) && input.by == Some(by) && input.around().next() == focus
+            });
+            focus.map(|focus| match first {
+                Some(first) => down[first].1.clone(),
+                None => {
+                    let input = held.begin(&focus, Some(by));
+                    down.push((window.downgrade(), input.clone()));
+                    input
+                }
+            })
+        }
+        T::GrabBroken => {
+            held.down.borrow_mut().retain(|(of, _)| !here(of));
+            None
+        }
+        _ => None,
+    };
+    let clear = current.is_some();
+    held.current.replace(current);
+    held.pressing.set(kind == T::KeyPress);
+    if clear {
+        // Before anything else has its turn: assistive technology is not the
+        // user's finger.
+        let weak = Rc::downgrade(shared);
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if let Some(shared) = weak.upgrade() {
+                let was = shared.held.current.take();
+                // A held key has pressed its button again.
+                if let Some(over) = was.filter(|input| input.is_over()) {
+                    end_clicks(&shared, |of| over.around().any(|on| on == *of));
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+}
+
+impl Held {
+    fn begin(&self, on: &gtk4::Widget, by: Option<By>) -> Rc<Input> {
+        let around = std::iter::successors(Some(on.clone()), |w| w.parent());
+        let input = Rc::new(Input {
+            on: around.map(|w| w.downgrade()).collect(),
+            by,
+            over: Cell::new(false),
+            told: Cell::new(false),
+        });
+        let mut inputs = self.inputs.borrow_mut();
+        inputs.retain(|input| input.strong_count() > 0);
+        inputs.push(Rc::downgrade(&input));
+        input
+    }
+
+    /// What the event being delivered is of; or something that begins now, on
+    /// `widget`.
+    pub(super) fn input(&self, widget: &gtk4::Widget) -> Rc<Input> {
+        let current = self.current.borrow().clone();
+        current.unwrap_or_else(|| self.begin(widget, None))
+    }
+
+    /// Whether what `widget` reports now is the rest of an input that is
+    /// over.
+    pub(super) fn is_over(&self, widget: &gtk4::Widget) -> bool {
+        let current = self.current.borrow();
+        let current = current.as_ref().filter(|input| input.is_on(widget));
+        // A click that is still to come is not the one another key causes at
+        // once. (As that key is let go, GTK may give the first its click.)
+        let anew = self.pressing.get() && current.is_some_and(|input| !input.is_over());
+        self.ending.get()
+            || current.is_some_and(|input| input.is_over())
+            || !anew && self.clicking.borrow().iter().any(|(of, _)| of == widget)
+    }
+
+    /// What is over and may still change its control, which `refuse.rs` then
+    /// gives its value back.
+    pub(super) fn over(&self) -> Vec<Rc<Input>> {
+        let inputs = self.inputs.borrow();
+        let inputs = inputs.iter().filter_map(Weak::upgrade);
+        inputs.filter(|input| input.is_over()).collect()
+    }
+}
+
+/// A batch was applied: a modal surface may have come over something the user
+/// is doing, and that is over then. First of all, before the app hears
+/// anything, which may have it take the surface away again: nothing asks
+/// later whether one is there.
+pub(super) fn mark_covered(shared: &Rc<Shared>) {
+    let inputs = shared.held.inputs.borrow().clone();
+    for input in inputs.iter().filter_map(Weak::upgrade) {
+        let on = input.around().next();
+        if on.is_some_and(|on| super::behind::is_ended(shared, &on)) {
+            input.over.set(true);
+        }
+    }
+    end_pending(shared);
+}
+
+/// End what the controls a modal surface covers have still to do by
+/// themselves, with nothing held any more. The control knows of it, whatever
+/// is pressed meanwhile: a switch turns once it has moved there, a button
+/// clicks a while after its key went down.
+fn end_pending(shared: &Rc<Shared>) {
+    let switches: Vec<_> = {
+        let state = shared.state.borrow();
+        let all = state
+            .widgets
+            .values()
+            .filter_map(|entry| match &entry.native {
+                Native::Switch { switch, .. } => Some(switch.clone()),
+                _ => None,
+            });
+        all.collect()
+    };
+    for switch in switches {
+        if super::behind::is_ended(shared, switch.upcast_ref()) {
+            let was = shared.suppress.replace(true);
+            stop_turning(&switch);
+            shared.suppress.set(was);
+        }
+    }
+    end_clicks(shared, |of| super::behind::is_ended(shared, of));
+}
+
+/// Leave `switch` as it is, if it was about to turn.
+fn stop_turning(switch: &gtk4::Switch) {
+    let on = switch.is_active();
+    // Setting it stops the move, also to what it is.
+    switch.set_active(on);
+    // But leaves the handle where it was.
+    let handle = {
+        let mut children = siblings(switch.first_child());
+        children.find(|child| child.css_name() == "slider")
+    };
+    let Some(at) = handle.and_then(|handle| handle.compute_bounds(switch)) else {
+        return;
+    };
+    let right = on != (switch.direction() == gtk4::TextDirection::Rtl);
+    let off = match right {
+        true => switch.width() as f32 - at.x() - at.width(),
+        false => at.x(),
+    };
+    if off.abs() > 2.0 {
+        switch.set_active(!on);
+        switch.set_active(on);
+    }
+}
+
+/// `first` and its siblings after it.
+fn siblings(first: Option<gtk4::Widget>) -> impl Iterator<Item = gtk4::Widget> {
+    std::iter::successors(first, |w| w.next_sibling())
+}
+
+/// Of the controls that `end`, refuse the click a key has still to cause.
+fn end_clicks(shared: &Rc<Shared>, end: impl Fn(&gtk4::Widget) -> bool) {
+    let buttons: Vec<(gtk4::Widget, gtk4::Button)> = {
+        let state = shared.state.borrow();
+        let content = state.widgets.values().filter_map(|entry| {
+            let button = match &entry.native {
+                Native::Button { button, .. } => Some(button.clone()),
+                Native::ColorWell(well) => well.button().downcast().ok(),
+                Native::Select { drop_down, .. } => drop_down.first_child().and_downcast(),
+                _ => None,
+            };
+            Some((entry.native.root(), button?))
+        });
+        let chrome = state
+            .windows
+            .values()
+            .flat_map(|entry| entry.chrome.buttons());
+        let all = content.chain(chrome);
+        all.filter(|(_, button)| button.has_css_class(ACTIVATING))
+            .collect()
+    };
+    for (of, button) in buttons {
+        let known = shared
+            .held
+            .clicking
+            .borrow()
+            .iter()
+            .any(|(_, b)| *b == button);
+        if known || !end(&of) {
+            continue;
+        }
+        shared.held.clicking.borrow_mut().push((of, button.clone()));
+        let weak = Rc::downgrade(shared);
+        let watch: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let its = watch.clone();
+        let id = button.connect_css_classes_notify(move |button| {
+            if button.has_css_class(ACTIVATING) {
+                return;
+            }
+            if let Some(id) = its.take() {
+                button.disconnect(id);
+            }
+            // The click comes now, before anything else.
+            let (weak, button) = (weak.clone(), button.clone());
+            glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                if let Some(shared) = weak.upgrade() {
+                    let mut clicking = shared.held.clicking.borrow_mut();
+                    clicking.retain(|(_, b)| *b != button);
+                }
+                glib::ControlFlow::Break
+            });
+        });
+        watch.set(Some(id));
+    }
+}
+
+/// End what [`mark_covered`] found.
+pub(super) fn end_covered(shared: &Rc<Shared>) {
+    let inputs = shared.held.inputs.borrow().clone();
+    let over: Vec<_> = inputs
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|input| input.is_over() && !input.told.replace(true))
+        .collect();
+    if over.is_empty() {
+        return;
+    }
+    for state in captures(shared, |_, state| state.is_over()) {
+        state.cancel_now();
+    }
+    super::cell_grid::end_presses(shared);
+    // Before the next event, and not inside the signal of a gesture.
+    let weak = Rc::downgrade(shared);
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(shared) = weak.upgrade() {
+            shared.held.ending.set(true);
+            for on in over.iter().filter_map(|input| input.around().next()) {
+                end_gestures(&on);
+            }
+            shared.held.ending.set(false);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// End the gestures at work on `widget` and on what it is in.
+fn end_gestures(widget: &gtk4::Widget) {
+    let around = std::iter::successors(Some(widget.clone()), |w| w.parent());
+    for widget in around.take_while(|w| !w.is::<gtk4::Window>()) {
+        let controllers = widget.observe_controllers();
+        let all = (0..controllers.n_items()).filter_map(|n| controllers.item(n));
+        let gestures: Vec<_> = all
+            .filter_map(|c| c.downcast::<gtk4::Gesture>().ok())
+            .collect();
+        for gesture in gestures.iter().filter(|gesture| gesture.is_active()) {
+            gesture.reset();
+        }
+    }
+}
+
 /// A press the window handles for a surface or shape GTK did not send it to.
 struct HandedOn {
     root: gtk4::Widget,
@@ -614,12 +1041,25 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
     let controller = gtk4::EventControllerLegacy::new();
     controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let weak = Rc::downgrade(shared);
-    let handed: RefCell<Option<HandedOn>> = RefCell::new(None);
     controller.connect_event(move |controller, event| {
         let (Some(shared), Some(window)) = (weak.upgrade(), controller.widget()) else {
             return glib::Propagation::Proceed;
         };
-        let current = handed.take();
+        begin_event(&shared, &window, event);
+        let current = {
+            let mut handed = shared.held.handed.borrow_mut();
+            let of = |on: &HandedOn| on.root.root().is_some_and(|root| root == window);
+            let at = handed.iter().position(of);
+            // (Out of every window, it is gone.)
+            let current = at.map(|at| handed.remove(at));
+            handed.retain(|on| on.root.root().is_some());
+            current
+        };
+        let keep = |on: HandedOn| {
+            if on.state.capture.get().is_some() {
+                shared.held.handed.borrow_mut().push(on);
+            }
+        };
         // (Hidden or gone, its capture is over: `PointerState::cancel_later`.)
         if let Some(on) = current.filter(|on| on.state.capture.get().is_some()) {
             if !on.root.is_mapped() {
@@ -627,9 +1067,7 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
                 return glib::Propagation::Proceed;
             }
             let propagation = on.state.on_event(&on.root, event);
-            if on.state.capture.get().is_some() {
-                handed.replace(Some(on));
-            }
+            keep(on);
             return propagation;
         }
         let Some(press) = event
@@ -658,12 +1096,32 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
         };
         let on = HandedOn { root, state };
         let propagation = on.state.on_event(&on.root, event);
-        if on.state.capture.get().is_some() {
-            handed.replace(Some(on));
-        }
+        keep(on);
         propagation
     });
     window.add_controller(controller);
+    // The release of a key goes to the window that is active then. (One is not
+    // for a moment, as a list it opens is closed again.)
+    let weak = Rc::downgrade(shared);
+    window.connect_is_active_notify(move |window| {
+        if window.is_active() {
+            return;
+        }
+        let (weak, window) = (weak.clone(), window.downgrade());
+        glib::timeout_add_local_once(AWAY, move || {
+            let (Some(shared), Some(window)) = (weak.upgrade(), window.upgrade()) else {
+                return;
+            };
+            if window.is_active() {
+                return;
+            }
+            let mut down = shared.held.down.borrow_mut();
+            down.retain(|(of, input)| {
+                let here = of.upgrade().is_some_and(|of| of == window);
+                !(here && matches!(input.by, Some(By::Key(_))))
+            });
+        });
+    });
 }
 
 /// `gtk_widget_set_sensitive`, and once the widget is sensitive again the
@@ -694,26 +1152,29 @@ pub(crate) fn set_sensitive(widget: &impl IsA<gtk4::Widget>, sensitive: bool) {
 /// End every capture held by a widget inside `window` with `Cancel`: what
 /// a broken grab does, and the test driver's `pointer_cancel`.
 pub(crate) fn cancel_captures_in(shared: &Shared, window: &gtk4::Widget) {
-    let captured: Vec<Rc<PointerState>> = shared
-        .state
-        .borrow()
-        .widgets
-        .values()
-        .filter_map(|entry| entry.pointer.as_ref())
-        .filter(|pointer| {
-            pointer.captured()
-                && pointer
-                    .widget
-                    .root()
-                    .as_ref()
-                    .map(|r| r.upcast_ref::<gtk4::Widget>())
-                    == Some(window)
-        })
-        .map(|pointer| pointer.state.clone())
-        .collect();
-    for state in captured {
+    let inside = |widget: &gtk4::Widget, _: &_| widget.root().is_some_and(|root| root == *window);
+    for state in captures(shared, inside) {
         state.cancel_now();
     }
+}
+
+/// The captures that are `among` those asked for, by their widget.
+fn captures(
+    shared: &Shared,
+    among: impl Fn(&gtk4::Widget, &PointerState) -> bool,
+) -> Vec<Rc<PointerState>> {
+    let captured: Vec<_> = {
+        let state = shared.state.borrow();
+        let all = state.widgets.values().filter_map(|e| e.pointer.as_ref());
+        let captured = all.filter(|pointer| pointer.captured());
+        captured
+            .map(|pointer| (pointer.widget.clone(), pointer.state.clone()))
+            .collect()
+    };
+    let captured = captured
+        .into_iter()
+        .filter(|(widget, state)| among(widget, state));
+    captured.map(|(_, state)| state).collect()
 }
 
 /// The CSS cursor name for `kind`; `None` is the platform's default.

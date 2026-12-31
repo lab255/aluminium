@@ -738,16 +738,25 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there.
-   (A row of a list the core composes selects and activates in one event,
-   before the app shows anything.) A press or a drag that began before the
-   dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
-   native control's (a button, a slider, a split view's divider, a column's
-   edge or place) without a further event, showing what the app last heard.
-   On macOS a scroll bar that is being dragged follows the pointer to the
-   release: AppKit owns that drag, and it changes nothing of the app's.
-   Nothing behind the dialog scrolls under the user on Win32: the wheel and
-   assistive technology move nothing there.
+   input began, not whether one is there. An input begins before the app
+   hears anything of it, the focus it takes included, and lasts until the
+   last event it can cause is told, after the release too (a row's
+   activation, a column's new place, a switch that turns once it has moved
+   there, a button that clicks a while after its key went down). What a
+   control has still to do by itself ends with the dialog whatever else is
+   pressed meanwhile, but another key's press may do the same at once. On GTK
+   a key that is held is one press, its repeats included, until it is let go,
+   wherever the focus is by then. The batch that shows a dialog settles which
+   inputs it ends, all of them, before the app is told of the first: that
+   answer may take the dialog away. What is over never begins again, only
+   another press does. A press or a drag that began before the dialog ends as
+   it comes: a surface's and a cell grid's with `Cancel`, a native control's
+   (a button, a slider, a split view's divider, a column's edge or place)
+   without a further event, showing what the app last heard. On macOS
+   a scroll bar that is being dragged follows the pointer to the release:
+   AppKit owns that drag, and it changes nothing of the app's. Nothing behind
+   the dialog scrolls under the user on Win32: the wheel and assistive
+   technology move nothing there.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and
@@ -756,7 +765,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
    so do the app's menu and its shortcuts.
    A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
    on the modal surface: its buttons, toggles and menus then take a click and
-   an assistive press, and show as the app has them. The keyboard stays in the
+   an assistive press, and show as the app has them; one that is held as the
+   dialog comes goes on. The keyboard stays in the
    dialog all the same, so a search field takes nothing and is disabled. With
    several modal surfaces shown, each has to say `Active`. A backend without
    native toolbars has nothing to do: the core draws the toolbar in the

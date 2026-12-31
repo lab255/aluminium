@@ -222,6 +222,17 @@ impl GtkTestDriver {
         key_press_on(&root, key, modifiers);
     }
 
+    /// Press `key` and hold it, or let it go, in whichever window is active.
+    /// Held, it repeats, as the display has it.
+    pub fn hold_key(&mut self, key: Key, pressed: bool) -> Result<(), String> {
+        let display = gtk4::gdk::Display::default().ok_or("no display")?;
+        let input = xtest::Pointer::open(&display.name()).ok_or("no XTEST")?;
+        let code = input.keycode(keysym::of(key)).ok_or("no such key")?;
+        input.key(code, pressed);
+        deliver(&display);
+        Ok(())
+    }
+
     /// What the focus ring is drawn round: the widget with the focus, or
     /// the row of a focused list that has the ring.
     pub fn focus_ring(&self) -> Option<WidgetId> {

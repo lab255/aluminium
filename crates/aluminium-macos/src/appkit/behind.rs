@@ -28,13 +28,14 @@
 use std::collections::HashSet;
 
 use aluminium_core::protocol::{
-    Event, Key, ModalToolbar, Modifiers, WidgetId, WidgetKind, WindowId,
+    Event, Key, ModalToolbar, Modifiers, PointerButton, WidgetId, WidgetKind, WindowId,
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel, Message};
+use objc2::{msg_send, sel, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSTextField, NSTextView, NSView, NSWindow,
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSTextField, NSTextView, NSView,
+    NSWindow,
 };
 use objc2_foundation::NSRange;
 
@@ -50,6 +51,68 @@ pub(super) struct SetAside {
     /// What was selected in a field: AppKit selects all as it gets the
     /// focus.
     selected: Option<NSRange>,
+}
+
+/// What the user does with a button of the pointer: from its press, before
+/// anything of it reaches the app, to the last event it can cause, once AppKit
+/// is done with its release. One that is over never begins again: the next
+/// press does.
+pub(super) struct Press {
+    /// AppKit's number of the button, and the protocol's name for it.
+    number: isize,
+    button: PointerButton,
+    window: Option<WindowId>,
+    /// The widget it is on and those around that, innermost first.
+    on: Vec<WidgetId>,
+    /// A modal surface has come over that, or its capture was cancelled:
+    /// whatever follows is refused, also when the surface has gone again.
+    over: bool,
+    /// What the modal surfaces shown since left of the window's toolbar.
+    toolbar: Option<ModalToolbar>,
+    /// Its window lost the keyboard, and no release may come: what is being
+    /// handled is the last of it.
+    last: bool,
+}
+
+/// What [`Shared::finish_input`] goes back to.
+pub(super) struct Before {
+    handling: Option<Handling>,
+    event: Option<Retained<NSEvent>>,
+}
+
+/// The event being handled: the number of its button, and whether it presses
+/// that.
+#[derive(Clone, Copy)]
+pub(super) struct Handling {
+    number: isize,
+    down: bool,
+}
+
+/// The number of the button `event` presses, drags with or lets go.
+fn button_number(event: &NSEvent) -> Option<isize> {
+    use NSEventType as T;
+    match event.r#type() {
+        T::LeftMouseDown | T::LeftMouseDragged | T::LeftMouseUp => Some(0),
+        T::RightMouseDown | T::RightMouseDragged | T::RightMouseUp => Some(1),
+        T::OtherMouseDown | T::OtherMouseDragged | T::OtherMouseUp => Some(event.buttonNumber()),
+        _ => None,
+    }
+}
+
+fn is_down(event: &NSEvent) -> bool {
+    use NSEventType as T;
+    matches!(
+        event.r#type(),
+        T::LeftMouseDown | T::RightMouseDown | T::OtherMouseDown
+    )
+}
+
+fn is_up(event: &NSEvent) -> bool {
+    use NSEventType as T;
+    matches!(
+        event.r#type(),
+        T::LeftMouseUp | T::RightMouseUp | T::OtherMouseUp
+    )
 }
 
 /// Whether nothing in `window` has the focus.
@@ -92,11 +155,205 @@ impl Shared {
         let window = view.window();
         self.refuse_input(window.clone())
             || window.is_some_and(|window| {
-                let id = self.widget_for_responder(view);
-                self.by_the_user()
-                    && self.has_modal(&window)
-                    && id.is_none_or(|id| self.is_behind(&window, id))
+                let modal = self.has_modal(&window);
+                if !self.by_the_user() || !modal && self.handling.get().is_none() {
+                    return false;
+                }
+                let Some(id) = self.widget_for_responder(view) else {
+                    return modal;
+                };
+                self.press_is_over(id) || modal && self.is_behind(&window, id)
             })
+    }
+
+    /// `event` of `window` comes, before anything handles it: a press begins
+    /// here, and what the app is told until [`finish_input`](Self::finish_input)
+    /// belongs to the button it is of. Many a control follows the pointer from
+    /// inside the press to the release, others have each event sent to them.
+    pub(super) fn begin_input(&self, window: &NSWindow, event: &NSEvent) -> Before {
+        let number = button_number(event);
+        let app = NSApplication::sharedApplication(window.mtm());
+        let before = Before {
+            handling: self.handling.replace(number.map(|number| Handling {
+                number,
+                down: is_down(event),
+            })),
+            event: app.currentEvent(),
+        };
+        if let Some(number) = number.filter(|_| is_down(event)) {
+            let hit = self.hit_view(window, event);
+            let press = Press {
+                number,
+                button: match number {
+                    0 => PointerButton::Primary,
+                    1 => PointerButton::Secondary,
+                    _ => PointerButton::Middle,
+                },
+                window: self.id_of_window(window),
+                on: hit.map_or_else(Vec::new, |view| self.widgets_around(&view)),
+                over: false,
+                toolbar: None,
+                last: false,
+            };
+            self.forgotten.borrow_mut().clear();
+            let mut presses = self.presses.borrow_mut();
+            presses.retain(|press| press.number != number);
+            presses.push(press);
+        }
+        before
+    }
+
+    /// AppKit is done with `event`, and the app was told everything of it.
+    pub(super) fn finish_input(&self, window: &NSWindow, event: &NSEvent, before: Before) {
+        self.handling.set(before.handling);
+        let Some(number) = button_number(event) else {
+            return;
+        };
+        let of_it = |press: &Press| press.number == number;
+        self.presses
+            .borrow_mut()
+            .retain(|press| !(of_it(press) && press.last));
+        // A control that followed the press took the release from the queue.
+        let taken = || {
+            let last = NSApplication::sharedApplication(window.mtm()).currentEvent();
+            let last = last.filter(|last| Some(last) != before.event.as_ref());
+            last.is_some_and(|last| is_up(&last) && button_number(&last) == Some(number))
+        };
+        if is_up(event) || is_down(event) && taken() {
+            let mut presses = self.presses.borrow_mut();
+            presses.retain(|press| !of_it(press));
+        }
+    }
+
+    /// The widget `view` is in and those around that, innermost first.
+    fn widgets_around(&self, view: &NSView) -> Vec<WidgetId> {
+        // (A calendar's is the field it belongs to.)
+        let mut all: Vec<WidgetId> = self.widget_for_responder(view).into_iter().collect();
+        let st = self.state.borrow();
+        let mut next = Some(view.retain());
+        while let Some(view) = next {
+            let id = st.widget_by_view.get(&(Retained::as_ptr(&view) as usize));
+            all.extend(id.filter(|id| !all.contains(id)).copied());
+            // SAFETY: a plain property read on the main thread.
+            next = unsafe { view.superview() };
+        }
+        all
+    }
+
+    /// A batch is applied: mark the presses a modal surface has come over.
+    /// Before the app is told anything, which may have it take the surface
+    /// away again.
+    pub(super) fn mark_covered_presses(&self) {
+        if !self.may_have_modal() {
+            return;
+        }
+        // The colour panel is a window of its own, which no press here is on.
+        let wells: Vec<_> = {
+            let st = self.state.borrow();
+            let all = st.widgets.iter();
+            all.filter_map(|(id, entry)| match &entry.widget {
+                NativeWidget::ColorWell(well) => Some((*id, well.clone())),
+                _ => None,
+            })
+            .collect()
+        };
+        for (id, well) in wells {
+            if self.not_covered(vec![id]).is_empty() {
+                well.end_choice();
+            }
+        }
+        if self.presses.borrow().is_empty() {
+            return;
+        }
+        let pressed: Vec<_> = {
+            let presses = self.presses.borrow();
+            let all = presses.iter();
+            all.map(|press| (press.window, press.on.first().copied()))
+                .collect()
+        };
+        let marks: Vec<_> = pressed
+            .into_iter()
+            .map(|(window, on)| {
+                let covered = on.is_some_and(|id| self.not_covered(vec![id]).is_empty());
+                let window = window.and_then(|window| self.native_window(window));
+                (covered, window.and_then(|w| self.over_toolbar(&w)))
+            })
+            .collect();
+        for (press, (covered, toolbar)) in self.presses.borrow_mut().iter_mut().zip(marks) {
+            press.over |= covered;
+            press.toolbar = ModalToolbar::together(press.toolbar.into_iter().chain(toolbar));
+        }
+    }
+
+    /// The press the event being handled belongs to.
+    fn current_press<T>(&self, of: impl FnOnce(&Press) -> T) -> Option<T> {
+        let number = self.handling.get()?.number;
+        let presses = self.presses.borrow();
+        presses.iter().find(|press| press.number == number).map(of)
+    }
+
+    /// Whether what the user does now to widget `id` is the rest of a press
+    /// that is over, or that was forgotten with its window.
+    pub(super) fn press_is_over(&self, id: WidgetId) -> bool {
+        match self.current_press(|press| press.over && press.on.contains(&id)) {
+            Some(over) => over,
+            None => self.handling.get().is_some_and(|event| !event.down),
+        }
+    }
+
+    /// Whether the press being handled still is one: not over, nor taken away
+    /// with its window.
+    pub(super) fn press_goes_on(&self) -> bool {
+        self.handling.get().is_none() || self.current_press(|press| !press.over) == Some(true)
+    }
+
+    /// Whether the press of `button` is over.
+    pub(super) fn is_press_over(&self, button: PointerButton) -> bool {
+        let presses = self.presses.borrow();
+        presses
+            .iter()
+            .any(|press| press.button == button && press.over)
+    }
+
+    /// The press of `button` was cancelled.
+    pub(super) fn end_press(&self, button: PointerButton) {
+        let mut presses = self.presses.borrow_mut();
+        for press in presses.iter_mut().filter(|press| press.button == button) {
+            press.over = true;
+        }
+    }
+
+    /// The system took the pointer away from `window`: no release may come.
+    /// Should one, it is of no press.
+    pub(super) fn forget_presses(&self, window: &NSWindow) {
+        let window = self.id_of_window(window);
+        let over = self.widgets_of_presses_over();
+        self.forgotten.borrow_mut().extend(over);
+        let handling = self.handling.get().map(|event| event.number);
+        self.presses.borrow_mut().retain_mut(|press| {
+            let its = press.window == window;
+            press.last |= its;
+            !its || handling == Some(press.number)
+        });
+    }
+
+    /// How many presses there are a record of.
+    pub(super) fn presses_held(&self) -> usize {
+        self.presses.borrow().len()
+    }
+
+    /// The widgets of the presses that are over.
+    pub(super) fn widgets_of_presses_over(&self) -> Vec<WidgetId> {
+        let presses = self.presses.borrow();
+        let over = presses.iter().filter(|press| press.over);
+        over.flat_map(|press| press.on.iter().copied()).collect()
+    }
+
+    /// What the modal surfaces shown since the press being handled left of the
+    /// toolbar. (Where a press on the toolbar is does not say so: the content
+    /// may reach up under it.)
+    fn over_pressed_toolbar(&self) -> Option<ModalToolbar> {
+        self.current_press(|press| press.toolbar).flatten()
     }
 
     /// [`refuse_change`](Self::refuse_change) for the view `sender`.
@@ -113,7 +370,10 @@ impl Shared {
         let window = self.native_window(window);
         let through = |over| ModalToolbar::lets_through(over, search);
         self.refuse_input(window.clone())
-            || window.is_some_and(|w| self.by_the_user() && !through(self.over_toolbar(&w)))
+            || window.is_some_and(|w| {
+                let now = self.over_toolbar(&w);
+                self.by_the_user() && !(through(now) && through(self.over_pressed_toolbar()))
+            })
     }
 
     /// Whether what changes now is the user's doing: not the app's, nor what
