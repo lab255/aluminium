@@ -43,8 +43,6 @@ thread_local! {
     pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
     /// A composition that goes on over several turns of the app.
     static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
-    /// The action patterns that another program has kept, by what they are of.
-    static KEPT: RefCell<Vec<(String, windows::core::IUnknown)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What the app has said of passwords, and what the log says for it.
@@ -256,25 +254,6 @@ fn act(what: &str) -> windows::core::Result<()> {
             let end = |service: &Service| service.end(draft, how == "end");
             return SERVICE.with_borrow(|service| end(service.as_ref().unwrap()));
         }
-        // `keep secret`, and later `kept secret:text`: the action that another
-        // program had from before.
-        Some(("keep", id)) => {
-            let pattern = pattern_of(id)?;
-            KEPT.with_borrow_mut(|kept| kept.push((id.into(), pattern)));
-            return Ok(());
-        }
-        Some(("forget", _)) => {
-            KEPT.take();
-            return Ok(());
-        }
-        Some(("kept", what)) => {
-            let (id, to) = what.split_once(':').expect("a value");
-            let pattern = KEPT.with_borrow(|kept| {
-                let kept = kept.iter().find(|kept| kept.0 == id);
-                kept.expect("it was kept").1.clone()
-            });
-            return change(&pattern, to);
-        }
         // `draft 7>number:4`: the second while an input method has the first in
         // the field with the focus; with `>>`, after it has committed that.
         Some(("draft", with)) => {
@@ -301,8 +280,9 @@ fn act(what: &str) -> windows::core::Result<()> {
     change(&pattern_of(id)?, to)
 }
 
-/// What another program works `id` with. `id-up` and `id-down` are the arrows
-/// of a number field, `id-text` its text part.
+/// What another program works `id` with, for the thread it is asked from.
+/// `id-up` and `id-down` are the arrows of a number field, `id-text` its text
+/// part.
 fn pattern_of(id: &str) -> windows::core::Result<windows::core::IUnknown> {
     let automation = desk::automation()?;
     // SAFETY: a UI Automation client of a window of this thread.
@@ -344,6 +324,15 @@ fn change(pattern: &windows::core::IUnknown, to: &str) -> windows::core::Result<
         }
         pattern.cast::<IUIAutomationInvokePattern>()?.Invoke()
     }
+}
+
+/// The arrow up of a number field.
+fn arrow_in(
+    automation: &IUIAutomation,
+    field: &IUIAutomationElement,
+) -> windows::core::Result<IUIAutomationElement> {
+    // SAFETY: a UI Automation client.
+    unsafe { field.FindFirst(TreeScope_Descendants, &buttons(automation)?) }
 }
 
 fn buttons(automation: &IUIAutomation) -> windows::core::Result<IUIAutomationCondition> {
@@ -399,15 +388,10 @@ impl Driver {
     /// The middle of the arrow up of `id`, on the screen.
     fn arrow_up(&self, id: &str) -> POINT {
         let automation = desk::automation().unwrap();
-        let first = buttons(&automation).and_then(|buttons| {
-            // SAFETY: a UI Automation client.
-            unsafe {
-                self.element(id)
-                    .FindFirst(TreeScope_Descendants, &buttons)?
-                    .CurrentBoundingRectangle()
-            }
-        });
-        let r = first.expect("the arrow up");
+        let arrow = arrow_in(&automation, &self.element(id));
+        // SAFETY: a UI Automation client.
+        let r = unsafe { arrow.and_then(|arrow| arrow.CurrentBoundingRectangle()) };
+        let r = r.expect("the arrow up");
         POINT {
             x: (r.left + r.right) / 2,
             y: (r.top + r.bottom) / 2,
@@ -429,7 +413,29 @@ fn fields(drive: fn(&Driver)) {
     shown(view, drive);
 }
 
+/// Access violations in this process; there must be none.
+static FAULTS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn fault(what: *mut *mut u32) -> i32 {
+    // SAFETY: `EXCEPTION_POINTERS`, whose first is the record, which begins
+    // with the code.
+    if unsafe { **what } == 0xc000_0005 {
+        FAULTS.fetch_add(1, Ordering::SeqCst);
+    }
+    0
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn AddVectoredExceptionHandler(
+        first: u32,
+        handler: unsafe extern "system" fn(*mut *mut u32) -> i32,
+    ) -> *mut std::ffi::c_void;
+}
+
 fn shown(view: fn() -> View, drive: fn(&Driver)) {
+    // SAFETY: the handler lives as long as the program, and only counts.
+    unsafe { AddVectoredExceptionHandler(1, fault) };
     let app = move || {
         SERVICE.set(Some(Service::start().expect("the thread's text services")));
         // SAFETY: a timer of this thread's.
@@ -439,6 +445,8 @@ fn shown(view: fn() -> View, drive: fn(&Driver)) {
     let window_of = Window::new("Content", app).size(320.0, 620.0);
     let done = run(App::new().window(window_of), WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
+    let faults = FAULTS.load(Ordering::SeqCst);
+    check("no access violations", faults == 0, faults);
 }
 
 pub fn secure() {
@@ -1045,19 +1053,36 @@ pub fn kept() {
             ("watched-text", "8"),
             ("watched-up", ""),
         ];
-        let tries = |what: &str, lines: [&[&str]; 4]| {
-            for ((id, to), lines) in all.iter().zip(lines) {
+        // From this thread, as from another program: not from the app's own.
+        let keep = || all.map(|(id, _)| pattern_of(id).expect("an action"));
+        let tries = |kept: &[windows::core::IUnknown; 4], what: &str, lines: [&[&str]; 4]| {
+            for (((id, to), action), lines) in all.iter().zip(kept).zip(lines) {
                 let at = d.mark();
-                d.acts(&format!("kept {id}:{to}"));
+                println!("DID {id}: {:?}", change(action, to));
                 d.hears(&format!("{id}, {what}"), at, lines);
             }
         };
         for way in ["hidden", "disabled", "hidden around", "gone"] {
-            for (id, _) in all {
-                d.acts(&format!("keep {id}"));
-            }
+            let kept = keep();
+            let fields = ["secret", "watched"].map(|id| d.element(id));
+            let around = arrow_in(&d.automation, &fields[1]).expect("an arrow");
             d.acts(&format!("app {way}"));
-            tries(way, [&[]; 4]);
+            tries(&kept, way, [&[]; 4]);
+            // It may ask where they are, too: what is gone is nowhere.
+            // SAFETY: a UI Automation client.
+            let above = unsafe {
+                let walker = d.automation.ControlViewWalker().expect("a walker");
+                let all = [&fields[0], &fields[1], &around];
+                let ask = |_| all.map(|field| walker.GetParentElement(field).is_ok());
+                (0..20).map(ask).collect::<Vec<_>>()
+            };
+            // Of what is hidden XAML says one thing or the other.
+            let good = match way {
+                "gone" => above.iter().all(|got| *got == [false; 3]),
+                "disabled" => above.iter().all(|got| *got == [true; 3]),
+                _ => true,
+            };
+            check(&format!("{way}: what they are in"), good, above[0]);
             d.acts("app back");
             let now = d.value("watched");
             check(&format!("{way}: the number stays"), now == 5.0, now);
@@ -1067,10 +1092,6 @@ pub fn kept() {
             d.types("!");
             d.hears(&format!("{way}: the password stays"), at, &["secret mine!"]);
             d.key(VK_BACK);
-            d.acts("forget all");
-        }
-        for (id, _) in all {
-            d.acts(&format!("keep {id}"));
         }
         let lines: [&[&str]; 4] = [
             &["secret x"],
@@ -1078,9 +1099,7 @@ pub fn kept() {
             &["watched 8"],
             &["watched 9"],
         ];
-        tries("as nothing is in the way", lines);
-        // They are of the app's thread, and end before it.
-        d.acts("forget all");
+        tries(&keep(), "as nothing is in the way", lines);
         d.print();
     });
 }

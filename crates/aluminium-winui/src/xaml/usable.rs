@@ -50,6 +50,8 @@ struct Asked {
     after: Rc<dyn Fn(Option<f64>)>,
     /// What another program is told of a number's steps.
     step: Rc<dyn Fn() -> f64>,
+    /// The control, for a part of one.
+    part_of: Option<Weak<UIElement>>,
 }
 
 impl From<Usable> for Asked {
@@ -59,6 +61,7 @@ impl From<Usable> for Asked {
             before: Rc::new(|| ()),
             after: Rc::new(|_| ()),
             step: Rc::new(|| 0.0),
+            part_of: None,
         }
     }
 }
@@ -197,6 +200,7 @@ pub(crate) fn stand_in_parts(
     let asked = Asked {
         before: Rc::new(before),
         after: Rc::new(move |_| after()),
+        part_of: Some(control.downgrade()?),
         ..usable.into()
     };
     each_time(control, move |_| {
@@ -365,6 +369,17 @@ impl OurPeer {
     fn owner(&self) -> Result<UIElement> {
         // SAFETY: called from the object's own methods only.
         unsafe { self.base.get::<IFrameworkElementAutomationPeer>() }?.Owner()
+    }
+
+    /// Whether it is of a part whose control has left the window. The part
+    /// itself does not say so.
+    fn has_left(&self) -> bool {
+        let Some(control) = &self.asked.get().part_of else {
+            return false;
+        };
+        let there = (control.upgrade())
+            .and_then(|control| control.cast::<IFrameworkElement>().ok()?.IsLoaded().ok());
+        there != Some(true)
     }
 
     fn asking(&self) -> Result<IInspectable> {
@@ -607,8 +622,12 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     /// Its parent has the control's own peer among its children, and XAML
-    /// looks for the very one it asks.
+    /// looks for the very one it asks. Another program may ask a part of a
+    /// control for longer than that is in the window: it has no place then.
     fn NavigateCore(&self, direction: AutomationNavigationDirection) -> Result<IInspectable> {
+        if self.has_left() {
+            return Err(GONE.into());
+        }
         let own = self.own.get().upgrade();
         match (direction, own) {
             (

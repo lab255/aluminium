@@ -18,10 +18,11 @@ contexts off it (`ITfDocumentMgr::Pop`), at these moments:
 
 An input method may have seen a key before the last two. Only the field with the
 keyboard is looked after, and only a document of its window (one that names that
-window, or one in it, or none): another window of the thread keeps its contexts. If a context is there after
-`Pop`, or Windows does not answer, the field takes no typed text from then on and says
-so by name on stderr; what another program sets counts still. Accents, dead keys,
-AltGr, characters outside the basic plane and Ctrl+V work without a context.
+window, or one in it, or none): another window of the thread keeps its contexts. If a
+context is there after `Pop`, or Windows does not answer, the field takes no typed
+text from then on and says so by name on stderr; what another program sets counts
+still. Accents, dead keys, AltGr, characters outside the basic plane and Ctrl+V work
+without a context.
 
 UI Automation gets the password's value pattern from our own peer, as a text field's:
 it can be set while nothing blocks the field and it is enabled and shows, and never
@@ -468,15 +469,18 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   its turn comes `Control::stepped` makes a value of it, from the one the core has
   then. If the app's answer was held back for a later value of the user's, it goes
   on from that answer (`UntoldValues::owed`). It starts inside the range of its turn,
-  also if the value was told as it was given before a new range came. If a dialog came in between, or the
-  field is hidden or disabled by then, there is no step. UI Automation is told the
-  app's step and ten times that.
+  also if the value was told as it was given before a new range came. If a dialog
+  came in between, or the field is hidden or disabled by then, there is no step. UI
+  Automation is told the app's step and ten times that.
 - **What was typed is told before the focus** (`Control::leaving`): the control's own
   look at its text comes later than ours, and finds nothing to do.
 - **A value of another program's** counts at once, also in the text part and while an
   input method composes there; the draft does not then, nor what the app wrote during
   it before that. It is told unless the core takes the field to have it already: the
   control itself says nothing of a number that it still has.
+- **The parts have no place without the field**: another program may keep the arrow of
+  a field that has left the window. Our peer of a part then answers no question about
+  what it is in (`OurPeer::has_left`).
 - **What the app writes during a composition** shows after it, if the composition
   changed nothing; otherwise what it left counts as typed.
 - Numbers are read and written by a formatter of ours, as plain decimals in every
