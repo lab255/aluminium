@@ -589,7 +589,11 @@ has (`DriverHooks::unified_input`): AppKit's `choose_menu_item(path)`,
 `context_click` and `pointer_down_with`; Win32's `(x, y)` pointer methods
 and `cancel_pointer`; GTK's window-and-path `choose_menu_item`,
 `secondary_click(id)` (at the widget's centre), and its widget-relative
-`pointer_move` and `pointer_button`. GTK's context menus and alerts are
+`pointer_move` and `pointer_button`. GTK alone has fingers:
+`GtkTestDriver::touch(window, finger, step, at)` gives GDK a touch screen's
+events, which the virtual X server cannot. X has none for a finger the
+system takes away: `touch_cancelled(window, finger)` does what the backend
+does on one, below GDK. GTK's context menus and alerts are
 answered by the test kit as they open, from the armed answers, through
 `choose_context_menu_item`, `dismiss_context_menu` and `respond_to_alert`.
 `respond_to_next_file_panel` goes to `respond_to_next_file_dialog`, which
@@ -1171,6 +1175,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
 | `rebaseline rule` | Ubuntu | yes | on a pull request, `.github/scripts/rebaseline-check.sh` on its labels and description as they are now (a re-run sees an edit): a native golden changes only with the `rebaseline` label and a `## Rebaseline` section that links a run holding the visual reports and names every changed scene ("Changing a native golden"); its table tests run in `check (ubuntu)` (`test-rebaseline-check.sh`) |
 | `WinUI packaging` | Windows | yes | on every push to main, and on a pull request that changes `alu`, the WinUI crates or scripts, or `ci.yml`: the stage of `aluminium-winui-setup` against MSBuild's output of a reference project, two apps that share one Cargo profile, then a launch with the network off and no Windows App Runtime installed, and launches with a file missing ([WINUI.md](WINUI.md)). Microsoft's files are deleted at its end and never uploaded or cached. `winui-pin.yml` compares the pinned version with nuget.org every week and only reports |
+| `WinUI content` | Windows | yes | on a pull request or a push to main that changes the WinUI preview (`crates/aluminium-winui`, `aluminium-winui-sdk`), the line to it in `aluminium-windows`, the job's scripts or `ci.yml`: every case of `content_probe` and the three checking cases of `kinds_probe`, one program after the other, with real input and UI Automation (`.github/scripts/run-winui-content.sh`; a failing case's output is in the log). The preview's lints, unit tests and docs are in `check` and `test`. Microsoft's files are deleted at its end and never uploaded or cached |
 | `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except for those `plan` left out (`.github/scripts/ci-ok.sh`), and never for a `captures_only` dispatch; the single check to require in branch protection |
 
 Exceptions in blocking checks, and what removes each:

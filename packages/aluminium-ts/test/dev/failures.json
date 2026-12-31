@@ -21,7 +21,7 @@
     { "apply": { "edit": { "app.ts": [["// top level", "import './nope';"]] } },
       "is": { "outcome": "failed", "reason": "load", "errors": [
         { "kind": "resolve", "at": { "path": "app.ts", "line": 10, "column": 8 },
-          "tried": ["nope", "nope.ts", "nope.js"] }] } },
+          "tried": ["nope", "nope.ts", "nope.js", "nope.tsx", "nope.jsx"] }] } },
     { "check": "same", "as": "before" }] },
   { "name": "a package that is not there", "do": [
     { "apply": { "edit": { "app.ts": [["// top level", "import 'nope-package';"]] } },

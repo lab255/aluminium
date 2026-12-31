@@ -87,9 +87,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What may be left out at the end of a module's name, in the order it is tried.
+const ENDS: [&str; 4] = [".ts", ".js", ".tsx", ".jsx"];
+
 /// Whether a file with this name can be a module that is replaced.
 pub(crate) fn is_module(path: &str) -> bool {
-    [".ts", ".mts", ".js", ".mjs"]
+    [".ts", ".mts", ".tsx", ".js", ".mjs", ".jsx"]
         .iter()
         .any(|end| path.ends_with(end))
 }
@@ -249,14 +252,14 @@ impl Root {
     }
 
     /// The module that `specifier` (`./x`, `../x.ts`) names in `from`: as it
-    /// is written, then with `.ts`, then with `.js`; and a name written with
-    /// `.js` is also that of the `.ts` it would be compiled from.
+    /// is written, then with each of [`ENDS`]; and a name written with `.js` or
+    /// `.jsx` is also that of the TypeScript it would be compiled from.
     pub fn resolve(&self, version: &mut Version, from: &str, specifier: &str) -> Found {
         let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
         let Some(base) = inside(format!("{dir}/{specifier}").trim_start_matches('/')) else {
             // Outside the root: the host's own business, if it is there.
             let file = self.file(dir).join(specifier);
-            for end in ["", ".ts", ".js"] {
+            for end in [""].into_iter().chain(ENDS) {
                 let mut name = file.clone().into_os_string();
                 name.push(end);
                 if let Ok(file) = PathBuf::from(name).canonicalize() {
@@ -274,9 +277,11 @@ impl Root {
             .is_some_and(|name| !name.contains('.'))
             || !is_module(&base)
         {
-            tried.extend([format!("{base}.ts"), format!("{base}.js")]);
+            tried.extend(ENDS.map(|end| format!("{base}{end}")));
         } else if let Some(stem) = base.strip_suffix(".js") {
-            tried.push(format!("{stem}.ts"));
+            tried.extend([format!("{stem}.ts"), format!("{stem}.tsx")]);
+        } else if let Some(stem) = base.strip_suffix(".jsx") {
+            tried.push(format!("{stem}.tsx"));
         }
         for path in &mut tried {
             let Some(is) = self.canonical(version, path) else {

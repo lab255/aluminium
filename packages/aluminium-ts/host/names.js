@@ -18,3 +18,10 @@ export function inPackage(specifier, module) {
   if (!found) return null;
   return found[1] ? new URL(`.${found[1]}`, module).href : module;
 }
+
+/** The name of the file `file` in the `position` of an error of Bun's, which gives the bytes of its UTF-8 as characters. */
+export function fileOfPosition(file) {
+  if (!/^[\0-\xff]*[\x80-\xff][\0-\xff]*$/.test(file)) return file;
+  const read = Buffer.from(file, 'latin1').toString();
+  return read.includes('\ufffd') ? file : read;
+}
