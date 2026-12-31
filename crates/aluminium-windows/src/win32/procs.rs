@@ -22,6 +22,7 @@ use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::pointer;
+use super::set_aside::may_change;
 use super::state::{Shared, State};
 use super::surface_acc;
 use super::util::{
@@ -43,25 +44,26 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
+    GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetPropW, GetScrollInfo, GetWindowLongPtrW,
     GetWindowLongW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
     SendMessageW, SetPropW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW,
-    WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL,
-    CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_PARENT, GA_ROOT, GWLP_USERDATA,
-    GWL_STYLE, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN,
-    SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO,
-    SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS, SIZE_MINIMIZED,
-    SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MENUSELECT, WM_MOUSEHWHEEL,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
-    WM_UPDATEUISTATE, WM_VSCROLL, WS_VISIBLE,
+    WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK,
+    CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_PARENT, GA_ROOT,
+    GWLP_USERDATA, GWL_STYLE, HTCLIENT, HTTRANSPARENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM,
+    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP,
+    SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    SC_SIZE, SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+    WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO,
+    WM_GETOBJECT, WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_MENUSELECT, WM_MOUSEFIRST,
+    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL, WS_CHILD, WS_VISIBLE,
 };
 
 // ---------------------------------------------------------------------------
@@ -271,12 +273,146 @@ pub(super) unsafe fn class_proc(
             // SAFETY: standard forwarding.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
-        match handler(&shared, hwnd, msg, wparam, lparam) {
+        // What had to wait: the focus or the pointer is gone, unless it is
+        // back by now.
+        let (msg, wparam, lparam) = match msg == later_message() && msg != WM_NULL {
+            true if still_so(hwnd, wparam.0 as u32) => (wparam.0 as u32, WPARAM(0), LPARAM(0)),
+            true => return LRESULT(0),
+            false => (msg, wparam, lparam),
+        };
+        // Borrowed for a change: what is behind a dialog cannot be told.
+        let told = match shared.state.try_borrow() {
+            Ok(_) => None,
+            Err(_) => refuse_untold(hwnd, msg, wparam, lparam),
+        };
+        match told.unwrap_or_else(|| handler(&shared, hwnd, msg, wparam, lparam)) {
             Some(result) => result,
             // SAFETY: standard forwarding.
             None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
     })
+}
+
+/// The message that has a container put back what control `WPARAM` shows, when
+/// its state can be read again ([`refuse_untold`]).
+fn put_back_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.PutBack")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// The message for a window whose state was borrowed as it got message
+/// `WPARAM`: to see to that now ([`later`]).
+pub(super) fn later_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.Later")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// `hwnd` was told by `msg` of the focus or the pointer while the state is
+/// borrowed: it is told again when it can do something about it.
+pub(super) fn later(hwnd: HWND, msg: u32) {
+    // SAFETY: a message posted to a live window of this thread.
+    let _ = unsafe { PostMessageW(Some(hwnd), later_message(), WPARAM(msg as usize), LPARAM(0)) };
+}
+
+/// Whether what `msg` told `hwnd` ([`later`]) is still so.
+pub(super) fn still_so(hwnd: HWND, msg: u32) -> bool {
+    // SAFETY: plain queries.
+    let (focus, capture) = unsafe { (GetFocus(), GetCapture()) };
+    match msg {
+        WM_SETFOCUS => focus == hwnd,
+        WM_KILLFOCUS => focus != hwnd,
+        WM_CAPTURECHANGED => capture != hwnd,
+        _ => false,
+    }
+}
+
+/// What `msg` comes to, sent from outside while the state is borrowed for a
+/// change: whether a dialog is over `hwnd` cannot be told, so what the user
+/// does, or a control says they did, is refused, and the control shows again
+/// what it showed. `Some(None)`: the default procedure has it; `None`: it is
+/// no such message.
+fn refuse_untold(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Option<LRESULT>> {
+    let done = Some(Some(LRESULT(0)));
+    match msg {
+        // SAFETY: a plain query.
+        WM_NCHITTEST => Some(
+            (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_CHILD.0 != 0)
+                .then_some(LRESULT(HTTRANSPARENT as isize)),
+        ),
+        WM_MOUSEFIRST..=WM_MOUSELAST | WM_KEYFIRST..=WM_KEYLAST => done,
+        WM_CONTEXTMENU | WM_SETCURSOR => done,
+        // What is not drawn now is invalid still, and asked for again.
+        WM_PAINT | WM_ERASEBKGND => done,
+        WM_GETOBJECT | WM_PRINTCLIENT | WM_CTLCOLORMSGBOX..=WM_CTLCOLORSTATIC => Some(None),
+        // Not refused: it is so. The core is told when it can be.
+        WM_SETFOCUS | WM_KILLFOCUS | WM_CAPTURECHANGED => {
+            later(hwnd, msg);
+            Some(None)
+        }
+        WM_COMMAND | WM_HSCROLL | WM_VSCROLL if lparam.0 == 0 => done,
+        WM_COMMAND | WM_HSCROLL => {
+            let control = HWND(lparam.0 as *mut c_void);
+            // SAFETY: plain messages to live windows of this thread, none of
+            // which raises a notification.
+            unsafe {
+                let kind = GetWindowLongW(control, GWL_STYLE) as u32 & BS_TYPEMASK as u32;
+                match (msg, hiword_w(wparam)) {
+                    // Itself read at once: it flipped before it reported.
+                    (WM_COMMAND, BN_CLICKED) if kind == BS_AUTOCHECKBOX as u32 => {
+                        flip_back(control)
+                    }
+                    (WM_COMMAND, CBN_SELCHANGE) | (WM_HSCROLL, _) => {
+                        let control = WPARAM(lparam.0 as usize);
+                        let _ = PostMessageW(Some(hwnd), put_back_message(), control, LPARAM(0));
+                    }
+                    _ => {}
+                }
+            }
+            done
+        }
+        WM_NOTIFY if lparam.0 != 0 => {
+            // SAFETY: for WM_NOTIFY, lparam points at a live NMHDR.
+            let code = unsafe { (*(lparam.0 as *const NMHDR)).code };
+            // Nonzero: the arrows' control does not move.
+            Some((code == UDN_DELTAPOS).then_some(LRESULT(1)))
+        }
+        _ if msg == super::uia_provider::set_value_message()
+            || msg == surface_acc::invoke_message() =>
+        {
+            done
+        }
+        _ => None,
+    }
+}
+
+/// Check box `control` flipped itself before it reported a press that is
+/// refused.
+///
+/// # Safety
+/// `control` must be a live check box of this thread.
+unsafe fn flip_back(control: HWND) {
+    // SAFETY: plain messages, neither of which raises a notification.
+    unsafe {
+        let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
+        let other = usize::from(checked != BST_CHECKED.0 as usize);
+        SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
+    }
 }
 
 /// Window procedure for top-level Aluminium windows.
@@ -454,7 +590,7 @@ pub(super) fn handle_surface_message(
     }
     if msg == super::uia_provider::set_value_message() {
         // A range surface's UIA SetValue (`uia_provider.rs`).
-        if usable(hwnd) {
+        if may_change(shared, hwnd) {
             super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
         return Some(LRESULT(0));
@@ -463,7 +599,7 @@ pub(super) fn handle_surface_message(
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
         let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
-        if let (Some(id), true, true) = (id, clickable(), usable(hwnd)) {
+        if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
             dispatch_event(shared, Event::Clicked { id });
         }
         return Some(LRESULT(0));
@@ -481,7 +617,17 @@ pub(super) fn handle_surface_message(
             // SAFETY: standard forwarding.
             let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             match msg {
-                WM_KILLFOCUS => super::list_focus::set(shared, HWND::default()),
+                // Unless told late, when a list may have it already.
+                WM_KILLFOCUS => {
+                    // SAFETY: a plain query.
+                    let focus = unsafe { GetFocus() };
+                    let focus = if focus == hwnd {
+                        HWND::default()
+                    } else {
+                        focus
+                    };
+                    super::list_focus::set(shared, focus);
+                }
                 WM_SETFOCUS => super::list_focus::set(shared, hwnd),
                 // SAFETY: a plain query.
                 _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
@@ -761,24 +907,20 @@ pub(super) fn usable(hwnd: HWND) -> bool {
     }
 }
 
-/// `control` reported a press or a choice that is refused ([`usable`]): it
+/// `control` reported a press or a choice that is refused ([`may_change`]): it
 /// shows what it showed before.
-fn refuse_change(shared: &Shared, control: HWND, id: WidgetId, kind: WidgetKind) {
+fn refuse_change(shared: &Rc<Shared>, control: HWND, id: WidgetId, kind: WidgetKind) {
     // SAFETY: plain messages to a live control, neither of which raises a
     // notification.
     unsafe {
         match kind {
-            // It flipped itself before it reported.
-            WidgetKind::Checkbox | WidgetKind::Switch => {
-                let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
-                let other = usize::from(checked != BST_CHECKED.0 as usize);
-                SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
-            }
+            WidgetKind::Checkbox | WidgetKind::Switch => flip_back(control),
+            WidgetKind::Slider => update_trackbar_pos(shared, id),
             WidgetKind::Select => {
                 let state = shared.state.borrow();
                 let shown = state.widgets.get(&id.0).map_or(-1, |w| w.selection);
                 drop(state);
-                SendMessageW(control, CB_SETCURSEL, Some(WPARAM(shown as usize)), None);
+                super::widgets::choose_item(shared, control, shown as usize);
             }
             _ => {}
         }
@@ -801,7 +943,7 @@ pub(super) fn handle_group_message(
                 return Some(LRESULT(0));
             }
             let control = HWND(lparam.0 as *mut c_void);
-            if !usable(control) {
+            if !may_change(shared, control) {
                 return Some(LRESULT(0)); // the row does not check itself
             }
             let (id, index, buttons) = {
@@ -1107,6 +1249,14 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
+    if super::set_aside::holds(shared, id) {
+        // It is behind a dialog (`set_aside.rs`), and `saved` older.
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(hwnd));
+        }
+        return Some(LRESULT(0));
+    }
     if is_live_child(hwnd, saved) && is_shown_in(hwnd, saved) {
         // SAFETY: saved is a live child of this thread's window.
         unsafe {
@@ -1140,6 +1290,9 @@ pub(super) fn handle_scroll_message(
     match msg {
         // lParam == 0 means "from this window's own scroll bar" (a scroll
         // control would pass its HWND).
+        WM_VSCROLL if lparam.0 == 0 && !super::set_aside::in_reach(shared, hwnd) => {
+            Some(LRESULT(0))
+        }
         WM_VSCROLL if lparam.0 == 0 => {
             let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
             let (offset, line, viewport, max_off) = snapshot_scroll(shared, id)?;
@@ -1199,6 +1352,18 @@ pub(super) fn control_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        _ if msg == put_back_message() && msg != WM_NULL => {
+            let control = HWND(wparam.0 as *mut c_void);
+            let known = {
+                let st = shared.state.borrow();
+                let id = st.widget_ids.get(&key(control)).copied();
+                id.and_then(|id| Some((id, st.widgets.get(&id.0)?.kind)))
+            };
+            if let Some((id, kind @ (WidgetKind::Select | WidgetKind::Slider))) = known {
+                refuse_change(shared, control, id, kind);
+            }
+            Some(LRESULT(0))
+        }
         WM_CONTEXTMENU => super::menus::on_context_request(shared, wparam, lparam),
         WM_COMMAND => {
             if lparam.0 == 0 {
@@ -1211,7 +1376,7 @@ pub(super) fn control_message(
                 (id, st.widgets.get(&id.0)?.kind)
             };
             let code = hiword_w(wparam);
-            if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !usable(control) {
+            if [BN_CLICKED, CBN_SELCHANGE].contains(&code) && !may_change(shared, control) {
                 refuse_change(shared, control, id, kind);
                 return Some(LRESULT(0));
             }
@@ -1307,7 +1472,7 @@ pub(super) fn control_message(
             // SAFETY: the code was checked above, so this NMHDR heads an
             // NMUPDOWN.
             let delta = unsafe { (*(lparam.0 as *const NMUPDOWN)).iDelta };
-            if usable(from) {
+            if may_change(shared, from) {
                 spin_number(shared, id, delta);
             }
             // Nonzero vetoes the position change: the control's parked
@@ -1330,8 +1495,13 @@ pub(super) fn control_message(
             };
             // A slider in a table's cell holds its row while dragged: a
             // native interaction the core cannot see (W6-F, `RowHeld`).
-            super::table::slider_scrolled(shared, id, loword_w(wparam) as u16);
-            if !usable(control) {
+            // A drag that a dialog ends lets go of it.
+            const TB_ENDTRACK: u16 = 8;
+            let code = loword_w(wparam) as u16;
+            if code == TB_ENDTRACK || may_change(shared, control) {
+                super::table::slider_scrolled(shared, id, code);
+            }
+            if !may_change(shared, control) {
                 update_trackbar_pos(shared, id);
                 return Some(LRESULT(0));
             }
@@ -1608,6 +1778,16 @@ pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
     flush_frames(shared);
 }
 
+/// Whether `hwnd` is in the top-level window that is on top at the screen point
+/// `(x, y)`: the wheel scrolls nothing in one behind it.
+pub(super) fn is_in_window_at((x, y): (i32, i32), hwnd: HWND) -> bool {
+    // SAFETY: plain window-manager queries, no messages sent.
+    unsafe {
+        let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        GetAncestor(hwnd, GA_ROOT) == root
+    }
+}
+
 /// Wheel messages reach the focused window; when the cursor is over a scroll
 /// container that doesn't have focus, route the scroll to it by hit-testing.
 /// Only scrolls of the top-level window actually under the cursor are
@@ -1640,6 +1820,8 @@ pub(super) fn on_top_level_wheel(
         st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Scroll && w.window == window)
+            // Behind a dialog nothing scrolls.
+            .filter(|(id, _)| !super::keyboard::behind_modal(&st, WidgetId(**id)))
             .map(|(id, w)| (*id, w.hwnd))
             .collect()
     };
