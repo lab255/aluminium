@@ -1007,8 +1007,8 @@ Extension handling: the path is tried as written; only when it has *no
 extension at all* are `.ts`, `.js`, `.tsx` and `.jsx` appended, in this order. So `import './math'` and
 `import './math.ts'` both work, but `./math.txt` will not try `.ts`. There is
 no `node_modules`, no `package.json`, and no `index.*` directory resolution.
-Imported `.ts`/`.tsx`/`.mts`/`.cts` files are type-stripped on load; `.js`
-files load raw.
+Imported `.ts`/`.tsx`/`.mts`/`.cts` files are type-stripped on load, and the JSX of
+`.tsx` and `.jsx` is compiled; `.js` files load raw.
 
 **JSX is React's.** `.tsx` and `.jsx` files are compiled with React's automatic
 runtime, so an element in them is one for [`@able.online/aluminium-react`](REACT.md).

@@ -335,6 +335,35 @@ run({ title: 'S' }, () => Text(useThing()));
         );
     }
 
+    /// [`super::PACKAGE_FILES`] and [`super::PACKAGE_DEV`] name the files one by
+    /// one: a new one of the package would be missing in `alu` only.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn every_script_and_export_of_the_package_is_here() {
+        let manifest = include_str!("../../../packages/aluminium-react/package.json");
+        let manifest: serde_json::Value = serde_json::from_str(manifest).expect("JSON");
+        let files = manifest["files"].as_array().expect("files").iter();
+        let mut scripts: Vec<&str> = files
+            .filter_map(|f| f.as_str())
+            .filter(|f| f.ends_with(".js"))
+            .collect();
+        let ours = super::PACKAGE_FILES.iter().chain(&super::PACKAGE_DEV);
+        let mut here: Vec<&str> = ours.map(|(name, _)| *name).collect();
+        scripts.sort_unstable();
+        here.sort_unstable();
+        assert_eq!(here, scripts);
+
+        for name in manifest["exports"].as_object().expect("exports").keys() {
+            if name == "./package.json" {
+                continue;
+            }
+            let name = format!("{}{}", super::OURS, name.trim_start_matches('.'));
+            let found = super::resolve("app.tsx", &name).expect("a name of ours");
+            let place = found.unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert!(super::source(&place, true).is_some(), "{name}: {place}");
+        }
+    }
+
     #[test]
     fn what_is_not_there_is_named() {
         for (name, says) in [
