@@ -451,8 +451,8 @@ pub(super) struct Shared {
     /// The events to deliver, each with when it was queued, and the keys
     /// that wait among them.
     pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
-    /// The user's values and texts among them, which win over what the core writes to
-    /// the same controls meanwhile.
+    /// The user's values and texts among them, which win over what the core
+    /// writes to the same controls meanwhile.
     pub(super) untold: RefCell<UntoldValues>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
