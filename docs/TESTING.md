@@ -1153,7 +1153,7 @@ idle, so wait for its result with `run_until`.
 
 ## CI (`.github/workflows/ci.yml`)
 
-Runner images are pinned (`macos-26`, `ubuntu-26.04`, `windows-2025`; macOS 26's SDK at least, since the AppKit backend links `NSAccessibilityHeadingRole`), so a
+Runner images are pinned (`macos-26`, `ubuntu-26.04`, `windows-2025`), so a
 GitHub image roll-over cannot move the visual baselines or the benchmark
 numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 
@@ -1164,6 +1164,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, the binaries that `native` runs, headless smoke of every Rust and TypeScript example (on Node and Bun too), `@able.online/aluminium-react`'s own tests and examples on both, the Node addon with the native test driver for `native`; on Linux also clippy for aluminium-core with `--features wire`, the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule, and `test-parts.sh`, which fails when a part of `test` builds one of our crates with other features than the whole workspace does; on macOS also check, clippy and rustdoc for the iOS backend |
 | `test (os, part)` | macOS, Ubuntu, Windows | yes | beside `check`, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`); the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run. macOS and Windows have one part, `all`. Linux has three: `gtk` (aluminium-gtk, with libadwaita and without), `core` (aluminium-core, also with `--features wire`, that is the binary encoding and its tag table; and the build without dev mode) and `rest` (every other crate, a new one too). `ci-plan.sh` lists the parts |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then two apps in JavaScript, of the signals API and of React, typed in and pressed under Node; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. When scheduled on a pull request with `ios-simulator`, macOS also runs iPad conformance. |
+| `oldest macOS` | macOS 15 | yes | on the binaries `check` built: `alu run` headless, then every Rust example on the AppKit backend as in `native`. Runs with macOS's `native`; see "Oldest macOS" below |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts, the base measured again before each repeat; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
@@ -1214,3 +1215,26 @@ specified: `npm ci --prefix packages/aluminium-ts`,
 `bun packages/aluminium-ts/test/reactive.test.mjs`. Each step is guarded on
 `packages/aluminium-ts/package.json` existing, so the job is a no-op before
 WS-8 Phase A merges.
+
+### Oldest macOS
+
+| macOS | What we know |
+|---|---|
+| 26 | the full suites run on it |
+| 15 | programs start there, headless and with every Rust example's window (the job `oldest macOS`); the native suites do not run |
+| 12 to 14 | expected to work, never run |
+| 11 | programs link nothing newer, so they should start; an `Icon` in a view needs macOS 12 and stops the program |
+
+15 is the oldest macOS that GitHub has a runner for. A program is linked for
+11.0, Rust's own oldest on Apple silicon. dyld starts it only if the system has
+every symbol it is linked to, used or not, and a runner with a current macOS
+cannot notice one that is too new. So `check` runs
+`.github/scripts/macos-oldest.mjs` on `alu`, an example and the Node and Bun
+libraries: it compares what they link with the availability marks in the SDK's
+headers. If it fails, do without the constant (a role's name is a string of our
+own), or load it at run time.
+
+It does not see classes and selectors, which are looked up as they are used.
+Ask for one that is newer than the oldest macOS through
+`crates/aluminium-macos/src/appkit/availability.rs`, with a fallback, and test
+the fallback with `MacosTestDriver::pretend_legacy_macos`.
