@@ -86,8 +86,8 @@ does not run React yet.
 
 The examples are in `packages/aluminium-react/examples`, each the twin of one
 in `examples/`: `counter.tsx`, `temperature.tsx` (a form) and
-`showcase-notes.tsx` (a whole app: lists, commands, toolbar, dialogs, alerts,
-toasts).
+`showcase-notes.tsx` (a whole app: lists, an editor, commands, toolbar,
+dialogs, alerts, toasts).
 
 ## Windows
 
@@ -458,6 +458,48 @@ export function Terminal() {
   back for that time, so `grid.current` is `null`: keep what is printed meanwhile,
   and write it when the ref is there again, in a layout effect.
 
+### Text areas, images and shapes
+
+In the signals API these are builders, `TextArea()`, `Image()` and `Shape()`.
+Here they are components, and what the builder has as methods are props:
+
+```tsx
+import { useState } from 'react';
+import { Image, Shape, TextArea, VStack } from '@able.online/aluminium-react';
+
+const TICK = { viewBox: [16, 16] as [number, number], d: 'M 2 8 L 6 12 L 14 4' };
+
+export function Post() {
+  const [text, setText] = useState('');
+  return (
+    <VStack>
+      <Image src="cover.png" fit="cover" a11yLabel="Cover" height={160} />
+      <TextArea grow a11yLabel="Text" text={text} onInput={setText} />
+      {text !== '' && <Shape path={TICK} stroke={{ color: { system: 'accent' }, width: 2 }} />}
+    </VStack>
+  );
+}
+```
+
+They take the size, margin, `grow`, `hidden`, `tooltip`, `testId` and the
+accessibility props that other components do, and `cursor` and `contextMenu`.
+
+* **`<TextArea>`** is an input as [above](#inputs): `text` and `onInput`, or
+  `defaultText`. It also has `fontSize`, `fontFamily`, `figures`, `borderless`,
+  `scrollBars`, `tabKey`, `enabled`, `controlSize` and `onFocus`. It has no
+  placeholder.
+* **`<Image>`** needs a `src` (a file's path) or a `symbol` (of the platform's
+  own, so an SF Symbol on macOS). For a symbol that is on every platform use
+  `<Icon>`. It has no size of its own: without a `width` and a `height` it is
+  100 by 100.
+* **`<Shape>`** draws the outline `path` with a `fill`, a `gradient` and a
+  `stroke`. `onPointer` tells of presses and drags on it.
+
+The props can change, but for `borderless` and `scrollBars` on Windows, where
+the first value stays. When `fontSize`, `fontFamily` or `controlSize` is taken
+away again, the control is made anew, as the core has no way to unset them. A text area that has only a `defaultText` then starts with
+that. Give another value instead, or hold the text in the state.
+
 ### Themes
 
 `<ThemeScope theme={…}>` gives what is directly in it, and all that holds, a
@@ -537,9 +579,6 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **A text area, images and shapes.** In the signals API these are builders
-  (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
-  component here yet.
 * **`alu run`**, and with it apps in one file without Node or Bun.
 * **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API.
 * **Speed.** A change costs more time and memory than with signals. It has been

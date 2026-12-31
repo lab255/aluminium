@@ -1852,6 +1852,10 @@ const specs = new Map();
 function specOf(name) {
   let spec = specs.get(name);
   if (spec) return spec;
+  if (Object.hasOwn(BUILDERS, name)) {
+    specs.set(name, (spec = plainSpec(name)));
+    return spec;
+  }
   const kind = schema.composites.find((c) => c.name === name);
   if (!kind) throw new Error(`aluminium: the core has no composite kind '${name}'`);
   const props = new Map(kind.props.map((p) => [p.name, p]));
@@ -1893,6 +1897,100 @@ function specOf(name) {
   };
   specs.set(name, spec);
   return spec;
+}
+
+// The views that are builders here and components in React (`__renderer` only).
+// The core has no composite kind for them, so what one takes is written down
+// here: that which the core sends to it (docs/BACKEND_CONTRACT.md). The
+// builder's method of a prop checks and converts it.
+
+/** The props of any of them, beside those that a component takes: `[method,
+ *  wire name]`, and what the core has where the prop is not given. A prop
+ *  without that cannot be taken back: it takes another node. */
+const PLAIN_PROPS = {
+  contextMenu: ['contextMenu', 'ContextMenu', false], // `true`: the platform's own
+  cursor: ['cursor', 'Cursor', 'Default'],
+};
+const BUILDERS = {
+  TextArea: {
+    builder: 'textArea',
+    props: {
+      text: ['text', 'Text', ''],
+      enabled: ['enabled', 'Enabled', true],
+      borderless: ['borderless', 'Borderless', false],
+      scrollBars: ['scrollBars', 'ScrollBars', 'Auto'],
+      tabKey: ['tabKey', 'TextTabKey', 'MovesFocus'],
+      controlSize: ['controlSize', 'ControlSize'],
+      fontSize: ['fontSize', 'FontSize'],
+      fontFamily: ['fontFamily', 'FontFamily'],
+      figures: ['figures', 'Figures', 'Proportional'],
+    },
+    events: ['TextChanged', 'FocusChanged'],
+  },
+  Image: {
+    builder: 'image',
+    props: {
+      src: ['src', 'Source'],
+      symbol: ['symbol', 'Symbol'],
+      fit: ['fit', 'Fit', 'Contain'],
+      tint: ['tint', 'ImageTint'],
+      a11yRole: ['accessibilityRole', 'AccessibilityRole'],
+    },
+    events: [],
+    given(props) {
+      if ((props.src === undefined) === (props.symbol === undefined)) throw new ViewError("ui.Image() needs a 'src' or a 'symbol', and not both");
+      return props;
+    },
+  },
+  Shape: {
+    builder: 'shape',
+    props: {
+      path: ['path', 'Path'],
+      fill: ['fill', 'Fill', null],
+      stroke: ['stroke', 'Stroke', null],
+      gradient: ['gradient', 'Gradient', null],
+      opacity: ['opacity', 'Opacity', 1],
+      pointerEvents: ['pointerEvents', 'PointerEvents', 0],
+    },
+    needs: 'path',
+    events: ['Pointer'],
+    // As `onPointer()` of the builder.
+    given: (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } }),
+  },
+};
+/** By event: the handler and the mask bit. */
+const EVENTS = { ...schema.handlers, FocusChanged: { handler: 'onFocus', mask: 'FOCUS' }, Pointer: { handler: 'onPointer', mask: 'POINTER' } };
+
+function plainSpec(name) {
+  const { builder, props: own, events, needs, given } = BUILDERS[name];
+  const props = new Map();
+  for (const [prop, [method, wire, ...unset]] of Object.entries({ ...own, ...PLAIN_PROPS })) {
+    const convert = (value, what) => {
+      if (prop === 'text') return { Text: value === null ? '' : String(value) };
+      if (value === null && unset[0] !== null) throw new ViewError(`${what} must not be null`);
+      return { [wire]: new V(builder)[method](value).props.get(wire) };
+    };
+    const reportedBy = prop === 'text' ? 'TextChanged' : null;
+    props.set(prop, { name: prop, convert, unset: unset.length > 0 ? { [wire]: unset[0] } : null, required: prop === needs, reportedBy });
+  }
+  return {
+    name,
+    plain: KINDS[builder],
+    given,
+    props,
+    client: new Map(Object.entries(schema.clientProps).map(([wire, api]) => [api, wire])),
+    handlers: new Map(events.map((event) => [EVENTS[event].handler, event])),
+    slots: [],
+    main: null,
+    hasView: true,
+    hasLayout: true,
+    hasMenu: true,
+    clears: false,
+    streams: [],
+    reported: new Map([...props.values()].filter((p) => p.reportedBy).map((p) => [p.reportedBy, p])),
+    selectsOne: false,
+    editor: name === 'TextArea',
+  };
 }
 
 /** The kinds whose `icon` is a symbol of the platform's own, by its name there. */
@@ -1938,6 +2036,7 @@ function checkDate(v, what) {
 
 /** The wire `Value` of `v` for a prop or field `p` of a kind. */
 function wireValue(p, v, what) {
+  if (p.convert) return p.convert(v, what); // of a plain view: the prop as it is sent
   if (v === null || v === undefined) return 'Null'; // the default
   switch (p.type) {
     case 'Bool':
@@ -2025,6 +2124,7 @@ class Component {
       }
       props = rest;
     }
+    if (spec.given) props = spec.given(props);
     for (const [name, value] of Object.entries(props)) {
       if (value !== undefined) this._prop(name, value);
     }
@@ -2340,6 +2440,11 @@ function renumber(m, surely = true) {
 
 /** Set a prop of the component `m`. */
 function setProp(m, name, value) {
+  if (m.view.spec.plain) {
+    const prop = value === 'Null' ? m.view.spec.props.get(name).unset : value;
+    if (prop !== null) emit({ SetProp: { id: m.id, prop } });
+    return;
+  }
   m.told?.set(name, value);
   emit({ SetCompositeProp: { id: m.id, name, value } });
 }
@@ -2453,7 +2558,7 @@ function configureComponent(m, view, win, fresh, content) {
   }
 
   let mask = 0;
-  for (const event of [...view.user.keys(), ...view.writeback.keys()]) mask |= MASK[schema.handlers[event].mask];
+  for (const event of [...view.user.keys(), ...view.writeback.keys()]) mask |= MASK[EVENTS[event].mask];
   // The latest edit's number is needed to write the text.
   if (text && view.values.has(text.name)) mask |= MASK.TEXT;
   if (spec.clears && (view.user.has('DateChanged') || view.writeback.has('DateChanged'))) mask |= MASK.TEXT;
@@ -2554,6 +2659,8 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     value = { sizes: payload.sizes, collapsed: payload.collapsed };
   } else if (event === 'LoadFailed') {
     value = { ...payload, reason: apiName(payload.reason) };
+  } else if (event === 'Pointer') {
+    value = pointerEvent(payload);
   }
   const own = event === 'Selected' ? 'selected' : EDITED.get(view.spec.name);
   // Where the app gave one, that is what the core has now.
@@ -2566,7 +2673,7 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     try {
       handler(value, more);
     } catch (e) {
-      report(`error in ${schema.handlers[event].handler} handler`, e);
+      report(`error in ${EVENTS[event].handler} handler`, e);
     }
   }
 }
@@ -2842,7 +2949,7 @@ function mountDetached(view, win, content) {
   nodes.set(id, m);
   let kind = KINDS[view.kind];
   // A grid made by its own kind takes frames before it is shown.
-  if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
+  if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : view.spec.plain ?? { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
   configure(m, view, win, true, content);
   if (view.outside) view.outside.open(id, win);
@@ -3006,7 +3113,9 @@ function settledAs(view) {
 function patchable(m, view) {
   const old = m.view;
   if (old instanceof Component || view instanceof Component) {
-    return old.spec === view.spec && settledAs(old) === settledAs(view);
+    if (old.spec !== view.spec) return false;
+    if (!old.spec.plain) return settledAs(old) === settledAs(view);
+    return [...old.values.keys()].every((name) => view.values.has(name) || old.spec.props.get(name).unset !== null);
   }
   if (old.kind !== view.kind || old.outside !== view.outside) return false;
   if (!!old.controlled !== !!view.controlled) return false;
@@ -3830,6 +3939,8 @@ export const __renderer = Object.freeze({
    * when it goes, with all that is in it: nothing in it is to be removed then.
    */
   outside: (content) => Object.assign(new V('column'), { outside: content }),
+  /** Whether there is a component `kind`. */
+  has: (kind) => kind in ui || Object.hasOwn(BUILDERS, kind),
   /**
    * The component `kind` with `props`, checked. Its children are not given. Of a
    * list or a table, `cells` renders the views in its rows: `views` has, by slot (0
@@ -3975,7 +4086,7 @@ export const __renderer = Object.freeze({
   },
   /** A handle for a component of the `kind`, with what that adds. It is that one's,
    *  whichever node shows it, until `endHandle`. */
-  makeHandle: (kind) => Object.assign(ui[kind].handle?.() ?? component(kind).handle(), { _stays: true }),
+  makeHandle: (kind) => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true }),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */
