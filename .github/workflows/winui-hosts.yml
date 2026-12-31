@@ -1,0 +1,58 @@
+# WH-1, a probe on its own branch: WinUI inside an unmodified Node and an
+# unmodified Bun (probes/winui-hosts/README.md). Microsoft's files stay on the
+# runner: no cache, no artifact of them.
+name: WinUI hosts probe
+on:
+  push:
+    branches: [w7/winui-hosts]
+permissions:
+  contents: read
+concurrency:
+  group: winui-hosts
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -Ctarget-feature=+crt-static
+  ALUMINIUM_WINUI_CACHE: ${{ github.workspace }}\target\winui-cache
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: oven-sh/setup-bun@v2
+      - name: The library, the runtime, the other native modules
+        shell: bash
+        run: |
+          (cd probes/winui-hosts/js && npm install --no-audit --no-fund --no-package-lock)
+          cargo build --manifest-path probes/winui-hosts/Cargo.toml --target-dir target/probe
+          cargo build --locked -p aluminium-winui-launch --features runtime
+      - name: Minimise the runner's own windows
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+      - name: Every host with every route
+        shell: pwsh
+        run: >
+          probes/winui-hosts/run.ps1 -Built target/debug
+          -Library target/probe/debug/winui_hosts_probe.dll -Pictures pictures
+          -Routes none,context,loadfrom,preload,no-resources,variable
+      - name: Pictures as PNG
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($file in Get-ChildItem pictures -Filter *.bmp) {
+            $picture = [Drawing.Image]::FromFile($file.FullName)
+            $picture.Save([IO.Path]::ChangeExtension($file.FullName, 'png'))
+            $picture.Dispose(); Remove-Item $file.FullName
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: pictures/*.png
+          retention-days: 7
