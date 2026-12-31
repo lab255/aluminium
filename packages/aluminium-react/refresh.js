@@ -95,6 +95,11 @@ function findStale(fiber, stale) {
 }
 
 refreshWith({
+  /** Do all that the roots there are have to do now: render what was asked for, and its effects. */
+  settle() {
+    do flush();
+    while (react.flushPassiveEffects());
+  },
   /** `show` puts what the root `fiber` is to show from now on in React's queue. */
   take: (fiber, show) => waiting.set(fiber, show),
   /** Show it, by the code with `mark`. Returns the components that began anew. */

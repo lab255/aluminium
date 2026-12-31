@@ -51,7 +51,7 @@ import {
 } from './reactive.js';
 import { schema } from './schema.js';
 import * as shell from './shell.js';
-import { heldCells } from './rows.js';
+import { firstRows, heldCells } from './rows.js';
 import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
@@ -4000,6 +4000,7 @@ export const __renderer = Object.freeze({
    * when it goes, with all that is in it: nothing in it is to be removed then.
    *
    * What dev mode asks of the content that a new version gives a window:
+   * `settle()` does what it still has to do, before the new version is tried;
    * `trial(win)` throws if it could not be shown, and shows nothing;
    * `follows(content)`: whether it can go on in the place of `content`;
    * `take(content, anew)` has it do that, with nothing that it has by then if
@@ -4034,6 +4035,15 @@ export const __renderer = Object.freeze({
       const view = ui[kind](props);
       view.rows.props.cells = cells;
       return view;
+    } catch (e) {
+      throw e instanceof ViewError ? new TypeError(e.message) : e;
+    }
+  },
+  /** The items of the first `n` rows of the list or table `view` in `win`: throws
+   *  what making these rows throws. */
+  firstRows(view, win, n) {
+    try {
+      return firstRows(view, win, n);
     } catch (e) {
       throw e instanceof ViewError ? new TypeError(e.message) : e;
     }

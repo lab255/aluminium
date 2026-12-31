@@ -90,6 +90,8 @@ class Generation {
     this.state = 'loading';
     /** Owns what the modules make at their top level. */
     this.scope = __detached(createScope);
+    /** Its computed values, and what its clean-ups in React begin (`goOn`): these end last. */
+    this.late = __detached(createScope);
     /** The signals to carry, by what each is known by: `chainOf`, or its key. */
     this.signals = new Map();
     /** What `lasting` gave, by the same, and what swaps in what is new of it. */
@@ -352,7 +354,7 @@ export function install(host) {
     let message;
     let stack = '';
     try {
-      message = typeof error?.message === 'string' ? error.message : String(error);
+      message = typeof error?.message === 'string' ? error.message : error === null || error === undefined ? `the code threw ${error}: throw an Error, which says where` : String(error);
       if (typeof error?.stack === 'string') stack = error.stack;
     } catch {
       message = 'an error that cannot be read';
@@ -613,8 +615,7 @@ export function install(host) {
         // A kept thing's own, which goes on.
         if (generation === null) return set(callback, ...rest);
         // Code that was replaced goes on, after an `await` say. It starts nothing.
-        // Nor does what is rendered to see whether it can be.
-        if (generation.state === 'over' || generation.state === 'dropped' || (generation.starting && I.rendering())) return set(() => {}, 0);
+        if (generation.state === 'over' || generation.state === 'dropped') return set(() => {}, 0);
         const fire = (...args) => {
           if (generation.starting) {
             generation.waiting.set(handle, () => fire(...args));
@@ -814,6 +815,11 @@ export function install(host) {
   function built(generation) {
     if (I.declared.length === 0) return [null, { reason: 'noWindows', error: noWindows() }];
     generation.loaded = host.now();
+    // What the version that runs has still to do is done as its own, and before the
+    // values of its signals are taken over.
+    as(live, () => {
+      for (const win of I.windows.values()) I.guard('uncaught error', () => win.rootNode?.view.outside?.settle?.());
+    });
     generation.state = 'building';
     try {
       catchUp(generation);
@@ -827,6 +833,7 @@ export function install(host) {
   }
 
   const LATE = {};
+  const NO_WINDOWS = {};
 
   /** Where an error is that no line is to blame for. */
   const atEntry = () => ({ path: host.entry, line: 1, column: 1 });
@@ -835,10 +842,10 @@ export function install(host) {
   async function first(timeoutMs) {
     try {
       await inTime(host.load(0), timeoutMs);
-      if (I.declared.length === 0) throw null;
+      if (I.declared.length === 0) throw NO_WINDOWS;
     } catch (e) {
       const described =
-        e === LATE ? lateLoad(live) : e === null ? describeLoad(noWindows(), 'noWindows', live) : describeLoad(e, 'load', live);
+        e === LATE ? lateLoad(live) : e === NO_WINDOWS ? describeLoad(noWindows(), 'noWindows', live) : describeLoad(e, 'load', live);
       send({ type: 'failed', error: described });
       throw Object.assign(new Error(shown(described)), { dev: described });
     }
@@ -876,7 +883,7 @@ export function install(host) {
     drop(generation);
     const kind = { root: 'root', timeout: 'timeout', noWindows: 'noWindows' }[reason] ?? 'load';
     let described;
-    if (error === LATE || error === null) described = lateLoad(generation);
+    if (error === LATE) described = lateLoad(generation);
     else described = describeLoad(error, kind, generation);
     refuse(generation.number, 'failed', reason, [described, ...generation.errors], generation);
     showError(true);
@@ -919,6 +926,7 @@ export function install(host) {
       }
     }
     I.dispose(generation.scope, 'a version');
+    I.dispose(generation.late, 'a version');
     stopTimers(generation);
     // Never sent: it goes away without an answer.
     shell.dropRequests((by) => by === generation);
@@ -1103,6 +1111,9 @@ export function install(host) {
       });
     }
     goOn(old, generation, plans, [...generation.gone, ...moved.map(([, was]) => was)]);
+    as(old, () => I.dispose(old.late, 'a version'));
+    // Those clean-ups may have asked for more: it is not shown.
+    const late = shell.endRequests((by) => by === old);
     all.delete(old.mark);
     // The windows that open first: an app with none ends.
     for (const { win, options, view, opens } of plans) {
@@ -1118,7 +1129,7 @@ export function install(host) {
     for (const win of generation.gone) I.closeWindow(win);
     disposeSlots(old, generation);
     bindSlots(generation);
-    return { timers, requests, dialogs, ignored };
+    return { timers, requests: requests + late.requests, dialogs: dialogs + late.dialogs, ignored };
   }
 
   /**
@@ -1194,6 +1205,11 @@ export function install(host) {
       );
       return;
     }
+    tellOver(asks, stack);
+  }
+  function tellOver(asks, stack) {
+    const at = frameOf(stack);
+    const where = at ? ` (${at.path}:${at.line})` : '';
     const number = versionOf(markOf(stack)?.number ?? asks.number);
     tellOnce(number, `aluminium: code from before the last reload still runs${where}: what it does to the windows is left out`);
   }
@@ -1310,7 +1326,8 @@ export function install(host) {
     const generation = asker('keep()', null, here());
     let slot = generation?.made.get(key) ?? slots.get(key);
     // Old code makes nothing that a new version would find.
-    if (!generation) return slot?.value;
+    if (generation === ending && generation && !slot) tellOver(generation, here());
+    if (!generation || generation === ending) return slot?.value;
     if (!slot) {
       slot = { key, by: generation, value: undefined, dispose: options?.dispose };
       const was = making;
@@ -1481,6 +1498,8 @@ export function install(host) {
     },
     /** Make something: code at the top level of a module has an owner here. */
     owned(kind, make, f) {
+      // In a clean-up of the old code: it ends with that.
+      if (ending !== null && keeping === 0 && makerIn(here()) === ending) return ending.late.run(make);
       // What a component makes lasts as long as its state, which nobody but React knows.
       if (keeping > 0 || __owned() || I.rendering()) {
         const by = several() ? makerIn(here()) : null;
@@ -1488,7 +1507,7 @@ export function install(host) {
       }
       const generation = whose(null, here());
       if (generation === null || generation === KEPT) return make();
-      if (!isOver(generation) && !generation.scope.disposed) return generation.scope.run(make);
+      if (!isOver(generation) && !generation.scope.disposed) return generation[kind === 'computed' ? 'late' : 'scope'].run(make);
       return dead(kind, make, f, generation);
     },
     onReload(cleanup) {
@@ -1575,7 +1594,7 @@ export function install(host) {
      */
     idle() {
       tell?.();
-      if (next?.state === 'loading') fail(next, 'timeout', null);
+      if (next?.state === 'loading') fail(next, 'timeout', LATE);
     },
     /** An error that no code of the package saw: a rejected promise. */
     reported,

@@ -607,18 +607,40 @@ clean-ups of the old code, then the effects of the new one. This is different
 from Vite, which runs only the effects of the components in the files that
 changed. Here every module runs again, and no old code goes on. A connection that
 is opened in an effect is closed and opened at each save; if it is to live longer,
-make it in `keep`.
+make it in `keep`. Two things to know of clean-ups:
+
+* **They write to the signals of their own version**, whose values the new one has
+  taken over by then. So a count that effects keep in a module's signal
+  (one more when they start, one less in the clean-up) grows with each save. Keep it
+  in a pinned module, or give the signal `{ reload: 'reset' }`.
+* **What they begin ends with them**: an effect, a `showDialog` or `showAlert` (its
+  promise gives `null`), a timer.
 
 **A version that throws is not shown.** Before a save counts, React renders the
 whole app with the new code once and throws the result away: no effect runs
-and no control changes. If that throws, the version before runs on with its state,
-and the error is printed with its place in your file. This render starts
+and no control changes. Of each `<List>` and `<Table>` it tries the first 20
+rows, with what `row`, `cell`, `accessory` and `view` give for them. If any of this
+throws, the version before runs on with its state,
+and the error is printed with its place in your file. An error in a row further down
+is printed when that row is made, and does not hold the version back. This render starts
 with new state. So an error that comes only with the state there is now
 (`items[3].name`, with four items added by hand) is found when the window
 is already on the new code: the window is empty then, unless an error boundary
 shows something, and the error is printed. The next good save brings the window
 back, but its state is lost. With `--strict` dev mode goes back to the version
 before by itself, also with new state.
+
+**Timers end with the version whose code started them.**
+
+* A promise in `keep`, such as a query of a kept `QueryClient`, never settles if
+  it waits for a `setTimeout` of a version that was replaced or that failed. A
+  `fetch` goes on. For a wait take the one that goes on as well:
+  `import { setTimeout as sleep } from 'node:timers/promises'`.
+* A timer that a component starts while it renders, and not in an effect, is
+  started by the render that is thrown away too, so an interval can run twice.
+
+**A `computed` that a handler makes** and puts in `useState` no longer follows
+anything after a save. Make it in `useMemo` or in the initializer of `useState`.
 
 ## What of npm works
 

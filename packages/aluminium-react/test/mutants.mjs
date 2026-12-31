@@ -18,6 +18,7 @@ const DEV = 'aluminium-ts/dev.js';
 const JSX = 'aluminium-ts/host/jsx.js';
 const LOADER = 'aluminium-ts/host/dev.js';
 const CELLS = 'aluminium-ts/cells.js';
+const SHELL = 'aluminium-ts/shell.js';
 const mutants = {
   'a new version is not rendered apart first': [DEV, 'for (const { view, win } of all) view.outside.trial(win);', '', 'refresh', 'a version that throws as it renders'],
   'that has effects': [RENDERER, 'React.createElement(React.Fragment, null, root._element, React.createElement(Never))', 'root._element', 'refresh', 'all effects run again'],
@@ -32,6 +33,18 @@ const mutants = {
   'a dialog closes': [SEAM, 'shell.showDialog(options, true)', 'shell.showDialog(options)', 'refresh', 'rows, dialogs, refs'],
   'a ref is the old code\'s': [SEAM, 'makeHandle: (kind) => nobodys(() => ui[kind].handle?.() ?? component(kind).handle())', 'makeHandle: (kind) => ui[kind].handle?.() ?? component(kind).handle()', 'refresh', 'rows, dialogs, refs'],
   'state stays where none is to': [RENDERER, '(anew ? 1 : 0)', '0', 'refresh', 'where dev mode is to keep no state'],
+  'a timer of what is tried out never comes': [DEV, "if (generation.state === 'over' || generation.state === 'dropped') return set", "if (generation.state === 'over' || generation.state === 'dropped' || (generation.starting && I.rendering())) return set", 'refresh', 'a timer that a component starts'],
+  'a timer of what is tried out does not wait': [DEV, "        if (generation === null) return set(callback, ...rest);", "        if (generation === null || (generation.starting && I.rendering())) return set(callback, ...rest);", 'refresh', 'a timer that a component starts'],
+  'rows are not tried out': [RENDERER, 'trying === null ? null : seam.firstRows', 'true ? null : seam.firstRows', 'refresh', 'a version whose rows throw'],
+  'what is in rows is not tried out': [LISTS, 'tried(first, views);', 'null;', 'refresh', 'a version whose rows throw'],
+  'rows are tried out as they are not sorted': [ROWS, '    if (by) items.sort(by);\n    const first', '    const first', 'refresh', 'a version whose rows throw'],
+  'effects that are due run as those of the new version': [DEV, 'win.rootNode?.view.outside?.settle?.()', 'undefined', 'refresh', 'an effect of the version that runs'],
+  'a computed value ends before the clean-ups': [DEV, "kind === 'computed' ? 'late' : 'scope'", "'scope'", 'refresh', 'a clean-up of old code reads'],
+  'what a clean-up asks for is shown': [DEV, 'const late = shell.endRequests((by) => by === old);', 'const late = { requests: 1, dialogs: 1 };', 'refresh', 'a clean-up of old code reads'],
+  'what was answered is asked': [SHELL, '(requests.has(id) ? (request.op = make(id)) : null)', '(request.op = make(id))', 'refresh', 'a clean-up of old code reads'],
+  'an effect of a clean-up stays': [DEV, 'if (ending !== null && keeping === 0 && makerIn(here()) === ending) return', 'if (false) return', 'refresh', 'a clean-up of old code reads'],
+  'a clean-up of old code keeps something new': [DEV, 'if (!generation || generation === ending) return slot?.value;', 'if (!generation) return slot?.value;', 'refresh', 'a clean-up of old code reads'],
+  'nothing says that null was thrown': [DEV, 'if (error === LATE) described', 'if (error === LATE || error === null) described', 'refresh', 'what is thrown is no error'],
   'the timers of React are the app\'s': [DEV, 'return !markIn(line) && host.engines.some(begins(place));', 'return false;', 'refresh', 'a save while React waits'],
   'a hook in a .ts file is not told of': [JSX, '  if (!names && !isJsx(file) && !CALLS_A_HOOK.test(text)) return null;', '  if (!isJsx(file)) return null;', 'refresh', 'what is below a context'],
   'a place is that in what was compiled': [LOADER, '  return found?.originalLine === undefined ? { line, column }', '  return true ? { line, column }', 'refresh', 'a mistake in a file'],

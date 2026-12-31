@@ -410,6 +410,206 @@ test('each of several windows goes on, and what it is given changes with its cod
     assert.deepEqual(app.log.sort(), ['effect of a', 'effect of c']);
   }));
 
+/** An app's own `sleep`, and what a component starts once and keeps in its module, or in `keep`. */
+const NOTES = `import { Suspense, use, useState } from 'react';
+import { keep } from '@able.online/aluminium';
+import { Button, run, Text, VStack } from '@able.online/aluminium-react';
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const cache = new Map<string, Promise<string>>();
+const load = (key: string) => cache.get(key) ?? cache.set(key, sleep(10).then(() => \`\${key} is there\`)).get(key)!;
+let ticks = 0;
+let once = false;
+function begin() {
+  if (once) return;
+  once = true;
+  const timer = setInterval(() => {
+    if (++ticks < 3) return;
+    clearInterval(timer);
+    console.log('three ticks');
+  }, 2);
+}
+const Note = ({ name }: { name: string }) => <Text>{use(load(name))}</Text>;
+function App() {
+  begin();
+  const [n, setN] = useState(0);
+  return (
+    <VStack>
+      <Button label={\`n \${n}\`} onInvoke={() => setN(n + 1)} />
+      <Suspense fallback={<Text>loading</Text>}><Note name="one" /></Suspense>
+    </VStack>
+  );
+}
+run({ title: 'Notes' }, <App />);
+`;
+
+test('a timer that a component starts as it renders is held until the version is shown, and stops with one that fails', () =>
+  inDevMode({ 'app.tsx': NOTES }, async (app) => {
+    await app.until('one is there');
+    await app.do(click('n 0'));
+    app.log.length = 0;
+    await app.edit('app.tsx', 'three ticks', '3 ticks');
+    await app.until('one is there');
+    for (const end = Date.now() + 5000; !app.log.includes('3 ticks'); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, app.log.join());
+    assert.ok(app.texts().includes('n 1'), app.texts().join());
+    await app.edit('app.tsx', "  const [n, setN]", "  if (once) throw new Error('no');\n  const [n, setN]", { outcome: 'failed' });
+    app.log.length = 0;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(app.log, []);
+  }));
+
+test('what is in `keep` and waits for `node:timers/promises` is settled, whatever becomes of the version that asked', () => {
+  const kept = NOTES.replace("import { keep }", "import { setTimeout as sleep } from 'node:timers/promises';\nimport { keep }")
+    .replace(/^const sleep.*\n/m, '')
+    .replace('= new Map<string, Promise<string>>()', "= keep('cache', () => new Map<string, Promise<string>>())");
+  return inDevMode({ 'app.tsx': kept }, async (app) => {
+    await app.until('one is there');
+    const two = kept.replace('name="one"', 'name="two"');
+    await app.save({ 'app.tsx': two.replace('    </VStack>', '      {null!.nothing}\n    </VStack>') }, { outcome: 'failed' });
+    await app.save({ 'app.tsx': two });
+    await app.until('two is there');
+  });
+});
+
+const ROWS = `import { useState } from 'react';
+import { Button, List, run, Table, Text, VStack } from '@able.online/aluminium-react';
+
+interface Item { id: number }
+const items: Item[] = Array.from({ length: 40 }, (_, id) => ({ id }));
+const Accessory = ({ item }: { item: Item }) => <Button label={\`do \${item.id}\`} />;
+const View = ({ item }: { item: Item }) => <Text>{\`view \${item.id}\`}</Text>;
+function App() {
+  const [n, setN] = useState(0);
+  return (
+    <VStack>
+      <Button label={\`n \${n}\`} onInvoke={() => setN(n + 1)} />
+      <List items={items} rowKey={(i) => i.id} height={100} row={(i) => ({ title: \`row \${i.id}\` })} accessory={(item) => <Accessory item={item} />} />
+      <Table
+        items={() => items} rowKey={(i) => i.id} height={100} defaultSort={{ column: 'a', direction: 'descending' }}
+        columns={[{ id: 'a', title: 'A', cell: (i) => \`cell \${i.id}\`, sortBy: (a, b) => a.id - b.id }, { id: 'b', title: 'B', view: (item) => <View item={item} /> }]}
+      />
+    </VStack>
+  );
+}
+run({ title: 'Rows', width: 400, height: 400 }, <App />);
+`;
+
+test('a version whose rows throw is refused: the first ones of a list and of a table are tried as well', () =>
+  inDevMode({ 'app.tsx': ROWS }, async (app) => {
+    await app.do(click('n 0'));
+    const before = [app.ids(), app.texts()];
+    const refused = async (from, to, message) => {
+      const { errors } = await app.save({ 'app.tsx': ROWS.replace(from, to) }, { outcome: 'failed' });
+      assert.match(errors[0].message, message);
+      assert.deepEqual([app.ids(), app.texts()], before, from);
+    };
+    await refused('<Button label={`do', '<Button lable={`do', /has no prop 'lable'/);
+    await refused('title: `row ${i.id}`', 'name: `row ${i.id}`', /expected text, or an object with a 'title'/);
+    await refused('`row ${i.id}`', 'i.no.id', /undefined/);
+    await refused('=> `cell ${i.id}`', '=> i.no.id', /undefined/);
+    await refused('<Text>{`view', '<Text color="nothing">{`view', /unknown colour/);
+    // As it is sorted at first: the last items are the first rows.
+    await refused('=> `cell ${i.id}`', "=> { if (i.id === 39) throw new Error('the first row'); return ''; }", /the first row/);
+    // One further down says so, and the others are shown.
+    const result = await app.save({ 'app.tsx': ROWS.replace('({ title: `row', "({ ...(i.id === 30 && i.no.id), title: `row") });
+    assert.equal(result.runtimeErrors.length, 1);
+    assert.ok(app.texts().includes('n 1'), app.texts().join());
+    // It comes back, and what was tried out has left nothing.
+    await app.save({ 'app.tsx': ROWS });
+    assert.deepEqual([app.ids().length, app.texts().sort()], [before[0].length, before[1].sort()]);
+  }));
+
+/** The effect is due when the new version is tried out: that waits for the commit
+ *  before the effect, and React runs effects in a turn of their own. */
+const DUE = `import { startTransition, useEffect, useLayoutEffect, useState } from 'react';
+import { run, Text, useWindow } from '@able.online/aluminium-react';
+import { due } from 'due';
+
+function App() {
+  const [n, setN] = useState(0);
+  const win = useWindow();
+  useLayoutEffect(() => {
+    due.change = () => startTransition(() => setN(n + 1));
+    due.committed?.();
+  });
+  useEffect(() => {
+    due.ran = n;
+    win.setTitle(\`n \${n}\`);
+  });
+  return <Text>{\`shows \${n}\`}</Text>;
+}
+run({ title: 'n 0' }, <App />);
+`;
+
+test('an effect of the version that runs is not lost when another one is tried out just then', () =>
+  inDevMode({ 'app.tsx': DUE, 'node_modules/due/package.json': '{ "type": "module", "main": "index.js" }', 'node_modules/due/index.js': 'export const due = {};\n' }, async (app) => {
+    const title = () => app.session.command({ cmd: 'dump' }).windows[0].title;
+    for (const [n, fails] of [[1, true], [2, true], [3, false]]) {
+      const next = `import { due } from 'due';
+await new Promise<void>((done) => {
+  due.committed = done;
+  due.change();
+});
+due.committed = undefined;
+console.log(\`tried with \${due.ran}\`);
+`;
+      const app2 = fails ? DUE.replace('  const win', "  if (n === 0) throw new Error('no');\n  const win") : DUE;
+      await app.save({ 'app.tsx': `${next}${app2.replace("import { due } from 'due';\n", '')}` }, { outcome: fails ? 'failed' : 'applied' });
+      // It was due, and had not run.
+      assert.equal(app.log.findLast((l) => l.startsWith('tried')), `tried with ${n - 1}`);
+      assert.match(title(), new RegExp(`^n ${n} `));
+      assert.ok(app.texts().includes(`shows ${n}`), app.texts().join());
+    }
+  }));
+
+const ENDS = `import { useEffect } from 'react';
+import { computed, createScope, effect, keep, showDialog, Text as Label } from '@able.online/aluminium';
+import { Button, run, showAlert, Text, useWindow, VStack } from '@able.online/aluminium-react';
+import { level } from 'level';
+
+const V = 1;
+const twice = computed(() => level.get() * 2);
+function App() {
+  const win = useWindow();
+  useEffect(() => () => {
+    console.log(V, 'twice is', twice.get());
+    void showAlert({ title: 'of old code', window: win }).then((answer) => console.log('the alert says', answer));
+    showDialog({ title: 'of old code', window: win, content: () => Label('old content') });
+    effect(() => console.log('an old effect sees', level.get()));
+    createScope().run(() => effect(() => console.log('one in a scope sees', level.get())));
+    console.log('late is', keep('late', () => 'of old code'));
+  }, []);
+  return <VStack><Text>{\`version \${V}\`}</Text><Button label="up" onInvoke={() => level.set(level.peek() + 1)} /></VStack>;
+}
+run({ title: 'Ends' }, <App />);
+`;
+const KEPT_LEVEL = { 'node_modules/level/package.json': '{ "type": "module", "main": "index.js" }', 'node_modules/level/index.js': "import { signal } from '@able.online/aluminium';\nexport const level = signal(1);\n" };
+
+test('a clean-up of old code reads what its module computes, and what it begins ends with it', () =>
+  inDevMode({ 'app.tsx': ENDS, ...KEPT_LEVEL }, async (app) => {
+    // Nothing has read `twice` yet.
+    const result = await app.save({ 'app.tsx': ENDS.replace('V = 1', 'V = 2') });
+    assert.deepEqual([result.runtimeErrors, result.lost.requests + result.lost.dialogs], [[], 2]);
+    await app.do(click('up'));
+    const { windows, dialogs = [], alerts = [] } = app.session.command({ cmd: 'dump' });
+    assert.deepEqual([windows.length, dialogs.length, alerts.length], [1, 0, 0]);
+    assert.ok(!app.texts().includes('old content'), app.texts().join());
+    const said = app.log.filter((l) => !l.startsWith('aluminium:'));
+    assert.deepEqual(said.sort(), ['1 twice is 2', 'an old effect sees 1', 'late is undefined', 'one in a scope sees 1', 'the alert says null'].sort());
+    assert.equal(app.log.filter((l) => l.includes('code from before the last reload still runs')).length, 1, app.log.join('\n'));
+    // Nor is it in the way of what the new code keeps.
+    await app.save({ 'app.tsx': ENDS.replace('V = 1', 'V = 3').replace('  return <VStack>', "  console.log('kept', keep('late', () => 'of new code'));\n  return <VStack>") });
+    assert.ok(app.log.includes('kept of new code'), app.log.join('\n'));
+  }));
+
+test('what is thrown is no error: it is said', () =>
+  inDevMode({ 'app.tsx': COUNTER }, async (app) => {
+    for (const text of [COUNTER.replace('  return (', '  if (count) throw null;\n  return ('), `${COUNTER}throw null;\n`]) {
+      const { reason, errors } = await app.save({ 'app.tsx': text }, { outcome: 'failed' });
+      assert.match(errors[0].message, /^the code threw null/, reason);
+    }
+  }));
+
 test('where dev mode is to keep no state, React keeps none', () =>
   inDevMode({ 'app.tsx': COUNTER }, async (app) => {
     for (const [from, to] of [['Count: ', 'Sum: '], ['Sum: ', 'Total: ']]) {

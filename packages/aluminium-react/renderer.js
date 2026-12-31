@@ -962,13 +962,22 @@ export const contentOf = (root) =>
     follows: ({ root: old }) => old instanceof Root && old._fiber !== null,
     take: ({ root: old }, anew) => root._take(old, anew),
     shown: (mark) => refresh.shown(mark),
-    trial: (win) => trial(root._around(React.createElement(React.Fragment, null, root._element, React.createElement(Never)), win)),
+    settle: () => refresh?.settle(),
+    trial: (win) => trial(root._around(React.createElement(React.Fragment, null, root._element, React.createElement(Never)), win), win),
   });
 
 /** Dev mode (refresh.js): what React goes on with after a reload; else `null`. */
 let refresh = null;
 export const refreshWith = (it) => void (refresh = it);
 export const refreshes = () => refresh !== null;
+
+/** The window whose content is tried out just now, or null. */
+let trying = null;
+/** How many rows of a list or table are tried: about what a window shows. */
+const ROWS_TRIED = 20;
+/** The items of the first rows of a list or table, while it is only tried out; else
+ *  `null`. Nothing is shown then, so the core asks for no row. */
+export const rowsToTry = (kind, given) => (trying === null ? null : seam.firstRows(componentOf(kind, given).view, trying, ROWS_TRIED));
 
 const NEVER = new Promise(() => {});
 const Never = () => React.use(NEVER);
@@ -977,14 +986,22 @@ const Never = () => React.use(NEVER);
  * child is a `Never`, which waits where nothing can be shown meanwhile: React
  * renders all that is before it, and throws that away. No effect has run and no
  * ref is set. Only an error is committed, and that shows nothing.
+ *
+ * React has one queue for all roots: what the others still had to do is done by now
+ * (`settle`), or it would be done here, as the new version's.
  */
-function trial(element) {
+function trial(element, win) {
   let failed = null;
   const container = new Container();
   const root = react.createContainer(container, ConcurrentRoot, null, false, null, '', (error) => (failed ??= { error }), () => {}, () => {}, null);
-  for (const shown of [element, null]) {
-    react.updateContainerSync(shown, root, null, null);
-    flush();
+  trying = win;
+  try {
+    for (const shown of [element, null]) {
+      react.updateContainerSync(shown, root, null, null);
+      flush();
+    }
+  } finally {
+    trying = null;
   }
   if (failed !== null) throw failed.error;
 }

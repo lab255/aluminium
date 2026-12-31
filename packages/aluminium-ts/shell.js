@@ -831,7 +831,8 @@ export function ask(what, by, win, make, settle) {
   const request = { win, settle, by: I.dev()?.asking(by) };
   requests.set(id, request);
   // Of code that was replaced: it goes away without an answer.
-  send(what, by, win, () => (request.op = make(id)), () => answer(id, null));
+  // One that was answered while it waited for its window is not sent.
+  send(what, by, win, () => (requests.has(id) ? (request.op = make(id)) : null), () => answer(id, null));
   return id;
 }
 
