@@ -375,6 +375,7 @@ class Rows {
     this.answers = 0; // how many there were
     this.closed = false;
     this.asks = () => this.ask();
+    this.isRow = (key) => this.byKey.has(String(key));
     this.then = []; // what waits for one: [its number, function]
     this.later = (then) => (this.closed ? then() : this.then.push([Infinity, then]));
     /** Whether the app's selection was sent again since the user's last. */
@@ -440,6 +441,7 @@ class Rows {
           this.leave();
         }
         this.tellHost();
+        this.how.cells?.rowsAre(this.isRow);
         fresh = false;
         this.warn();
       });

@@ -6,7 +6,7 @@
 // rows have changed, not with the list's parent: until then there may be cells of
 // items that the new functions do not know.
 import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { signal, __renderer as seam } from 'aluminium';
+import { createScope, effect, signal, untrack, __renderer as seam } from 'aluminium';
 import { host, ThemeContext } from './host.js';
 import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
 
@@ -137,46 +137,135 @@ const isSignal = (value) => typeof value?.get === 'function' && typeof value.set
 const defaultOf = (name) => `default${name[0].toUpperCase()}${name.slice(1)}`;
 
 const SELECTIONS = ['selection', 'multiSelection'];
+/** The selection `value` of the prop `kind`, as a list of keys. */
+const keysOf = (kind, value) => (kind === 'multiSelection' ? [...(value ?? [])] : value === null || value === undefined ? [] : [value]);
+const valueOf = (kind, keys) => (kind === 'multiSelection' ? keys : (keys[0] ?? null));
+/** Whether they are the same rows: the core has a key as text. */
+const sameKeys = (a, b) => a.length === b.length && a.every((key) => b.some((other) => String(other) === String(key)));
 
-/** What is selected in a list: one row or several, whichever prop says so. In the
- *  `aluminium` package that is a signal. There is one here, which has what the app
- *  says, or what the user did where the app only gave a first value. */
+/** What is selected in a list, whichever prop says so. In the `aluminium` package
+ *  that is a signal: the app's own, or one that is kept here.
+ *
+ *  That one never has a key whose row is not there. The core refuses such a key and
+ *  says so each time it is written, so putting back what the app says would go on
+ *  for ever. What the app wishes for is kept beside it, and handed on once its row
+ *  is there (`settle`). When a row goes, the core takes its key out by itself, and
+ *  the app hears of that once. */
 class Selection {
   constructor() {
-    this.kind = undefined; // the prop of the last commit, or null
-    this.source = null; // the signal of that
-    this.own = false; // whether it is ours
+    this.now = undefined; // what `of` gave for the last commit, or null
+    this.waits = []; // keys of a first value whose rows have not come yet
+    this.had = []; // what was handed on or heard last
+    this.isRow = () => false; // whether a key is a row's
   }
-  /** What the package is given for `props`: `{ kind, source, own }`, or null. React
-   *  may render and not commit: nothing changes here until `commit`. */
-  of(props) {
-    const before = this.own ? this.kind : undefined; // taken away, it stays
+  /** What the package is given for `props`, or null: `source`, the signal; `own`,
+   *  whether it is kept here; `says`, the keys that the app wants, or null where it
+   *  leaves them to the user; `first`, those that are selected at first; `most`,
+   *  how many can be, by the `mode`. React may render and not commit: nothing
+   *  changes here until `commit`. */
+  of(props, mode) {
+    const before = this.now?.own ? this.now.kind : undefined; // taken away, it stays
     const kind = SELECTIONS.find((name) => props[name] !== undefined) ?? SELECTIONS.find((name) => props[defaultOf(name)] !== undefined) ?? before;
     if (kind === undefined) return null;
     const value = props[kind];
-    if (isSignal(value)) return { kind, source: value, own: false };
-    if (this.own && kind === this.kind) return { kind, source: this.source, own: true };
-    return { kind, source: signal(value ?? (this.kind === undefined ? props[defaultOf(kind)] : this.kept(kind))), own: true };
+    if (isSignal(value)) return { kind, source: value, own: false, says: null };
+    const says = value === undefined ? null : keysOf(kind, value);
+    const first = says === null && this.now === undefined ? keysOf(kind, props[defaultOf(kind)]) : [];
+    const source = this.now?.own && kind === this.now.kind ? this.now.source : signal(valueOf(kind, this.kept(kind)));
+    return { kind, source, own: true, says, first, most: mode === 'none' ? 0 : mode === 'single' ? 1 : Infinity };
   }
-  /** A first value that comes later counts for nothing: what is selected stays. */
+  /** What stays selected when another prop says it. A first value that comes later
+   *  counts for nothing. */
   kept(kind) {
-    const now = this.source?.peek() ?? null;
-    if (kind === this.kind) return now;
-    if (kind === 'multiSelection') return now === null ? [] : [now];
-    return now?.[0] ?? null;
+    const now = this.now ? keysOf(this.now.kind, this.now.source.peek()) : [];
+    return kind === 'multiSelection' ? now : now.slice(0, 1);
   }
-  /** React shows `props`, for which `of` gave `selected`. */
-  commit(props, selected) {
-    this.kind = selected?.kind ?? null;
-    this.source = selected?.source ?? null;
-    this.own = selected?.own ?? false;
-    this.write(props);
+  /** React shows a list with `selected`, which `of` gave; `isRow(key)` says which rows it has. */
+  commit(selected, isRow = this.isRow) {
+    this.isRow = isRow;
+    if (selected !== this.now) {
+      if (this.now === undefined && selected?.own) this.waits = selected.first;
+      else if (selected?.says !== null || this.now?.says !== null) this.waits = [];
+      this.now = selected;
+    }
+    this.settle();
   }
-  /** Show what the app says, whatever the user did. */
-  write(props) {
-    const value = props[this.kind];
-    if (value !== undefined && !isSignal(value)) this.source.set(value);
+  /** Hand on what the app says, whatever the user did, of the rows that are there. */
+  settle() {
+    const { now, isRow } = this;
+    if (!now?.own) return;
+    const has = keysOf(now.kind, now.source.peek()).filter(isRow);
+    let keys = now.says?.filter(isRow).slice(0, now.most);
+    if (keys === undefined) {
+      const come = this.waits.filter(isRow);
+      this.waits = this.waits.filter((key) => !come.includes(key));
+      keys = now.kind === 'multiSelection' ? [...has, ...come] : [...come, ...has].slice(0, 1);
+    }
+    // A key whose row has just gone may be in there still: the core is about to say so.
+    if (!sameKeys(keys, has)) now.source.set(valueOf(now.kind, keys));
+    this.had = keysOf(now.kind, now.source.peek());
   }
+  /** The core said what is selected, and that is in the signal by now. */
+  heard() {
+    if (!this.now?.own) return;
+    const has = keysOf(this.now.kind, this.now.source.peek());
+    // Where only rows went, the user has chosen nothing.
+    if (this.had.every(this.isRow) || !sameKeys(this.had.filter(this.isRow), has)) this.waits = [];
+    this.had = has;
+  }
+  /** `onSelect` for the package: the app's of the last commit, which `latest` has. */
+  handler(latest) {
+    return (keys) => {
+      this.heard();
+      try {
+        handled(() => latest.current.onSelect?.(keys));
+      } finally {
+        this.settle();
+      }
+    };
+  }
+}
+
+const HostSidebar = host('Sidebar');
+const isRead = (value) => typeof value === 'function' || isSignal(value);
+
+/** Destinations, with one selected: records, as in the catalogue. That has the
+ *  selection of this one too, but for a key whose row is not there: see `Selection`.
+ *  The core keeps a destination that a filter hides, and says nothing of it. */
+export function Sidebar(props) {
+  const { items, footer, selected, defaultSelected, onSelect } = props;
+  // They may be signals.
+  const [, again] = useState(0);
+  useLayoutEffect(() => {
+    const read = [items, footer].filter(isRead);
+    if (read.length === 0) return undefined;
+    const scope = createScope();
+    let first = true;
+    scope.run(() =>
+      effect(() => {
+        for (const list of read) typeof list === 'function' ? list() : list.get();
+        if (!first) untrack(() => again((n) => n + 1));
+        first = false;
+      }),
+    );
+    return () => scope.dispose();
+  }, [items, footer]);
+  const isRow = (key) => [items, footer].some((list) => [...(seam.now(list) ?? [])].some((item, i) => String(item.key ?? i) === String(key)));
+  // A first value whose row was not there, until the user selects something.
+  const [waits, wait] = useState(() => (selected === undefined && defaultSelected !== undefined && defaultSelected !== null && !isRow(defaultSelected) ? defaultSelected : null));
+  if (waits !== null && selected !== undefined) wait(null);
+  const given = { ...props };
+  if (waits !== null && selected === undefined) {
+    delete given.defaultSelected;
+    if (isRow(waits)) given.selected = waits;
+    if (onSelect === undefined || typeof onSelect === 'function') {
+      given.onSelect = (key) => {
+        wait(null);
+        onSelect?.(key);
+      };
+    }
+  } else if (selected !== undefined && selected !== null && !isRead(selected) && !isRow(selected)) given.selected = null;
+  return createElement(HostSidebar, given);
 }
 
 const HostList = host('List');
@@ -194,10 +283,10 @@ export function List(props) {
   if (SELECTIONS.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
     throw new TypeError("<List>: give a 'selection' or a 'multiSelection', not both");
   }
-  const selected = selection.of(given);
+  const selected = selection.of(given, given.selectionMode);
   useLayoutEffect(() => {
     latest.current = props;
-    selection.commit(props, selected);
+    selection.commit(selected);
   });
   for (const name of SELECTIONS) {
     delete given[name];
@@ -206,15 +295,9 @@ export function List(props) {
   if (selected !== null) given[selected.kind] = selected.source;
   if (onSelect !== undefined || selected !== null) {
     if (onSelect !== undefined && typeof onSelect !== 'function') throw new TypeError('<List> onSelect must be a function');
-    given.onSelect = (keys) => {
-      try {
-        handled(() => latest.current.onSelect?.(keys));
-      } finally {
-        selection.write(latest.current);
-      }
-    };
+    given.onSelect = selection.handler(latest);
   }
   if (onActivate !== undefined) given.onActivate = typeof onActivate === 'function' ? (keys) => handled(() => latest.current.onActivate?.(keys)) : onActivate;
-  given[CELLS] = { accessory: accessory ?? undefined, host: cells };
+  given[CELLS] = { accessory: accessory ?? undefined, host: cells, rowsAre: (isRow) => selection.commit(selected, isRow) };
   return createElement(Fragment, null, createElement(HostList, given), createElement(ThemeContext, { value: null }, createElement(CellViews, { cells })));
 }

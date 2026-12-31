@@ -3952,6 +3952,8 @@ export const __renderer = Object.freeze({
    * `ask()` gives a number: `host.answered` runs with that one, or a higher one,
    * once the core has had all that was queued, and what it says to that has arrived.
    * `later(then)` runs `then` with the next one asked for, or when the list goes.
+   * `cells.rowsAre(isRow)` hears that other rows may be there, before the batch with
+   * them goes and before the selection is read: `isRow(key)` says of a key.
    */
   component(kind, props, cells) {
     try {
