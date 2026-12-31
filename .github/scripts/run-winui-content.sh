@@ -6,13 +6,13 @@
 #                                   kinds_probe.exe beside WinUI's files
 #
 # The cases of content_probe are read from its source, so a new one is run
-# with no change here. Of kinds_probe the three that check something are run;
+# with no change here. Of kinds_probe the four that check something are run;
 # its others only measure. The programs move the pointer and type.
 #
 # A case passes when its program ends with 0, says that it came to its end,
 # and has no line that says WRONG: kinds_probe ends with 0 even then. The
 # output of a case is shown only when it fails. Each is killed after
-# $CASE_TIMEOUT seconds (default 120; the longest takes about 15).
+# $CASE_TIMEOUT seconds (default 120; the longest takes about 35).
 set -uo pipefail
 
 dir=${1:?usage: run-winui-content.sh <folder>}
@@ -50,7 +50,7 @@ run() { # program case last-line
 }
 
 for case in $cases; do run content_probe "$case" "RESULT total: 0 wrong"; done
-for case in first second third; do run kinds_probe "$case" "RESULT case: $case finished"; done
+for case in first second third text; do run kinds_probe "$case" "RESULT case: $case finished"; done
 
 if (( ${#failures[@]} )); then
   for failure in "${failures[@]}"; do echo "::error::$failure"; done

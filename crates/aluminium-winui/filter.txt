@@ -101,6 +101,8 @@ Microsoft.UI.Xaml.Input.FocusManager::{GetFocusedElementWithRoot}
 Microsoft.UI.Xaml.Controls.TextCompositionStartedEventArgs::{StartIndex,Length}
 Microsoft.UI.Xaml.Controls.TextCompositionChangedEventArgs::{StartIndex,Length}
 Microsoft.UI.Xaml.Controls.TextCompositionEndedEventArgs::{StartIndex,Length}
+Microsoft.UI.Xaml.Controls.TextBox::{SelectionChanging,TextChanging}
+Microsoft.UI.Xaml.Controls.TextBoxSelectionChangingEventArgs::{Cancel}
 
 // A picture of our own.
 Microsoft.UI.Xaml.Media.ImageSource::{}
@@ -121,6 +123,7 @@ Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreateInstan
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeerAnnotation::{}
 Microsoft.UI.Xaml.Automation.Peers::{PatternInterface,AutomationControlType,AutomationNavigationDirection,AutomationOrientation,AutomationLiveSetting,AutomationLandmarkType,AutomationHeadingLevel}
 Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider
+Microsoft.UI.Xaml.Automation.Provider.IValueProvider
 
 // The web view, and WinUI's own window.
 Microsoft.UI.Xaml.Controls.WebView2::{CreateInstance,CoreWebView2,NavigateToString,EnsureCoreWebView2Async,NavigationCompleted,CoreWebView2Initialized,Close}
@@ -221,7 +224,7 @@ Microsoft.UI.Xaml.Controls.ScrollViewer::{CreateInstance,HorizontalOffset,Scroll
 Microsoft.UI.Xaml.Controls.ScrollBarVisibility
 Microsoft.UI.Xaml.Controls.ScrollMode
 Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs::{IsIntermediate}
-Microsoft.UI.Xaml.Controls.TextBox::{AcceptsReturn,IsReadOnly,TextWrapping,SelectAll,Undo,CutSelectionToClipboard,CopySelectionToClipboard,PasteFromClipboard,TextAlignment}
+Microsoft.UI.Xaml.Controls.TextBox::{SelectedText,AcceptsReturn,IsReadOnly,TextWrapping,SelectAll,Undo,CutSelectionToClipboard,CopySelectionToClipboard,PasteFromClipboard,TextAlignment}
 Microsoft.UI.Xaml.DependencyObject::{ClearValue}
 Microsoft.UI.Xaml.DependencyProperty::{}
 Microsoft.UI.Xaml.Controls.TextBlock::{ForegroundProperty}
@@ -232,10 +235,12 @@ Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer::{CreateInstanceWithOwne
 Microsoft.UI.Xaml.Automation.Peers.CheckBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ComboBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.RadioButtonAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ToggleSwitchAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate}
-Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement}
+Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement,Owner}
 Microsoft.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Microsoft.UI.Xaml.DependencyPropertyChangedCallback
 Microsoft.UI.Xaml.UIElement::{VisibilityProperty}
@@ -259,5 +264,7 @@ Microsoft.UI.Xaml.Documents.TextElement::{ContentStart}
 Microsoft.UI.Xaml.Documents.TextPointer::{Offset}
 Windows.ApplicationModel.DataTransfer.DataPackage::{CreateInstance,SetText}
 Windows.ApplicationModel.DataTransfer.Clipboard::{SetContent,Flush}
+Microsoft.UI.Xaml.UIElement::{ReleasePointerCaptures}
+Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetChild,GetChildrenCount}
 // For the probes: what is open.
 Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetOpenPopupsForXamlRoot}

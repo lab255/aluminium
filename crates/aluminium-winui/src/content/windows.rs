@@ -143,6 +143,22 @@ impl Window {
         unsafe { IsChild(self.hwnd, hwnd) }.as_bool()
     }
 
+    /// What the pointer holds ends: XAML goes on with a drag, or a press,
+    /// behind a dialog. The element with the pointer may be a part of a control.
+    pub(super) fn let_go(&self) {
+        fn each(of: &DependencyObject) -> Result<()> {
+            if let Ok(element) = of.cast::<IUIElement>() {
+                element.ReleasePointerCaptures()?;
+            }
+            for n in 0..VisualTreeHelper::GetChildrenCount(of)? {
+                each(&VisualTreeHelper::GetChild(of, n)?)?;
+            }
+            Ok(())
+        }
+        // What is in the middle of a change of its own has nothing to let go.
+        let _ = self.root.cast().and_then(|root| each(&root));
+    }
+
     /// Whether the user can do anything in it: a dialog that blocks it
     /// disables it. Windows keeps only the pointer and the keyboard from it
     /// then, not what assistive technology asks for.

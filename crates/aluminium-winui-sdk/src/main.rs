@@ -214,7 +214,9 @@ fn bindings() -> Result<()> {
             "Microsoft.UI.Xaml.Automation.Peers.ComboBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ComboBoxItemDataAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.RadioButtonAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ToggleSwitchAutomationPeer",
         ])
         .implement("Microsoft.UI.Xaml.IApplicationOverrides")
@@ -224,6 +226,7 @@ fn bindings() -> Result<()> {
         .implement("Microsoft.UI.Xaml.Automation.Peers.IAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Peers.IItemsControlAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IValueProvider")
         .output(&output)
         .write();
     println!(

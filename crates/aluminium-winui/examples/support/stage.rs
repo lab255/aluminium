@@ -241,6 +241,7 @@ impl Stage {
     }
 
     pub fn show(&self) {
+        super::desk::keys_to(self.hwnd);
         // SAFETY: our window.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);

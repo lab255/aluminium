@@ -154,6 +154,11 @@ pub(super) fn supported() -> bool {
 
 /// Queue a `ShowAlert` and ask the loop to open it.
 pub(super) fn request(shared: &Shared, alert: PendingAlert) {
+    match alert.behavior {
+        AlertBehavior::NonBlocking => {}
+        AlertBehavior::BlockApp => super::modals::dialog_asked(shared, None),
+        _ => super::modals::dialog_asked(shared, alert.window),
+    }
     shared.alerts.borrow_mut().pending.push_back(alert);
     post(shared);
 }

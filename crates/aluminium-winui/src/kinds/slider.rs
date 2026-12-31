@@ -20,6 +20,8 @@ pub struct Track {
     slider: Slider,
     /// The value both sides know, as the core has it.
     known: Cell<f64>,
+    /// The one the core has heard of, or has set.
+    told: Cell<f64>,
     range: Cell<(f64, f64)>,
     step: Cell<f64>,
     /// We write now: what XAML says of it is nothing the user did.
@@ -35,6 +37,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Track>> {
         id,
         slider: slider.clone(),
         known: Cell::new(0.0),
+        told: Cell::new(0.0),
         range: Cell::new((0.0, 1.0)),
         step: Cell::new(0.0),
         writing: Cell::new(false),
@@ -73,7 +76,10 @@ impl Control for Track {
 
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
         match prop {
-            Prop::Value(value) => self.known.set(value),
+            Prop::Value(value) => {
+                self.known.set(value);
+                self.told.set(value);
+            }
             Prop::Range { min, max } => self.range.set((min, max)),
             Prop::Step(step) => self.step.set(step),
             // WinUI has one size, and the docs say so.
@@ -89,6 +95,17 @@ impl Control for Track {
             value: Some(self.slider.cast::<IRangeBase>()?.Value()?),
             ..Read::default()
         })
+    }
+
+    fn told(&self, event: &Event) {
+        if let Event::ValueChanged { value, .. } = event {
+            self.told.set(*value);
+        }
+    }
+
+    fn put_back(&self) -> Result<()> {
+        self.known.set(self.told.get());
+        self.show()
     }
 }
 
@@ -141,7 +158,7 @@ impl Track {
             return Ok(None);
         }
         self.write(to)?;
-        Ok(self.told(to))
+        Ok(self.news(to))
     }
 
     fn write(&self, value: f64) -> Result<()> {
@@ -152,7 +169,7 @@ impl Track {
     }
 
     /// The user has it at `value`: news, or not.
-    fn told(&self, value: f64) -> Option<Event> {
+    fn news(&self, value: f64) -> Option<Event> {
         let id = self.id;
         (self.known.replace(value) != value).then_some(Event::ValueChanged { id, value })
     }
@@ -167,6 +184,6 @@ impl Track {
             // It stays at `value` if XAML refuses, and the core has ours.
             let _ = self.write(to);
         }
-        self.told(to)
+        self.news(to)
     }
 }

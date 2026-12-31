@@ -27,11 +27,15 @@ pub mod progress_bar;
 #[cfg(target_os = "windows")]
 pub mod radio_group;
 #[cfg(target_os = "windows")]
+pub mod scroll;
+#[cfg(target_os = "windows")]
 pub mod select;
 #[cfg(target_os = "windows")]
 pub mod slider;
 #[cfg(target_os = "windows")]
 pub mod switch;
+#[cfg(target_os = "windows")]
+pub mod text_input;
 
 use aluminium_core::protocol::{next_step, snap_to_step};
 
@@ -43,13 +47,15 @@ mod windows_only {
     use std::ops::Deref;
     use std::rc::Rc;
 
-    use aluminium_core::protocol::{Event, Prop, WidgetId, WidgetKind};
+    use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId, WidgetKind};
+    use aluminium_windows::line::Edit;
     use windows_core::EventRevoker;
 
     use super::{
-        button, checkbox, image, label, progress_bar, radio_group, select, slider, switch,
+        button, checkbox, image, label, progress_bar, radio_group, scroll, select, slider, switch,
+        text_input,
     };
-    use crate::bindings::UIElement;
+    use crate::bindings::{UIElement, UIElementCollection};
     use crate::xaml::usable::{Class, Usable};
     use crate::xaml::Result;
 
@@ -76,6 +82,11 @@ mod windows_only {
                 event: Rc::new(event),
                 usable: Rc::new(usable),
             }
+        }
+
+        /// Whether nothing blocks the widget now.
+        pub(crate) fn is_usable(&self) -> bool {
+            (self.usable)()
         }
 
         /// A control for the widget. Every one that has an automation action
@@ -120,6 +131,35 @@ mod windows_only {
         /// A prop the kind does not know comes back.
         fn set(&self, prop: Prop) -> Result<Option<Prop>>;
         fn read(&self) -> Result<Read>;
+        /// XAML's list of the widgets inside, of a kind that has such.
+        fn children(&self) -> Result<Option<UIElementCollection>> {
+            Ok(None)
+        }
+        /// The turn of an edit of its: as it is told, with what is known only
+        /// now. `late`: a dialog came after it. `None`: it is not told, and
+        /// once the last one had its turn the field shows what the core knows.
+        fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
+            (!late).then_some(edit)
+        }
+        /// The core hears `event`, one of its own.
+        fn told(&self, _event: &Event) {}
+        /// The core does not hear of what the user changed, for a dialog came:
+        /// show what it knows.
+        fn put_back(&self) -> Result<()> {
+            Ok(())
+        }
+        /// Whether an input method has marked text in it, or just had: the
+        /// focus is not told before that has ended for the core too.
+        fn is_composing(&self) -> bool {
+            false
+        }
+        /// A command of the Edit menu, for the control with the focus.
+        fn edit(&self, _command: Edit) -> Result<()> {
+            Ok(())
+        }
+        fn as_scroll(&self) -> Option<&scroll::Scroll> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -148,7 +188,9 @@ mod windows_only {
             WidgetKind::RadioGroup => radio_group::make(id, tell)?.into(),
             WidgetKind::Slider => slider::make(id, tell)?.into(),
             WidgetKind::Select => select::make(id, tell)?.into(),
+            WidgetKind::TextInput => text_input::make(id, tell)?.into(),
             WidgetKind::ProgressBar => progress_bar::make()?.into(),
+            WidgetKind::Scroll => scroll::make(tell)?.into(),
             WidgetKind::Image => image::make()?.into(),
             _ => return Ok(None),
         }))
