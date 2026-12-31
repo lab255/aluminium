@@ -1428,49 +1428,268 @@ fn a_control_shows_again_what_it_did_before() {
     }
 }
 
-/// A date that the user picks while the picker itself is stale goes the same way.
-#[test]
-fn a_date_picked_while_stale_is_taken_back() {
-    let record = |maybe, value: Option<&str>| Op::SetRecord {
+/// The date and time pickers, each with a value.
+const PICKERS: [(&str, &str); 3] = [
+    ("DatePicker", "2026-09-01"),
+    ("TimePicker", "01:01"),
+    ("DateTimePicker", "2026-09-01T01:01"),
+];
+
+/// A client whose window shows the picker `kind`, the platform's or a drawn one.
+fn picker(kind: &'static str, native: bool, value: Value) -> World {
+    let ops = [
+        create(1, kind),
+        a_value(value, false),
+        listen(1),
+        prop(1, "a11yLabel", text("When")),
+        open(1),
+    ];
+    let mut ui = client_on(native, &ops);
+    heard(&mut ui);
+    World {
+        ui,
+        way: (kind, "", native),
+        batches: 0,
+    }
+}
+
+fn a_value(value: Value, maybe: bool) -> Op {
+    Op::SetRecord {
         id: NodeId(1),
         subject: 1,
         maybe,
-        props: value
-            .map(|v| ("value".to_string(), Value::Text(v.into())))
-            .into_iter()
-            .collect(),
+        props: vec![("value".into(), value)],
+        menu: Vec::new(),
+    }
+}
+
+/// What a picker shows: the native one's date, or the drawn one's texts.
+fn picker_shows(ui: &HeadlessUi) -> String {
+    let mut native = ui.widgets.values().filter_map(|w| w.wave6.date);
+    match native.next() {
+        Some(date) => date.to_string(),
+        None => ui.texts().join(" "),
+    }
+}
+
+/// A date that the user picks while the picker itself is stale goes the same way,
+/// also where the client gave none.
+#[test]
+fn a_date_picked_while_stale_is_taken_back() {
+    for (kind, given) in PICKERS {
+        for native in [true, false] {
+            for value in [text(given), Value::Null] {
+                for refused_again in [false, true] {
+                    let at = format!("{kind}, {native}, {value:?}, {refused_again}");
+                    let mut it = picker(kind, native, value.clone());
+                    let before = picker_shows(&it.ui);
+                    it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+                    assert_eq!(it.refusals(), [[1]], "{at}");
+                    assert_eq!(it.act(A), [""; 0], "{at}");
+                    assert_ne!(picker_shows(&it.ui), before, "{at}");
+                    if refused_again {
+                        // It looks disabled from then on.
+                        it.send(vec![unreadable("SetRecord", None, Some(1))]);
+                        assert_eq!(it.refusals(), [[1]], "{at}");
+                    }
+                    // What was refused has to be there: the value as the client
+                    // has it.
+                    let mut repair = a_value(value.clone(), true);
+                    if !refused_again {
+                        repair = with(repair, Vec::clear);
+                    }
+                    it.send(vec![repair]);
+                    assert_eq!(picker_shows(&it.ui), before, "{at}");
+                    assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{at}");
+                    // The same date again is a change, and is heard.
+                    assert_eq!(it.act(A).len(), 1, "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Without a refusal: a picker whose value the client takes away shows today, or
+/// the time now, as one that never had any. The date it had is a change again.
+#[test]
+fn a_picker_whose_value_is_taken_away_shows_now() {
+    for (kind, given) in PICKERS {
+        for native in [true, false] {
+            let at = format!("{kind}, {native}");
+            let mut it = picker(kind, native, Value::Null);
+            let unset = picker_shows(&it.ui);
+            let first = it.act(A);
+            assert_eq!(first.len(), 1, "{at}");
+            let picked = picker_shows(&it.ui);
+            assert_ne!(picked, unset, "{at}");
+            it.send(vec![prop(1, "value", Value::Null)]);
+            assert_eq!(picker_shows(&it.ui), unset, "{at}");
+            assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{at}");
+            assert_eq!(it.act(A), first, "{at}");
+            assert_eq!(picker_shows(&it.ui), picked, "{at}");
+            it.send(vec![prop(1, "value", text(given))]);
+            assert_ne!(picker_shows(&it.ui), unset, "{at}");
+            it.send(vec![prop(1, "value", Value::Null)]);
+            assert_eq!(picker_shows(&it.ui), unset, "{at}");
+        }
+    }
+}
+
+/// So does one that is disabled, or hidden, before the user is done.
+#[test]
+fn a_picker_without_a_value_drops_an_edit_it_cannot_write() {
+    let hide = |hidden| Op::SetProp {
+        id: NodeId(1),
+        prop: Prop::Hidden(hidden),
+    };
+    for (kind, _) in PICKERS {
+        for ops in [
+            vec![prop(1, "enabled", Value::Bool(false))],
+            vec![hide(true), hide(false)],
+        ] {
+            let mut it = picker(kind, false, Value::Null);
+            let unset = picker_shows(&it.ui);
+            it.send(vec![prop(1, "commit", text("OnEnd"))]);
+            assert_eq!(it.act(A), [""; 0], "{kind}");
+            assert_ne!(picker_shows(&it.ui), unset, "{kind}");
+            for op in ops {
+                it.send(vec![op]);
+            }
+            assert_eq!(picker_shows(&it.ui), unset, "{kind}");
+            assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{kind}");
+        }
+    }
+}
+
+/// A select in a stale widget that then becomes stale itself: what was selected
+/// before the first refusal comes back, whichever is repaired first.
+#[test]
+fn a_selection_in_a_stale_widget_outlives_a_refusal_of_its_own() {
+    let of_two = |props: Vec<(String, Value)>, maybe| Op::SetRecord {
+        id: NodeId(2),
+        subject: 1,
+        maybe,
+        props,
         menu: Vec::new(),
     };
-    for refused_again in [false, true] {
+    let items = || {
+        (
+            "items".to_string(),
+            Value::List(["a", "b", "c"].map(text).into()),
+        )
+    };
+    for inner_first in [true, false] {
+        for touched in [true, false] {
+            let at = format!("{inner_first}, {touched}");
+            let ops = [
+                commands(vec![command(A.command, 101), command(C.command, 103)]),
+                create(1, "Sidebar"),
+                self::set("Sidebar", A, false),
+                create(2, "Select"),
+                of_two(vec![items(), ("selected".into(), Value::Int(1))], false),
+                listen(2),
+                Op::InsertSlotChild {
+                    parent: NodeId(1),
+                    slot: "footerAction".into(),
+                    child: NodeId(2),
+                    before: None,
+                },
+                open(1),
+            ];
+            let mut it = World {
+                ui: client_on(true, &ops),
+                way: WAYS[0],
+                batches: 0,
+            };
+            heard(&mut it.ui);
+            let select = it.ui.only(WidgetKind::Select);
+            let shown = |ui: &HeadlessUi| ui.widget(select).selected;
+            assert_eq!(shown(&it.ui), 1, "{at}");
+            it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
+            assert_eq!(it.refusals(), [[1]], "{at}");
+            if touched {
+                it.ui.select(select, 2);
+            }
+            it.send(vec![unreadable("SetCompositeProp", Some("items"), Some(2))]);
+            assert_eq!(it.refusals(), [[2]], "{at}");
+            it.ui.select(select, 0);
+            assert_eq!(shown(&it.ui), 0, "{at}");
+            let mut repairs = [of_two(vec![items()], true), heal("Sidebar", A, true)];
+            if !inner_first {
+                repairs.reverse();
+            }
+            for repair in repairs {
+                it.send(vec![repair]);
+            }
+            assert_eq!(shown(&it.ui), 1, "{at}");
+            assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{at}");
+            it.ui.select(select, 2);
+            assert_eq!(log(&heard(&mut it.ui)).len(), 1, "{at}");
+        }
+    }
+}
+
+/// A list there, the platform's or a drawn one, tells nobody of it either.
+#[test]
+fn a_lists_selection_in_a_stale_widget_is_undone_as_well() {
+    let of_two = |props: &mut Vec<(String, Value)>| {
+        props.push(("selected".into(), Value::List(vec![text("cyd")])));
+    };
+    let inner = |maybe| {
+        let Op::SetRecord { props, menu, .. } = with(self::set("List", C, maybe), of_two) else {
+            unreachable!("it is a record")
+        };
+        Op::SetRecord {
+            id: NodeId(2),
+            subject: C.subject,
+            maybe,
+            props,
+            menu,
+        }
+    };
+    for (native, inner_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let at = format!("{native}, {inner_first}");
         let ops = [
-            create(1, "DatePicker"),
-            record(false, Some("2026-01-01")),
-            listen(1),
+            commands(vec![command(A.command, 101), command(C.command, 103)]),
+            create(1, "Sidebar"),
+            self::set("Sidebar", A, false),
+            create(2, "List"),
+            prop(2, "selection", text("Single")),
+            inner(false),
+            listen(2),
+            Op::InsertSlotChild {
+                parent: NodeId(1),
+                slot: "footerAction".into(),
+                child: NodeId(2),
+                before: None,
+            },
             open(1),
         ];
         let mut it = World {
-            ui: client_on(WAYS[0].2, &ops),
-            way: WAYS[0],
+            ui: client_on(native, &ops),
+            way: ("List", "", native),
             batches: 0,
         };
         heard(&mut it.ui);
-        let picker = it.ui.only(WidgetKind::DatePicker);
-        let date = |ui: &HeadlessUi| ui.widgets[&picker].wave6.date;
-        let before = date(&it.ui);
+        assert_eq!(selected_titles(&it.ui), ["cyd"], "{at}");
         it.send(vec![unreadable("SetContextMenu", None, Some(1))]);
-        assert_eq!(it.refusals(), [[1]]);
-        let other = DateTime::new(Date::new(2026, 2, 3).unwrap(), Time::default());
-        it.ui.set_date(picker, other);
-        assert_ne!(date(&it.ui), before);
-        assert_eq!(log(&heard(&mut it.ui)), [""; 0]);
-        if refused_again {
-            // It looks disabled from then on.
-            it.send(vec![unreadable("SetRecord", None, Some(1))]);
-            assert_eq!(it.refusals(), [[1]]);
+        assert_eq!(it.refusals(), [[1]], "{at}");
+        click_name(&mut it.ui, "dan", 1);
+        assert_eq!(selected_titles(&it.ui), ["dan"], "{at}");
+        it.send(vec![unreadable("SetContextMenu", None, Some(2))]);
+        assert_eq!(it.refusals(), [[2]], "{at}");
+        // The client holds its selection, and leaves it out.
+        let own = with(inner(true), |props| {
+            props.retain(|(name, _)| name != "selected")
+        });
+        let mut repairs = [own, heal("Sidebar", A, true)];
+        if !inner_first {
+            repairs.reverse();
         }
-        // What was refused has to be there: the value as the client has it.
-        it.send(vec![record(true, (refused_again).then_some("2026-01-01"))]);
-        assert_eq!(date(&it.ui), before);
-        assert_eq!(log(&heard(&mut it.ui)), [""; 0]);
+        for repair in repairs {
+            it.send(vec![repair]);
+        }
+        assert_eq!(selected_titles(&it.ui), ["cyd"], "{at}");
+        assert_eq!(log(&heard(&mut it.ui)), [""; 0], "{at}");
     }
 }

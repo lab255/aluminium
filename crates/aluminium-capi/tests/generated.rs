@@ -95,6 +95,13 @@ fn the_ui_components_are_up_to_date() {
     check(&package.join("kit.d.ts"), &aluminium_capi::ui::kit_types());
 }
 
+#[test]
+fn the_react_components_are_up_to_date() {
+    let package = root().join("../../packages/aluminium-react");
+    check(&package.join("ui.js"), &aluminium_capi::ui::react_module());
+    check(&package.join("ui.d.ts"), &aluminium_capi::ui::react_types());
+}
+
 /// The header is valid C (and C++): compile it with the system compiler
 /// where there is one.
 /// A directory that goes with this, also when the test fails.
