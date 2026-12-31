@@ -393,7 +393,7 @@ function wireCommand(item) {
   if (!known || !isStill(known, item) || !isSame(known, item)) {
     const run = (keys) => item.run(keys);
     run.made = item.made;
-    run.command = known = { id: item.id, by: item.by, plain: item.plain, signals: item.signals, handler: item.handler, look: looks(item), callback: register(run), run };
+    run.command = known = { id: item.id, by: item.by, plain: item.plain, signals: item.signals, handler: item.handler, look: looks(item), menu: item.menu, callback: register(run), run };
     registered.set(item.id, known);
   }
   const { enabled, checked } = item;
@@ -483,7 +483,7 @@ export function configureMenu(m, value, rows) {
     return;
   }
   if (!m.menu) {
-    m.menu = { items: new Map(), sent: '[]', made: 0, failed: false, withdrawn: false };
+    m.menu = { items: new Map(), sent: '[]', made: 0, failed: false, withdrawn: false, gone: false };
     // What was made before knows nothing of these rows.
     if (rows) m.switched = I.switchOver();
   }
@@ -612,11 +612,16 @@ function commandEvent({ id, callback, window, row_menu: menu }) {
   const keys = ofRows ? chosenRows(menu) : undefined;
   if (keys === null) return;
   const run = ofRows ? runOf(I.nodes.get(menu.node), id, callback) : callbacks.get(callback);
+  // An item of a menu's own is for what its view showed. One of the menu bar's that
+  // is in it too acts on what is current.
+  if (run?.command?.menu?.gone) return;
   runIn(run, window, `the command '${id}'`, keys);
 }
 
-/** The node `m` is gone, or has no menu any more. */
-export function dropMenu(m) {
+/** The node `m` has no menu any more. `gone`: nor is there the node, and its menu
+ *  is over, also one that is still open. */
+export function dropMenu(m, gone = false) {
+  if (gone && m.menu) m.menu.gone = true;
   if (!m.menu) return;
   sources.delete(m.menu);
   partial.delete(m);

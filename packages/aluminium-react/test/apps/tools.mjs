@@ -106,6 +106,20 @@ export function collected() {
   return process.memoryUsage().heapUsed;
 }
 
+/**
+ * Wait until `done()`, with a collection after each turn. A weak reference says
+ * nothing before its object was collected, and JavaScriptCore keeps for a while
+ * what an old word on the stack looks like. What is really kept is there still
+ * after `ms`, and the test then says what.
+ */
+export async function untilCollected(done, ms = 5000) {
+  const end = performance.now() + ms;
+  do {
+    await new Promise((next) => setTimeout(next, 5));
+    collected();
+  } while (!done() && performance.now() < end);
+}
+
 /** Ask the core itself which nodes it has, against those that the binding has:
  *  `lost` are only here, `leaked` only there. It removes the leaked. */
 async function audit() {

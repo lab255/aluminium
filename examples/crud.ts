@@ -6,7 +6,7 @@
 // Validate without a GUI:  cargo run -p alu -- run examples/crud.ts --headless
 
 import {
-  batch, computed, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
+  batch, computed, createHandle, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
 } from 'aluminium';
 
 interface Contact {
@@ -34,6 +34,12 @@ const selected = signal<number | null>(null);
 const editing = signal<number | 'new' | null>(null);
 const draftName = signal('');
 const draftSurname = signal('');
+/** A new contact's form comes next in place of another's, whose fields take the
+ *  keyboard with them: the user starts in it. */
+let starts = false;
+/** Which form it is. A contact that was just created goes on in the form of the new one. */
+let forms = 0;
+let created: number | null = null;
 /** Delete… waits for the answer it asked for, so there is never a second alert. */
 const confirming = signal(false);
 
@@ -47,6 +53,8 @@ function draft() {
 }
 
 function edit(what: number | 'new' | null, name = '', surname = '') {
+  if (what !== created) forms++;
+  created = null;
   batch(() => {
     editing.set(what);
     draftName.set(name);
@@ -55,6 +63,7 @@ function edit(what: number | 'new' | null, name = '', surname = '') {
 }
 
 function startNew() {
+  starts = typeof editing.peek() === 'number';
   batch(() => {
     edit('new');
     selected.set(null);
@@ -69,6 +78,7 @@ function create() {
     if (!filled.surname.toLowerCase().startsWith(filter.peek().toLowerCase())) filter.set('');
     const id = nextId++;
     contacts.update((all) => [...all, { id, ...filled }]);
+    created = id;
     selected.set(id);
   });
 }
@@ -133,11 +143,16 @@ function contactList(grow?: boolean) {
   );
 }
 
-function form() {
-  return ui.VStack({ grow: true, gap: 'group' },
+/** `key`: each contact has a form with fields of its own, so what was typed for the
+ *  one before is never in its draft. */
+function form(key: number) {
+  const firstName = createHandle();
+  if (starts) firstName.focus();
+  starts = false;
+  return ui.VStack({ key, grow: true, gap: 'group' },
     ui.Form({},
       ui.Section({ title: 'Name' },
-        ui.Field({ label: 'First name' }, ui.TextInput({ placeholder: 'Name', text: draftName })),
+        ui.Field({ label: 'First name' }, ui.TextInput({ placeholder: 'Name', text: draftName, handle: firstName })),
         ui.Field({ label: 'Surname', help: 'Used to sort and filter the list.' },
           ui.TextInput({ placeholder: 'Surname', text: draftSurname })),
       ),
@@ -173,17 +188,19 @@ function form() {
   );
 }
 
-/** The form, or a word on what it is for. Built again only between the two. */
+/** The form, or a word on what it is for. */
 function editor() {
-  const nothing = computed(() => editing.get() === null);
-  return Dyn(() => (nothing.get()
-    ? ui.EmptyState({
-        title: 'No Contact Selected',
-        message: 'Select a contact to edit it.',
-        action: 'New Contact',
-        onInvoke: startNew,
-      })
-    : form()));
+  return Dyn(() => {
+    const what = editing.get();
+    return what === null
+      ? ui.EmptyState({
+          title: 'No Contact Selected',
+          message: 'Select a contact to edit it.',
+          action: 'New Contact',
+          onInvoke: startNew,
+        })
+      : form(forms);
+  });
 }
 
 run({
