@@ -377,6 +377,13 @@ impl HasViews for RecordItem {
     fn renew(&mut self, c: &Composite) {
         self.accessory = self.accessory.as_ref().and_then(|f| f.renewed(c));
     }
+
+    fn take_over(&mut self, old: &Self) {
+        if self.item.key == old.item.key {
+            let new = self.accessory.take();
+            self.accessory = new.map(|f| f.or_old(old.accessory.as_ref()));
+        }
+    }
 }
 
 /// A list row from a record of `ROW_FIELDS`.

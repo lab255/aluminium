@@ -20,6 +20,7 @@ needs() {
       check: { result: $check, outputs: {} },
       test: { result: $check, outputs: {} },
       native: { result: $native, outputs: {} },
+      "macos-oldest": { result: $native, outputs: {} },
       bench: { result: $bench, outputs: {} },
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
@@ -79,6 +80,13 @@ ok "test missing"                         1 "$(with_test success | jq 'del(.test
 ok "linux draft, test failed"             1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "failure"')"
 ok "linux draft, test skipped"            1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "skipped"')"
 ok "docs only, test failed"               1 "$(needs success '[]' false false skipped skipped skipped | jq '.test.result = "failure"')"
+# oldest <oses> <result>: a run with native jobs in which only the oldest macOS ended otherwise.
+oldest() { jq --arg result "$2" '."macos-oldest".result = $result' <<<"$(needs success "$1" true true success success)"; }
+ok "oldest macOS failed"                  1 "$(oldest "$ALL" failure)"
+ok "oldest macOS skipped"                 1 "$(oldest "$ALL" skipped)"
+ok "oldest macOS skipped, no macOS run"   0 "$(oldest '["windows-2025"]' skipped)"
+ok "oldest macOS failed, no macOS run"    1 "$(oldest '["windows-2025"]' failure)"
+ok "oldest macOS missing"                 1 "$(oldest "$ALL" success | jq 'del(."macos-oldest")')"
 ok "a job missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.deny)')"
 ok "bench missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.bench)')"
 ok "plan missing"                         1 "$(needs success "$ALL" true true success success | jq 'del(.plan)')"
@@ -195,7 +203,7 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, test, native, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 # Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
 # each.

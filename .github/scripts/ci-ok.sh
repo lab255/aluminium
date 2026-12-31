@@ -4,14 +4,15 @@
 # succeeded. `plan` (ci-plan.sh) decides what a run builds, so a job may be
 # skipped only where the plan said so: `check` and `test` when its list of
 # runner images is empty (a docs-only pull request), `native` when the plan's
-# `native` is false, `bench` when its `bench` is false, and `winui` unless
+# `native` is false, `macos-oldest` then and when no macOS image is in the
+# list, `bench` when its `bench` is false, and `winui` unless
 # its `winui` is true. Anything else
 # (a failure, a cancellation, a job skipped for any other reason, a job
 # missing from `needs`, no plan) fails. So does a captures-only dispatch,
 # whatever its jobs say: they tested nothing.
 set -uo pipefail
 
-REQUIRED=(plan check test native bench msrv deny typescript rebaseline winui)
+REQUIRED=(plan check test native macos-oldest bench msrv deny typescript rebaseline winui)
 
 if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$NEEDS_JSON"; then
   echo "::error::NEEDS_JSON is not the needs object"
@@ -28,6 +29,7 @@ may_skip() {
   case $1 in
     check|test)  [[ $(plan oses) == "[]" ]] ;;
     native) [[ $(plan native) == false ]] ;;
+    macos-oldest) [[ $(plan native) == false || $(plan oses) != *macos* ]] ;;
     bench)  [[ $(plan bench) == false ]] ;;
     winui)  [[ $(plan winui) != true ]] ;;
     *)      return 1 ;;
