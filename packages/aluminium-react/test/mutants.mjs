@@ -172,6 +172,7 @@ const run = (at, file, words) =>
 
 const words = process.argv.slice(2).join(' ');
 const queue = Object.entries(mutants).filter(([name]) => name.includes(words));
+if (queue.length === 0) throw new Error(`no fault here has "${words}" in its name`);
 let bad = 0;
 async function worker(_, n) {
   const at = copy(`copy${n}`);

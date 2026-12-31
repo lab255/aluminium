@@ -17,9 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_MOUSEWHEEL,
 };
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
 use super::list_focus::client_in;
+use super::palette::high_contrast;
 use super::table::tests::rows_window;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::Shot;
@@ -112,9 +112,9 @@ fn with_role(driver: &Win32TestDriver, role: AccessibilityRole) -> Vec<WidgetId>
     let mut found: Vec<WidgetId> = driver
         .widgets()
         .into_iter()
-        .filter(|id| st.widgets[&id.0].a11y.role == Some(role))
+        .filter(|id| st.content.widgets[&id.0].a11y.role == Some(role))
         .collect();
-    found.sort_by_key(|id| screen_rect(st.widgets[&id.0].hwnd).top);
+    found.sort_by_key(|id| screen_rect(st.content.widgets[&id.0].hwnd).top);
     found
 }
 
@@ -224,7 +224,7 @@ fn heat(driver: &Win32TestDriver, kind: Rows, id: WidgetId) {
         Rows::List(_) => {
             let scroll = nth(driver, WidgetKind::Scroll, 0);
             let st = driver.session().shared.state.borrow();
-            (st.widgets[&scroll.0].indicator, (2 << 16) | 1)
+            (st.content.widgets[&scroll.0].indicator, (2 << 16) | 1)
         }
     };
     // SAFETY: a plain message to a live window of this thread.
@@ -250,7 +250,7 @@ fn thumb_from_right(shot: &Shot, y: i32) -> i32 {
 
 /// The columns of the thumb along row `y`, near the right edge.
 fn thumb(shot: &Shot, y: i32) -> impl Iterator<Item = i32> + '_ {
-    let color = super::overlay_scroll::color(super::appearance::Palette::Light);
+    let color = super::overlay_scroll::color(super::palette::Palette::Light);
     let color = u32::from_be_bytes([0, color.r, color.g, color.b]);
     (shot.w - (16.0 * shot.scale) as i32..shot.w)
         .filter(move |x| apart(shot.at(*x, y), color) <= 12)
@@ -360,7 +360,8 @@ fn the_wheel_and_the_thumb_move_a_ring_at_the_edge() {
             Rows::Table => (view, screen_rect(view).right - 4),
             Rows::List(_) => {
                 let scroll = nth(&driver, WidgetKind::Scroll, 0);
-                let bar = driver.session().shared.state.borrow().widgets[&scroll.0].indicator;
+                let bar =
+                    driver.session().shared.state.borrow().content.widgets[&scroll.0].indicator;
                 let r = screen_rect(bar);
                 (bar, (r.left + r.right) / 2)
             }
@@ -736,7 +737,7 @@ fn a_number_field_has_room_for_its_buttons_and_a_value() {
         driver.pump(SETTLE);
         let width = |kind| {
             let id = nth(&driver, kind, 0);
-            driver.session().shared.state.borrow().widgets[&id.0]
+            driver.session().shared.state.borrow().content.widgets[&id.0]
                 .frame
                 .width
         };
@@ -848,7 +849,7 @@ fn tab_goes_from_one_themed_button_to_the_next() {
             let before = stops[(i + stops.len() - 1) % stops.len()];
             let hwnd = driver.hwnd(*stop).unwrap();
             assert_eq!(
-                super::keyboard::next_stop(&shared, root, hwnd, true),
+                super::widget_keys::next_stop(&shared, root, hwnd, true),
                 driver.hwnd(before),
                 "native {native}, back from {i}"
             );
@@ -954,7 +955,7 @@ fn dialogs_keep_tab(themed: bool, bar: bool) {
     driver.perform(open, NativeAction::Click);
     driver.pump(SETTLE);
     let shared = driver.session().shared.clone();
-    let inside = |id: &WidgetId| !super::keyboard::behind_modal(&shared.state.borrow(), *id);
+    let inside = |id: &WidgetId| !super::widget_keys::behind_modal(&shared.state.borrow(), *id);
     let mut stops = buttons(&driver);
     assert_eq!(stops.len(), 5, "{what}: the page's and two in each dialog");
     stops.retain(inside);
@@ -1114,7 +1115,7 @@ fn round_indicators_are_whole_at_a_broken_size() {
             for id in driver.widgets() {
                 let shape = {
                     let st = driver.session().shared.state.borrow();
-                    let w = &st.widgets[&id.0];
+                    let w = &st.content.widgets[&id.0];
                     (w.kind, w.frame.width, w.frame.height)
                 };
                 let (WidgetKind::Surface, across, down) = shape else {

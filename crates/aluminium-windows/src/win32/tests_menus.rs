@@ -243,13 +243,13 @@ fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
             unsafe { GetMenuItemID(GetSubMenu(GetMenu(hwnd), 0), 0) }
         };
         let (stop, start) = (9001, 9002);
-        super::menus::update_bar(&shared, bar(stop, "Stop"));
+        super::menus::update_bar(&shared.shell.shared, bar(stop, "Stop"));
         driver.pump(SETTLE);
         assert_eq!(first_menu(&driver, WindowId(1)), ["Stop"]);
         driver.take_events();
         // A release is on its way, for a check mark.
         super::menus::update_bar(
-            &shared,
+            &shared.shell.shared,
             Mutation::SetMenuItemState {
                 item: MenuItemId(stop),
                 enabled: true,
@@ -263,7 +263,7 @@ fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
         // SAFETY: posting to a live window of this thread.
         unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(posted as usize), LPARAM(0)) }
             .unwrap();
-        super::menus::update_bar(&shared, bar(start, "Start"));
+        super::menus::update_bar(&shared.shell.shared, bar(start, "Start"));
         driver.pump(SETTLE);
         let ran: Vec<u64> = driver
             .take_events()

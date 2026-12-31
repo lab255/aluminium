@@ -25,11 +25,11 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{AnnouncementPriority, Event, TextPoint, WidgetId, WindowId};
 
-use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::super::uia_provider::text as text_variant;
+use super::super::util::text_variant;
 use super::read;
 use super::text::{A11yText, Unit};
+use crate::win32::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL, BSTR};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -59,7 +59,7 @@ fn none<T>() -> Result<T> {
 #[derive(Clone, Copy)]
 struct GridRef {
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
     id: WidgetId,
 }
 
@@ -71,7 +71,7 @@ impl GridRef {
     /// `work` on the UI thread with the session.
     fn run<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Rc<Shared>, WidgetId) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Rc<Win32Content>, WidgetId) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let id = self.id;
         on_ui(self.session, self.hwnd(), move |shared| work(shared, id)).ok_or_else(gone)?
@@ -80,7 +80,7 @@ impl GridRef {
     /// `work` with the grid's accessible text.
     fn text<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Rc<Shared>, WidgetId, &A11yText) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Rc<Win32Content>, WidgetId, &A11yText) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         self.run(move |shared, id| {
             let text = super::a11y(shared, id).ok_or_else(gone)?;
@@ -256,7 +256,7 @@ impl IValueProvider_Impl for Terminal_Impl {
 const NO_SCROLL: f64 = -1.0;
 
 /// Behind a dialog nothing scrolls.
-fn reachable(shared: &Shared, id: WidgetId) -> Result<()> {
+fn reachable(shared: &Win32Content, id: WidgetId) -> Result<()> {
     match super::in_reach(shared, id) {
         true => Ok(()),
         false => Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into()),
@@ -351,7 +351,7 @@ impl IScrollProvider_Impl for Terminal_Impl {
 
 /// The text the grid shows now: from the line at its top edge to the end
 /// of the last line in view.
-fn visible_points(shared: &Shared, id: WidgetId, t: &A11yText) -> (TextPoint, TextPoint) {
+fn visible_points(shared: &Win32Content, id: WidgetId, t: &A11yText) -> (TextPoint, TextPoint) {
     let dpi = super::dpi(shared, id);
     let lines = read(shared, id, |g| {
         let (_, h, _) = g.cell_px(dpi)?;
@@ -380,7 +380,12 @@ fn visible_points(shared: &Shared, id: WidgetId, t: &A11yText) -> (TextPoint, Te
 }
 
 /// The point under screen pixel `(x, y)`.
-fn point_from_screen(shared: &Shared, id: WidgetId, t: &A11yText, (x, y): (f64, f64)) -> TextPoint {
+fn point_from_screen(
+    shared: &Win32Content,
+    id: WidgetId,
+    t: &A11yText,
+    (x, y): (f64, f64),
+) -> TextPoint {
     let dpi = super::dpi(shared, id);
     let found = read(shared, id, |g| {
         let (cw, ch, _) = g.cell_px(dpi)?;
@@ -463,7 +468,7 @@ impl Range_Impl {
     /// runs on the UI thread, maybe from another).
     fn with_text<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Rc<Shared>, WidgetId, &A11yText, (TextPoint, TextPoint)) -> Result<T>
+        work: impl FnOnce(&Rc<Win32Content>, WidgetId, &A11yText, (TextPoint, TextPoint)) -> Result<T>
             + Send
             + 'static,
     ) -> Result<T> {
@@ -754,7 +759,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
 /// range the grid shows: from its first character's cell to past its last
 /// one's (an empty range: a caret's width of none at its place).
 fn bounding_rects(
-    shared: &Shared,
+    shared: &Win32Content,
     id: WidgetId,
     t: &A11yText,
     ends: (TextPoint, TextPoint),
@@ -814,7 +819,7 @@ fn bounding_rects(
 // The window's entry points and events
 // ---------------------------------------------------------------------------
 
-fn terminal(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) -> IRawElementProviderSimple {
+fn terminal(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) -> IRawElementProviderSimple {
     Terminal {
         grid: GridRef {
             hwnd: hwnd.0 as isize,
@@ -828,7 +833,7 @@ fn terminal(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) -> IRawElementProvide
 /// `WM_GETOBJECT` on the grid window: its provider for UI Automation's
 /// root-object request.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -858,7 +863,7 @@ fn listening() -> bool {
 /// The caret or the selection moved: TextSelectionChanged. New output is
 /// spoken through the core's announcements, not as changed text, which a
 /// screen reader would read a second time.
-pub(super) fn text_changed(shared: &Rc<Shared>, id: WidgetId, _selection: bool) {
+pub(super) fn text_changed(shared: &Rc<Win32Content>, id: WidgetId, _selection: bool) {
     if !listening() {
         return;
     }
@@ -873,7 +878,7 @@ pub(super) fn text_changed(shared: &Rc<Shared>, id: WidgetId, _selection: bool) 
 }
 
 /// The grid scrolled.
-pub(super) fn scrolled(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn scrolled(shared: &Rc<Win32Content>, id: WidgetId) {
     if !listening() {
         return;
     }
@@ -937,7 +942,7 @@ impl IRawElementProviderSimple_Impl for Announcer_Impl {
 /// grid's when a grid of that window has the focus, so a terminal's output
 /// is spoken from the terminal), or the first open window's.
 pub(in super::super) fn announce(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     window: Option<WindowId>,
     message: &str,
     priority: AnnouncementPriority,
@@ -947,8 +952,8 @@ pub(in super::super) fn announce(
             return;
         };
         let hwnd = window
-            .and_then(|w| st.windows.get(&w.0))
-            .or_else(|| st.windows.values().next())
+            .and_then(|w| st.shell.windows.get(&w.0))
+            .or_else(|| st.shell.windows.values().next())
             .map(|w| w.hwnd);
         hwnd
     };

@@ -1275,12 +1275,12 @@ fn an_open_menu_follows_the_theme() {
 /// theme's own colours: its text in WindowText, a disabled item's in
 /// GrayText, the highlight in Highlight with HighlightText on it. The theme
 /// is Windows 11's "Night sky", whose colours are none of Fluent's, standing
-/// in for the system's (`appearance::CONTRAST_THEME`); the app learns of it
+/// in for the system's (`palette::CONTRAST_THEME`); the app learns of it
 /// as of a real one, by `WM_SETTINGCHANGE` with `SPI_SETHIGHCONTRAST`. What
 /// is checked is the picture the popup was given.
 #[test]
 fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
-    use super::appearance::{Palette, CONTRAST_THEME};
+    use super::palette::{Palette, CONTRAST_THEME};
     use aluminium_core::protocol::Rgba;
     use windows::Win32::Graphics::Gdi::{
         COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
@@ -1310,7 +1310,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     // hidden one, which tells the core.
     let tops = [
         driver.window_hwnd(W).expect("the window"),
-        driver.session().shared.state.borrow().broadcast_hwnd,
+        driver.session().shared.state.borrow().shell.broadcast_hwnd,
     ];
     let announce = || {
         for top in tops {
@@ -1338,7 +1338,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     let palette = |driver: &Win32TestDriver| {
         let shared = driver.session().shared.clone();
         let st = shared.state.borrow();
-        st.windows[&W.0].palette
+        st.shell.windows[&W.0].palette
     };
     until(&mut driver, "the window is in the contrast theme", |d| {
         palette(d) == Palette::HighContrast
@@ -2154,7 +2154,7 @@ fn a_job_stays_for_its_own_delivery() {
     let shared = driver.session().shared.clone();
     let session = ui_thread::session_ref(&shared);
     let window = driver.window_hwnd(W).unwrap().0 as isize;
-    let elsewhere = shared.state.borrow().broadcast_hwnd.0 as isize;
+    let elsewhere = shared.state.borrow().shell.broadcast_hwnd.0 as isize;
     let run = ui_thread::run_message();
     let base = TURNED_AWAY.load(Ordering::SeqCst);
     let (tickets, sent) = (std::sync::mpsc::channel(), Arc::new(Mutex::new(Vec::new())));

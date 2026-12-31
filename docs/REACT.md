@@ -28,16 +28,27 @@ An app uses one of the two for its views.
 
 ## Getting started
 
-The package is not on npm yet: use it from this repository.
+> **Not published yet.** This does not work before the first release:
+
+```sh
+npm install @able.online/aluminium @able.online/aluminium-react @able.online/aluminium-node react
+npm install --save-dev typescript @types/react
+```
+
+On Bun take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`.
+[TYPESCRIPT.md](TYPESCRIPT.md#install) says which systems there are libraries for.
+
+Until then use it from this repository:
 
 ```sh
 npm ci --prefix packages/aluminium-react
 cargo build -p aluminium-node -p aluminium-capi   # the core, for Node and Bun
 ```
 
-The versions of `react`, `react-reconciler` and `scheduler` are pinned
-exactly, because a renderer uses parts of React that change between minor
-releases. An app depends on the `react` version that is this package's peer.
+An app may have any patch release of React 19.3. A renderer uses parts of React
+that change between minor releases, so `react-reconciler` and `scheduler` are
+pinned exactly, and another minor version of React needs a new version of this
+package.
 
 **On Bun** a `.tsx` file runs as it is:
 
