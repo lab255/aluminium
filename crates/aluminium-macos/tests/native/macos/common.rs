@@ -40,6 +40,14 @@ pub fn wait_for(
     );
 }
 
+/// The running system's major version. macOS 15 and 26 draw some controls at
+/// different sizes.
+pub fn macos_major() -> isize {
+    objc2_foundation::NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+}
+
 /// Build a driver for `app` with the AppKit measurer and settle the loop.
 pub fn driver(app: App) -> MacosTestDriver {
     let mut driver = MacosTestDriver::new(app).expect("driver");
