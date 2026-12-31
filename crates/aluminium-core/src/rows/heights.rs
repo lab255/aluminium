@@ -5,12 +5,20 @@
 //! Only measured rows are stored, in chunks of up to [`CHUNK`] in the order
 //! of the rows. A chunk knows its sum, and where it starts; an edit of the
 //! rows moves whole chunks and splits those it cuts. The sums of the chunks
-//! before each are kept too, and worked out again from the first one that
-//! changed. So a row's top costs the same however many were measured, and an
-//! edit what it cuts and a step for each chunk after it.
+//! before each are kept too, up to the first one that changed; the next
+//! question works out those after it again, as far as it needs them. So
+//! where rows are costs the same however many were measured, but for the
+//! first question after a change: that takes a step for each chunk between
+//! the change and the row it asks for. With a million rows measured it is
+//! some 26 us after a change of the first row, and nothing after one of the
+//! last. An edit of the rows costs what it cuts and a step for each chunk
+//! after it.
 //!
 //! A sum is always made anew from the heights in it, never by adding and
-//! taking away: it does not drift, and whole numbers are exact.
+//! taking away: it does not drift, and whole numbers are exact. Others are
+//! nearer to the true sum than one running sum over every row, which rounds
+//! at each: at the end of a million rows that one can be 0.024 pt off, and
+//! this one 0.0002.
 
 use std::cell::RefCell;
 
@@ -390,6 +398,38 @@ mod tests {
                 heights.check(&rows, whole);
             }
         }
+    }
+
+    /// A sum by chunks rounds once for each chunk, one over every row at each
+    /// row: this far apart the two may be, and the first is the nearer one.
+    #[test]
+    fn a_million_rows_add_up_nearer_than_one_by_one() {
+        let height = |i: u32| {
+            if i < 800_000 {
+                1_500.0
+            } else {
+                1.0_f32.next_up()
+            }
+        };
+        let chunks = (0..1_000_000 / 125).map(|k| {
+            let rows = (0..125).map(|at| (at, height(k * 125 + at))).collect();
+            Chunk::new(k * 125, rows)
+        });
+        let heights = MeasuredHeights {
+            chunks: chunks.collect(),
+            ..Default::default()
+        };
+        let end = heights.before(1_000_000);
+        assert_eq!(end.count, 1_000_000);
+        let exact = 1_200_200_000.0 + 200_000.0 * f64::from(f32::EPSILON);
+        let off = (end.height - exact).abs();
+        assert!(
+            off < 0.000_25,
+            "{off} off, in {} chunks",
+            heights.chunks.len()
+        );
+        let running: f64 = (0..1_000_000).map(|i| f64::from(height(i))).sum();
+        assert!((0.02..0.024).contains(&(exact - running)), "{running}");
     }
 
     /// Rows measured in order leave full chunks, whichever way.

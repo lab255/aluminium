@@ -104,8 +104,9 @@ impl TablePolicy {
 }
 
 /// The heights a table was given that differ from the estimate, with their
-/// running sum: the top of any row costs the same however many rows there
-/// are and however many were measured.
+/// sums: the top of any row costs the same however many rows there are and
+/// however many were measured, but for the first one asked for after a
+/// change (see [`MeasuredHeights`]).
 #[derive(Clone, Debug, Default)]
 struct Heights {
     /// Only where it is not the estimate.

@@ -9,14 +9,22 @@
 //! `core_select_all` and `core_select_all_holes`; and
 //! `core_hosted_step_measured_100` and `core_hosted_step_measured_10000`, a
 //! step of a table with a view in every row after so many of its rows were
-//! measured (must differ by less than 20%).
+//! measured (must differ by less than 20%); and
+//! `end_after_first_row_measured_<n>` and `end_after_last_row_measured_<n>`,
+//! where the end of the table is after that row got another height, with n
+//! rows measured: the first grows with n (a step for every 128 rows), the
+//! last must not.
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench.
 
 use aluminium_core::components::content::{Cell, RowInfo, RowStore, Table, TableColumn};
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::protocol::{SelectIntent, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AnchorRule, ColumnId, RowEdit, RowId, SelectIntent, TableCell, TableColumnSpec, TableModel,
+    TableRow, WidgetId, WidgetKind,
+};
+use aluminium_core::rows::{TablePolicy, TableState};
 use aluminium_core::{signal, App, Button, Signal, Window};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
@@ -133,6 +141,34 @@ fn hosted_table(measured: u32) -> (HeadlessUi, WidgetId) {
     (ui, table)
 }
 
+const TABLE: WidgetId = WidgetId(1);
+
+fn bare_row(index: u32, height: f32) -> TableRow {
+    let cells = vec![TableCell::text("")];
+    TableRow::new(RowId(u64::from(index) + 1), index, height, cells)
+}
+
+/// What a backend holds of a table whose rows were all measured, and
+/// released again.
+fn measured_table(rows: u32) -> TableState {
+    let mut table = TableState::new(TablePolicy::GTK);
+    let columns = vec![TableColumnSpec::new(ColumnId(1), "Key", 80.0)];
+    table.set_model(TABLE, TableModel::new(columns, 24.0));
+    let all = RowEdit::Splice {
+        at: 0,
+        removed: 0,
+        inserted: rows,
+    };
+    table.edit(TABLE, 1, all, AnchorRule::KeepTop);
+    for first in (0..rows).step_by(1_000) {
+        let page = first..rows.min(first + 1_000);
+        table.put(TABLE, page.clone().map(|i| bare_row(i, 18.0)).collect());
+        let ids: Vec<RowId> = page.map(|i| RowId(u64::from(i) + 1)).collect();
+        table.release(&ids);
+    }
+    table
+}
+
 fn rows(c: &mut Criterion) {
     let n = slowdown();
     eprintln!(
@@ -200,6 +236,31 @@ fn rows(c: &mut Criterion) {
                 total
             })
         });
+    }
+
+    // The sums of the heights alone: what follows the row that changed is
+    // added up again.
+    for measured in [10_000u32, 1_000_000] {
+        let mut table = measured_table(measured);
+        for (which, index) in [("first", 0), ("last", measured - 1)] {
+            let mut tall = false;
+            group.bench_function(format!("end_after_{which}_row_measured_{measured}"), |b| {
+                b.iter_custom(|iters| {
+                    let mut total = Duration::ZERO;
+                    for _ in 0..iters {
+                        for _ in 0..n {
+                            tall = !tall;
+                            let row = bare_row(index, if tall { 19.0 } else { 18.0 });
+                            let start = Instant::now();
+                            table.put(TABLE, vec![row]);
+                            black_box(table.top_of(measured));
+                            total += start.elapsed();
+                        }
+                    }
+                    total
+                })
+            });
+        }
     }
 
     {

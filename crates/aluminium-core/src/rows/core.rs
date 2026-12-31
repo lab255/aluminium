@@ -1700,11 +1700,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// The top of row `index` from the top of the first row, as the
     /// backend works it out: `estimate` (the model's row height) and `gap`
     /// for each row before, corrected by the heights it was given. It costs
-    /// the same however many those are.
+    /// the same however many those are, but for the first question after one
+    /// changed (see [`MeasuredHeights`]).
     pub fn top_of(&self, index: u32, estimate: f32, gap: f32) -> f64 {
         let known = self.heights.before(index);
         let known = known.height - known.count as f64 * f64::from(estimate);
-        f64::from(index) * f64::from(estimate + gap) + known
+        f64::from(index) * (f64::from(estimate) + f64::from(gap)) + known
     }
 }
 
@@ -1736,6 +1737,7 @@ pub enum StoreKeys<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows::{TablePolicy, TableState};
 
     /// Rows `index` tall.
     struct Source;
@@ -2025,6 +2027,8 @@ mod tests {
                         .map(|(_, h)| f64::from(*h) - f64::from(estimate))
                         .sum();
                     let old = f64::from(index) * f64::from(estimate + gap) + before;
+                    // For these some 1,500 rows; the more there are, the
+                    // further off `old` is (see `heights.rs`).
                     let top = core.top_of(index, estimate, gap);
                     assert!((top - old).abs() < 0.01, "{seed}, {step}: {top} not {old}");
                     assert!(
@@ -2041,8 +2045,51 @@ mod tests {
         }
     }
 
-    /// A row's top costs no more for the rows measured: walking them all
-    /// takes 400 times as long for 400 times as many.
+    /// The core and what a backend holds of the table put a row at the same
+    /// place, also far down with an estimate that is no whole number: a view
+    /// in a cell is placed by the one, its row by the other.
+    #[test]
+    fn the_core_and_the_tables_model_put_a_row_at_the_same_place() {
+        const ID: WidgetId = WidgetId(1);
+        const ROWS: u32 = 1_000_000;
+        for (estimate, gap) in [(31.1, 1.0), (24.0, 0.0), (22.7, 0.3), (28.0, 0.1)] {
+            let mut core: RowsCore<u32> =
+                RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+            let mut table = TableState::new(TablePolicy::GTK);
+            let columns = vec![TableColumnSpec::new(ColumnId(1), "Name", 120.0)];
+            let mut model = TableModel::new(columns, estimate);
+            model.row_gap = gap;
+            table.set_model(ID, model);
+            let all = RowEdit::Splice {
+                at: 0,
+                removed: 0,
+                inserted: ROWS,
+            };
+            table.edit(ID, 1, all, AnchorRule::KeepTop);
+            // Some measured, a few of them as tall as the estimate.
+            let measured = (0..ROWS).step_by(997).map(|i| {
+                let more = (i % 5) as f32 * 7.3;
+                (i, estimate + more)
+            });
+            core.heights = measured.clone().collect();
+            let row = |(i, height)| {
+                let cells = vec![TableCell::text("")];
+                TableRow::new(RowId(u64::from(i) + 1), i, height, cells)
+            };
+            table.put(ID, measured.map(row).collect());
+            for index in [0, 1, 998, 40_000, ROWS / 2, ROWS - 1, ROWS] {
+                let (core, table) = (core.top_of(index, estimate, gap), table.top_of(index));
+                assert!(
+                    (core - table).abs() < 0.000_01,
+                    "row {index}, {estimate} + {gap}: {core} in the core, {table} in the table"
+                );
+            }
+        }
+    }
+
+    /// Once the sums are known, a row's top costs no more for the rows
+    /// measured: walking them all takes 400 times as long for 400 times as
+    /// many.
     #[test]
     fn a_rows_top_costs_the_same_however_many_rows_were_measured() {
         let best = |measured: u32| {
