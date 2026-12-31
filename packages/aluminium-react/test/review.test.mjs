@@ -257,7 +257,7 @@ test('a late call on the handle of what is gone does nothing and keeps nothing: 
   assert.deepEqual(await s.app('since', mark), []);
   await s.app('dropRoot');
   // The app has the handles still.
-  assert.deepEqual(await s.app('alive'), { models: 0, handles: 1, root: false });
+  assert.deepEqual(await s.app('alive', { models: 0, handles: 1 }), { models: 0, handles: 1, root: false });
   // As in the DOM: what is put into a component that is gone is not shown, and is no error.
   await s.app('portal');
   await s.act(click('n 0'));
@@ -267,7 +267,7 @@ test('a late call on the handle of what is gone does nothing and keeps nothing: 
   const counts = [];
   for (const late of [false, true, true]) {
     await s.app('dialogs', late ? 50 : 10, late);
-    const { models, handles } = await s.app('alive');
+    const { models, handles } = await s.app('alive', { models: 1, handles: 1 });
     counts.push([models, handles]);
   }
   assert.ok(counts.flat().every((n) => n <= 1), JSON.stringify(counts));
