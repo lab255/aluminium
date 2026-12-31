@@ -580,7 +580,9 @@ There is no `window` and no `document`.
 ## What comes later
 
 * **`alu run`**, and with it apps in one file without Node or Bun.
-* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API.
+* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
+  refuse an app that calls this package's `run`, and take no `.tsx` files. Start
+  a React app with `alu-node` or `alu-bun`, and again after a change.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each

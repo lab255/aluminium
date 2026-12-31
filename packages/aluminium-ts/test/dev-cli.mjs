@@ -157,6 +157,19 @@ export function devCliTests(test, cli) {
       dev.save('label.ts', "export const label = 'two';");
       await dev.until('version 2 in ');
     }, { linked: true })),
+    test('dev ends when there is no app to wait for, and says why', withDev("export const label = 'one';", [], async (dev) => {
+      // Nothing that is saved could start these: no version of them is known.
+      const none = join(dev.dir, 'none.ts');
+      dev.save('app.tsx', APP);
+      for (const [entry, why] of [[none, 'none.ts'], [join(dev.dir, 'app.tsx'), 'dev mode replaces .ts, .mts, .js and .mjs files']]) {
+        for (const mode of [['--headless'], []]) {
+          const { status, stdout, stderr } = spawnSync(process.execPath, [cli, 'dev', ...mode, entry], { encoding: 'utf8', env: PLAIN, timeout: 20_000 });
+          assert.deepEqual([status, stdout], [1, ''], stderr);
+          assert.ok(stderr.includes(why), stderr);
+          assert.equal(stderr.trimEnd().split('\n').length, 1, stderr);
+        }
+      }
+    })),
     test('dev waits for a first version that never ends to be repaired', withDev(
       'export const label = await new Promise(() => {});',
       ['--json', '--load-timeout', '300'],
