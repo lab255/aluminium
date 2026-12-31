@@ -261,13 +261,31 @@ run({ title: 'Counter' }, <Counter />);
         ui.click("add");
         assert_eq!(texts(&ui), ["19: 1", "add"]);
         assert_eq!(script.errors.messages(), [""; 0]);
-        let development = script
-            .runtime
-            .eval("String(Object.getOwnPropertyNames(globalThis).filter((n) => /react/i.test(n)))");
-        assert_eq!(development.as_deref(), Ok(""), "nothing global");
         let loaded = LOADED.take();
         assert!(loaded.contains(&"vendor.js".into()), "{loaded:?}");
         assert!(!loaded.contains(&"ours/refresh.js".into()), "{loaded:?}");
+    }
+
+    /// The development build renders twice in StrictMode, the other once.
+    #[test]
+    fn alu_run_has_the_production_build() {
+        let strict = "import { StrictMode } from 'react';
+import { run, Text } from '@able.online/aluminium-react';
+globalThis.renders = 0;
+const App = () => <Text>{(renders++, 'strict')}</Text>;
+run({ title: 'Strict' }, <StrictMode><App /></StrictMode>);
+";
+        let app = Project::new("strict", &[("app.tsx", strict)]);
+        let renders = |script: ScriptApp| {
+            let _ui = script.app.headless();
+            script.runtime.eval("renders")
+        };
+        assert_eq!(renders(app.load().expect("it loads")).as_deref(), Ok("1"));
+        #[cfg(feature = "dev")]
+        {
+            let script = crate::load_app_with_development_react(&app.0.join("app.tsx"));
+            assert_eq!(renders(script.expect("it loads")).as_deref(), Ok("2"));
+        }
     }
 
     #[test]

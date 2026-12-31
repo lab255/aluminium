@@ -719,6 +719,47 @@ test('a clean-up of old code reads what its module computes, and what it begins 
     assert.ok(app.log.includes('kept of new code'), app.log.join('\n'));
   }));
 
+test('a hook in a file that names no React, and is loaded before it, is known', () => {
+  const HOOK = 'export const box: any = {};\nexport const useIt = () => {\n  const [a] = box.useState(1);\n  return `it ${a}`;\n};\n';
+  const APP = `import { box, useIt } from './it.ts';
+import { useState } from 'react';
+import { Button, run } from '@able.online/aluminium-react';
+
+box.useState = useState;
+function App() {
+  const it = useIt();
+  const [n, setN] = useState(0);
+  return <Button label={\`\${it}, \${n}\`} onInvoke={() => setN(n + 1)} />;
+}
+run({ title: 'Hook' }, <App />);
+`;
+  return inDevMode({ 'app.tsx': APP, 'it.ts': HOOK }, async (app) => {
+    await app.do(click('it 1, 0'));
+    const kept = await app.edit('it.ts', '`it $', '`IT $');
+    assert.deepEqual([kept.runtimeErrors, kept.lost.remounted, app.texts()], [[], [], ['IT 1, 1']]);
+    // One hook more: App cannot go on with the state it has.
+    const anew = await app.edit('it.ts', '  return', '  box.useState(2);\n  return');
+    assert.deepEqual([anew.runtimeErrors, anew.lost.remounted, app.texts()], [[], ['<App>'], ['IT 1, 0']]);
+  });
+});
+
+test('in `alu`, what files told before React was loaded is that of the last version', async () => {
+  const late = await import('../../../crates/aluminium-js/src/react/late.js');
+  const Shown = () => {};
+  for (const mark of [0, 1, 2]) {
+    late.register(Shown, `it.ts of ${mark}`, mark);
+    assert.equal(late.sign(mark)(Shown, 'one hook'), Shown);
+  }
+  const told = [];
+  late.begin({
+    register: (type, id, mark) => told.push([id, mark]),
+    sign: () => (type, how) => (told.push(how), type),
+  });
+  assert.deepEqual(told, [['it.ts of 2', 2], 'one hook']);
+  late.register(Shown, 'another', 3);
+  assert.deepEqual(told.at(-1), ['another', 3], 'and what comes later is told at once');
+});
+
 test('what is thrown is no error: it is said', () =>
   inDevMode({ 'app.tsx': COUNTER }, async (app) => {
     for (const text of [COUNTER.replace('  return (', '  if (count) throw null;\n  return ('), `${COUNTER}throw null;\n`]) {
