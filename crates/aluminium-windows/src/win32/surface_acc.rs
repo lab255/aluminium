@@ -29,8 +29,10 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{AccessibilityAction, Mutation, Prop, WidgetId, WidgetKind};
 
+use super::asked::Bound;
 use super::state::WidgetData;
 use super::text::get_window_text;
+use super::uia_provider::gone;
 use super::util::key;
 use super::Win32Content;
 
@@ -91,9 +93,8 @@ pub(super) fn get_object(
         IAccessible::from_raw(raw)
     };
     let outer: IAccessible = DrawnControl {
-        hwnd: hwnd.0 as isize,
+        of: Bound::at(shared, hwnd)?,
         inner,
-        session: super::ui_thread::session_ref(shared),
     }
     .into();
     // SAFETY: the documented way to hand a server object to oleacc.
@@ -108,59 +109,43 @@ fn is_self(child: &VARIANT) -> bool {
 
 #[implement(IAccessible, Agile = false)]
 struct DrawnControl {
-    hwnd: isize,
-    inner: IAccessible,
     /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
     /// on.
-    session: super::ui_thread::SessionRef<Win32Content>,
+    of: Bound,
+    inner: IAccessible,
 }
 
 impl DrawnControl {
+    /// Do `f` with the surface as it is now. `None`: it is gone, though
+    /// another may have its window by now.
+    fn now<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&WidgetData) -> T + Send + 'static,
+    ) -> Option<T> {
+        let now = self.of.with(move |shared, _, id| {
+            let st = shared.state.try_borrow().map_err(|_| gone())?;
+            st.content.widgets.get(&id.0).map(f).ok_or_else(gone)
+        });
+        now.ok()
+    }
+
     /// The state the surface's own props give, and whether it takes the
     /// focus while it is unavailable, read live.
     fn own_state(&self) -> (u32, bool) {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let Ok(st) = shared.state.try_borrow() else {
-                return (0, false);
-            };
-            st.content
-                .widget_ids
-                .get(&key(HWND(hwnd as *mut _)))
-                .and_then(|id| st.content.widgets.get(&id.0))
-                .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
-        })
-        .unwrap_or_default()
-    }
-
-    /// Whether the surface can be pressed.
-    fn pressable(&self) -> bool {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let st = shared.state.try_borrow().ok()?;
-            let id = st.content.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
-            st.content.widgets.get(&id.0).map(pressable)
-        })
-        .flatten()
-        .unwrap_or(false)
+        self.now(|w| (own_state(w), w.reachable_disabled()))
+            .unwrap_or_default()
     }
 
     /// The text inside the surface, if that is what it is called by
     /// (`a11y::content_names`). Empty with no text inside: the standard
     /// object would then answer with a label beside the surface.
     fn content_name(&self) -> Option<String> {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let hwnd = HWND(hwnd as *mut _);
-            let unnamed = {
-                let st = shared.state.try_borrow().ok()?;
-                let id = st.content.widget_ids.get(&key(hwnd))?;
-                let w = st.content.widgets.get(&id.0)?;
-                super::a11y::content_names(w.kind, &w.a11y, w.clickable)
-            };
-            unnamed.then(|| text_inside(shared, hwnd))
-        })
-        .flatten()
+        let unnamed = self.now(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))?;
+        if !unnamed {
+            return None;
+        }
+        let text = |shared: &Rc<Win32Content>, hwnd, _| Ok(text_inside(shared, hwnd));
+        self.of.with(text).ok()
     }
 }
 
@@ -415,7 +400,7 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accSelection() }
     }
     fn get_accDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
-        if is_self(varchild) && self.pressable() {
+        if is_self(varchild) && self.now(pressable) == Some(true) {
             return Ok(BSTR::from(PRESS));
         }
         unsafe { self.inner.get_accDefaultAction(varchild) }
@@ -443,15 +428,12 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accHitTest(xleft, ytop) }
     }
     fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<()> {
-        if !is_self(varchild) || !self.pressable() {
+        if !is_self(varchild) || self.now(pressable) == Some(false) {
             // SAFETY: as above.
             return unsafe { self.inner.accDoDefaultAction(varchild) };
         }
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            super::asked::press(shared, HWND(hwnd as *mut _))
-        })
-        .ok_or_else(super::uia_provider::gone)?
+        self.of
+            .with(|shared, hwnd, id| super::asked::press(shared, hwnd, id))
     }
     fn put_accName(&self, varchild: &VARIANT, szname: &BSTR) -> windows::core::Result<()> {
         unsafe { self.inner.put_accName(varchild, szname) }

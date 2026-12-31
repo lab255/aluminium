@@ -182,7 +182,6 @@ pub(super) fn refuse_untold(
             // Nonzero: the arrows' control does not move.
             Some((code == UDN_DELTAPOS).then_some(LRESULT(1)))
         }
-        _ if msg == asked_message() => done,
         _ => None,
     }
 }

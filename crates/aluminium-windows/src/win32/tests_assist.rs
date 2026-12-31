@@ -9,7 +9,8 @@ use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AccessibilityRole, Event, Key, Modifiers, Mutation, Prop, WidgetId, WidgetKind,
+    AccessibilityRange, AccessibilityRole, Event, Key, Modifiers, Mutation, Prop, WidgetId,
+    WidgetKind,
 };
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
 
@@ -750,7 +751,7 @@ fn what_was_accepted_comes_or_nothing() {
             } else {
                 let shared = &driver.session().shared;
                 let role = super::uia_provider::Role::Heading;
-                let its = super::uia_provider::provider(shared, hwnd, role);
+                let its = super::uia_provider::provider(shared, hwnd, role).unwrap();
                 // SAFETY: a plain call on a live object (here and below).
                 let its = unsafe { its.GetPatternProvider(UIA_InvokePatternId) };
                 its.and_then(|its| its.cast()).expect("the pattern")
@@ -779,7 +780,7 @@ fn an_accepted_click_needs_a_clickable_surface() {
     for clickable in [false, true] {
         came(&mut driver);
         let shared = driver.session().shared.clone();
-        super::asked::press(&shared, hwnd).expect("it is taken");
+        super::asked::press(&shared, hwnd, id).expect("it is taken");
         set(&mut driver, id, Prop::Clickable(clickable));
         let expected = clickable.then_some(Event::Clicked { id });
         assert_eq!(came(&mut driver), Vec::from_iter(expected), "{clickable}");
@@ -824,7 +825,7 @@ fn a_dialog_that_came_and_went_makes_it_late() {
             driver.pump(SETTLE);
             driver.take_events();
             let shared = driver.session().shared.clone();
-            super::asked::ask(&shared, hwnd, one, what).expect("it is taken");
+            super::asked::ask(&shared, hwnd, one, |_| Ok(Some(what))).expect("it is taken");
             if what == What::Value(1.0) {
                 let range = aluminium_core::protocol::AccessibilityRange::new(2.0, 0.0, 5.0, 1.0);
                 let role = Prop::AccessibilityRole(AccessibilityRole::SpinButton);
@@ -907,7 +908,7 @@ fn another_widget_with_the_window_gets_nothing() {
     }
     let what = What::Action(Action::Select);
     assert_eq!(
-        refusal(super::asked::ask(&shared, hwnd, one, what)),
+        refusal(super::asked::ask(&shared, hwnd, one, |_| Ok(Some(what)))),
         refused
     );
     let number = super::asked::accept(&shared, one, what);
@@ -937,6 +938,236 @@ fn a_role_it_does_not_serve_ends_a_kept_pattern() {
     let refused = refusal(unsafe { its.Select() });
     assert_eq!(refused, Some(UIA_E_ELEMENTNOTAVAILABLE));
     assert_eq!(came(&mut driver), []);
+}
+
+/// Two of a kind, and a surface that can be over both.
+struct Kept {
+    driver: Win32TestDriver,
+    hwnd: HWND,
+    one: WidgetId,
+    two: WidgetId,
+    over: WidgetId,
+    /// What a client does with the object it has of the first.
+    act: Box<dyn Fn() -> Result<()>>,
+}
+
+const KINDS: [&str; 7] = [
+    "heading",
+    "check box",
+    "cell",
+    "row",
+    "number",
+    "choice",
+    "scroll view",
+];
+
+fn kept_of(kind: &'static str) -> Kept {
+    let driver = boot(move || {
+        let surface = |role, name: &str| {
+            let own = Surface::new().height(40.0).a11y_role(role);
+            own.a11y_label(name.to_string())
+        };
+        let make = |name: &str| -> View {
+            use AccessibilityRole::{Cell, Checkbox, Heading, ListItem, SpinButton};
+            match kind {
+                "heading" => surface(Heading, name).on_click(|| {}).into(),
+                "check box" => surface(Checkbox, name).on_click(|| {}).into(),
+                "cell" => surface(Cell, name).on_click(|| {}).into(),
+                "row" => surface(ListItem, name)
+                    .a11y_actions(|| Actions::SELECT, |_| {})
+                    .into(),
+                "number" => {
+                    let range = || AccessibilityRange::new(2.0, 0.0, 5.0, 1.0);
+                    surface(SpinButton, name).a11y_range(range, |_| {}).into()
+                }
+                "choice" => {
+                    let group = RadioGroup::new(["A", "B"]).a11y_label(name.to_string());
+                    ThemeScope::control_style(ControlStyle::Themed, group).into()
+                }
+                _ => Scroll::new(Surface::new().height(400.0))
+                    .height(60.0)
+                    .a11y_label(name.to_string())
+                    .into(),
+            }
+        };
+        let over = Surface::new().height(20.0).a11y_label("Over");
+        Column::new()
+            .child(make("One"))
+            .child(make("Two"))
+            .child(over)
+            .into()
+    });
+    let shared = driver.session().shared.clone();
+    let named = |name: &str| {
+        let st = shared.state.borrow();
+        let mut all = st.content.widgets.iter();
+        let found = all.find(|(_, w)| w.a11y.label == name);
+        WidgetId(*found.expect("a widget").0)
+    };
+    let [one, two, over] = ["One", "Two", "Over"].map(named);
+    let hwnd = driver.hwnd(one).unwrap();
+    let ranged = |pattern| {
+        let role = super::uia_provider::Role::Heading;
+        let its = super::uia_provider::provider(&shared, hwnd, role).unwrap();
+        // SAFETY: a plain call on a live object (here and below).
+        unsafe { its.GetPatternProvider(pattern) }.expect("the pattern")
+    };
+    let act: Box<dyn Fn() -> Result<()>> = match kind {
+        "heading" => {
+            let its: IInvokeProvider = ranged(UIA_InvokePatternId).cast().unwrap();
+            Box::new(move || unsafe { its.Invoke() })
+        }
+        "check box" | "cell" => {
+            let its = super::tests_states::own_acc(hwnd);
+            let own = windows::Win32::System::Variant::VARIANT::from(0);
+            Box::new(move || unsafe { its.accDoDefaultAction(&own) })
+        }
+        "row" => {
+            let its: ISelectionItemProvider = kept(&driver, hwnd, UIA_SelectionItemPatternId);
+            Box::new(move || unsafe { its.Select() })
+        }
+        "number" => {
+            let its: IRangeValueProvider = ranged(UIA_RangeValuePatternId).cast().unwrap();
+            Box::new(move || unsafe { its.SetValue(3.0) })
+        }
+        "choice" => {
+            let its = super::uia_choice::option(&shared, hwnd, 1);
+            Box::new(move || unsafe { its.Select() })
+        }
+        _ => {
+            let its = super::uia_scroll::provider(&shared, hwnd).expect("overlay bars");
+            let its: IScrollProvider = its.cast().unwrap();
+            Box::new(move || unsafe { its.SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0) })
+        }
+    };
+    Kept {
+        driver,
+        hwnd,
+        one,
+        two,
+        over,
+        act,
+    }
+}
+
+/// What came of what was asked for, with what a value comes to.
+fn done(driver: &mut Win32TestDriver) -> Vec<Event> {
+    driver.pump(SETTLE);
+    let mut events = driver.take_events();
+    events.retain(|e| {
+        matches!(
+            e,
+            Event::Clicked { .. }
+                | Event::AccessibilityAction { .. }
+                | Event::AccessibilityAdjusted { .. }
+                | Event::Pointer(_)
+        )
+    });
+    events
+}
+
+/// Asked for while a dialog is over it, or while it is disabled, whatever acts
+/// is refused at once: nothing comes of it when that is over before a message
+/// is read.
+#[test]
+fn what_is_out_of_reach_is_refused_at_once() {
+    let _serial = serial();
+    let off = Some(UIA_E_ELEMENTNOTENABLED);
+    for kind in KINDS.into_iter().filter(|kind| *kind != "scroll view") {
+        for covered in [true, false] {
+            let what = format!("{kind}, covered: {covered}");
+            let mut on = kept_of(kind);
+            let out = |on: &mut Kept, is: bool| match covered {
+                true => set(&mut on.driver, on.over, Prop::Modal(is)),
+                false => set(&mut on.driver, on.one, Prop::Enabled(!is)),
+            };
+            done(&mut on.driver);
+            out(&mut on, true);
+            assert_eq!(refusal((on.act)()), off, "{what}");
+            out(&mut on, false);
+            assert_eq!(done(&mut on.driver), [], "{what}");
+            (on.act)().expect("it is taken");
+            assert!(!done(&mut on.driver).is_empty(), "{what}");
+        }
+    }
+}
+
+/// The window a client's object is of has another widget by now, one of the
+/// same kind: the object is of nothing.
+#[test]
+fn a_kept_object_does_nothing_to_another_widget() {
+    let _serial = serial();
+    for kind in KINDS {
+        let mut on = kept_of(kind);
+        let shared = on.driver.session().shared.clone();
+        let is = |id: WidgetId| {
+            let mut st = shared.state.borrow_mut();
+            st.content.widget_ids.insert(super::util::key(on.hwnd), id);
+        };
+        done(&mut on.driver);
+        is(on.two);
+        let refused = refusal((on.act)());
+        is(on.one);
+        assert_eq!(refused, Some(UIA_E_ELEMENTNOTAVAILABLE), "{kind}");
+        assert_eq!(done(&mut on.driver), [], "{kind}");
+        (on.act)().expect("it is taken");
+        let came = done(&mut on.driver);
+        assert!(!came.is_empty() || kind == "scroll view", "{kind}");
+    }
+}
+
+/// What was accepted of a role is not done to one that has no such thing,
+/// though the rest of what it offers is still there.
+#[test]
+fn a_changed_role_ends_what_was_accepted() {
+    let _serial = serial();
+    use AccessibilityRole::{Button, Checkbox, Slider};
+    for (kind, role, stays) in [
+        ("row", Slider, false),
+        ("row", Button, true),
+        ("number", Checkbox, false),
+        ("number", Slider, true),
+        // Any role is pressed.
+        ("heading", Checkbox, true),
+    ] {
+        let mut on = kept_of(kind);
+        done(&mut on.driver);
+        (on.act)().expect("it is taken");
+        set(&mut on.driver, on.one, Prop::AccessibilityRole(role));
+        let came = done(&mut on.driver);
+        assert_eq!(!came.is_empty(), stays, "{kind}, {role:?}: {came:?}");
+    }
+}
+
+/// A request goes with its message: also with one that comes while nothing can
+/// be told, or that cannot be sent as the queue is full.
+#[test]
+fn no_request_stays_behind() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
+    let _serial = serial();
+    let mut on = kept_of("row");
+    let shared = on.driver.session().shared.clone();
+    done(&mut on.driver);
+    let what = What::Action(Action::Select);
+    let number = super::asked::accept(&shared, on.one, what);
+    assert_eq!(shared.requests.count(), 1);
+    {
+        let _held = shared.state.borrow_mut();
+        send(on.hwnd, super::window::asked_message(), number, 0);
+    }
+    assert_eq!(shared.requests.count(), 0, "it came");
+    // SAFETY: messages of no meaning to a live window of this thread.
+    let post = || unsafe { PostMessageW(Some(on.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+    let posted = (0..100_000).take_while(|_| post().is_ok()).count();
+    assert!(posted < 100_000, "the queue takes no more at some time");
+    assert!((on.act)().is_err(), "it cannot be sent");
+    assert_eq!(shared.requests.count(), 0, "it was not sent");
+    assert_eq!(done(&mut on.driver), []);
+    (on.act)().expect("there is room again");
+    assert_eq!(shared.requests.count(), 1);
+    assert_eq!(done(&mut on.driver).len(), 1);
+    assert_eq!(shared.requests.count(), 0);
 }
 
 /// A group that only offers an action is something: its text does not stand in

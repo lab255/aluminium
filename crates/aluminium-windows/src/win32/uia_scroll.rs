@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
+use super::asked::Bound;
 use super::frames::{scroll_to, snapshot_scroll};
-use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::uia_provider::gone;
 use super::util::{key, text_variant as text};
 use super::Win32Content;
@@ -41,8 +41,7 @@ use windows::Win32::UI::Accessibility::{
 /// the view on the UI thread (`ui_thread.rs`).
 #[implement(IRawElementProviderSimple, IScrollProvider, Agile = false)]
 struct ScrollProvider {
-    hwnd: isize,
-    session: SessionRef<Win32Content>,
+    of: Bound,
 }
 
 /// A scroll view's state as UIA reports it.
@@ -119,23 +118,16 @@ fn scroll_id(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
 }
 
 impl ScrollProvider {
-    fn hwnd(&self) -> HWND {
-        HWND(self.hwnd as *mut _)
-    }
-
     /// Run `f` with the view on the UI thread: `Err` if the window or the
     /// session is gone, or the view is not a scroll view now.
     fn with_view<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Rc<Win32Content>, WidgetId) -> Option<T> + Send + 'static,
     ) -> Result<T> {
-        let hwnd = self.hwnd;
-        on_ui(self.session, self.hwnd(), move |shared| {
-            let id = scroll_id(shared, HWND(hwnd as *mut _))?;
-            f(shared, id)
+        self.of.with(move |shared, hwnd, _| {
+            let id = scroll_id(shared, hwnd).ok_or_else(gone)?;
+            f(shared, id).ok_or_else(gone)
         })
-        .flatten()
-        .ok_or_else(gone)
     }
 
     fn position(&self) -> Result<Position> {
@@ -188,7 +180,7 @@ impl IRawElementProviderSimple_Impl for ScrollProvider_Impl {
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         // SAFETY: the window is live while UIA queries its provider.
-        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+        unsafe { UiaHostProviderFromHwnd(self.of.hwnd()) }
     }
 }
 
@@ -259,6 +251,15 @@ pub(super) fn is_overlay_scroll(shared: &Win32Content, hwnd: HWND) -> bool {
         .is_some_and(|w| w.kind == WidgetKind::Scroll && !w.classic_bars)
 }
 
+/// The provider of overlay scroll view `hwnd`; `None` for another window.
+pub(super) fn provider(shared: &Rc<Win32Content>, hwnd: HWND) -> Option<IRawElementProviderSimple> {
+    if !is_overlay_scroll(shared, hwnd) {
+        return None;
+    }
+    let of = Bound::at(shared, hwnd)?;
+    Some(ScrollProvider { of }.into())
+}
+
 /// Answer `WM_GETOBJECT` for an overlay scroll view: its provider for
 /// UIA's root-object request, `None` for any other object.
 pub(super) fn get_object(
@@ -267,14 +268,10 @@ pub(super) fn get_object(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    if lparam.0 as i32 != UiaRootObjectId || !is_overlay_scroll(shared, hwnd) {
+    if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let provider: IRawElementProviderSimple = ScrollProvider {
-        hwnd: hwnd.0 as isize,
-        session: session_ref(shared),
-    }
-    .into();
+    let provider = provider(shared, hwnd)?;
     // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
 }

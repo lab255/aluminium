@@ -31,9 +31,8 @@ use aluminium_core::protocol::{
 };
 
 use super::a11y::effectively_hidden;
-use super::asked::What;
+use super::asked::{refused, Bound, What};
 use super::state::WidgetData;
-use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::uia_provider::gone;
 use super::util::{key, text_variant as text};
 use super::Win32Content;
@@ -54,12 +53,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_SelectionItem_ElementRemovedFromSelectionEventId, UIA_SelectionItem_ElementSelectedEventId,
     UiaClientsAreListening, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
     UiaRaiseAutomationPropertyChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
-    UIA_CONTROLTYPE_ID, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    UIA_CONTROLTYPE_ID, UIA_E_INVALIDOPERATION, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 
-/// The surface `hwnd` of a session: plain data, read on the UI thread
-/// (`ui_thread.rs`) by each call, whichever thread COM makes it on.
+/// The surface it was made for, read on the UI thread by each call, whichever
+/// thread COM makes it on.
 #[implement(
     IRawElementProviderSimple,
     IInvokeProvider,
@@ -67,10 +65,7 @@ use windows::Win32::UI::Accessibility::{
     Agile = false
 )]
 struct Acted {
-    hwnd: isize,
-    /// The surface it was made for.
-    id: WidgetId,
-    session: SessionRef<Win32Content>,
+    of: Bound,
 }
 
 /// What it reports, read from its widget.
@@ -79,9 +74,6 @@ struct Read {
     actions: AccessibilityActions,
     clickable: bool,
     enabled: bool,
-    /// The user may act on it now (`set_aside::may_change`): it is enabled,
-    /// too, as the window of a disabled surface that is served is disabled.
-    reachable: bool,
     selected: bool,
     focusable: bool,
     name: String,
@@ -103,20 +95,18 @@ fn control_type(role: Option<AccessibilityRole>, clickable: bool) -> Option<UIA_
     }
 }
 
-fn served(w: &WidgetData) -> bool {
+/// Whether this provider is the surface's: it alone has what selects.
+pub(super) fn served(w: &WidgetData) -> bool {
     w.kind == WidgetKind::Surface
         && !w.a11y.actions.is_empty()
         && control_type(w.a11y.role, w.clickable).is_some()
 }
 
-/// Read surface `id`, if `hwnd` is still its window and the provider still
-/// serves its role (on the UI thread).
+/// Read surface `id`, whose window `hwnd` is, if the provider still serves its
+/// role (on the UI thread).
 fn read(shared: &Win32Content, hwnd: HWND, id: WidgetId) -> Option<Read> {
     let (mut found, unnamed) = {
         let st = shared.state.try_borrow().ok()?;
-        if st.content.widget_ids.get(&key(hwnd)) != Some(&id) {
-            return None;
-        }
         let w = st.content.widgets.get(&id.0)?;
         let a = &w.a11y;
         let found = Read {
@@ -124,7 +114,6 @@ fn read(shared: &Win32Content, hwnd: HWND, id: WidgetId) -> Option<Read> {
             actions: a.actions,
             clickable: w.clickable,
             enabled: a.themed.enabled,
-            reachable: super::set_aside::may_change(shared, hwnd),
             selected: a.selected,
             focusable: w.focusable && a.themed.enabled,
             name: a.label.clone(),
@@ -141,10 +130,6 @@ fn read(shared: &Win32Content, hwnd: HWND, id: WidgetId) -> Option<Read> {
     Some(found)
 }
 
-fn refused(code: u32) -> windows::core::Error {
-    windows::core::HRESULT(code as i32).into()
-}
-
 impl Read {
     /// Whether it has the pattern that selects.
     fn selects(&self) -> bool {
@@ -152,57 +137,40 @@ impl Read {
             || self.actions.contains(AccessibilityActions::SELECT)
             || self.actions.contains(AccessibilityActions::EXTEND)
     }
-
-    /// `Err`: the user may not act on it now.
-    fn may_act(&self) -> Result<()> {
-        if self.reachable {
-            Ok(())
-        } else {
-            Err(refused(UIA_E_ELEMENTNOTENABLED))
-        }
-    }
 }
 
 impl Acted {
-    fn hwnd(&self) -> HWND {
-        HWND(self.hwnd as *mut _)
-    }
-
     /// Do `f` with what the surface is now, on the UI thread. `Err`: it is
-    /// gone, though another widget may have its window by now, or it has a role
-    /// that this provider does not serve.
+    /// gone, or it has a role that this provider does not serve.
     fn with<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&Win32Content, HWND, Read) -> Result<T> + Send + 'static,
+        f: impl FnOnce(&Win32Content, HWND, WidgetId, Read) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let (hwnd, id) = (self.hwnd, self.id);
-        on_ui(self.session, self.hwnd(), move |shared| {
-            let hwnd = HWND(hwnd as *mut _);
+        self.of.with(move |shared, hwnd, id| {
             let now = read(shared, hwnd, id).ok_or_else(gone)?;
-            f(shared, hwnd, now)
+            f(shared, hwnd, id, now)
         })
-        .ok_or_else(gone)?
     }
 
     fn read(&self) -> Result<Read> {
-        self.with(|_, _, now| Ok(now))
+        self.with(|_, _, _, now| Ok(now))
     }
 
     /// Ask for `action`. Where it is offered it is asked for whatever the
     /// surface shows: what was asked for before may be on its way still, and
     /// the core judges it as its turn comes. Where it is not, a surface that is
     /// `already` so has what the client wants (a selection of one).
-    fn ask(&self, action: AccessibilityAction, already: fn(&Read) -> bool) -> Result<()> {
-        let id = self.id;
-        self.with(move |shared, hwnd, now| {
-            now.may_act()?;
-            if now.actions.offers(action) {
-                super::asked::ask(shared, hwnd, id, What::Action(action))
-            } else if already(&now) {
-                Ok(())
-            } else {
-                Err(refused(UIA_E_INVALIDOPERATION))
-            }
+    fn ask(&self, action: AccessibilityAction, already: fn(bool) -> bool) -> Result<()> {
+        self.with(move |shared, hwnd, id, _| {
+            super::asked::ask(shared, hwnd, id, |w| {
+                if w.a11y.actions.offers(action) {
+                    Ok(Some(What::Action(action)))
+                } else if already(w.a11y.selected) {
+                    Ok(None)
+                } else {
+                    Err(refused(UIA_E_INVALIDOPERATION))
+                }
+            })
         })
     }
 }
@@ -253,16 +221,13 @@ impl IRawElementProviderSimple_Impl for Acted_Impl {
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         // SAFETY: the window is live while UIA queries its provider.
-        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+        unsafe { UiaHostProviderFromHwnd(self.of.hwnd()) }
     }
 }
 
 impl IInvokeProvider_Impl for Acted_Impl {
     fn Invoke(&self) -> Result<()> {
-        self.with(|shared, hwnd, now| {
-            now.may_act()?;
-            super::asked::press(shared, hwnd)
-        })
+        self.with(|shared, hwnd, id, _| super::asked::press(shared, hwnd, id))
     }
 }
 
@@ -273,12 +238,12 @@ impl ISelectionItemProvider_Impl for Acted_Impl {
     }
 
     fn AddToSelection(&self) -> Result<()> {
-        self.ask(AccessibilityAction::AddToSelection, |now| now.selected)
+        self.ask(AccessibilityAction::AddToSelection, |selected| selected)
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {
-        self.ask(AccessibilityAction::RemoveFromSelection, |now| {
-            !now.selected
+        self.ask(AccessibilityAction::RemoveFromSelection, |selected| {
+            !selected
         })
     }
 
@@ -307,9 +272,7 @@ pub(super) fn provider_of(
     id: WidgetId,
 ) -> IRawElementProviderSimple {
     Acted {
-        hwnd: hwnd.0 as isize,
-        id,
-        session: session_ref(shared),
+        of: Bound::new(shared, hwnd, id),
     }
     .into()
 }

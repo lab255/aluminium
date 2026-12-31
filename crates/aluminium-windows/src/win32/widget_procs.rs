@@ -201,6 +201,11 @@ pub(super) fn handle_surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // First: it may come while the state is borrowed.
+    if msg == super::window::asked_message() {
+        super::asked::arrived(shared, hwnd, wparam.0);
+        return Some(LRESULT(0));
+    }
     if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
         return Some(result);
     }
@@ -223,10 +228,6 @@ pub(super) fn handle_surface_message(
     }
     if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
-    }
-    if msg == super::window::asked_message() {
-        super::asked::arrived(shared, hwnd, wparam.0);
-        return Some(LRESULT(0));
     }
     match msg {
         // The focus visual of a focusable surface (keyboard cues shown or
