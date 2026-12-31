@@ -26,6 +26,38 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 });
 ```
 
+## Install
+
+> **Not published yet.** These commands do not work before the first release.
+> Until then use [this repository](#node-and-bun).
+
+On Node 22.18 or later, or on Bun 1.2 or later:
+
+```sh
+npm install @able.online/aluminium @able.online/aluminium-node
+npx alu-node run app.ts
+```
+
+```sh
+bun add @able.online/aluminium @able.online/aluminium-bun
+bunx alu-bun run app.ts
+```
+
+The name is `@able.online/aluminium`: `aluminium` on npm is a package of
+somebody else. For React see [REACT.md](REACT.md#getting-started). `alu` has the
+module built in and needs no package.
+
+| System | Processors | The oldest it is for |
+|---|---|---|
+| macOS | arm64, x64 | macOS 14, or what your Node or Bun needs; tested on 15 and 26 |
+| Linux with glibc | x64, arm64 | Ubuntu 24.04, Debian 13, Fedora 40: GTK 4.14, libadwaita 1.5, WebKitGTK 6.0 and glibc 2.35 |
+| Windows | x64, arm64 | what your Node or Bun needs |
+
+On Linux the system has to have those libraries: `apt install libgtk-4-1
+libadwaita-1-0 libwebkitgtk-6.0-4` on Debian and Ubuntu, `dnf install gtk4
+libadwaita webkitgtk6.0` on Fedora. There is no library for musl, as in Alpine. The library is an optional dependency of the host's
+package: with `--omit=optional` it is missing, and the host says so.
+
 ## What `alu run app.ts` does
 
 Three steps, all in-process and on the main thread:
@@ -1394,6 +1426,16 @@ package, then, in a checkout of this repository, the newest of a staged
 copy in `npm/<key>/` and Cargo's `target/{debug,release}` build. CI builds
 and stages the libraries on macOS, Linux and Windows and uploads them as
 `prebuilt-<os>`; the packages are not published yet.
+
+`node packages/scripts/stage.mjs pack <dir>` writes the tarballs, and
+`packages/scripts/test/install.test.mjs` installs them with npm and Bun into an
+empty project and uses them there. The workflow "npm release"
+(`.github/workflows/npm-release.yml`), started by hand with a version and a
+tag, builds all six platforms, does the same with the tarballs on each, and
+leaves them as an artifact. There the test runs with `--windows`: a signals
+and a React app, on Node and on Bun, open a real window from the installed
+packages, the system lists it by its title, and the app ends with 0. The
+workflow has no step that publishes.
 
 On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should

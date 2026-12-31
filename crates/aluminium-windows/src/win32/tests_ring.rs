@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetClientRect, IsWindowVisible, WindowFromPoint,
 };
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
+use super::palette::high_contrast;
 use super::tests::{screen_rect, serial, SETTLE};
 use super::tests_buttons::{on_screen, Shot};
 use super::tests_primitives::focus_cues;
@@ -45,9 +45,9 @@ fn with_role(driver: &Win32TestDriver, role: AccessibilityRole) -> Vec<WidgetId>
     let st = driver.session().shared.state.borrow();
     let ids = driver.widgets().into_iter();
     let mut found: Vec<WidgetId> = ids
-        .filter(|id| st.widgets[&id.0].a11y.role == Some(role))
+        .filter(|id| st.content.widgets[&id.0].a11y.role == Some(role))
         .collect();
-    found.sort_by_key(|id| screen_rect(st.widgets[&id.0].hwnd).top);
+    found.sort_by_key(|id| screen_rect(st.content.widgets[&id.0].hwnd).top);
     found
 }
 
@@ -395,7 +395,7 @@ fn the_ring_goes_with_the_focus_to_another_window() {
         let st = driver.session().shared.state.borrow();
         *boxes
             .iter()
-            .find(|id| st.widgets[&id.0].window == w)
+            .find(|id| st.content.widgets[&id.0].window == w)
             .unwrap()
     };
     for (step, (on, off)) in [(W, TWO), (TWO, W), (W, TWO), (TWO, W)]

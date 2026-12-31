@@ -13,17 +13,14 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{AluError, UiCore};
 
+use super::dialogs::PendingDialog;
+use super::line::Content;
+use super::palette::Palette;
+use crate::logic::WheelAccumulator;
 use crate::skipped::SkippedWidgets;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
-use windows::Win32::Graphics::Imaging::IWICImagingFactory;
-use windows::Win32::UI::Accessibility::IAccPropServices;
-
-use super::appearance::Palette;
-use super::dialogs::PendingDialog;
-use super::images::CachedImage;
-use crate::logic::WheelAccumulator;
 
 // ---------------------------------------------------------------------------
 // Controller state
@@ -40,9 +37,6 @@ pub(super) struct WindowData {
     /// The descendant that had keyboard focus when the window was last
     /// deactivated; focus returns to it on reactivation.
     pub(super) last_focus: HWND,
-    /// The window's tooltip control (`tooltip.rs`), created on first use;
-    /// null until then.
-    pub(super) tooltip: HWND,
     /// The requested appearance (`CreateWindow`, then `SetWindowAppearance`).
     pub(super) appearance: WindowAppearance,
     /// The effective appearance last reported; `None` before the first.
@@ -349,25 +343,35 @@ impl Default for ThemedState {
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
+    pub(super) shell: ShellState,
+    pub(super) content: ContentState,
+}
+
+/// The windows and what is around their content: the shell's half.
+pub(super) struct ShellState {
     pub(super) windows: HashMap<u32, WindowData>,
     /// HWND -> WindowId reverse lookup.
     pub(super) window_ids: HashMap<isize, WindowId>,
-    pub(super) widgets: HashMap<u64, WidgetData>,
-    /// HWND -> WidgetId reverse lookup.
-    pub(super) widget_ids: HashMap<isize, WidgetId>,
-    /// The surfaces with `Prop::Modal`, shown or not.
-    pub(super) modals: std::collections::HashSet<u64>,
-    /// The controls' fonts, deleted when the state drops: any control that
-    /// used them is destroyed by then.
-    pub(super) fonts: super::fonts::FontCache,
-    /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
-    pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
     pub(super) timer_hwnd: HWND,
     /// The session's hidden top-level window, which receives the
     /// broadcasts a message-only window does not (`lifecycle.rs`); null if
     /// it could not be created.
     pub(super) broadcast_hwnd: HWND,
+    /// Requests the backend refused, with the reason, each logged once
+    /// (`chrome::note`).
+    pub(super) notes: Vec<String>,
+    /// Windows this session created and has since closed.
+    pub(super) closed_windows: std::collections::HashSet<u32>,
+}
+
+/// The widgets: the content's half.
+pub(super) struct ContentState {
+    pub(super) widgets: HashMap<u64, WidgetData>,
+    /// HWND -> WidgetId reverse lookup.
+    pub(super) widget_ids: HashMap<isize, WidgetId>,
+    /// The surfaces with `Prop::Modal`, shown or not.
+    pub(super) modals: std::collections::HashSet<u64>,
     /// Widgets that were not created natively (unknown `NativeParent`);
     /// mutations addressed to them are dropped in `apply_batch`.
     pub(super) skipped: SkippedWidgets,
@@ -398,16 +402,6 @@ pub(super) struct State {
     pub(super) restack: std::collections::HashSet<NativeParent>,
     /// How many times a parent's overlaps were recomputed (for tests).
     pub(super) stack_passes: u64,
-    /// Requests the backend refused, with the reason, each logged once
-    /// (`chrome::note`).
-    pub(super) notes: Vec<String>,
-    /// Windows this session created and has since closed.
-    pub(super) closed_windows: std::collections::HashSet<u32>,
-    /// Owned brushes of the light and dark window colours and the dark
-    /// control colour (`appearance.rs`).
-    pub(super) light_face_brush: HBRUSH,
-    pub(super) dark_face_brush: HBRUSH,
-    pub(super) dark_control_brush: HBRUSH,
     /// Brushes of other colours controls lie on, by `COLORREF`
     /// (`behind::brush_behind`). Owned.
     pub(super) brushes: std::cell::RefCell<HashMap<u32, HBRUSH>>,
@@ -415,6 +409,8 @@ pub(super) struct State {
     pub(super) shadowed: HashMap<NativeParent, BTreeSet<u64>>,
     /// What the surfaces shown over other content cover (`behind.rs`).
     pub(super) snapshots: super::behind::Snapshots,
+    /// Each window's tooltip control (`tooltip.rs`), made on first use.
+    pub(super) tooltips: HashMap<u32, HWND>,
     /// What each drawn table paints behind its hosted cells, by table
     /// (`behind.rs`): written as its body paints.
     pub(super) cell_fills: HashMap<u64, CellFills>,
@@ -431,23 +427,11 @@ pub(super) struct CellFills {
 
 impl Drop for State {
     fn drop(&mut self) {
-        for (_, brush) in self.brushes.borrow_mut().drain() {
-            // SAFETY: as below.
+        for (_, brush) in self.content.brushes.borrow_mut().drain() {
+            // SAFETY: owned brushes; every window that painted with them is
+            // gone.
             unsafe {
                 let _ = DeleteObject(brush.into());
-            }
-        }
-        for brush in [
-            self.light_face_brush,
-            self.dark_face_brush,
-            self.dark_control_brush,
-        ] {
-            if !brush.0.is_null() {
-                // SAFETY: owned brushes; every window that painted with
-                // them is gone.
-                unsafe {
-                    let _ = DeleteObject(brush.into());
-                }
             }
         }
     }
@@ -461,24 +445,18 @@ impl Drop for State {
 /// runs on the one UI thread.
 pub(super) struct Shared {
     pub(super) core: UiCore,
-    pub(super) hinstance: HINSTANCE,
     pub(super) state: RefCell<State>,
-    /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
-    /// synchronous `EN_CHANGE` echo is not reported back to the core.
-    pub(super) suppress: Cell<u32>,
-    /// The widgets, and the windows of theirs, that a curve cut when they last
-    /// painted (`clipping.rs`).
-    pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
-    /// Windows are being printed into a snapshot (`behind.rs`).
-    pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
     /// Above zero while a field handles `WM_KILLFOCUS`
-    /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
+    /// ([`Hold`](super::line::Hold)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
-    /// The events to deliver, each with when it was queued.
-    pub(super) pending: RefCell<VecDeque<(super::set_aside::Began, Event)>>,
+    /// A turn was asked for meanwhile, and refused: it comes after.
+    pub(super) turn_refused: Cell<bool>,
+    /// The events to deliver, each with when it was queued, and the keys
+    /// that wait among them.
+    pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -494,19 +472,6 @@ pub(super) struct Shared {
     pub(super) panic: RefCell<Option<String>>,
     /// First fatal error hit inside the message loop; returned by `run`.
     pub(super) error: RefCell<Option<AluError>>,
-    /// WIC factory for `Image` decoding, created on first use (COM is
-    /// initialized then too — nothing else here needs it).
-    pub(super) wic: RefCell<Option<IWICImagingFactory>>,
-    /// Decoded images by path, shared by every `Image` showing that file
-    /// and reused when a frame changes size (`images.rs`).
-    pub(super) images: RefCell<HashMap<String, CachedImage>>,
-    /// The batch's transaction and the running animations.
-    pub(super) transactions: RefCell<super::transactions::Transactions>,
-    /// Direct2D, created on first use (`draw.rs`).
-    pub(super) d2d: RefCell<Option<super::draw::D2d>>,
-    /// The DPI the text measurer measures at, shared with it: the DPI of the
-    /// most recently created or rescaled window.
-    pub(super) measure_dpi: Rc<Cell<u32>>,
     /// When `Some`, every event delivered to the core is recorded here (the
     /// test driver reads it).
     pub(super) event_log: RefCell<Option<Vec<Event>>>,
@@ -518,42 +483,14 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
-    /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
-    pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
-    /// The modal surfaces that came (`set_aside.rs`).
-    pub(super) came: super::set_aside::Came,
-    /// The widget whose press the app did not hear of, as a dialog came over
-    /// it first: nor does it hear that the press is taken away.
-    pub(super) unheard_press: Cell<Option<WidgetId>>,
-    /// The window with the focus that `set_aside::keep_in_reach` found in
-    /// order, until the next batch.
-    pub(super) focus_seen: Cell<Option<isize>>,
-    /// Where the focused list shows its focus visual (`list_focus.rs`).
-    pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
-    /// The window of a checkbox's, switch's or radio button's focus ring, while
-    /// one shows.
-    pub(super) ring_window: RefCell<Option<super::ring_window::Shown>>,
-    /// The strips of hosted cells' windows that the ring of their row needs
-    /// (`list_focus::set_host_strips`), by widget.
-    pub(super) host_strips: RefCell<HashMap<u64, Vec<super::list_focus::Px>>>,
-    /// What the curves they lie in cut from the windows of the editors
-    /// (`clipping::cut_editors`), by widget and window.
-    pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
-    /// The focus ring last painted from a theme (`draw::Ring::of`).
-    pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
+    /// What the app asked the focus for and the content could not give it yet
+    /// (`focus::try_again`).
+    pub(super) focus_wish: Cell<Option<super::focus::Wish>>,
+    /// The modal surfaces that came.
+    pub(super) came: super::modals::Came,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
-    /// The size of the font the core measures text with when a widget sets
-    /// none: the installed metrics' body font. Widgets start with it.
-    pub(super) body_size: f32,
-    /// The accessibility annotation service, created on first use
-    /// (`a11y.rs`).
-    pub(super) acc_props: RefCell<Option<IAccPropServices>>,
-    /// COM, initialized for the session's long-lived interfaces (`wic`,
-    /// `acc_props`) on first use and uninitialized after they are released
-    /// when the session ends.
-    pub(super) com: RefCell<Option<super::util::ComGuard>>,
     /// The system appearance the test driver stands in for the setting
     /// (`appearance.rs`); `None` reads the system's.
     pub(super) system_override: Cell<Option<Appearance>>,
@@ -589,13 +526,27 @@ pub(super) struct Shared {
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,
     pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
-    /// The Appliance kinds: web views, log views, tray icons and the app
-    /// services (`appliance.rs`).
+    /// The Appliance services: tray icons and the app's (`appliance.rs`).
     pub(super) appliance: super::appliance::Appliance,
-    /// The tables (`table/`).
-    pub(super) tables: RefCell<super::table::Tables>,
-    /// The cell grids (`cell_grid/`).
-    pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
+    /// See [`Shared::content`].
+    pub(super) content: RefCell<Option<Rc<dyn Content>>>,
+    /// What the windows and the widgets both use. Dropped last.
+    pub(super) kit: Rc<super::kit::Kit>,
+}
+
+impl Shared {
+    /// What is inside the windows. There from before the first window until
+    /// after the last.
+    pub(super) fn content(&self) -> Rc<dyn Content> {
+        let content = self.content.borrow().clone();
+        content.expect("the content is there as long as there are windows")
+    }
+}
+
+impl AsRef<Shared> for Shared {
+    fn as_ref(&self) -> &Shared {
+        self
+    }
 }
 
 impl WidgetData {

@@ -28,16 +28,27 @@ An app uses one of the two for its views.
 
 ## Getting started
 
-The package is not on npm yet: use it from this repository.
+> **Not published yet.** This does not work before the first release:
+
+```sh
+npm install @able.online/aluminium @able.online/aluminium-react @able.online/aluminium-node react
+npm install --save-dev typescript @types/react
+```
+
+On Bun take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`.
+[TYPESCRIPT.md](TYPESCRIPT.md#install) says which systems there are libraries for.
+
+Until then use it from this repository:
 
 ```sh
 npm ci --prefix packages/aluminium-react
 cargo build -p aluminium-node -p aluminium-capi   # the core, for Node and Bun
 ```
 
-The versions of `react`, `react-reconciler` and `scheduler` are pinned
-exactly, because a renderer uses parts of React that change between minor
-releases. An app depends on the `react` version that is this package's peer.
+An app may have any patch release of React 19.3. A renderer uses parts of React
+that change between minor releases, so `react-reconciler` and `scheduler` are
+pinned exactly, and another minor version of React needs a new version of this
+package.
 
 **On Bun** a `.tsx` file runs as it is:
 
@@ -75,7 +86,8 @@ does not run React yet.
 
 The examples are in `packages/aluminium-react/examples`, each the twin of one
 in `examples/`: `counter.tsx`, `temperature.tsx` (a form) and
-`showcase-notes.tsx` (a whole app: commands, toolbar, dialogs, alerts, toasts).
+`showcase-notes.tsx` (a whole app: lists, commands, toolbar, dialogs, alerts,
+toasts).
 
 ## Windows
 
@@ -145,7 +157,7 @@ elements such as `<button>`.
   changes. An error boundary catches it; without one the window is left empty and
   the error is reported.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
-  (`append` of a `LogView`, `reload` of a `WebView`). `autoFocus` gives the
+  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List`). `autoFocus` gives the
   component the keyboard when it is first shown.
   Once the component is gone, a call on a handle that the app still has does
   nothing.
@@ -209,10 +221,10 @@ Without the key, React uses the same component for the next record. Its
 `useState` still holds the draft of the one before. And as the app hears of
 events a little after they happen, **a late event of the old record can reach
 the new one**: the user types into note A, the app switches to note B before it
-hears of that, and B's handler is called with A's text. Aluminium does not
-guard against it yet, here or in the signals API. A rule for that is
-planned; the key is right with it too. With the key, the old
-component's late events find nothing and are dropped.
+hears of that, and B's handler is called with A's text. With the key, the old
+component's late events find nothing and are dropped. Only the app knows which
+record a component shows, so the key is the way to say it, here and in the
+signals API.
 
 After an `await`, act on the record that was asked about (`note.id` from
 before it), not on what is selected by then.
@@ -220,6 +232,129 @@ before it), not on what is selected by then.
 **React compares keys as text**: `key={42}` and `key="42"` are the same. In the
 signals API they are two. If records of two kinds share a list, put the kind in
 the key: ``key={`folder-${id}`}``.
+
+### Lists
+
+`<List>` shows rows from data. A row is no component: `row` says what is shown
+of an item, as text and an icon. That is why ten thousand rows are no trouble.
+
+```tsx
+import { useState } from 'react';
+import { Button, List } from '@able.online/aluminium-react';
+
+interface Song { id: number; title: string; artist: string; liked: boolean }
+
+const songId = (song: Song) => song.id;
+
+export function Songs({ songs, like }: { songs: readonly Song[]; like: (id: number) => void }) {
+  const [current, setCurrent] = useState<number | null>(null);
+  return (
+    <List
+      label="Songs"
+      buildRows="visible"
+      items={songs}
+      rowKey={songId}
+      row={(song) => ({ title: song.title, subtitle: song.artist })}
+      accessory={(song) => <Button label={song.liked ? 'Unlike' : 'Like'} onInvoke={() => like(song.id)} />}
+      selection={current}
+      onSelect={setCurrent}
+    />
+  );
+}
+```
+
+Its props are those of [the signals API](TYPESCRIPT.md#lists-and-tables), but
+for these:
+
+| Signals | React |
+|---|---|
+| `key` | `rowKey`, as `key` is React's own |
+| `accessory` in what `row` returns | the prop `accessory`: `(item) => <Button … />` |
+| `selection`, `multiSelection`: a signal | the value, or a signal; also `defaultSelection` and `defaultMultiSelection` |
+| `handle` | `ref`, with `scrollTo(key)` |
+
+* **Replace an item to change its row**, as with any state: the same object is
+  not read again. Each new array is compared with the last, and only the rows that
+  differ are sent. An edit of a `RowStore` (`new RowStore(songs)`) costs only
+  what it changed, and does not render the component around the list.
+* **Functions may be written in place.** `row` runs for every item when it is
+  another function than before: a few milliseconds for 10,000 rows. For a list
+  that long in a component that renders often, define it outside the component.
+* **The selection is controlled or left alone**, as an input is. With
+  `selection={current}` the list shows that, whatever the user does; `null` is no
+  row. `selection={null}` with an `onSelect` is a list whose rows only open
+  something.
+* **A selected key may have no row** (yet, or any more). Nothing is shown for it,
+  your state stays as it is, and the row is selected as soon as it is there: a
+  saved selection may be given before the rows are loaded. When a selected row
+  goes, `onSelect` is told once what is left, `null` or the other keys. If you
+  do not take that, the row is selected again when it comes back. A first value
+  waits for its row too, until the user selects something. A signal is written
+  to, as in the signals API: there the key is gone.
+* **A row can be empty.** If `row` or `accessory` throws for an item, the error
+  is reported and that row shows nothing. With a `RowStore` it stays as it was.
+* **A list of another record's rows needs a key** (`<List key={folder.id} … />`),
+  for the reason [above](#keys-and-records).
+
+**`accessory`** shows components at the trailing edge of a row. They have the
+context and the error boundaries that are around the list.
+
+A component in a row that waits for its data (`use(promise)`) leaves its cell
+empty until the data is there. The other rows stay, and a `<Suspense>` around the
+list does not show its fallback for it. To show something in the meantime, put a
+`<Suspense fallback={…}>` inside `accessory`.
+
+It is called for each item, and what it gives is rendered for the rows on screen
+only. For a row without an accessory return `null`, `undefined` or `false`: such a
+row keeps no place for one, so its `detail` is at the edge of the list. A
+component that is there and renders nothing does keep the place, as it does in
+the signals API: decide in `accessory`, not in the component.
+
+**What a component in a row keeps with `useState` is lost when its row scrolls
+away**, and its effects end: with `buildRows="visible"` only the rows on screen
+and a few beyond have views. What has to stay belongs in the item, or in state
+outside the list, by the row's key. When `<Suspense>` or `<Activity>` hides the
+list, the rows that are on screen before and after keep it. In a `<Dialog>` they
+do not: a dialog that is hidden closes, and its list starts at the top again.
+
+The effects of a row that scrolls away end a moment *after* those of the rows that
+come on screen have begun, once the core has said that it does not want the row
+back. So for that moment both are there: what there is only one of, like a player,
+should be handed over by its owner outside the list, not taken in one row's effect
+and given back in another's. The effects of a row that leaves the data end at once,
+before those of new rows begin. In a test with the headless driver that moment is a
+timer: after a scroll, run `{ cmd: 'timers', ms: 1 }` to see the effects end.
+
+```tsx
+import { useState } from 'react';
+import { List, Switch } from '@able.online/aluminium-react';
+
+export function Files({ files }: { files: readonly { path: string }[] }) {
+  // Not in a component in the row: it would be off again after scrolling.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const pick = (path: string, on: boolean) =>
+    setPicked((now) => new Set(on ? [...now, path] : [...now].filter((p) => p !== path)));
+  return (
+    <List
+      buildRows="visible"
+      items={files}
+      rowKey={(file) => file.path}
+      row={(file) => file.path}
+      accessory={(file) => (
+        <Switch a11yLabel="Include" on={picked.has(file.path)} onToggle={(on) => pick(file.path, on)} />
+      )}
+    />
+  );
+}
+```
+
+Sorting and editing keep the state of the rows on screen, and the native controls
+in them with what is typed there. Both go when the row scrolls away, so give a
+field in a row its `text`, not a `defaultText`.
+
+`<Sidebar>` has no views in its rows: `items` are records, and `selected`,
+`defaultSelected` and `onSelect` are as with other inputs. A key without a row
+waits for it, as in a list; when a filter hides the selected row, `onSelect` is not told.
 
 ### Themes
 
@@ -300,9 +435,7 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **Lists, tables, the sidebar's list and the cell grid** (`List`, `Table`,
-  `Sidebar`, `CellGrid`). Until then map records to components with keys. That
-  does for tens of rows; every one of them is a component and a view.
+* **Tables and the cell grid** (`Table`, `CellGrid`).
 * **A text area, images and shapes.** In the signals API these are builders
   (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
   component here yet.

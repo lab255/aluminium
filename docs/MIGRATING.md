@@ -23,6 +23,13 @@ regular as well, and a `font_family` counted only together with a size. Each
 now changes what it names, and the theme's rest stays. An app that wants the
 old look sets `font_weight: Some(FontWeight::REGULAR)` in the control's `Style`.
 
+## Rows of a `RowStore` that read a signal
+
+In TypeScript, when a list or table is made anew round the same `RowStore` with
+the same `row`, `cell` and `disabled` functions, these run again for the rows in
+which they read a signal, as they did for an array. Before, those rows stopped
+following it.
+
 ## The npm packages have new names
 
 None of them was ever on npm, so this concerns only projects that use a

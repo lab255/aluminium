@@ -16,7 +16,7 @@ use super::driver_front::bring_to_front;
 use super::tests::{native, nth, serial, start, SETTLE};
 use super::tests_command_bar::{search_id, W};
 use super::tests_composition::{composing, with_input_method};
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
@@ -570,10 +570,10 @@ fn the_command_bar_is_set_aside_too() {
     let search = search_id(&on.driver);
     let (bar, edit) = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         (bar.hwnd, bar.field(search).unwrap().edit)
     };
-    super::widgets::set_text(&on.driver.session().shared, edit, "find");
+    on.driver.session().shared.kit.set_text(edit, "find");
     for of_bar in [edit, bar] {
         on.driver.perform(on.button, NativeAction::Focus);
         // SAFETY: a focus change on a live window of this thread.
@@ -794,7 +794,7 @@ fn a_covered_field_keeps_its_selection() {
     let item = search_id(&on.driver);
     let edit = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         bar.field(item).unwrap().edit
     };
     on.order(OPEN);
