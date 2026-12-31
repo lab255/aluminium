@@ -531,6 +531,9 @@ pub fn open_list() {
         }
 
         open(d, "open, then the app hides it");
+        // On another row, which is no choice.
+        d.key(VK_UP);
+        d.settle();
         let at = d.mark();
         WRITE.store(3, Ordering::SeqCst);
         let lines = ["wrote 3", "focus select false"];

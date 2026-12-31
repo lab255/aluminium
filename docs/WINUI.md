@@ -121,9 +121,11 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 ```
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
-`Select`, `ProgressBar` and `Image`, with rows and columns around them, native
-only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
-Automation, and do nothing for any of them while a dialog blocks their window.
+`Select`, `ProgressBar`, `Image`, `TextInput` and `Scroll`, with rows and columns
+around them, native only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
+Automation, and do nothing for any of them while a dialog blocks their window. An
+input that still waits for its turn when the app asks for the dialog is not told
+either.
 
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:
@@ -131,8 +133,7 @@ that names it ("not supported yet: …"), it does not run without:
 - containers with a look: a background, a border, round corners, a shadow or a
   click of their own (`Surface`), and shapes. So also every control that
   Aluminium draws itself (`ControlStyle::Themed`);
-- scroll views;
-- text fields: `TextInput`, `TextArea`, `SecureInput`, `NumberInput`;
+- the other text fields: `TextArea`, `SecureInput`, `NumberInput`;
 - `Divider`, split views, web views, log views, tables, cell grids, and native
   date pickers and colour wells;
 - context menus on widgets;
@@ -143,8 +144,11 @@ that names it ("not supported yet: …"), it does not run without:
 - `ControlSize` has no effect: controls have WinUI's own size.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
+- Scroll bars always lie over the content, also with `ScrollBars::Classic`.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
+- A key that comes in the same instant as the click into a text field, as a
+  program can send it, may be lost. A person's keys come later.
 - An image file that is written again shows when its source is set again, if
   its date or its size is another.
 - A label that is cut in the middle has its whole text as its name for screen
