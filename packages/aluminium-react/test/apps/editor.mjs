@@ -1,6 +1,6 @@
 // The keyed editor: text fields in a keyed stack, each of a record.
 import { createElement as h, memo, StrictMode, useEffect, useState } from 'react';
-import { Page, run, TextInput, VStack } from '@aluminium/react';
+import { Page, run, TextInput, VStack } from '@able.online/aluminium-react';
 import { log, offer } from './tools.mjs';
 
 let state;

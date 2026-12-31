@@ -1,5 +1,5 @@
-// The host's side of dev mode, shared by @aluminium/node/dev and
-// @aluminium/bun/dev (docs/TYPESCRIPT.md, "Dev mode").
+// The host's side of dev mode, shared by @able.online/aluminium-node/dev and
+// @able.online/aluminium-bun/dev (docs/TYPESCRIPT.md, "Dev mode").
 
 /**
  * What a client may do: `read` the status, the errors and the events,

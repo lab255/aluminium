@@ -1,13 +1,13 @@
 # React
 
-`@aluminium/react` lets you write an Aluminium app with React: function
+`@able.online/aluminium-react` lets you write an Aluminium app with React: function
 components, hooks, context, Suspense, and the npm libraries built on them.
 It is React itself (19.3), with a renderer that shows Aluminium's components
 where `react-dom` shows HTML elements. There is no DOM and no CSS.
 
 ```tsx
 import { useState } from 'react';
-import { Button, Page, run, Text } from '@aluminium/react';
+import { Button, Page, run, Text } from '@able.online/aluminium-react';
 
 function Counter() {
   const [count, setCount] = useState(0);
@@ -89,7 +89,7 @@ The options are outside of any component. What changes in them is a closure
 over a signal, or a signal; a component reads the same signal with `useSignal`:
 
 ```tsx
-import { Button, run, signal, useSignal } from '@aluminium/react';
+import { Button, run, signal, useSignal } from '@able.online/aluminium-react';
 
 const count = signal(0);
 const add = () => count.update((c) => c + 1);
@@ -156,7 +156,7 @@ As in `react-dom`, an input is controlled or left alone.
 
 ```tsx
 import { useState } from 'react';
-import { Checkbox, Field, Form, Section, TextInput } from '@aluminium/react';
+import { Checkbox, Field, Form, Section, TextInput } from '@able.online/aluminium-react';
 
 export function Profile() {
   const [name, setName] = useState('');
@@ -233,7 +233,7 @@ A `<Dialog>` is open for as long as it is rendered:
 
 ```tsx
 import { useState } from 'react';
-import { Button, Dialog, showToast, TextInput, VStack } from '@aluminium/react';
+import { Button, Dialog, showToast, TextInput, VStack } from '@able.online/aluminium-react';
 
 export function NewFolder() {
   const [asking, setAsking] = useState(false);
@@ -320,7 +320,7 @@ There is no `window` and no `document`.
 React renders in the app's worker. At the end of a turn the renderer sends what
 changed to the core as one batch of the ops that the signals API sends too
 ([BINDINGS.md](BINDINGS.md)). Each component's props are checked by the
-`aluminium` package while React renders, so a render that throws, or that React
+`@able.online/aluminium` package while React renders, so a render that throws, or that React
 drops, changes nothing on screen.
 
 If the core refuses an op of a batch, only that op is missing. That is a fault

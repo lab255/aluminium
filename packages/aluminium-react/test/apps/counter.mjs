@@ -1,5 +1,5 @@
 import { createElement as h, StrictMode, useEffect, useState } from 'react';
-import { Button, Page, run, Text } from '@aluminium/react';
+import { Button, Page, run, Text } from '@able.online/aluminium-react';
 import { log, offer } from './tools.mjs';
 
 function Counter() {

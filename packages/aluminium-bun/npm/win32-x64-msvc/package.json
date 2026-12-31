@@ -1,8 +1,8 @@
 {
-  "name": "@aluminium/bun-win32-x64-msvc",
+  "name": "@able.online/aluminium-bun-win32-x64-msvc",
   "version": "0.1.0",
   "private": true,
-  "description": "The C ABI library for bun:ffi of @aluminium/bun for win32-x64-msvc (x86_64-pc-windows-msvc)",
+  "description": "The C ABI library for bun:ffi of @able.online/aluminium-bun for win32-x64-msvc (x86_64-pc-windows-msvc)",
   "license": "MIT",
   "os": [
     "win32"

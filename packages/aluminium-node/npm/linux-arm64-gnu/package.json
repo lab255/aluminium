@@ -1,8 +1,8 @@
 {
-  "name": "@aluminium/node-linux-arm64-gnu",
+  "name": "@able.online/aluminium-node-linux-arm64-gnu",
   "version": "0.1.0",
   "private": true,
-  "description": "The Node-API addon of @aluminium/node for linux-arm64-gnu (aarch64-unknown-linux-gnu)",
+  "description": "The Node-API addon of @able.online/aluminium-node for linux-arm64-gnu (aarch64-unknown-linux-gnu)",
   "license": "MIT",
   "os": [
     "linux"

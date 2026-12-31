@@ -1,5 +1,5 @@
 // bun:ffi bindings to the Aluminium C ABI (crates/aluminium-capi,
-// include/aluminium.h). The library comes from the @aluminium/bun-<platform>
+// include/aluminium.h). The library comes from the @able.online/aluminium-bun-<platform>
 // package npm installed, a binary staged in npm/<platform>/, or a Cargo
 // build in the repository's target/; ALUMINIUM_CAPI_LIB names a file.
 // Loaded once per thread; every thread gets the same library image.
@@ -19,7 +19,7 @@ function open() {
   if (lib) return lib;
   const path = findNativeLibrary({
     env: 'ALUMINIUM_CAPI_LIB',
-    scope: '@aluminium/bun',
+    scope: '@able.online/aluminium-bun',
     file: cdylibName('aluminium_capi'),
     stem: 'aluminium_capi',
     packageUrl: import.meta.url,
