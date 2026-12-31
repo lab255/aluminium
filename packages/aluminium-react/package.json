@@ -35,9 +35,12 @@
     "index.d.ts",
     "host.js",
     "renderer.js",
+    "rows.js",
+    "rows.d.ts",
     "types.d.ts",
     "ui.js",
     "ui.d.ts",
+    "views.d.ts",
     "THIRD_PARTY_NOTICES.md",
     "README.md",
     "LICENSE"

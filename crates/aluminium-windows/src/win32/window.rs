@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use aluminium_core::protocol::{Key, Modifiers};
 use aluminium_core::AluError;
 
+use super::kit::Kit;
 use super::util::hiword_w;
 use crate::logic::key_from_vk;
 
@@ -24,14 +25,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
-    BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, IDC_ARROW, MSG,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX,
-    WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST,
-    WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO,
-    WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    GetAncestor, GetWindow, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassW, RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
+    BS_AUTOCHECKBOX, BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, GW_CHILD,
+    GW_HWNDNEXT, HTTRANSPARENT, IDC_ARROW, MSG, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND,
+    WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT,
+    WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
@@ -51,6 +52,14 @@ pub(super) fn is_live_child(window: HWND, child: HWND) -> bool {
     !child.0.is_null()
         && unsafe { IsWindow(Some(child)) }.as_bool()
         && unsafe { IsChild(window, child) }.as_bool()
+}
+
+/// The child windows of `window` itself, topmost first.
+pub(super) fn children(window: HWND) -> Vec<HWND> {
+    // SAFETY: plain window-manager queries.
+    let first = unsafe { GetWindow(window, GW_CHILD) }.ok();
+    let next = |child: &HWND| unsafe { GetWindow(*child, GW_HWNDNEXT) }.ok();
+    std::iter::successors(first, next).collect()
 }
 
 /// Whether `child`, a descendant of `window`, shows as far as the window
@@ -123,6 +132,7 @@ pub(super) fn is_pointer_press(message: u32) -> bool {
 /// what it showed. `Some(None)`: the default procedure has it; `None`: it is
 /// no such message.
 pub(super) fn refuse_untold(
+    kit: &Kit,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -155,7 +165,7 @@ pub(super) fn refuse_untold(
                 match (msg, hiword_w(wparam)) {
                     // Itself read at once: it flipped before it reported.
                     (WM_COMMAND, BN_CLICKED) if kind == BS_AUTOCHECKBOX as u32 => {
-                        flip_back(control)
+                        flip_back(kit, control)
                     }
                     (WM_COMMAND, CBN_SELCHANGE) | (WM_HSCROLL, _) => {
                         let control = WPARAM(lparam.0 as usize);
@@ -178,16 +188,16 @@ pub(super) fn refuse_untold(
 }
 
 /// Check box `control` flipped itself before it reported a press that is
-/// refused.
+/// refused. As the app's own write: `outside.rs` would refuse it too.
 ///
 /// # Safety
 /// `control` must be a live check box of this thread.
-pub(super) unsafe fn flip_back(control: HWND) {
-    // SAFETY: plain messages, neither of which raises a notification.
+pub(super) unsafe fn flip_back(kit: &Kit, control: HWND) {
+    // SAFETY: a plain message.
     unsafe {
         let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
         let other = usize::from(checked != BST_CHECKED.0 as usize);
-        SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
+        kit.set_silently(control, BM_SETCHECK, other, 0);
     }
 }
 

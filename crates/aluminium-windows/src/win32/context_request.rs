@@ -99,6 +99,6 @@ pub(super) fn on_context_request(
         x: to_pt(point.x, dpi),
         y: to_pt(point.y, dpi),
     };
-    shared.shell.menu_asked(event, keyboard);
+    shared.shell.menu_asked_now(event, keyboard);
     Some(LRESULT(0))
 }

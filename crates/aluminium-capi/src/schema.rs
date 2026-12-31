@@ -336,8 +336,26 @@ pub fn schema() -> Value {
             "fileDialog": spec(aluminium_core::protocol::FileDialogOptions::default()),
         },
         "tokens": tokens(),
+        "shortcuts": shortcuts(),
         "icons": aluminium_core::protocol::Icon::ALL.iter().map(|i| i.name()).collect::<Vec<_>>(),
         "registry": serde_json::to_value(&registry).expect("registry serialises"),
+    })
+}
+
+/// How a shortcut is written (`aluminium_core::tree::composite::keys`): the
+/// bit of each modifier, `null` for the platform's primary one, and each named
+/// key as it is on the wire.
+fn shortcuts() -> Value {
+    use aluminium_core::tree::composite::keys;
+    let modifiers = keys::MODIFIERS.iter().map(|(name, bit)| {
+        let bit = (*name != "primary").then(|| spec(bit));
+        (name.to_string(), bit.unwrap_or_default())
+    });
+    let named = keys::KEYS.iter();
+    json!({
+        "modifiers": modifiers.collect::<serde_json::Map<_, _>>(),
+        "keys": named.map(|(name, key)| (name.to_string(), spec(key))).collect::<serde_json::Map<_, _>>(),
+        "functionKeys": keys::FUNCTION_KEYS,
     })
 }
 

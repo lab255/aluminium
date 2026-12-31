@@ -294,7 +294,9 @@ rounds what is reported, so the app's value is always on a step, but the
 thumb may rest between two until the next `Value`.
 
 **NumberInput rules:** an arrow click (up/down) changes the value by `Step`,
-clamps it to the range, and emits `ValueChanged`. Typed edits commit on
+clamps it to the range, and emits `ValueChanged`. A number that is typed and
+not committed yet is committed first, with a `ValueChanged` of its own, and
+the click then steps from the value the app leaves there. Typed edits commit on
 **Enter or focus loss**: parse the text; if it parses, clamp to the range
 and emit `ValueChanged`; if it does not parse, revert the display to the
 last committed value and emit **nothing**. Programmatic `Value`/`Range`/
@@ -350,6 +352,36 @@ This covers every widget the prop applies to — a `Switch`'s `Checked` and a
 If the platform fires its change notification on programmatic sets (GTK
 does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 `suppress_events` flag during batch application).
+
+**A queued value of the user's:** a backend that tells the core of a change
+at once needs none of this. One that queues events has a time in which a
+control shows a value of the user's that the core has not heard of, and what
+the core writes to that control then is older than what the user did. The
+user's value wins, in the control as in the app: the core takes the last value
+it hears for what the control shows, and sends nothing to correct it. So,
+while a `Toggled`, `ValueChanged`, `SelectionChanged`, `DateChanged` or
+`ColorChanged` of a widget is queued:
+
+* a `SetProp` of that value (`Checked`, `Value`, `Selected`, `DateValue`,
+  `WellColor`) is not applied, whatever the batch comes from: an answer to an
+  event, a timer, a posted task;
+* everything else is applied at once, `Range`, `Items`, `Step` and
+  `DateLimits` too. If one of these came, the control gets the last queued
+  value once more, silently, when its turn comes and before the core hears it;
+* a queued value may turn out not to be told (its control is behind a dialog
+  by then). If it was the last one, the control gets the last write that was
+  held back or, if a value of the user's was told since that write, that value;
+* `Destroy` ends all of it: a widget that has the id later starts afresh.
+
+Two differences between the app and the control are left, which there are
+without a queue too. A value outside the limits: the control shows the nearest
+one it can, and the app keeps what the user gave. A queued value that is not
+told while the app has written none: the control keeps it, and the app has its
+old one.
+
+`aluminium_core::protocol::UntoldValues` keeps this account. The Windows shell
+has it for both of its contents, and so does iOS. Text has a rule of its own
+(see "Text input and IME composition").
 
 ## Colours
 
@@ -709,16 +741,25 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there.
-   (A row of a list the core composes selects and activates in one event,
-   before the app shows anything.) A press or a drag that began before the
-   dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
-   native control's (a button, a slider, a split view's divider, a column's
-   edge or place) without a further event, showing what the app last heard.
-   On macOS a scroll bar that is being dragged follows the pointer to the
-   release: AppKit owns that drag, and it changes nothing of the app's.
-   Nothing behind the dialog scrolls under the user on Win32: the wheel and
-   assistive technology move nothing there.
+   input began, not whether one is there. An input begins before the app
+   hears anything of it, the focus it takes included, and lasts until the
+   last event it can cause is told, after the release too (a row's
+   activation, a column's new place, a switch that turns once it has moved
+   there, a button that clicks a while after its key went down). What a
+   control has still to do by itself ends with the dialog whatever else is
+   pressed meanwhile, but another key's press may do the same at once. On GTK
+   a key that is held is one press, its repeats included, until it is let go,
+   wherever the focus is by then. The batch that shows a dialog settles which
+   inputs it ends, all of them, before the app is told of the first: that
+   answer may take the dialog away. What is over never begins again, only
+   another press does. A press or a drag that began before the dialog ends as
+   it comes: a surface's and a cell grid's with `Cancel`, a native control's
+   (a button, a slider, a split view's divider, a column's edge or place)
+   without a further event, showing what the app last heard. On macOS
+   a scroll bar that is being dragged follows the pointer to the release:
+   AppKit owns that drag, and it changes nothing of the app's. Nothing behind
+   the dialog scrolls under the user on Win32: the wheel and assistive
+   technology move nothing there.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and
@@ -727,7 +768,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
    so do the app's menu and its shortcuts.
    A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
    on the modal surface: its buttons, toggles and menus then take a click and
-   an assistive press, and show as the app has them. The keyboard stays in the
+   an assistive press, and show as the app has them; one that is held as the
+   dialog comes goes on. The keyboard stays in the
    dialog all the same, so a search field takes nothing and is disabled. With
    several modal surfaces shown, each has to say `Active`. A backend without
    native toolbars has nothing to do: the core draws the toolbar in the
@@ -920,8 +962,9 @@ input, which commits when it loses the focus, commits then once, with the
 text the composition left. The app hears of all this when the focus change is
 done, not in the middle of it: its handler may move the focus itself. A `Text`
 that arrives before the core has heard the end is held like one during the
-composition, and a `Value` that arrives before it has heard a committed number
-is dropped: the user's number is the later one.
+composition. A `Value` that arrives before it has heard a committed number is
+held back as for any control (see "A queued value of the user's" under
+[Props](#props)).
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves

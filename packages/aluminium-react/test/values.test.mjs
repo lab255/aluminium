@@ -7,7 +7,7 @@ const isTheApps = (way) => way === 'A' || way === 'B';
 
 /** The ops that write the prop `name`. */
 const writes = (batches, name) =>
-  batches.flat().filter((op) => op.SetCompositeProp?.name === name || (name === 'text' && op.SetText) || op.SetRecord?.props.some(([part]) => part === name));
+  batches.flat().filter((op) => op.SetCompositeProp?.name === name || (name === 'text' && (op.SetText || op.SetProp?.prop.Text !== undefined)) || op.SetRecord?.props.some(([part]) => part === name));
 
 test('each two-way prop, from each way to say it to each other: only the app writes it, and no repair does for the user', async () => {
   const s = await open('parity.mjs');
@@ -29,7 +29,9 @@ test('each two-way prop, from each way to say it to each other: only the app wri
           await s.app('hide');
           const what = `${kind} ${name}, ${from} to ${to}`;
           const [made, changed] = [await step(from), await step(to)];
-          if (made.length !== (from === 'none' ? 0 : 1)) wrong.push(`${what}: made with ${JSON.stringify(made)}`);
+          // A new sidebar has it in its record too, as in the signals API (parity.test.mjs).
+          const once = kind === 'Sidebar' ? made.filter((op) => !op.SetRecord) : made;
+          if (once.length !== (from === 'none' ? 0 : 1)) wrong.push(`${what}: made with ${JSON.stringify(made)}`);
           if (changed.length !== (isTheApps(to) && from !== to ? 1 : 0)) wrong.push(`${what}: ${JSON.stringify(changed)}`);
           // Another prop is lost, and all that is not the user's is written again.
           await s.app('lose', other, 'named', 1);

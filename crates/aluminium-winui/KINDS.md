@@ -1,0 +1,320 @@
+# What the kinds of the preview need to know about WinUI
+
+Measured with `examples/kinds_probe.rs` on GitHub's `windows-2025` runners,
+Windows App SDK 2.7.2.
+
+## 1. `PasswordBox` and input methods
+
+`SecureInput` is not there yet. Its field is to have no input method, as on the
+other platforms, and the backend has to see to that itself: when the thread's
+text focus moves (`ITfThreadMgrEventSink`) and XAML's focus is on a password
+field, and once more at the field's `GotFocus`, it takes the contexts off the
+field's document (`ITfDocumentMgr::Pop`). If one stays, the field takes no typed
+text and says so by name on stderr. Accents, dead keys, AltGr, characters
+outside the basic plane and Ctrl+V work without a context.
+
+An app's write while the field has the focus puts the caret at the start.
+
+## 2. `Surface`
+
+Measured at 100, 150 and 200 % unless a
+line says less. The box was 160 x 100 with radii of 30, 10, 40 and 0.
+
+**Clipping and the pointer.** A child 20 larger than its parent on each side;
+where it shows, where `FindElementsInHostCoordinates` finds it, and where real
+presses go (100 and 150 %):
+
+| | cuts the picture | cuts the pointer |
+| --- | --- | --- |
+| `Border` with a `CornerRadius` | yes, four radii | **yes**, along the arc, within half a unit |
+| `UIElement.Clip` | a plain rectangle only | yes |
+| composition `RectangleClip` | yes, four radii | **no**: presses go to the hidden part, outside the box too |
+| composition geometric clip | yes, one radius | no |
+
+So XAML's hit testing does not follow a composition clip, and none is needed:
+a `Border` does both. Presses in a cut corner went to what is behind.
+
+**The outline with a border.** `Border` draws the radius along the middle of
+its border: the outer one is the given radius and half the border, the inner
+one the given radius less half. To have our outer radius `r` with a border
+`t`, give it `max(r - t / 2, 0)`. With that no pixel was off by more than 76 of 255
+against the outline as computed, for borders of 1, 2, 3 and 12; without it up
+to 255. A corner with a radius below `t / 2` cannot be had (read from the
+rule, not tried). `BackgroundSizing="OuterBorderEdge"` puts the background
+under the border, `InnerBorderEdge` leaves it out.
+
+**The shadow** is a composition `DropShadow` on a visual of ours, in an empty
+`Canvas` before the box (`SetElementChildVisual`):
+
+- It is not cut by the box or by a plain `Canvas` around it, and is cut by a
+  `Border` with a radius, as the contract wants. Presses on it go to what is
+  behind.
+- Its curve is a Gauss curve with a sigma of `BlurRadius / 3` (at 24: 8.0; at
+  48: 16.0). Ours has a sigma of `blur / 2`, so **`BlurRadius` = 1.5 x
+  `blur`**.
+- Its shape comes from a mask. A filled visual with a `RectangleClip` of four
+  radii, taken as a `CompositionVisualSurface`, has all four corners. Taking
+  the box itself as the mask works too, but a box of a quarter's cover then
+  casts a quarter of the shadow. Without a mask it is a rectangle.
+- A new size has to be told to the shadow's visual and to its mask; the
+  composition does not follow XAML's layout. Tried with the box as the mask.
+- What it costs, in memory of the process and with one box of 160 x 100 each:
+  200 boxes without a shadow 31 MB, with the box as the mask 156 MB, with a
+  shape of ours 165 MB, so **about 0.65 MB for each shadow** (50 boxes: 11, 47
+  and 49 MB). Making them took no time that could be told from none: under
+  30 ms for 200.
+
+**A child in a box with a border.** Put straight into a `Border` with a border
+of 12 and an outer radius of 30, a child is cut to the *outer* curve: it paints
+over the border in the corners (264, 604 and 1089 pixels at 100, 150 and
+200 %) and takes the pointer there, from 7.25 on the diagonal where the inner
+curve is at 17.27. In a second `Border` without a border, on the inner
+rectangle and with the inner radius, no pixel is outside and the pointer finds
+it from 17.25. The structure is therefore a `Canvas` with the shadow's host,
+the `Border` that draws, and a second `Border` that cuts the children.
+
+**What the elements cost** (private memory of
+the process, on runners without a graphics card, where the pictures of the
+composition lie in that memory; with a card it may be elsewhere).
+
+30 cards of 360 x 80 with a line of text, more than an empty page:
+
+| | MB |
+| --- | --- |
+| text only | 1 |
+| square `Border`, fill and border of 1 | 2 |
+| a second `Border` that cuts, no fill | 2 |
+| rounded fill, children not cut | 12 |
+| rounded fill in one `Border`, cut in a second | 13 |
+| the same with four different radii | 13 |
+| fill, border and children in one rounded `Border` | 19 |
+
+- **It is the radius with a fill that costs, about 0.4 MB a card, and nothing
+  else**: 60 x 40 to 360 x 320 and 100 to 200 % gave 11 to 14 MB, four radii
+  cost what one does. A square one is all but free.
+- The two `Border`s of our structure cost less than one that does both.
+- A surface leaves out what it does not need: no shadow, no host; no border,
+  one `Border` for fill and cut or, for square corners, a plain `Canvas` or
+  `Border`. 200 plain `Canvas`es are 1 MB.
+- **Each shadow has a mask of its own**, so about 0.5 to 0.75 MB for each is a
+  known cost. Not tried: a nine-grid over a bitmap we draw ourselves, which
+  needs a drawing device.
+
+## 3. The measuring sheet
+
+At 100, 150 and 200 %, default and compact density, light, dark,
+and an accent of our own. Sizes in logical units, in Segoe UI at 14, whose line
+is 18.62 high; WinUI rounds texts up to whole pixels, so 19 at 100 and 200 %.
+Theme and accent changed no size.
+
+| | natural size | chrome round the text | least | with a text of 20 |
+| --- | --- | --- | --- | --- |
+| `Button`, `HyperlinkButton` | 32 high | 24 x 13, text at 12, 6 | none | 40 |
+| `CheckBox` | 120 x 32 | 28 before the text, which is at 28, 5 | 120 x 32 | 32 |
+| `CheckBox`, `MinWidth` 0, no text | 28 x 32, the box 20 x 20 at 0, 6 | | 0 x 32 | |
+| `RadioButton` | 120 x 32 | 28 before the text, which is at 28, 6; ring 20 x 20 at 0, 6 | 120 x 0 | 33 |
+| `RadioButtons` of 3 | 120 high: **8 empty above**, rows of 32, 8 between | | none | |
+| `ToggleSwitch` | 154 x 40, with "On"/"Off" | | 154 x 0 | |
+| `ToggleSwitch`, empty content, `MinWidth` 0 | **52 x 40**, the track 40 x 20 at 0, 10 | | none | |
+| `Slider` | 32 high, 18 wide if not told | track 4 high; thumb 18, drawn 22; dot 12 | none | |
+| `ProgressBar` | 3 high, 0 wide if not told | track 1 high, bar 3 | 0 x 3 | |
+| `ComboBox` | 32 high, 64 wide with nothing chosen | 50 x 12, text at 12, 5.5; chevron 12 wide, ending 14 before the trailing edge | none | 39 |
+| `NumberBox` | 64 x 32; with inline buttons 120 x 32, the buttons 72 of it | text at 11, 6 | none | |
+| `TextBox` | 32 high | text at 11, 6 | 64 x 32 | 40 |
+| `PasswordBox` | 32 high | text at 11, 6 | none | |
+
+- **Compact** changes only `ComboBox` (24; 31 with a text of 20), `NumberBox`,
+  `PasswordBox` (24) and `TextBox` (24; 32). Buttons, checkboxes, switches,
+  radio buttons and sliders keep their size.
+- **At 150 %** edges fall on whole pixels: `TextBox`, `PasswordBox` and
+  `NumberBox` want 32.67 (24.67 compact), `ProgressBar` 3.33, `ComboBox` with a
+  text of 20 38.67. All the others in the table keep their height.
+- **A switch has 12 empty units after the track** even with empty content, and
+  the focus ring goes round them too. Its visible edge is 0, 10, 12, 10 (left,
+  top, right, bottom) inside its frame: a case for `alignment_insets`.
+- A `ComboBox` without a width is as wide as what is chosen and changes when
+  the list opens (75 to 64), so ours always gets the core's width. The list's
+  rows are 37 high in both densities and the chosen one comes up over the
+  control.
+- **Overlay scroll bar**, in from the edge: at rest 4 to 6; under the pointer
+  1 to 13 (0.67 to 12.67 at 150 %). The clearance has to be 13.
+
+**The focus ring** is two bands, 2 dark outside and 1 light inside, in every
+scale, and lies outside the frame by:
+
+| | left and right | top and bottom |
+| --- | --- | --- |
+| `Button`, `HyperlinkButton` | 3 | 3 |
+| `CheckBox`, `RadioButton` | 7 | 3 |
+| `ToggleSwitch` | 7 | -2 (it goes round 30 of the 40) |
+| `Slider` | 7 | 0 |
+| `ComboBox` | 4 | 4, drawn by its own template: 2 dark, 2 light |
+
+Measured in pixels, but for the slider's top, which is read from its margin and
+the picture. A slider that gets the focus from the keyboard also shows its
+value in a bubble above the thumb.
+
+**Colours**, normal state, light and dark. Read from the parts of the
+templates, not from pixels:
+
+| | light | dark |
+| --- | --- | --- |
+| text | `#E4000000` | `#FFFFFFFF` |
+| text, disabled | `#5C000000` | `#5DFFFFFF` |
+| accent fill (checked, track's filled part, bar) | `#FF0067C0` | `#FF4CC2FF` |
+| accent fill, disabled | `#37000000` | `#28FFFFFF` |
+| on the accent (switch's knob, radio's dot) | `#FFFFFFFF` | `#FF000000` |
+| outline of an unchecked box, ring or switch; slider's and bar's track | `#72000000` | `#8BFFFFFF` |
+| fill of the same, unchecked | `#06000000` | `#19000000` |
+| the same under the pointer / pressed | `#0F000000` / `#18000000` | `#0BFFFFFF` / `#12FFFFFF` |
+| knob of a switch that is off | `#9E000000` | `#C5FFFFFF` |
+| slider's thumb | `#FFFFFFFF` | `#FF454545` |
+| `ComboBox`, normal / pointer / pressed | `#B3FFFFFF` / `#80F9F9F9` / `#4DF9F9F9` | `#0FFFFFFF` / `#15FFFFFF` / `#08FFFFFF` |
+
+With another accent exactly the places of `#FF0067C0` and `#FF4CC2FF` changed,
+49 of 49 in each theme, and nothing else that is not a state's transition
+caught halfway.
+
+The accent's states differ by an opacity of the brush, which the list above
+does not show. On the screen (on `#F3F3F3` and `#202020`):
+
+| | normal | pointer | pressed | disabled |
+| --- | --- | --- | --- | --- |
+| accent fill, light | `#0067C0` | `#1875C5` | `#3183CB` | `#BFBFBF` |
+| accent fill, dark | `#4CC2FF` | `#47B2E9` | `#43A1D2` | `#434343` |
+| `Button`, `ComboBox`, light | `#FBFBFB` | `#F6F6F6` | `#F5F5F5` | `#F5F5F5` |
+| `Button`, `ComboBox`, dark | `#2D2D2D` | `#323232` | `#272727` | `#2A2A2A` |
+
+That is 0.9 of the accent under the pointer and 0.8 pressed. It is the same for
+an accent button, a checked box, a switch and a radio button, and of
+the slider for the dot and the track's filled part, which lies over the grey
+track and lets it through (`#0D6ABA` and `#1B6DB5` in light). Not read: the stops of gradients (borders of `ComboBox` and of
+thumbs) and the check mark's colour.
+
+**`Image`** (a picture of 40 x 20 pixels, from a `WriteableBitmap` and from a
+file, which did the same in every case):
+
+- Without a frame it takes 40 x 20 **units** at every scale, so at 200 % a pixel
+  of the picture is two on the screen and blurred. A picture made for a scale
+  needs its size divided by it.
+- In a frame of 100 x 100 the element is 100 x 100 and the picture inside is
+  centred: `Uniform` 100 x 50 at 0, 25; `UniformToFill` and `Fill` the whole
+  frame, nothing outside it. `UniformToFill` cuts on both sides: the middle of the
+  picture was well inside the frame (its exact place was not measured). These are our `Contain`, `Cover` and `Stretch`.
+- A file that is not there: 0 x 0 without a frame, an empty frame with one.
+  `ImageFailed` says `E_NETWORK_ERROR`, and the same for a file that is
+  no picture.
+- **A file's URI has the plain name in it**, not percent-encoded, also with
+  spaces, `#`, `%`, accents and Chinese. A network share is
+  `file://server/share/..`.
+- **XAML keeps pictures by their URI.** Ours remembers date and size, and hands
+  XAML the bytes when they are others.
+
+**What the core's metrics can be set from** (proposal, `ControlSize::Regular`):
+
+| | |
+| --- | --- |
+| Button | chrome 24 x (32 - line), height 32, text inset 6, centred |
+| Checkbox | chrome 28 x (32 - line), `MinWidth` 0 |
+| RadioGroup | a row is 32 high or the line and 6, whichever is more (33 with a text of 20): not a constant round the text; 8 between; `RadioButtons` with its margin under the header at 0, see below |
+| Switch | 52 x 40, `alignment_insets` 0, 10, 12, 10 |
+| Slider | height 32, least width 18 |
+| ProgressBar | height 3 |
+| Image | the core's frame; the natural size is the picture's pixels |
+| Select | chrome 50 x (32 - line), height 32, least width 64 |
+| Text, secure and number fields | height 32, least height 32, 1.33 more for each point of font size, text inset 6 |
+
+**`RadioButtons` without the 8 units above.** They are the margin under its
+header, which is there without a header too. The resource
+`RadioButtonsTopHeaderMargin` set to 0 in the control's own `Resources` takes
+them away: 112 high instead of 120, the first ring at 6, at 100, 150 and 200 %. The control stays WinUI's own, with its arrow keys, its one
+Tab stop and its position in the set.
+
+**Sizes of controls.** WinUI has two: the default and the compact density. In its
+`generic.xaml` nothing with "Large" in its name belongs to a control; there are
+only text styles. The compact one changes four kinds and no button. So `Small`
+and `Large` have nothing of WinUI's behind them.
+What was decided (2026-12-31): `control_sizes` stays unclaimed, the tier gets
+`Capabilities::native_controls_preferred`, and an app that asks for `Small` or
+`Large` gets WinUI's own size: no refusal, no line in the log.
+
+## 4. The first seven kinds (`src/kinds/`)
+
+Tested on the runner in the proof's own window, with real mouse and keyboard
+input: `kinds_probe first`, `second` and `third`.
+
+- None tells the core of a value the core wrote, also where XAML raises its
+  event from inside the setter, or shortens a value to a range.
+- `Slider`: the steps are the core's (`snap_to_step`, `next_step`), because
+  WinUI's differ where the last step is shorter or the value lies between two,
+  and WinUI counts them from zero, not from the minimum (its `GetClosestStep`).
+  So the control knows no steps: it moves on a grid of about a
+  millionth of its range, and what that means is worked out once, by the core's
+  rule. The grid is a power of two, so halfway between two steps stays halfway:
+  in the middle of 1 to 22 WinUI says 11.5, where a grid of a ten-thousandth of
+  the range gives 11.4996 and one of a millionth 11.499999. Only what is nearer
+  to halfway than half a millionth, far below a pixel, may go to the other step. An arrow starts where the thumb is, also when the app's
+  value is outside of the range. The arrow keys never
+  reach it. A value that comes while an arrow is held is taken as it is.
+  A drag, arrows, Home, End and a value set by a UI Automation client all come out on
+  them, each step reported once. A client's value outside the range is refused:
+  no change, no report.
+- `Select`: an arrow in the open list is no choice yet, space and
+  Enter are, with one report; Escape puts the choice back and reports nothing. The
+  window hears neither key from the open list, neither as a key nor as a button's
+  accelerator. In the closed one an arrow chooses at once, Escape reaches the
+  window, and **Enter opens the list**, so that a default button does not get it.
+- `RadioGroup`: for another program it is a group with its own name, and its rows
+  have their places in the set (1 to 3 of 3). Tab enters at the choice, chooses
+  nothing, and leaves with the next Tab.
+- `Label`: `TextBlock` cuts only at the end. For `Truncation::Middle` a second
+  `TextBlock`, not in the window, measures parts of the text until the longest
+  start and end are found that fit with an ellipsis; again for each new width,
+  text or font. Only for one line; of several the last one is cut at its end.
+  UI Automation calls the label by its whole text, or by what the app says.
+  What is selected of a cut one is copied as the same part of the whole text;
+  over the ellipsis, with all that was left out. `TextBlock` has no
+  `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
+  are ours as long as the label is cut, and the selection's bar for touch is off.
+  A selection that another program makes behind a dialog is put back at once.
+- `Image`: a file that cannot be opened shows nothing. XAML by itself would
+  show it as it remembers it.
+- `ProgressBar`: 3 high, in the middle of a higher frame (45 to 47 in a frame of 12
+  from 40).
+- Only `Checkbox` and `RadioGroup` have a text size in the API.
+- A synthetic drag needs `SendInput` with the place in it: XAML does not follow
+  `SetCursorPos` while a button is down.
+
+**In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
+`rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
+
+- Every kind is one Tab stop, the group of radio buttons too, both ways. Return on
+  a checkbox, a switch, a group or a slider is the default button's.
+- UI Automation's rectangle of a `ComboBox` is 4 larger on each side than its
+  frame: the highlight in WinUI's template, which has a margin of -4.
+- WinUI gives a control the focus that another program toggles, sets or selects.
+- An open list goes along when the window moves.
+- **New items must not lose the focus.** Clearing the items of an open list gives it
+  to the window's first control, so `Select` closes the list and takes the focus
+  first. `RadioGroup` keeps its rows and changes their texts. When the row with the
+  focus goes, the group gives it to its first row; ours lets the group's layout run and then focuses the
+  chosen row.
+
+## 5. For docs/WINUI.md: restrictions of the preview
+
+- A surface with round corners and a background costs about 0.4 MB while it is
+  on screen, a shadow 0.5 to 0.75 MB more; square surfaces cost next to nothing.
+  Thirty rounded cards: 13 MB. Measured on machines without a graphics card,
+  where that memory is the process's own; with a card, part of it may lie there.
+- `ControlSize` has no effect: controls have WinUI's own size.
+- Enter on a closed drop-down list opens it, as WinUI has it, and does not reach the
+  window's default button.
+- A picture's file that is written again shows when `Source` is set again, if its
+  date or its size is another. With the same size and the same date the old
+  picture stays.
+- A label that is cut in the middle has its whole text as its name for UI
+  Automation, but the text pattern gives what it shows: a screen reader that
+  goes through the pattern reads the shortened text, with the ellipsis.
+  `TextBlock` answers for it by itself.
+- In a password field an app's write puts the caret at the start (section 1).
+- Text services (input methods) are kept out of password fields (section 1).

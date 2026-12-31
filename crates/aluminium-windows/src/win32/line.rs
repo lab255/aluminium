@@ -33,6 +33,9 @@ pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;
 use super::util::key;
+/// The contract's table of who takes a key, and the buttons one clicks: the
+/// same for every content.
+pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, KeyButton};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -59,7 +62,8 @@ pub trait Content {
     fn refit(&self, window: WindowId);
 
     /// `window` looks different now: its palette ([`Shell::view`]), or the
-    /// system's colours.
+    /// system's colours. The shell has done its title bar and its toolbar,
+    /// and repaints all of it after this.
     fn appearance(&self, window: WindowId);
 
     /// `window` was activated, or deactivated: what the pointer holds in it
@@ -124,6 +128,17 @@ pub trait Content {
     /// and the toolbar left it.
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered;
 
+    /// A key of [`Shell::emit_key`] that the app's handler left has its turn:
+    /// whether `widget`, which it was for, takes it itself, before the steps of
+    /// the window (Space presses it). It may have lost the focus meanwhile, by
+    /// that handler too: the key does nothing to what has it now.
+    fn declined(&self, widget: WidgetId, key: Key, modifiers: Modifiers) -> bool;
+
+    /// No step took it either: do what the key does by itself in `widget`, which
+    /// it was for (Tab moves the focus on from there). It is not sent into the
+    /// system again.
+    fn untaken(&self, widget: WidgetId, key: Key, modifiers: Modifiers);
+
     /// What in `window`, in reach of its modal surfaces, a key clicks.
     fn key_target(
         &self,
@@ -147,6 +162,11 @@ pub trait Content {
     /// Whether what had the focus in `window` is behind a modal surface: then
     /// the window has the focus itself when it is activated.
     fn holds(&self, window: WindowId) -> bool;
+
+    /// `window` is active again, and [`holds`](Content::holds) says no:
+    /// whether the content gave the focus back to what had it. Otherwise the
+    /// shell gives it to the child window that had it, if that still shows.
+    fn give_back(&self, window: WindowId) -> bool;
 
     /// The widget with the focus in `window`, which has the keyboard, for the
     /// core. `InUse`: nothing is reported in this turn.
@@ -242,7 +262,7 @@ impl Offered {
     /// A key that nothing in the content has a use for. Return is dropped then
     /// where no step takes it: the dialog manager would click the focused push
     /// button with it, which the contract forbids.
-    pub(super) fn left(key: Key, modifiers: Modifiers) -> Self {
+    pub fn left(key: Key, modifiers: Modifiers) -> Self {
         Offered::NotTaken(match key == Key::Enter && modifiers.is_empty() {
             true => Deliver::Never,
             false => Deliver::After,
@@ -277,6 +297,19 @@ pub enum Focused {
     Moved,
     /// It has it once nothing is over it any more.
     SetAside,
+    /// It cannot have it yet, as it is not loaded, say: the shell asks again
+    /// in each later turn, until the focus moves otherwise. The content asks
+    /// for that turn with [`Shell::later`].
+    NotNow,
+}
+
+/// What is left to do for a key that waits for the core ([`Shell::emit_key`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rest {
+    /// The steps of the window. The control had the key already.
+    Steps,
+    /// [`Content::declined`], the steps, and [`Content::untaken`].
+    StepsThenUntaken,
 }
 
 /// Where the focus comes into the content ([`Content::enter`]).
@@ -388,9 +421,38 @@ impl Shell {
         super::dispatch::queue_event(&self.shared, event);
     }
 
+    /// Queue the key for `widget` that a handler of the content's marks as used,
+    /// for the core to answer: `event`, if there is one to tell, and then
+    /// `rest`. It keeps its place among the events. A dialog that comes before
+    /// its turn ends it, but for the event. So does an `InUse` of
+    /// [`Content::modal`], asked here and then: call it where the content can
+    /// tell.
+    pub fn emit_key(
+        &self,
+        window: WindowId,
+        widget: WidgetId,
+        event: Option<Event>,
+        key: Key,
+        modifiers: Modifiers,
+        rest: Rest,
+    ) {
+        let (whose, key) = ((window, widget), (key, modifiers));
+        let waiting = super::keyboard::Waiting::now(&self.shared, whose, event, key, rest);
+        super::dispatch::queue_key(&self.shared, waiting);
+    }
+
+    /// Ask for a turn, with nothing to tell.
+    pub fn later(&self) {
+        super::procs::wake_loop(&self.shared);
+    }
+
     /// Queue `event`, and tell the core all that is queued unless something
     /// is being told already or a [`Hold`] is there: then as [`Shell::emit`].
-    pub fn deliver_now(&self, event: Event) {
+    ///
+    /// Not for a content of another crate, whose handlers its toolkit calls
+    /// from inside its own code: a handler of the app's would change the
+    /// widgets there. It has [`Shell::emit`] and [`Shell::push`].
+    pub(super) fn deliver_now(&self, event: Event) {
         super::dispatch::dispatch_event(&self.shared, event);
     }
 
@@ -401,7 +463,8 @@ impl Shell {
 
     /// Tell the core now what is queued, and do what is due with the queue
     /// empty ([`Content::idle`]), unless something is being told already.
-    pub fn deliver_queued(&self) {
+    /// Not for a content of another crate, as [`Shell::deliver_now`].
+    pub(super) fn deliver_queued(&self) {
         super::dispatch::pump(&self.shared);
     }
 
@@ -410,7 +473,9 @@ impl Shell {
         self.shared.dispatching.get()
     }
 
-    /// Nothing is told while the guard is there.
+    /// Nothing is told while the guard is there. For as long as Windows, or a
+    /// handler of the content's, is in the middle of something: a message of
+    /// the window's that comes in the meantime has its turn after.
     pub fn hold(&self) -> Hold {
         Hold::enter(&self.shared)
     }
@@ -439,7 +504,9 @@ impl Shell {
         Some(stub.clipboard.clone().unwrap_or_default())
     }
 
-    /// The core, to ask it. Events go by [`Shell::emit`] and the others.
+    /// The core, to ask it. Events go by [`Shell::emit`] and the others only,
+    /// never by `handle_event`: they would pass by the queue, and what the
+    /// core answers would not be applied.
     pub fn core(&self) -> &UiCore {
         &self.shared.core
     }
@@ -483,12 +550,17 @@ impl Shell {
             || super::drawn_menu_bar::borrows_focus(&self.shared)
     }
 
-    /// The user asks for a menu: `event`, with whether the keyboard did.
+    /// The user asks for a menu: queue `event`, with whether the keyboard did.
     /// The caller has asked [`Shell::blocked`].
     pub fn menu_asked(&self, event: Event, by_keyboard: bool) {
-        self.shared.menus.borrow_mut().by_keyboard = by_keyboard;
-        self.deliver_now(event);
-        self.shared.menus.borrow_mut().by_keyboard = false;
+        super::dispatch::queue_menu(&self.shared, event, by_keyboard);
+    }
+
+    /// The same, and tell the core all that is queued. Not for a content of
+    /// another crate, as [`Shell::deliver_now`]: the app opens its menu in it.
+    pub(super) fn menu_asked_now(&self, event: Event, by_keyboard: bool) {
+        self.menu_asked(event, by_keyboard);
+        self.deliver_queued();
     }
 
     /// Start or stop the clock of the animations ([`Content::tick`]).

@@ -115,6 +115,9 @@ export const WebView: Leaf<ui.WebViewProps>;
 /** A scrolling, append-only log. Each write to `append` adds its text at the end, and each `true` written to `clear` empties it, in the order of the writes and including those made before the log is shown. */
 export const LogView: Leaf<ui.LogViewProps>;
 
+/** A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer), `CellsResized` (how many whole cells fit) and `CellsCleared` (the user chose Clear: empty your own screen and send a whole frame). */
+export const CellGrid: Leaf<ui.CellGridProps>;
+
 /** A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing. */
 export const Icon: Leaf<ui.IconProps>;
 
@@ -126,6 +129,9 @@ export const Text: TextOf<ui.TextProps>;
 
 /** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and reports `Toggled`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
 export const NavigationSplit: Leaf<ui.NavigationSplitProps, 'detailShown'>;
+
+/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one. */
+export const Sidebar: Leaf<ui.SidebarProps, 'selected'>;
 
 /** Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches. */
 export const Tabs: Parent<ui.TabsProps, 'selected'>;

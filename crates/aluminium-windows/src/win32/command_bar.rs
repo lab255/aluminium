@@ -100,8 +100,8 @@ use windows::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, RGN_DIFF, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    EM_SETCUEBANNER, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTM_GETTEXTW,
-    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    SetWindowTheme, EM_SETCUEBANNER, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW,
+    TTM_GETTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -119,8 +119,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETDLGCODE, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SETFONT, WM_UPDATEUISTATE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UPDATEUISTATE,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The bar's window class.
@@ -3206,6 +3206,28 @@ pub(super) fn window_of(shared: &Shared, hwnd: HWND) -> Option<WindowId> {
     bar.map(|(id, _)| WindowId(*id))
 }
 
+/// Give the search fields of `window` the theme of a dark or light window, as
+/// the content gives it to its own fields.
+pub(super) fn theme_fields(shared: &Shared, window: WindowId, dark: bool) {
+    let edits: Vec<HWND> = {
+        let st = shared.state.borrow();
+        let bar = st.shell.windows.get(&window.0).and_then(|w| w.bar.as_ref());
+        bar.map_or(Vec::new(), |bar| {
+            bar.searches.iter().map(|f| f.edit).collect()
+        })
+    };
+    let theme = match dark {
+        true => w!("DarkMode_CFD"),
+        false => PCWSTR::null(),
+    };
+    for edit in edits {
+        // SAFETY: a live field; null is the default theme.
+        unsafe {
+            let _ = SetWindowTheme(edit, theme, PCWSTR::null());
+        }
+    }
+}
+
 /// Whether search field `hwnd` does nothing at `msg`, which is not the
 /// backend's own: a dialog is over it, and what the user has selected and sees
 /// there stays, or it takes no edit now. What an input method commits in a
@@ -3494,6 +3516,23 @@ unsafe extern "system" fn field_proc(
         match msg {
             // What another program writes, or assistive technology.
             _ if field_refuses(shared, hwnd, msg) => LRESULT(0),
+            // The same, let through (`outside_text.rs`).
+            WM_SETTEXT if shared.kit.suppress.get() == 0 => {
+                let mut composing = false;
+                set_field_ime(shared, window, hwnd, |f| {
+                    composing = std::mem::replace(&mut f.composing, false);
+                });
+                // SAFETY: the message's own parameter.
+                unsafe { super::outside_text::write(&shared.kit, hwnd, lparam, false, composing) };
+                if composing {
+                    // It ended with this text, which the user chose.
+                    set_field_ime(shared, window, hwnd, |f| {
+                        (f.composing, f.ime_result) = (true, true);
+                    });
+                    end_field_composition(shared, window, hwnd);
+                }
+                LRESULT(1)
+            }
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN

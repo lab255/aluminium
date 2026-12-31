@@ -1,17 +1,8 @@
-// Notes, in React: the twin of examples/showcase-notes.ts, without what this
-// package has not got yet.
-//
-// * The lists come later (docs/REACT.md, "What comes later"). Here the folders
-//   are a choice in the sidebar, and the notes are rows of components, each
-//   with its note's id as its key. That will do for tens of notes, not for
-//   thousands.
-// * There is no text area yet either: a note's text is shown, and a field
-//   under it adds a line.
-//
-// The rest is as there: one set of commands for the menu bar, the toolbar, the
-// rows' menus and the buttons; an alert that can be told not to ask again; a
-// toast with Undo; two dialogs; a search; and a narrow window that shows
-// either the notes or the note.
+// Notes, in React: the twin of examples/showcase-notes.ts. One set of commands
+// for the menu bar, the toolbar, the rows' menus and the buttons; lists whose
+// selection the state holds; an editor; an alert that can be told not to ask
+// again; a toast with Undo; two dialogs; a search; and a narrow window that
+// shows either the notes or the note.
 //
 // The state is one value in a signal, and a function for each thing that can
 // be done to it, because the commands are not in a component and need it too.
@@ -22,10 +13,10 @@
 //           node ../aluminium-node/bin/alu-node.js run dist/showcase-notes.js
 // Without a window: the same, with --headless.
 
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState, type RefObject } from 'react';
 import {
-  Button, computed, Dialog, EmptyState, Field, invokeCommand, NavigationSplit, Page, Pane, RadioGroup, run, Select,
-  showAlert, showToast, signal, SplitView, StatusBar, Surface, Text, TextInput, useSignal, useWindow, useWindowSize, VStack,
+  Button, computed, Dialog, EmptyState, Field, invokeCommand, List, NavigationSplit, Page, Pane, run, Select, showAlert,
+  showToast, Sidebar, signal, SplitView, StatusBar, Surface, Text, TextArea, TextInput, useSignal, useWindow, useWindowSize, VStack,
 } from '@able.online/aluminium-react';
 
 // --- Dates -------------------------------------------------------------------
@@ -39,6 +30,12 @@ const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June', 'July',
   'August', 'September', 'October', 'November', 'December',
 ];
+
+/** "12 Dec". */
+function shortDay(day: Day): string {
+  const [, month, date] = day.split('-').map(Number) as [number, number, number];
+  return `${date} ${MONTHS[month - 1]!.slice(0, 3)}`;
+}
 
 /** "12 December 2026". */
 function longDay(day: Day): string {
@@ -210,75 +207,79 @@ function askMove() {
 /** Where the sidebar collapses, and the notes and the note take turns. */
 const COMPACT_WIDTH = 600;
 
-function Sidebar() {
+const ALL = 'all';
+const inFolder = (id: number | '') => `folder-${id}`;
+
+function Folders() {
   const { folders, notes, place } = useSignal(state);
-  const places = [
-    { id: null, name: 'All Notes' },
-    ...folders,
-    { id: TRASH, name: 'Trash' },
-  ];
+  const badge = (at: number | null) => `${notes.filter((n) => inPlace(n, at)).length}`;
   return (
-    <Surface role="sidebar" grow padding="control">
-      <Page scroll="never" margin={0} gap="related">
-        <RadioGroup
-          a11yLabel="Folders"
-          items={places.map((p) => `${p.name} (${notes.filter((n) => inPlace(n, p.id)).length})`)}
-          selected={places.findIndex((p) => p.id === place)}
-          onSelect={(i) => goTo(places[i]!.id)}
-        />
-        <Button label="New Folder" buttonStyle="plain" onInvoke={() => invokeCommand('folder.new')} />
-      </Page>
+    <Surface role="sidebar" grow>
+      <Sidebar
+        label="Folders"
+        grow
+        items={[
+          { key: ALL, title: 'All Notes', icon: 'document', section: 'Library', badge: badge(null) },
+          ...folders.map((f) => ({ key: inFolder(f.id), title: f.name, icon: 'folder' as const, section: 'Library', badge: badge(f.id) })),
+          { key: inFolder(TRASH), title: 'Trash', icon: 'delete', badge: badge(TRASH) },
+        ]}
+        selected={place === null ? ALL : inFolder(place)}
+        onSelect={(key) => key !== null && goTo(key === ALL ? null : Number(key.slice(inFolder('').length)))}
+        footerAction={<Button label="New Folder" buttonStyle="plain" onInvoke={() => invokeCommand('folder.new')} />}
+      />
     </Surface>
   );
 }
 
-function NoteRow({ note, selected }: { note: Note; selected: boolean }) {
-  return (
-    <Surface
-      role={selected ? 'card' : 'none'}
-      padding="control"
-      a11yLabel={displayTitle(note)}
-      a11ySelected={selected}
-      contextMenu={selected ? ['note.move', { separator: true }, 'note.delete'] : []}
-      onInvoke={() => openNote(note.id)}
-    >
-      <Text role="headline">{displayTitle(note)}</Text>
-      <Text role="footnote" color="secondaryLabel">{longDay(note.edited)}</Text>
-    </Surface>
-  );
-}
+const noteId = (note: Note) => note.id;
+const noteRow = (note: Note) => ({
+  title: displayTitle(note),
+  subtitle: `${shortDay(note.edited)} · ${note.body.split('\n')[0] || 'No additional text'}`,
+});
 
-function NoteRows() {
+/** The notes of the folder. `compact`: a click opens one, and none stays selected. */
+function NoteList({ compact }: { compact: boolean }) {
   const now = useSignal(state);
   const query = now.search.trim();
-  const shown = listed(now);
   return (
-    <Page contentWidth="full" gap="related">
-      <Text role="headline">
-        {query ? 'Search Results' : now.place === TRASH ? 'Trash' : now.folders.find((f) => f.id === now.place)?.name ?? 'All Notes'}
-      </Text>
-      {shown.map((note) => <NoteRow key={note.id} note={note} selected={note.id === now.selected} />)}
-      {shown.length === 0 && (
-        <EmptyState
-          icon={query ? 'magnifyingglass' : 'folder'}
-          title={query ? `No Results for “${query}”` : 'No Notes'}
-          message={query ? 'Check the spelling or try another search.' : 'Notes in this folder appear here.'}
-        />
-      )}
-    </Page>
+    <VStack grow gap={0}>
+      <Page contentWidth="full" scroll="never" grow={false}>
+        <Text role="headline">
+          {query ? 'Search Results' : now.place === TRASH ? 'Trash' : now.folders.find((f) => f.id === now.place)?.name ?? 'All Notes'}
+        </Text>
+      </Page>
+      <List
+        // Another folder is another list: a click on its way was for the one before.
+        key={query ? 'search' : now.place}
+        label="Notes"
+        grow
+        items={listed(now)}
+        rowKey={noteId}
+        row={noteRow}
+        selection={compact ? null : now.selected}
+        onSelect={(id) => (compact ? id !== null && openNote(id) : set({ selected: id }))}
+        onActivate={([id]) => id !== undefined && openNote(id)}
+        contextMenu={compact ? undefined : ['note.move', { separator: true }, 'note.delete']}
+        empty={
+          <EmptyState
+            icon={query ? 'magnifyingglass' : 'folder'}
+            title={query ? `No Results for “${query}”` : 'No Notes'}
+            message={query ? 'Check the spelling or try another search.' : 'Notes in this folder appear here.'}
+          />
+        }
+      />
+    </VStack>
   );
 }
 
-/** One note. It is shown with the note's id as its key, so the line that is being written is that note's. */
-function Editor({ note, back }: { note: Note; back: boolean }) {
-  const [line, setLine] = useState('');
-  const add = () => {
-    if (line.trim() === '') return;
-    edit(note.id, { body: note.body ? `${note.body}\n${line}` : line });
-    setLine('');
-  };
+/**
+ * One note. It is shown with the note's id as its key, so what was typed for
+ * the one before is never in it. Who writes goes on writing in the note that
+ * is there next: `writing` outlives the editor.
+ */
+function Editor({ note, back, writing }: { note: Note; back: boolean; writing: RefObject<boolean> }) {
   return (
-    <Page contentWidth="full" gap="related">
+    <Page contentWidth="full" scroll="never" gap="related">
       {back && <Button label="Back" buttonStyle="plain" testId="nav.back" onInvoke={() => set({ detailShown: false })} />}
       <Text role="footnote" color="secondaryLabel" align="center" testId="editor.date">{longDay(note.edited)}</Text>
       <TextInput
@@ -289,8 +290,18 @@ function Editor({ note, back }: { note: Note; back: boolean }) {
         text={note.title}
         onInput={(title) => edit(note.id, { title })}
       />
-      {note.body !== '' && <Text wrap selectable testId="editor.body">{note.body}</Text>}
-      <TextInput width="100%" a11yLabel="New line" placeholder="Add a line" text={line} onInput={setLine} onSubmit={add} />
+      <TextArea
+        grow
+        width="100%"
+        borderless
+        fontSize={14}
+        a11yLabel="Note"
+        testId="editor.body"
+        autoFocus={writing.current}
+        text={note.body}
+        onInput={(body) => edit(note.id, { body })}
+        onFocus={(focused) => (writing.current = focused)}
+      />
     </Page>
   );
 }
@@ -298,7 +309,8 @@ function Editor({ note, back }: { note: Note; back: boolean }) {
 function Detail({ back }: { back: boolean }) {
   const now = useSignal(state);
   const note = noteOf(now, now.selected);
-  if (note) return <Editor key={note.id} note={note} back={back} />;
+  const writing = useRef(false);
+  if (note) return <Editor key={note.id} note={note} back={back} writing={writing} />;
   return (
     <EmptyState
       icon="square.and.pencil"
@@ -313,10 +325,10 @@ function Detail({ back }: { back: boolean }) {
 function Content() {
   const { detailShown, selected } = useSignal(state);
   const compact = useWindowSize().width < COMPACT_WIDTH;
-  if (compact) return detailShown && selected !== null ? <Detail back /> : <NoteRows />;
+  if (compact) return detailShown && selected !== null ? <Detail back /> : <NoteList compact />;
   return (
     <SplitView grow>
-      <Pane size={220} min={180} max={320}><NoteRows /></Pane>
+      <Pane size={220} min={180} max={320}><NoteList compact={false} /></Pane>
       <Pane min={180}><Detail back={false} /></Pane>
     </SplitView>
   );
@@ -371,7 +383,7 @@ function Notes() {
         grow
         // Toggle Sidebar collapses the split as a narrow window does.
         collapseBelow={now.sidebarHidden ? 1e6 : COMPACT_WIDTH}
-        sidebar={<Sidebar />}
+        sidebar={<Folders />}
         content={<Content />}
       />
       <StatusBar

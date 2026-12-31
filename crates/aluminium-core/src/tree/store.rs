@@ -1151,6 +1151,11 @@ impl Tree {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }
 
+    pub(crate) fn native_parent(&self, widget: WidgetId) -> Option<NativeParent> {
+        let key = self.widget_lookup.get(&widget)?;
+        self.nodes.get(*key)?.native_parent
+    }
+
     pub(crate) fn kind(&self, id: NodeId) -> Option<ElementKind> {
         self.ids.get(&id).map(|k| self.nodes[*k].kind)
     }
@@ -1406,6 +1411,9 @@ impl Tree {
             self.refresh_layout_style(child);
             self.refresh_transparent_host(parent);
         }
+        if self.nodes[parent].kind == ElementKind::Scroll {
+            self.refresh_layout_style(child);
+        }
         let p = &self.nodes[parent];
         if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
             let native_parent = content_parent(p.kind, p.widget, index, native_parent);
@@ -1533,8 +1541,7 @@ impl Tree {
     /// as an orphan for its owner to place again.
     fn remove_or_rescue(&mut self, key: LKey, removed: &mut Removed) {
         if self.nodes[key].slot_owner.is_some() {
-            self.unlink_taffy(key);
-            self.nodes[key].parent = None;
+            self.unlink(key);
             self.detach_subtree(key, removed);
             removed.orphans.push(self.nodes[key].id);
         } else {
@@ -1616,6 +1623,15 @@ impl Tree {
         self.layout_dirty = true;
     }
 
+    /// Make `key` a node without a parent, and with the layout style of one.
+    fn unlink(&mut self, key: LKey) {
+        self.unlink_taffy(key);
+        let parent = self.nodes[key].parent.take();
+        if parent.is_some_and(|p| self.nodes[p].kind == ElementKind::Scroll) {
+            self.refresh_layout_style(key);
+        }
+    }
+
     /// Detach the attached node `key` from its parent and its window: its
     /// widgets are destroyed, but the nodes stay, with their props (sent
     /// again in the `Create`s when the node is attached again), children,
@@ -1627,8 +1643,7 @@ impl Tree {
         };
         crate::steps::count(self.nodes[parent].children.len());
         self.nodes[parent].children.retain(|c| *c != key);
-        self.unlink_taffy(key);
-        self.nodes[key].parent = None;
+        self.unlink(key);
         self.detach_subtree(key, &mut removed);
         if self.nodes[parent].layout_transparent {
             self.refresh_transparent_host(parent);
@@ -2209,6 +2224,14 @@ impl Tree {
         let current = self.taffy.style(node.taffy).expect("taffy style");
         if keep_relaxed {
             style.min_size.height = current.min_size.height;
+        }
+        // What a scroll view shows may be taller than it is: a height in
+        // points is not shrunk to the view. One in percent is of the view.
+        let scrolled = node
+            .parent
+            .is_some_and(|p| self.nodes[p].kind == ElementKind::Scroll);
+        if scrolled && style.size.height.into_option().is_some() {
+            style.flex_shrink = 0.0;
         }
         if *current == style {
             return;

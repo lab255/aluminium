@@ -244,7 +244,7 @@ pub(super) unsafe fn class_proc<T: AsRef<Shared>>(
         // Borrowed for a change: what is behind a dialog cannot be told.
         let told = match shared.state.try_borrow() {
             Ok(_) => None,
-            Err(_) => refuse_untold(hwnd, msg, wparam, lparam),
+            Err(_) => refuse_untold(&shared.kit, hwnd, msg, wparam, lparam),
         };
         match told.unwrap_or_else(|| handler(&owner, hwnd, msg, wparam, lparam)) {
             Some(result) => result,
@@ -516,6 +516,9 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         unsafe {
             let _ = SetFocus(Some(hwnd));
         }
+        return Some(LRESULT(0));
+    }
+    if shared.content().give_back(id) {
         return Some(LRESULT(0));
     }
     if is_live_child(hwnd, saved) && is_shown_in(hwnd, saved) {

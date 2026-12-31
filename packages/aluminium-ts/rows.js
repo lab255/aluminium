@@ -213,11 +213,20 @@ const iconText = (icon, what) => {
 const textValue = (v) => `{"Text":${q(String(v))}}`;
 const flagValue = (v) => `{"Bool":${!!v}}`;
 
-/** What the core asks for by its callback id when a row is on screen. */
+/** Whether `id` is a factory of the row `entry` still. */
+function isOf(entry, id) {
+  for (const view of entry.views?.values() ?? []) if (view.id === id) return true;
+  return false;
+}
+
+/** What the core asks for by its callback id when a row is on screen: `build`
+ *  gives the view, or is who renders it (`rowsOf` in `__renderer`). */
 class Factory {
-  constructor(build, m) {
+  constructor(build, entry, slot) {
     this.build = build;
-    this.m = m;
+    this.entry = entry;
+    this.slot = slot;
+    this.m = entry.m;
   }
 }
 
@@ -234,10 +243,10 @@ function dropUnsent(entry, views, keep) {
  *  for it with. The same function keeps its id while the rows are of the same
  *  record: what it built for another one may read and write that. */
 function factory(entry, slot, build, what) {
-  if (typeof build !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
+  if (typeof build !== 'function' && typeof build?.show !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
   const known = entry.views?.get(slot);
   const { era } = entry;
-  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry.m));
+  const id = known?.build === build && known.era === era ? known.id : register(new Factory(build, entry, slot));
   entry.next ??= new Map();
   entry.next.set(slot, { build, id, era });
   return `{"Int":${id}}`;
@@ -258,7 +267,7 @@ const CELL_FIELDS = {
 };
 
 /** The record of a table's row: `item` in each of `columns`. */
-function tableRecord(entry, { columns, disabled, rowTestId }) {
+function tableRecord(entry, { columns, disabled, rowTestId, cells: hosted }) {
   const { item } = entry;
   let cells = '';
   let options = '';
@@ -278,6 +287,7 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
       for (const name in cell) {
         const value = cell[name];
         if (value === undefined || value === null || name === 'text' || name === 'number') continue;
+        if (name === 'view' && hosted) throw new I.ViewError("a cell has no 'view' here: it is a prop of the column");
         if (name === 'view') more += `,["view",${factory(entry, i, value, "a cell's view")}]`;
         else if (own(CELL_FIELDS, name)) more += `,["${name}",${CELL_FIELDS[name](value)}]`;
         else throw new I.ViewError(`a cell has no '${name}': expected text, number, view, ${Object.keys(CELL_FIELDS).join(', ')}`);
@@ -285,6 +295,9 @@ function tableRecord(entry, { columns, disabled, rowTestId }) {
     } else if (cell !== null && cell !== undefined) {
       throw new I.ViewError(`the column '${columns[i].id}' gave ${q(cell)} for a cell: expected text, a number or an object`);
     }
+    // By the column's name: columns that change places keep their views' ids.
+    const { id: slot } = columns[i];
+    if (isShown(hosted?.views.get(slot)?.(item))) more += `,["view",${factory(entry, slot, hosted.host)}]`;
     cells += `${i ? ',' : ''}{"Text":${q(text)}}`;
     if (more) options += `${options ? ',' : ''}{"Record":[["column",{"Int":${i}}]${more}]}`;
   }
@@ -308,7 +321,7 @@ const ROW_FIELDS = {
 };
 
 /** The record of a list's row. */
-function listRecord(entry, { row }) {
+function listRecord(entry, { row, cells }) {
   let shown = row(entry.item);
   if (typeof shown === 'string') shown = { title: shown };
   if (!shown || typeof shown !== 'object' || shown.title === undefined) {
@@ -318,12 +331,15 @@ function listRecord(entry, { row }) {
   for (const name in shown) {
     const value = shown[name];
     if (value === undefined || value === null) continue;
+    if (name === 'accessory' && cells) throw new I.ViewError("a row has no 'accessory' here: it is a prop of the list");
     if (name === 'accessory') out += `,["accessory",${factory(entry, 0, value, "a row's accessory")}]`;
     else if (own(ROW_FIELDS, name)) out += `,["${name}",${ROW_FIELDS[name](value)}]`;
     else throw new I.ViewError(`a row has no '${name}': expected accessory, ${Object.keys(ROW_FIELDS).join(', ')}`);
   }
+  if (isShown(cells?.views.get(0)?.(entry.item))) out += `,["accessory",${factory(entry, 0, cells.host)}]`;
   return `${out}]}`;
 }
+const isShown = (view) => view !== null && view !== undefined && typeof view !== 'boolean';
 
 // ---------------------------------------------------------------------------
 // The rows of one list or table.
@@ -345,6 +361,9 @@ class Rows {
     this.other = null;
     /** Rows whose record changed by itself: its signals did. */
     this.dirty = new Set();
+    /** Rows whose record read signals that the last view's functions followed:
+     *  nothing follows them until it is made again. */
+    this.stale = new Set();
     this.warned = false;
     this.sortedBy = null;
     this.selected = undefined;
@@ -357,8 +376,17 @@ class Rows {
      *  forgotten with the next write or event of the user, or when the core has
      *  said all that it had to (see `answered`). */
     this.left = null;
-    /** Whether the timer that ends this runs. */
+    /** Whether the timer that ends this runs, and whether to start it again then. */
     this.waiting = false;
+    this.asked = false;
+    this.timer = null; // the op that starts it
+    this.answers = 0; // how many there were
+    this.closed = false;
+    this.asks = () => this.ask();
+    /** Whether the core takes `key` as selected: its row is there, and enabled. */
+    this.isRow = (key) => this.mayActOn([String(key)]);
+    this.then = []; // what waits for one: [its number, function]
+    this.later = (then) => (this.closed ? then() : this.then.push([Infinity, then]));
     /** Whether the app's selection was sent again since the user's last. */
     this.again = false;
     /** Whether some of what changed here was not sent. */
@@ -376,7 +404,7 @@ class Rows {
     this.scope = createScope();
     // The old view's functions follow nothing any more.
     for (const entry of this.shown) {
-      if (entry.followed) entry.stale = true;
+      if (entry.followed) this.stale.add(entry);
       entry.followed = null;
     }
     let fresh = this.sent && !this.sameRows(props);
@@ -421,10 +449,17 @@ class Rows {
           this.strays();
           this.leave();
         }
+        this.tellHost();
+        this.how.cells?.rowsAre(this.isRow);
         fresh = false;
         this.warn();
       });
     });
+  }
+
+  /** Have who renders the cells look which are still a row's, and what these show. */
+  tellHost() {
+    this.how.cells?.host.settled(this.how.cells, (entry, id) => this.byKey.get(entry.key) === entry && isOf(entry, id), this.asks, this.later);
   }
 
   /** The items could not be shown. The rows stay as they are, unless those are
@@ -452,7 +487,7 @@ class Rows {
   sameRows(how) {
     const old = this.how;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell)];
+    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).flatMap((c) => [c.id, c.cell]), ...(h.cells ? [...h.cells.views].flat() : [])];
     return same(made(old), made(how));
   }
 
@@ -527,8 +562,9 @@ class Rows {
   entry(item, { raw, key }) {
     // `views`: its factories; `core`: those the core has.
     // `failed`: its record is not of `item`, which could not be shown.
-    // `era`: how often it became the row of another record.
-    return { m: this.m, era: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
+    // `era`: how often it became the row of another record. `made`: how often its
+    // record was made.
+    return { m: this.m, era: 0, made: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, failed: false };
   }
 
   /** Whether `raw` is another key than the one of `entry` which the core has by
@@ -544,11 +580,12 @@ class Rows {
   /** Make the record of `entry`. Whether it is another than the core has.
    *  `other`: the one it has is of another source's row. */
   make(entry, other) {
+    entry.made++;
     const had = entry.json;
     if (other) entry.json = '';
     entry.followed?.dispose();
     entry.followed = null;
-    entry.stale = false;
+    this.stale.delete(entry);
     const { value, read } = probe(() => this.try(entry));
     let json = value;
     if (read) {
@@ -560,9 +597,17 @@ class Rows {
         createEffect(() => {
           const now = this.try(entry);
           if (first) json = now;
-          else if (this.took(entry, now)) {
-            this.dirty.add(entry);
-            I.beforeFlush(this, () => this.settle());
+          else {
+            entry.made++;
+            const changed = this.took(entry, now);
+            if (changed) this.dirty.add(entry);
+            // What `cells` give for it may read the signal alone.
+            if (changed || this.how.cells) {
+              I.beforeFlush(this, () => {
+                this.settle();
+                this.how.cells?.rowsAre(this.isRow); // it may be disabled now, or enabled
+              });
+            }
           }
           first = false;
         }),
@@ -631,9 +676,11 @@ class Rows {
   /** The rows whose own signals changed. */
   settle() {
     const { dirty } = this;
-    if (dirty.size === 0) return;
-    this.dirty = new Set();
-    this.edits(this.sets(dirty));
+    if (dirty.size > 0) {
+      this.dirty = new Set();
+      this.edits(this.sets(dirty));
+    }
+    this.tellHost();
   }
 
   /** Edits that give the core the records of `changed`, by where they are. */
@@ -662,6 +709,7 @@ class Rows {
     entry.followed?.dispose();
     dropUnsent(entry, entry.views, null);
     this.dirty.delete(entry);
+    this.stale.delete(entry);
     if (!isBound(this.how)) return;
     const batch = I.batchNow();
     if (this.gone.batch !== batch) this.gone = { batch, keys: new Set(), selects: this.selectedIn === batch };
@@ -689,7 +737,7 @@ class Rows {
     if (gone.length > 0) {
       if (!this.gone.selects && gone.every((key) => this.gone.keys.has(key))) {
         this.left = named(keys.filter((key) => this.byKey.has(key)));
-        if (!this.waiting) I.emitApart({ StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } });
+        if (!this.waiting) this.startTimer();
         this.waiting = true;
       }
       return true;
@@ -707,8 +755,29 @@ class Rows {
 
   /** The core has had the timer that `late` asked for, and so all before it. */
   answered() {
-    this.waiting = false;
+    this.answers++;
+    while (this.then[0]?.[0] <= this.answers) this.then.shift()[1]();
+    this.how.cells?.host.answered(this.answers);
+    this.waiting = this.asked;
+    if (this.asked) return void ((this.asked = false), this.startTimer());
     this.left = null;
+  }
+
+  /** Have `answered` run once the core has had what is queued now, and say which
+   *  answer that is. A timer that is not sent yet will do. Once the list is gone
+   *  there is none. */
+  ask() {
+    if (this.closed) return this.answers;
+    if (!this.waiting) this.startTimer();
+    else if (!I.isApart(this.timer)) this.asked = true;
+    this.waiting = true;
+    const number = this.answers + (this.asked ? 2 : 1);
+    for (let i = this.then.length; this.then[--i]?.[0] === Infinity;) this.then[i][0] = number;
+    return number;
+  }
+  startTimer() {
+    this.timer = { StartTimer: { id: NODE_TIMERS + this.m.id, ms: 1, repeat: false } };
+    I.emitApart(this.timer);
   }
 
   /** The user did `event` in the list. A double click on a row that is gone is
@@ -751,6 +820,9 @@ class Rows {
         out.push(move(edit.from, edit.count, edit.to));
       }
     }
+    const changed = new Set();
+    for (const entry of this.stale) if (this.make(entry)) changed.add(entry);
+    out.push(...this.sets(changed));
     this.edits(out);
   }
 
@@ -784,7 +856,7 @@ class Rows {
         // of the same one, copied: there its views stay, and what is typed.
         const renewed = renamed || other === 'surely';
         if (renewed) entry.era++;
-        if (fresh || entry.stale || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
+        if (fresh || this.stale.has(entry) || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
           entry.item = item;
           if (this.make(entry, other || renamed)) changed.add(entry);
         }
@@ -845,6 +917,8 @@ class Rows {
   }
 
   close() {
+    this.closed = true;
+    for (const [, then] of this.then.splice(0)) then();
     this.reader?.close();
     this.reader = null;
     this.scope?.dispose();
@@ -852,6 +926,7 @@ class Rows {
     this.shown = [];
     this.byKey = new Map();
     this.dirty.clear();
+    this.stale.clear();
   }
 }
 
@@ -1195,28 +1270,39 @@ let cells = 0;
 export const heldCells = () => cells;
 
 function buildCell(m, cell, id) {
-  const build = callbackOf(id)?.build;
+  const { build, entry, slot } = callbackOf(id) ?? {};
   if (!build) return; // its row went: the core has released the cell too
   // The cell's own, under its window: it lives until the core releases it,
   // whatever builds the list again.
   const scope = m.win.scope.run(() => createScope());
   let content = null;
   I.guard(`error in a cell of ui.${m.view.spec.name}`, () => {
-    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(build()), m.win));
+    content = I.buildApart(scope, m.win, () => I.mountDetached(I.slotView(typeof build === 'function' ? build() : build.show(entry, id, slot)), m.win));
   });
   m.cells ??= new Map();
-  m.cells.set(cellName(cell), { scope, content });
+  const name = cellName(cell);
+  const held = { scope, content, attached: false };
+  m.cells.set(name, held);
   cells++;
-  if (content) I.emit({ AttachCell: { cell, content: content.id } });
+  if (!content) return;
+  // With all that is in it. The row may be gone in the core: that takes the
+  // cell out as it is attached, and what came later would be put nowhere.
+  const attach = () => {
+    if (held.attached || m.cells.get(name) !== held) return;
+    held.attached = true;
+    I.emit({ AttachCell: { cell, content: content.id } });
+  };
+  if (typeof build === 'function') attach();
+  else build.whenFilled(id, attach);
 }
 
-/** The core has released the cell, and removed what was in it. */
+/** The core has released the cell, and removed what was in it if it had that. */
 function endCell(m, name) {
   const held = m.cells?.get(name);
   if (!held) return;
   m.cells.delete(name);
   cells--;
-  if (held.content) I.forget(held.content);
+  if (held.content) (held.attached ? I.forget : I.remove)(held.content);
   I.dispose(held.scope, 'a cell');
 }
 

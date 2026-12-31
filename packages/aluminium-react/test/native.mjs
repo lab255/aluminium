@@ -1,7 +1,9 @@
 // An app in a real window, on AppKit, GTK or Win32: a text is typed in it and a
 // button pressed, through the backend's test driver. First the example of the
 // signals API, then its React twin: what fails in both is no fault of React.
-// Then each runs once as `alu-node run` runs it, in the backend's own loop.
+// Then a React list, whose rows change while the views in them are used, and a text
+// area whose text the app answers, beside an image and a shape. Then each
+// example runs once as `alu-node run` runs it, in the backend's own loop.
 //
 //   cargo build -p aluminium-node --features native-driver --target-dir <dir>
 //   npm run build:examples
@@ -20,8 +22,8 @@ import { hasTestDriver } from '../../scripts/stage.mjs';
 
 const DEADLINE = 60_000;
 const examples = {
-  signals: fileURLToPath(new URL('../../../examples/temperature.ts', import.meta.url)),
-  React: fileURLToPath(new URL('../dist/temperature.js', import.meta.url)),
+  'signals example': fileURLToPath(new URL('../../../examples/temperature.ts', import.meta.url)),
+  'React example': fileURLToPath(new URL('../dist/temperature.js', import.meta.url)),
 };
 const cli = fileURLToPath(new URL('../../aluminium-node/bin/alu-node.js', import.meta.url));
 
@@ -49,21 +51,23 @@ const inWindow = {
   },
 };
 
+/** Run the native loop, and let the worker's answers in, until `check` gives something. */
+async function wait(s, what, check) {
+  const end = Date.now() + DEADLINE;
+  for (;;) {
+    const seen = s.command({ cmd: 'dump' });
+    const found = check(seen);
+    if (found) return found;
+    assert.ok(Date.now() < end, `waited too long: ${what}\n${JSON.stringify(seen, null, 1)}`);
+    s.command({ cmd: 'flush' });
+    await turn();
+  }
+}
+
 async function drive(entry) {
   const s = await openEntry(inWindow, entry);
   try {
-    /** Run the native loop, and let the worker's answers in, until `check` gives something. */
-    const until = async (what, check) => {
-      const end = Date.now() + DEADLINE;
-      for (;;) {
-        const seen = s.command({ cmd: 'dump' });
-        const found = check(seen);
-        if (found) return found;
-        assert.ok(Date.now() < end, `waited too long: ${what}\n${JSON.stringify(seen, null, 1)}`);
-        s.command({ cmd: 'flush' });
-        await turn();
-      }
-    };
+    const until = (what, check) => wait(s, what, check);
     const fields = ({ widgets }) => widgets.filter((w) => w.kind === 'TextInput');
     const show = (celsius, fahrenheit) =>
       until(`the fields show ${celsius} and ${fahrenheit}`, (seen) => {
@@ -102,6 +106,59 @@ async function drive(entry) {
   }
 }
 
+/** The component in a row goes on when the row's text changes and it is made anew,
+ *  and when the list is hidden and shown. */
+async function rows(entry) {
+  const s = await openEntry(inWindow, entry);
+  try {
+    const button = (label) => wait(s, `a button says "${label}"`, ({ widgets }) => widgets.find((w) => w.text === label));
+    const { id: window } = await wait(s, 'the window opens', ({ windows }) => windows.find((w) => w.open && w.title === 'Rows'));
+    // What the driver would ignore is an error, and at once.
+    await button('b 0 0');
+    const table = s.command({ cmd: 'dump' }).widgets.find((w) => w.kind === 'Table');
+    assert.throws(() => s.command({ cmd: 'click', id: table.id }), { message: new RegExp(`${table.id}.*Table`) });
+    for (const n of [0, 1, 2]) {
+      const one = await button(`b ${n} ${n}`);
+      s.command({ cmd: 'click', id: one.surface ?? one.id });
+    }
+    await button('b 3 3');
+    for (const id of ['a', 'c']) await button(`${id} 0 0`);
+    for (const label of ['hide', 'show', 'hide', 'show']) {
+      const one = await button(label);
+      s.command({ cmd: 'click', id: one.surface ?? one.id });
+      await button(label === 'hide' ? 'show' : 'hide');
+      // Long enough for the window to be laid out, and for the core's answer.
+      const end = Date.now() + 100;
+      await wait(s, 'some frames', () => Date.now() > end);
+    }
+    await button('b 3 3');
+    s.command({ cmd: 'close', window });
+    await wait(s, 'the window closes', ({ windows }) => windows.length === 0);
+    assert.equal(s.errors, 0, 'errors of the app');
+  } finally {
+    await s.close();
+  }
+}
+
+/** A text area shows what the app makes of an edit, and stays the same control. */
+async function views(entry) {
+  const s = await openEntry(inWindow, entry);
+  try {
+    const area = (text) => wait(s, `the text area shows "${text}"`, ({ widgets }) => widgets.find((w) => w.kind === 'TextArea' && w.text === text));
+    const { id: window } = await wait(s, 'the window opens', ({ windows }) => windows.find((w) => w.open && w.title === 'Views'));
+    const { id } = await area('first');
+    for (const [typed, answer] of [['one', 'ONE'], ['two words', 'TWO WORDS']]) {
+      s.command({ cmd: 'type', id, text: typed });
+      assert.equal((await area(answer)).id, id);
+    }
+    s.command({ cmd: 'close', window });
+    await wait(s, 'the window closes', ({ windows }) => windows.length === 0);
+    assert.equal(s.errors, 0, 'errors of the app');
+  } finally {
+    await s.close();
+  }
+}
+
 /** As a user starts it, in the library of the package. */
 function start(entry) {
   const env = { ...plain, ALUMINIUM_SMOKE_MS: '1500' };
@@ -111,15 +168,19 @@ function start(entry) {
 }
 
 let failed = 0;
-for (const [how, run] of [['is typed in and pressed', drive], ['runs until it is told to quit', start]]) {
-  for (const [api, entry] of Object.entries(examples)) {
+let ran = 0;
+const list = { 'React list': new URL('./apps/native-rows.mjs', import.meta.url), 'React table': new URL('./apps/native-rows.mjs?table', import.meta.url) };
+const area = { 'React text area': new URL('./apps/native-views.mjs', import.meta.url) };
+for (const [how, run, entries] of [['is typed in and pressed', drive, examples], ['keeps what is in its rows', rows, list], ['is typed in and answered', views, area], ['runs until it is told to quit', start, examples]]) {
+  for (const [api, entry] of Object.entries(entries)) {
+    ran++;
     const began = performance.now();
     try {
       await run(entry);
-      console.log(`ok   ${process.platform}: the ${api} example in a window ${how} (${Math.round(performance.now() - began)} ms)`);
+      console.log(`ok   ${process.platform}: the ${api} in a window ${how} (${Math.round(performance.now() - began)} ms)`);
     } catch (e) {
       failed++;
-      console.log(`FAIL ${process.platform}: the ${api} example in a window ${how}\n${e.stack ?? e}`);
+      console.log(`FAIL ${process.platform}: the ${api} in a window ${how}\n${e.stack ?? e}`);
     }
   }
 }
@@ -128,5 +189,5 @@ try {
 } catch {
   // Windows keeps a library that is loaded.
 }
-console.log(`${4 - failed} passed, ${failed} failed`);
+console.log(`${ran - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

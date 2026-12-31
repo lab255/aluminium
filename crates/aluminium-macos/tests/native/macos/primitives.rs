@@ -2,6 +2,7 @@
 //! shadow, opacity and per-corner radii.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -11,6 +12,7 @@ use aluminium_core::{
 };
 use aluminium_macos::MacosTestDriver;
 
+use objc2::rc::Retained;
 use objc2_core_foundation::CGSize;
 
 use super::common::{driver, render_layer, SETTLE};
@@ -19,6 +21,10 @@ use super::common::{driver, render_layer, SETTLE};
 mod gradients;
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "primitives::a_step_takes_the_number_that_was_typed",
+        a_step_takes_the_number_that_was_typed,
+    ),
     (
         "primitives::gradients_have_the_contracts_pixels",
         gradients_have_the_contracts_pixels,
@@ -539,5 +545,90 @@ fn a_number_input_takes_an_empty_or_nan_range_without_panicking() {
             .and_then(|s| s.value)
             .expect("a value");
         assert_eq!(value, want, "({min}, {max})");
+    }
+}
+
+/// An arrow click with a number typed and not committed: the number is the
+/// app's first, and the click steps from what the app leaves there.
+fn a_step_takes_the_number_that_was_typed() {
+    use objc2_app_kit::{NSStepper, NSTextField, NSWindow};
+    // What the app does with 7: nothing, sets another, disables the field.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Answer {
+        Takes,
+        Sets(f64),
+        Disables,
+    }
+    // Typed over what, and up or down; then what the app hears and the field
+    // shows.
+    type Step = (
+        &'static str,
+        f64,
+        bool,
+        Answer,
+        &'static [f64],
+        &'static str,
+    );
+    let cases: &[Step] = &[
+        ("7", 1.0, true, Answer::Takes, &[7.0, 8.0], "8"),
+        ("7", 1.0, false, Answer::Takes, &[7.0, 6.0], "6"),
+        // AppKit steps from the number before, which is at an end here.
+        ("7", 100.0, true, Answer::Takes, &[7.0, 8.0], "8"),
+        ("7", 0.0, false, Answer::Takes, &[7.0, 6.0], "6"),
+        ("250", 1.0, true, Answer::Takes, &[100.0], "100"),
+        ("250", 1.0, false, Answer::Takes, &[100.0, 99.0], "99"),
+        // Nothing to take.
+        ("", 1.0, true, Answer::Takes, &[2.0], "2"),
+        ("1", 1.0, true, Answer::Takes, &[2.0], "2"),
+        ("x", 1.0, true, Answer::Takes, &[2.0], "2"),
+        ("", 100.0, true, Answer::Takes, &[], "100"),
+        ("", 0.0, false, Answer::Takes, &[], "0"),
+        ("7", 1.0, true, Answer::Sets(50.0), &[7.0, 51.0], "51"),
+        ("7", 1.0, true, Answer::Disables, &[7.0], "7"),
+    ];
+    for &(typed, from, up, answer, want, shows) in cases {
+        let case = format!("{typed:?} typed over {from}, up: {up}");
+        let heard: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let hears = heard.clone();
+        let (number, enabled) = (signal(from), signal(true));
+        let window = Window::new("Numbers", move || {
+            let hears = hears.clone();
+            let field = NumberInput::new(0.0, 100.0).step(1.0);
+            let field = field
+                .value(move || number.get())
+                .enabled(move || enabled.get());
+            let field = field.on_change(move |v| {
+                hears.borrow_mut().push(v);
+                match answer {
+                    Answer::Sets(to) if v == 7.0 => number.set(to),
+                    _ => number.set(v),
+                }
+                enabled.set(answer != Answer::Disables);
+            });
+            Column::new().child(field).into()
+        });
+        let mut driver = driver(App::new().window(window));
+        let window: Retained<NSWindow> = super::common::make_key(&mut driver, WindowId(1));
+        let id = only_kind(&driver, WidgetKind::NumberInput)[0];
+        let field = driver.input_view(id).expect("its field");
+        // (That selects what it holds.)
+        window.makeFirstResponder(Some(&field));
+        for character in typed.chars() {
+            let character = character.to_string();
+            super::focus::press(&mut driver, &window, &character, 26, super::focus::PLAIN);
+        }
+        let field = field.downcast::<NSTextField>().expect("a text field");
+        if !typed.is_empty() {
+            assert_eq!(field.stringValue().to_string(), typed, "{case}");
+        }
+        assert!(heard.borrow().is_empty(), "before the step: {case}");
+        let whole = driver.view(id).expect("its view");
+        let steppers = whole.subviews().to_vec().into_iter();
+        let mut steppers = steppers.filter_map(|view| view.downcast::<NSStepper>().ok());
+        let stepper = steppers.next().expect("its stepper");
+        super::common::click_native_at(&mut driver, &stepper, if up { 0.25 } else { 0.75 });
+        driver.pump(SETTLE);
+        assert_eq!(*heard.borrow(), want, "{case}");
+        assert_eq!(field.stringValue().to_string(), shows, "{case}");
     }
 }

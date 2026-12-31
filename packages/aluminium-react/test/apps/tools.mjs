@@ -4,7 +4,7 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { parentPort, workerData } from 'node:worker_threads';
-import { __coverage } from 'aluminium';
+import { __coverage } from '@able.online/aluminium';
 
 /** What the test asked for in the entry's query. */
 export const params = new URL(workerData.entry).searchParams;
@@ -24,8 +24,9 @@ __coverage.watchReports((context, error) => reported.push(`${context}: ${error?.
 
 /** Every batch, as JSON: first that of the first frame. */
 const sent = [];
+let made = 0; // the highest node of the batches that were forgotten
 const refusals = [];
-let inject = null; // { skip, at, times, lose }
+let inject = null; // { skip, at, times, lose, op }
 let injected = null;
 let spoilt = null; // { prop, how, times }
 let holding = null; // the batches of events held back
@@ -77,7 +78,7 @@ __coverage.watchSent((json) => {
   const ops = JSON.parse(json);
   injected ??= [...ops];
   if (inject.lose) ops.splice(inject.at, 1, unread(ops[inject.at], inject.lose));
-  else ops.splice(inject.at, 0, REFUSED);
+  else ops.splice(inject.at, 0, inject.op);
   if (--inject.times === 0) inject = null;
   return JSON.stringify(ops);
 });
@@ -120,12 +121,14 @@ export async function untilCollected(done, ms = 5000) {
   } while (!done() && performance.now() < end);
 }
 
+/** The highest number that a node was made with. */
+const highest = () => sent.reduce((top, b) => Math.max(top, ...[...b.matchAll(/"CreateNode":\{"id":(\d+)/g)].map((m) => +m[1])), made);
+
 /** Ask the core itself which nodes it has, against those that the binding has:
  *  `lost` are only here, `leaked` only there. It removes the leaked. */
 async function audit() {
   const here = __coverage.nodes();
-  const made = sent.flatMap((b) => [...b.matchAll(/"CreateNode":\{"id":(\d+)/g)].map((m) => +m[1]));
-  const top = Math.max(0, ...here.keys(), ...made);
+  const top = Math.max(0, ...here.keys(), highest());
   const others = Array.from({ length: top }, (_, i) => i + 1).filter((id) => !here.has(id));
   const { send } = globalThis[Symbol.for('aluminium.host')];
   const unknown = new Set();
@@ -147,17 +150,18 @@ const api = {
   hold() {
     holding = [];
   },
-  /** Give the app what was held: as one batch, or each as it came. */
-  release(asOne) {
-    const held = holding;
+  /** Give the app what was held: as one batch, or each as it came. The events called
+   *  `first` come before the others. */
+  release(asOne, first = null) {
+    const held = first === null ? holding : [holding.flat().toSorted((a, b) => (first in b) - (first in a))];
     holding = null;
     for (const events of asOne ? [held.flat()] : held) __coverage.dispatch(events);
   },
   waiting: () => holding.length,
   /** Refuse op `at` of the batch after the next `skip`, and of the `times` - 1 after it.
-   *  `lose`: the op that is there does not arrive: see `unread`. */
-  inject(skip, at, times = 1, lose = null) {
-    inject = { skip, at, times, lose };
+   *  `lose`: the op that is there does not arrive: see `unread`. `op`: that one, instead. */
+  inject(skip, at, times = 1, lose = null, op = REFUSED) {
+    inject = { skip, at, times, lose, op };
     injected = null;
   },
   /** The next `times` batches that write `prop` do not bring it: 'refused' by the core, or 'unreadable' for the host. */
@@ -172,6 +176,11 @@ const api = {
   garble: () => void (garbled = true),
   /** The batch that was refused, without the op put in it; or null. */
   injected: () => injected,
+  /** Keep nothing of what was sent, in a test of what else is kept. */
+  forgetSent() {
+    made = highest();
+    sent.length = 0;
+  },
   mark: () => sent.length,
   since: (mark) => sent.slice(mark).map((b) => JSON.parse(b)),
   refusals: () => refusals,

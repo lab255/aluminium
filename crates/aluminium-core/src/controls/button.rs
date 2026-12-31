@@ -1,13 +1,12 @@
 //! The themed push button.
 
-use super::dispatch::{reader, take_value, Common};
+use super::dispatch::{reader, take_value, Common, Font};
 use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{
     AccessibilityRole, ButtonRole, ButtonStyle, ColorValue, ControlSize, Key, Modifiers, Prop,
     Shortcut,
 };
-use crate::style::Style;
 use crate::theme::kit::readable;
 use crate::theme::{
     use_theme, Color, ColorToken, ReturnKey, StateStyle, TextRole, Theme, ThemeHandle,
@@ -119,19 +118,11 @@ pub(super) fn static_or<T>(value: Option<Reactive<T>>, default: T) -> T {
     }
 }
 
-/// A control's text in the theme's type for its size, unless the app set a
-/// font on the control (`.font_size(..)`, `.font_family(..)`), which the
-/// text then takes.
-pub(super) fn label_text(text: Text, size: ControlSize, style: &Style) -> Text {
-    let Some(font_size) = style.font_size else {
-        return text.text_style(text_role(size));
-    };
-    let text = text.font_size(font_size).font_family(style.font_family);
-    if style.bold {
-        text.bold()
-    } else {
-        text
-    }
+/// A control's text in the theme's type for its size, with what the app set
+/// of the font on the control (`.font_size(..)` and the like) in the place of
+/// that part alone: a size keeps the theme's weight and family.
+pub(super) fn label_text(text: Text, size: ControlSize, font: &Font) -> Text {
+    font.over(text.text_style(text_role(size)))
 }
 
 /// The theme's own fill and text for a destructive prominent button (a
@@ -210,7 +201,7 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
     let text = {
         let label = label.clone();
         let p = painter.clone();
-        label_text(Text::dynamic(move || label()), props.size, &common.style)
+        label_text(Text::dynamic(move || label()), props.size, &common.font)
             .dynamic_color(move || p.foreground())
             .a11y_hidden(true)
     };

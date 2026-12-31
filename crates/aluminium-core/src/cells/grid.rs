@@ -700,6 +700,10 @@ impl GridCore {
         st.history_cap = None;
         st.metrics = None;
         st.metrics_scale = None;
+        drop(st);
+        // Built again in place, its widget and its handle kept: nothing
+        // mounts, so an idle grid would wait for the next write.
+        self.shared.schedule();
     }
 
     /// A fixed-size grid's natural size follows `scale`: the pump sets it

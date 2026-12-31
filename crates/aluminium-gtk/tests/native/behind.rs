@@ -291,7 +291,7 @@ impl Covered {
 }
 
 /// `root` or the first widget in it that `is` it.
-fn find(root: &gtk4::Widget, is: &dyn Fn(&gtk4::Widget) -> bool) -> Option<gtk4::Widget> {
+pub fn find(root: &gtk4::Widget, is: &dyn Fn(&gtk4::Widget) -> bool) -> Option<gtk4::Widget> {
     if is(root) {
         return Some(root.clone());
     }

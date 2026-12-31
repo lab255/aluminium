@@ -26,6 +26,8 @@
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
+//! * `outside` and `outside_text` — what other programs set in a control that
+//!   tells nobody.
 //! * `set_aside` — what is behind a modal surface: its focus, and what may
 //!   change it.
 //! * `pointer` — click, hover and focus on surfaces, pointer events with
@@ -107,6 +109,8 @@ mod modals;
 mod notices;
 mod offer;
 mod order;
+mod outside;
+mod outside_text;
 mod overlay_scroll;
 mod palette;
 mod placeholder;
@@ -191,6 +195,8 @@ mod tests_menus;
 mod tests_midway;
 #[cfg(test)]
 mod tests_midway_more;
+#[cfg(test)]
+mod tests_outside;
 #[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
@@ -418,7 +424,9 @@ impl Session {
             }),
             dispatching: Cell::new(false),
             leaving: Cell::new(0),
+            turn_refused: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
+            untold: RefCell::default(),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             timers_held: Cell::new(false),
@@ -428,6 +436,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            focus_wish: Cell::new(None),
             came: Default::default(),
             pointer_press: Cell::new(false),
             system_override: Cell::new(None),
@@ -446,6 +455,11 @@ impl Session {
             content: RefCell::new(None),
             kit: Rc::new(kit::Kit::new(hinstance, face, measure_dpi)),
         });
+        if measuring == Measuring::Platform {
+            let kit = &shared.kit;
+            let size = metrics::body_font_size(kit.measure_dpi.get());
+            kit.body_size.set(size);
+        }
         // No window is there yet: after an error nothing is left to clean up.
         let content = start(Shell::new(shared.clone()), measuring)?;
         let offered = crate::capabilities::of_the_shell(alerts::supported());

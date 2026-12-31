@@ -24,8 +24,9 @@ pub(super) struct Kit {
     pub(super) hinstance: HINSTANCE,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
-    /// The size of the font the core measures text with when a widget sets
-    /// none: the installed metrics' body font. Widgets start with it.
+    /// The size of the text of the title bars, toolbars, menus and alerts, and
+    /// of a widget that sets none: the body font of the metrics the core has.
+    /// The shell measures it, whatever content there is.
     pub(super) body_size: Cell<f32>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the
     /// most recently created or rescaled window.
@@ -82,6 +83,17 @@ impl Kit {
         // SAFETY: text_w is NUL-terminated and outlives the call.
         unsafe {
             let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
+        }
+        self.suppress.set(self.suppress.get() - 1);
+    }
+
+    /// Set the state of control `hwnd` for the app, which may while the user may
+    /// not, and does not hear of it (`outside.rs`).
+    pub(super) fn set_silently(&self, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
+        self.suppress.set(self.suppress.get() + 1);
+        // SAFETY: a plain message to a live control.
+        unsafe {
+            SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
         }
         self.suppress.set(self.suppress.get() - 1);
     }

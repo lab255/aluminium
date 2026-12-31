@@ -918,6 +918,6 @@ fn context_menu(shared: &Rc<Win32Content>, id: WidgetId, lparam: LPARAM) -> LRES
         x: to_pt(point.0, dpi),
         y: to_pt(point.1, dpi),
     };
-    shared.shell.menu_asked(event, keyboard);
+    shared.shell.menu_asked_now(event, keyboard);
     LRESULT(0)
 }

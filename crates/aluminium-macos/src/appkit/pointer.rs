@@ -17,7 +17,8 @@
 //! * a hover `Move` (an `NSEventTypeMouseMoved`, which AppKit sends only
 //!   while no button is down) goes to the hit widget if it has `HOVER`.
 //! * the capture is cancelled when its window resigns key, or when the
-//!   capturing widget is hidden (checked after each batch), and ends
+//!   capturing widget is hidden or a modal surface (`Prop::Modal`) comes
+//!   over it (checked after each batch), and ends
 //!   silently when it is destroyed. A clickable surface's press is dropped
 //!   in the same cases, so it never reports `Clicked`.
 //!
@@ -289,6 +290,7 @@ impl Shared {
         let Some(capture) = self.state.borrow_mut().pointer_capture.take() else {
             return;
         };
+        self.end_press(capture.button);
         let (x, y) = capture.last;
         self.dispatch_pointer(
             PointerEvent::new(capture.id, PointerPhase::Cancel, x, y)
@@ -307,19 +309,21 @@ impl Shared {
     }
 
     /// After a batch: a destroyed capturing widget ends the capture
-    /// silently; a hidden one cancels it. A hidden or destroyed pressed
+    /// silently; a hidden one cancels it, and so does a modal surface that
+    /// has come over the press (`mark_covered_presses`). Such a pressed
     /// surface loses its press.
     pub(super) fn check_pointer(self: &Rc<Self>) {
         let (capture, pressed) = {
             let st = self.state.borrow();
-            let state_of = |id: WidgetId| match st.widgets.get(&id) {
+            let state_of = |id: WidgetId, button| match st.widgets.get(&id) {
                 None => Some(false),
                 Some(entry) if entry.view().isHiddenOrHasHiddenAncestor() => Some(true),
-                Some(_) => None,
+                Some(_) => self.is_press_over(button).then_some(true),
             };
             (
-                st.pointer_capture.and_then(|c| state_of(c.id)),
-                st.pressed_surface.and_then(state_of),
+                st.pointer_capture.and_then(|c| state_of(c.id, c.button)),
+                st.pressed_surface
+                    .and_then(|id| state_of(id, PointerButton::Primary)),
             )
         };
         if pressed.is_some() {
@@ -330,6 +334,7 @@ impl Shared {
             Some(true) => self.cancel_pointer(),
             None => {}
         }
+        self.end_covered_cells();
     }
 
     /// `window` resigned key: the system took the pointer away from it.
@@ -347,6 +352,7 @@ impl Shared {
         } else if ours(pressed) {
             self.drop_press();
         }
+        self.forget_presses(window);
     }
 
     /// The widget `id` is being destroyed: its capture or press ends
