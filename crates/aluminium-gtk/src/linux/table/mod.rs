@@ -347,7 +347,22 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
 /// Widget `id` goes. If it is a slider that is dragged in a cell, this is
 /// what to report after the batch: the release may never reach the table.
 pub(crate) fn slider_goes(shared: &Shared, id: WidgetId) -> Option<Event> {
-    shared.tables.try_borrow_mut().ok()?.drags.end(id)
+    let mut tables = shared.tables.try_borrow_mut().ok()?;
+    for table in tables.by_id.values() {
+        let mut inner = table.inner.borrow_mut();
+        inner.dragged.retain(|(_, slider)| *slider != id);
+    }
+    tables.drags.end(id)
+}
+
+/// How many sliders in tables are dragged (for the test driver).
+pub(crate) fn dragged_sliders(shared: &Shared) -> usize {
+    let tables = shared.tables.borrow();
+    let dragged = tables
+        .by_id
+        .values()
+        .map(|t| t.inner.borrow().dragged.len());
+    dragged.sum()
 }
 
 /// `table` was destroyed.

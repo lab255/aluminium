@@ -195,7 +195,7 @@ pub(crate) struct Shared {
     /// The first finger on each window.
     fingers: RefCell<Vec<Rc<touch::Finger>>>,
     /// The fingers that are down and GTK hears nothing of.
-    unheard: RefCell<Vec<pointer::By>>,
+    unheard: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, pointer::By)>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -1150,7 +1150,11 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 // `close-request`, which the contract reserves for the
                 // user. Child widgets were already destroyed by the
                 // preceding leaf-first `Destroy` mutations.
-                Some(entry) => entry.window.destroy(),
+                Some(entry) => {
+                    touch::forget_window(shared, entry.window.upcast_ref());
+                    pointer::forget_window(shared, entry.window.upcast_ref());
+                    entry.window.destroy();
+                }
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
             // Its bar's menu may have been open.

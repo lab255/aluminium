@@ -19,8 +19,9 @@
 //!   pointer is still over the widget.
 //! * **Cancel.** A broken grab (another client or the system took the
 //!   pointer), or the widget being hidden (itself or an ancestor: it is
-//!   unmapped), reports `Cancel` at the last reported position and ends the
-//!   capture; no `Up` or `Clicked` follows. A destroyed widget's capture
+//!   unmapped), disabled or taking no more presses, reports `Cancel` at the
+//!   last reported position and ends the capture ([`end`], for whatever
+//!   pressed it); no `Up` or `Clicked` follows. A destroyed widget's capture
 //!   ends silently.
 //! * **Hover.** With `HOVER`, motion over the widget while no button is
 //!   down reports `Move` with no button.
@@ -66,8 +67,9 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-/// The capture a press started.
-#[derive(Clone, Copy, Debug)]
+/// The capture a press started. It is its input's: another moves, ends and
+/// cancels nothing of it.
+#[derive(Clone)]
 struct Capture {
     /// The GDK button number.
     button: u32,
@@ -75,8 +77,9 @@ struct Capture {
     clicks: u32,
     /// The last position reported (where a `Cancel` is reported).
     last: (f32, f32),
-    /// A finger's: it stands in for the primary button.
-    touch: bool,
+    /// `Down` was reported, so an end is.
+    reported: bool,
+    input: Rc<Input>,
 }
 
 /// The previous press, for click counting.
@@ -95,18 +98,13 @@ pub(crate) struct PointerState {
     shared: Weak<Shared>,
     mask: Cell<PointerMask>,
     clickable: Cell<bool>,
-    capture: Cell<Option<Capture>>,
-    /// The press the capture is of.
-    input: RefCell<Option<Rc<Input>>>,
+    capture: RefCell<Option<Capture>>,
     last_press: Cell<Option<LastPress>>,
-    /// The widget is being destroyed: end silently.
-    gone: Cell<bool>,
 }
 
 /// What a widget with pointer events holds.
 pub(crate) struct Pointer {
     controller: gtk4::EventControllerLegacy,
-    signals: Vec<glib::SignalHandlerId>,
     widget: gtk4::Widget,
     pub(crate) state: Rc<PointerState>,
 }
@@ -128,23 +126,8 @@ impl Pointer {
             None => glib::Propagation::Proceed,
         });
         widget.add_controller(controller.clone());
-        // Hidden, itself or through an ancestor: the capture is cancelled.
-        let weak = Rc::downgrade(&state);
-        let unmap = widget.connect_unmap(move |_| {
-            if let Some(state) = weak.upgrade() {
-                state.cancel_later();
-            }
-        });
-        // Disabled, it gets no more events from GTK, the release included.
-        let weak = Rc::downgrade(&state);
-        let disabled = widget.connect_state_flags_changed(move |widget, _| {
-            if let Some(state) = weak.upgrade().filter(|_| !widget.is_sensitive()) {
-                state.cancel_later();
-            }
-        });
         Pointer {
             controller,
-            signals: vec![unmap, disabled],
             widget: widget.clone(),
             state,
         }
@@ -158,20 +141,15 @@ impl Pointer {
         self.state.clickable.set(clickable);
     }
 
-    /// Remove the controller. A capture in progress ends silently (the
-    /// widget is being destroyed, or no longer reports pointer events).
-    pub(crate) fn remove(mut self) {
-        self.state.gone.set(true);
-        self.state.forget();
-        for handler in self.signals.drain(..) {
-            self.widget.disconnect(handler);
-        }
+    /// Remove the controller. A capture in progress ends after the batch
+    /// ([`end_presses`]).
+    pub(crate) fn remove(self) {
         self.widget.remove_controller(&self.controller);
     }
 
     /// Whether the widget holds a capture (for the test driver).
     pub(crate) fn captured(&self) -> bool {
-        self.state.capture.get().is_some()
+        self.state.is_captured()
     }
 }
 
@@ -247,10 +225,8 @@ impl PointerState {
             shared: Rc::downgrade(shared),
             mask: Cell::new(mask),
             clickable: Cell::new(clickable),
-            capture: Cell::new(None),
-            input: RefCell::default(),
+            capture: RefCell::default(),
             last_press: Cell::new(None),
-            gone: Cell::new(false),
         })
     }
 
@@ -291,10 +267,7 @@ impl PointerState {
     }
 
     /// An event of `widget`, the native root.
-    fn on_event(&self, widget: &gtk4::Widget, event: &gdk::Event) -> glib::Propagation {
-        if self.gone.get() {
-            return glib::Propagation::Proceed;
-        }
+    fn on_event(self: &Rc<Self>, widget: &gtk4::Widget, event: &gdk::Event) -> glib::Propagation {
         let mask = self.mask.get();
         let mods = modifiers(event.modifier_state());
         match event.event_type() {
@@ -306,7 +279,7 @@ impl PointerState {
                 else {
                     return glib::Propagation::Proceed;
                 };
-                if self.capture.get().is_some() {
+                if self.is_captured() {
                     // Another button during a capture: swallowed.
                     return glib::Propagation::Stop;
                 }
@@ -321,25 +294,30 @@ impl PointerState {
                     // owns the press; the surface does not capture it.
                     return glib::Propagation::Proceed;
                 }
-                let Some(input) = self.shared.upgrade().map(|s| s.held.input(widget)) else {
+                let input = self
+                    .shared
+                    .upgrade()
+                    .map(|s| s.held.input_of(widget, event));
+                let Some(input) = input else {
                     return glib::Propagation::Proceed;
                 };
-                self.press((x, y), button, event.time(), mods, input);
+                self.press(widget, (x, y), button, event.time(), mods, input);
                 glib::Propagation::Stop
             }
             gdk::EventType::MotionNotify => {
-                match self.capture.get() {
+                let capture = self.capture.borrow().clone();
+                match capture {
                     // The finger's, not the mouse's.
-                    Some(capture) if capture.touch => glib::Propagation::Proceed,
+                    Some(capture) if capture.input.is_a_finger() => glib::Propagation::Proceed,
                     Some(capture) if !button_held(event.modifier_state(), capture.button) => {
                         // The release went elsewhere (a control took the
                         // sequence): the capture cannot continue.
-                        self.cancel_now();
+                        self.cancel(&capture.input);
                         glib::Propagation::Proceed
                     }
-                    Some(_) => {
+                    Some(capture) => {
                         if let Some(at) = Self::position(widget, event) {
-                            self.moved(at, mods);
+                            self.moved(&capture.input, at, mods);
                         }
                         glib::Propagation::Stop
                     }
@@ -364,107 +342,117 @@ impl PointerState {
                 }
             }
             gdk::EventType::ButtonRelease => {
-                let Some(capture) = self.capture.get() else {
+                let capture = self.capture.borrow().clone();
+                let Some(capture) = capture else {
                     return glib::Propagation::Proceed;
                 };
-                let button = event
-                    .downcast_ref::<gdk::ButtonEvent>()
-                    .map(|e| e.button())
-                    .unwrap_or(0);
-                if button != capture.button || capture.touch {
-                    return glib::Propagation::Stop;
+                // (Another button's, or the mouse's while a finger has it.)
+                if capture.input.is_of(event) {
+                    let at = Self::position(widget, event);
+                    self.release(&capture.input, widget, at, mods);
                 }
-                self.release(widget, Self::position(widget, event), mods);
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
         }
     }
 
-    /// A press by `button`, or by a finger, at `(x, y)` begins a capture,
-    /// unless there is a press in the window.
+    fn is_captured(&self) -> bool {
+        self.capture.borrow().is_some()
+    }
+
+    /// Whether the capture there is, if there is one, is `input`'s.
+    fn is_its(&self, input: &Rc<Input>) -> bool {
+        let capture = self.capture.borrow();
+        capture
+            .as_ref()
+            .is_some_and(|c| Rc::ptr_eq(&c.input, input))
+    }
+
+    /// A press by `button`, or by a finger, at `(x, y)` begins a capture.
+    /// `false`: it does not, as there is another press in the window or this
+    /// one is over.
     pub(super) fn press(
-        &self,
+        self: &Rc<Self>,
+        widget: &gtk4::Widget,
         (x, y): (f64, f64),
         button: u32,
         time: u32,
         mods: Modifiers,
         input: Rc<Input>,
-    ) {
-        let free = |shared: Rc<Shared>| shared.held.take(&input);
+    ) -> bool {
+        let of = Of::Surface(self.clone());
+        let free = |shared: Rc<Shared>| take(&shared, &input, self.id, widget, of);
         if !self.shared.upgrade().is_some_and(free) {
-            return;
+            return false;
         }
         let clicks = self.count_click(time, x, y, button);
         let at = (x as f32, y as f32);
-        self.capture.set(Some(Capture {
+        let reported = self.mask.get().contains(PointerMask::PRESS);
+        self.capture.replace(Some(Capture {
             button,
             clicks,
             last: at,
-            touch: input.is_a_finger(),
+            reported,
+            input,
         }));
-        self.input.replace(Some(input));
-        if self.mask.get().contains(PointerMask::PRESS) {
+        if reported {
             self.report(PointerPhase::Down, at, Some(button), mods, clicks);
         }
+        true
     }
 
-    /// What was pressed moved to `(x, y)`.
-    pub(super) fn moved(&self, (x, y): (f64, f64), mods: Modifiers) {
-        let Some(mut capture) = self.capture.get() else {
-            return;
-        };
-        let at = (x as f32, y as f32);
-        // A motion where the pointer already was is no move. X delivers one
-        // at the press position as the implicit grab begins (the pointer's
-        // crossing into the grab), which would be reported as a drag before
-        // any.
-        if !self.drags() || at == capture.last {
+    /// What `input` pressed moved to `(x, y)`.
+    pub(super) fn moved(&self, input: &Rc<Input>, (x, y): (f64, f64), mods: Modifiers) {
+        if !self.is_its(input) || !self.drags() {
             return;
         }
-        capture.last = at;
-        self.capture.set(Some(capture));
-        self.report(PointerPhase::Move, at, Some(capture.button), mods, 0);
+        let at = (x as f32, y as f32);
+        let button = {
+            let mut capture = self.capture.borrow_mut();
+            // A motion where the pointer already was is no move. X delivers
+            // one at the press position as the implicit grab begins (the
+            // pointer's crossing into the grab), which would be reported as a
+            // drag before any.
+            let Some(capture) = capture.as_mut().filter(|c| c.last != at) else {
+                return;
+            };
+            capture.last = at;
+            capture.button
+        };
+        self.report(PointerPhase::Move, at, Some(button), mods, 0);
     }
 
-    /// What was pressed was let go, at `at`: the capture ends, with a click
-    /// where that was the primary button's over the widget.
-    pub(super) fn release(&self, widget: &gtk4::Widget, at: Option<(f64, f64)>, mods: Modifiers) {
+    /// What `input` pressed was let go, at `at`: the capture ends, with a
+    /// click where that was the primary button's over the widget.
+    pub(super) fn release(
+        &self,
+        input: &Rc<Input>,
+        widget: &gtk4::Widget,
+        at: Option<(f64, f64)>,
+        mods: Modifiers,
+    ) {
+        if !self.is_its(input) {
+            return;
+        }
         let Some(capture) = self.capture.take() else {
             return;
         };
-        let input = self.input.take();
-        self.let_go(input.as_ref());
         let at = at.map_or(capture.last, |(x, y)| (x as f32, y as f32));
-        if self.mask.get().contains(PointerMask::PRESS) {
+        if capture.reported {
             let button = Some(capture.button);
             self.report(PointerPhase::Up, at, button, mods, capture.clicks);
         }
+        // (It is the input's still: what the app does at the `Up` counts.)
         let inside = widget.contains(f64::from(at.0), f64::from(at.1));
-        if self.clickable.get()
-            && capture.button == gdk::BUTTON_PRIMARY
-            && inside
-            && !self.gone.get()
-            && !input.is_some_and(|input| input.is_over())
-        {
-            if let Some(shared) = self.shared.upgrade() {
-                dispatch(&shared, Event::Clicked { id: self.id });
-            }
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let clicks = self.clickable.get() && input.may_click();
+        shared.held.give(input);
+        if clicks && capture.button == gdk::BUTTON_PRIMARY && inside {
+            dispatch(&shared, Event::Clicked { id: self.id });
         }
-    }
-
-    /// `input` presses nothing here any more.
-    fn let_go(&self, input: Option<&Rc<Input>>) {
-        if let (Some(shared), Some(input)) = (self.shared.upgrade(), input) {
-            shared.held.give(input);
-        }
-    }
-
-    /// End the capture silently.
-    fn forget(&self) {
-        self.capture.set(None);
-        let input = self.input.take();
-        self.let_go(input.as_ref());
     }
 
     /// Whether it reports the moves of what was pressed.
@@ -500,48 +488,28 @@ impl PointerState {
         count
     }
 
-    /// Whether it has a capture whose press is over.
-    fn is_over(&self) -> bool {
-        let input = self.input.borrow();
-        self.capture.get().is_some() && input.as_ref().is_some_and(|input| input.is_over())
-    }
-
-    /// End the capture with `Cancel`, at once (outside batch application).
-    pub(super) fn cancel_now(&self) {
-        if let Some(capture) = self.capture.take() {
-            if let Some(input) = self.input.take() {
-                input.over.set(true);
-                self.let_go(Some(&input));
-            }
-            if self.mask.get().contains(PointerMask::PRESS) && !self.gone.get() {
-                self.report(
-                    PointerPhase::Cancel,
-                    capture.last,
-                    Some(capture.button),
-                    Modifiers::NONE,
-                    0,
-                );
-            }
-        }
-    }
-
-    /// End the capture with `Cancel` once the current batch is applied (the
-    /// widget was hidden by it). A capture the batch destroyed ends
-    /// silently instead.
-    fn cancel_later(self: &Rc<Self>) {
-        if self.capture.get().is_none() {
+    /// End the capture with `Cancel`, at once (outside batch application), if
+    /// it is `input`'s.
+    pub(super) fn cancel(&self, input: &Rc<Input>) {
+        if !self.is_its(input) {
             return;
         }
-        let Some(shared) = self.shared.upgrade() else {
+        let Some(capture) = self.capture.take() else {
             return;
         };
-        let state = self.clone();
-        shared
-            .after_batch
-            .borrow_mut()
-            .push(Box::new(move |_| state.cancel_now()));
-        if !shared.suppress.get() {
-            super::run_after_batch(&shared);
+        input.over.set(true);
+        if let Some(shared) = self.shared.upgrade() {
+            shared.held.give(input);
+        }
+        if capture.reported {
+            let button = Some(capture.button);
+            self.report(
+                PointerPhase::Cancel,
+                capture.last,
+                button,
+                Modifiers::NONE,
+                0,
+            );
         }
     }
 }
@@ -653,11 +621,26 @@ pub(super) struct Input {
     over: Cell<bool>,
     /// The gestures at work on it were told, or are about to be.
     told: Cell<bool>,
+    /// What it pressed was hidden, disabled or removed, or took no more
+    /// presses, if only for a moment: nothing more comes of that press.
+    ended: Cell<bool>,
+    /// What it pressed took no clicks, if only for a moment.
+    unclicked: Cell<bool>,
 }
 
 impl Input {
     pub(super) fn is_over(&self) -> bool {
         self.over.get()
+    }
+
+    /// Whether its press of a surface, a shape or a cell grid is over.
+    pub(super) fn is_ended(&self) -> bool {
+        self.ended.get() || self.is_over()
+    }
+
+    /// Whether that press may still be a click.
+    pub(super) fn may_click(&self) -> bool {
+        !self.is_ended() && !self.unclicked.get()
     }
 
     /// Whether `event` is of the button or the finger this is of.
@@ -700,8 +683,9 @@ pub(super) struct Held {
     clicking: RefCell<Vec<(gtk4::Widget, gtk4::Button)>>,
     /// The presses windows handle.
     handed: RefCell<Vec<HandedOn>>,
-    /// What presses a surface, a shape or a cell grid: one in a window.
-    pressing_on: RefCell<Vec<Weak<Input>>>,
+    /// What is pressed of the surfaces, shapes and cell grids. One input has a
+    /// window.
+    presses: RefCell<Vec<Press>>,
     /// The gestures of what a modal surface came over are being ended.
     ending: Cell<bool>,
 }
@@ -842,6 +826,8 @@ impl Held {
             by,
             over: Cell::new(false),
             told: Cell::new(false),
+            ended: Cell::new(false),
+            unclicked: Cell::new(false),
         });
         let mut inputs = self.inputs.borrow_mut();
         inputs.retain(|input| input.strong_count() > 0);
@@ -856,31 +842,43 @@ impl Held {
         current.unwrap_or_else(|| self.begin(widget, None))
     }
 
-    /// Whether `input` may press a surface, a shape or a cell grid. The first
-    /// in a window has it until it lets go ([`give`](Self::give)).
-    pub(super) fn take(&self, input: &Rc<Input>) -> bool {
-        let free = !self.is_taken(input);
-        if free {
-            self.pressing_on.borrow_mut().push(Rc::downgrade(input));
-        }
-        free
+    /// What `event`, which is being delivered, is of; or something that begins
+    /// with it, on `widget`.
+    pub(super) fn input_of(&self, widget: &gtk4::Widget, event: &gdk::Event) -> Rc<Input> {
+        let current = self.current.borrow().clone();
+        let current = current.filter(|input| input.is_of(event));
+        current.unwrap_or_else(|| self.begin(widget, Some(By::of(event))))
     }
 
-    /// Whether another than `input` presses something in its window.
-    pub(super) fn is_taken(&self, input: &Rc<Input>) -> bool {
-        let mut pressing = self.pressing_on.borrow_mut();
-        pressing.retain(|other| other.strong_count() > 0);
-        let window = |input: &Input| input.around().last();
-        let there = window(input);
-        let others = pressing.iter().filter_map(Weak::upgrade);
-        let mut others = others.filter(|other| !Rc::ptr_eq(other, input));
-        others.any(|other| window(&other).is_some_and(|w| Some(w) == there))
+    /// How many inputs are down (for the test driver).
+    pub(super) fn down_count(&self) -> usize {
+        self.down.borrow().len() + self.handed.borrow().len()
     }
 
-    /// `input` presses nothing any more.
+    /// How many presses there are (for the test driver).
+    pub(super) fn pressed_count(&self) -> usize {
+        self.presses.borrow().len()
+    }
+
+    /// `input` presses nothing any more: its window is free.
     pub(super) fn give(&self, input: &Rc<Input>) {
-        let its = |other: &Weak<Input>| std::ptr::eq(other.as_ptr(), Rc::as_ptr(input));
-        self.pressing_on.borrow_mut().retain(|other| !its(other));
+        self.remove(|press| Rc::ptr_eq(&press.input, input));
+    }
+
+    /// Forget the presses that `are` so.
+    fn remove(&self, are: impl Fn(&Press) -> bool) {
+        let gone: Vec<Press> = {
+            let mut presses = self.presses.borrow_mut();
+            presses.extract_if(.., |press| are(press)).collect()
+        };
+        drop(gone);
+    }
+
+    /// The inputs whose presses `are` so.
+    fn pressing(&self, are: impl Fn(&Press) -> bool) -> Vec<Rc<Input>> {
+        let presses = self.presses.borrow();
+        let its = presses.iter().filter(|press| are(press));
+        its.map(|press| press.input.clone()).collect()
     }
 
     /// Whether what `widget` reports now is the rest of an input that is
@@ -903,6 +901,155 @@ impl Held {
         let inputs = inputs.iter().filter_map(Weak::upgrade);
         inputs.filter(|input| input.is_over()).collect()
     }
+}
+
+/// What a press is of.
+pub(super) enum Of {
+    /// A surface or a shape.
+    Surface(Rc<PointerState>),
+    Cells(super::cell_grid::CellView),
+    /// A surface with a gesture for its clicks: nothing is told of a press
+    /// that ends.
+    Clicks,
+}
+
+/// What an input has pressed, or a finger that waits is to press, from the
+/// moment it comes down to its end.
+struct Press {
+    input: Rc<Input>,
+    id: WidgetId,
+    of: Of,
+    window: Option<glib::WeakRef<gtk4::Widget>>,
+    root: gtk4::Widget,
+    /// That it is hidden, itself or with what it is in, or insensitive.
+    signals: Vec<glib::SignalHandlerId>,
+}
+
+impl Drop for Press {
+    fn drop(&mut self) {
+        for id in self.signals.drain(..) {
+            self.root.disconnect(id);
+        }
+    }
+}
+
+/// `input` is to press widget `id` at `root`. `false`: it may not, as another
+/// has the window, or its press is over. The first has the window until it
+/// lets go ([`Held::give`]) or its press ends ([`end`]).
+pub(super) fn take(
+    shared: &Rc<Shared>,
+    input: &Rc<Input>,
+    id: WidgetId,
+    root: &gtk4::Widget,
+    of: Of,
+) -> bool {
+    if input.is_ended() {
+        return false;
+    }
+    let window = input.around().last();
+    {
+        let presses = shared.held.presses.borrow();
+        let here = |press: &&Press| {
+            let of = press.window.as_ref().and_then(|w| w.upgrade());
+            of.is_some() && of == window
+        };
+        let mut here = presses.iter().filter(here);
+        if here.clone().any(|press| !Rc::ptr_eq(&press.input, input)) {
+            return false;
+        }
+        if here.any(|press| press.id == id) {
+            return true;
+        }
+    }
+    let ends = || {
+        let (shared, input) = (Rc::downgrade(shared), Rc::downgrade(input));
+        move || {
+            if let (Some(shared), Some(input)) = (shared.upgrade(), input.upgrade()) {
+                end(&shared, &input);
+            }
+        }
+    };
+    let (hidden, disabled) = (ends(), ends());
+    let signals = vec![
+        root.connect_unmap(move |_| hidden()),
+        root.connect_state_flags_changed(move |root, _| {
+            if !root.is_sensitive() {
+                disabled();
+            }
+        }),
+    ];
+    shared.held.presses.borrow_mut().push(Press {
+        input: input.clone(),
+        id,
+        of,
+        window: window.map(|w| w.downgrade()),
+        root: root.clone(),
+        signals,
+    });
+    true
+}
+
+/// The press of `input` is over, also if what ended it is undone in the same
+/// batch. The app is told once that is applied.
+fn end(shared: &Rc<Shared>, input: &Rc<Input>) {
+    if input.ended.replace(true) {
+        return;
+    }
+    shared.after_batch.borrow_mut().push(Box::new(end_presses));
+    if !shared.suppress.get() {
+        super::run_after_batch(shared);
+    }
+}
+
+/// Widget `id` is disabled, takes no more presses, or goes: whatever has
+/// pressed it.
+pub(super) fn end_on(shared: &Rc<Shared>, id: WidgetId) {
+    for input in shared.held.pressing(|press| press.id == id) {
+        end(shared, &input);
+    }
+}
+
+/// Widget `id` takes no more clicks. Its press goes on where it reports that.
+pub(super) fn unclick(shared: &Shared, id: WidgetId) {
+    for input in shared.held.pressing(|press| press.id == id) {
+        input.unclicked.set(true);
+    }
+}
+
+/// Tell of the end of every press that is over, unless its widget is gone.
+fn end_presses(shared: &Rc<Shared>) {
+    loop {
+        let press = {
+            let mut presses = shared.held.presses.borrow_mut();
+            let over = presses.iter().position(|press| press.input.is_ended());
+            over.map(|at| presses.remove(at))
+        };
+        let Some(press) = press else { return };
+        let there = shared.state.borrow().widgets.contains_key(&press.id);
+        match (&press.of, there) {
+            (Of::Surface(state), true) => state.cancel(&press.input),
+            (Of::Surface(state), false) => drop(state.capture.take()),
+            (Of::Cells(view), true) => view.cancel_press(&press.input),
+            (Of::Cells(view), false) => {
+                view.let_go(&press.input);
+            }
+            (Of::Clicks, _) => {}
+        }
+    }
+}
+
+/// `window` goes, and what is down in it. (Its presses have, with their
+/// widgets.)
+pub(super) fn forget_window(shared: &Shared, window: &gtk4::Widget) {
+    let held = &shared.held;
+    let here = |of: &glib::WeakRef<gtk4::Widget>| of.upgrade().is_none_or(|of| of == *window);
+    held.down.borrow_mut().retain(|(of, _)| !here(of));
+    let handed: Vec<HandedOn> = {
+        let mut handed = held.handed.borrow_mut();
+        let its = |on: &HandedOn| on.root.root().is_none_or(|root| root == *window);
+        handed.extract_if(.., |on| its(on)).collect()
+    };
+    drop(handed);
 }
 
 /// A batch was applied: a modal surface may have come over something the user
@@ -1033,6 +1180,7 @@ fn end_clicks(shared: &Rc<Shared>, end: impl Fn(&gtk4::Widget) -> bool) {
 
 /// End what [`mark_covered`] found.
 pub(super) fn end_covered(shared: &Rc<Shared>) {
+    end_presses(shared);
     let inputs = shared.held.inputs.borrow().clone();
     let over: Vec<_> = inputs
         .iter()
@@ -1042,10 +1190,6 @@ pub(super) fn end_covered(shared: &Rc<Shared>) {
     if over.is_empty() {
         return;
     }
-    for state in captures(shared, |_, state| state.is_over()) {
-        state.cancel_now();
-    }
-    super::cell_grid::end_presses(shared);
     // Before the next event, and not inside the signal of a gesture.
     let weak = Rc::downgrade(shared);
     glib::idle_add_local_full(glib::Priority::HIGH, move || {
@@ -1175,16 +1319,12 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
             current
         };
         let keep = |on: HandedOn| {
-            if on.state.capture.get().is_some() {
+            if on.state.is_captured() {
                 shared.held.handed.borrow_mut().push(on);
             }
         };
-        // (Hidden or gone, its capture is over: `PointerState::cancel_later`.)
-        if let Some(on) = current.filter(|on| on.state.capture.get().is_some()) {
-            if !on.root.is_mapped() {
-                on.state.forget();
-                return glib::Propagation::Proceed;
-            }
+        // (Hidden or gone, its capture is over: `end`.)
+        if let Some(on) = current.filter(|on| on.state.is_captured() && on.root.is_mapped()) {
             let propagation = on.state.on_event(&on.root, event);
             keep(on);
             return propagation;
@@ -1259,35 +1399,16 @@ pub(crate) fn set_sensitive(widget: &impl IsA<gtk4::Widget>, sensitive: bool) {
     });
 }
 
-/// End every capture of the mouse held by a widget inside `window` with
-/// `Cancel`: what a broken grab does, and the test driver's `pointer_cancel`.
-pub(crate) fn cancel_captures_in(shared: &Shared, window: &gtk4::Widget) {
-    let inside = |widget: &gtk4::Widget, state: &PointerState| {
-        let mouse = state.capture.get().is_some_and(|capture| !capture.touch);
-        mouse && widget.root().is_some_and(|root| root == *window)
+/// End every press of the mouse in `window` with `Cancel`: what a broken grab
+/// does, and the test driver's `pointer_cancel`.
+pub(crate) fn cancel_captures_in(shared: &Rc<Shared>, window: &gtk4::Widget) {
+    let its = |press: &Press| {
+        let of = press.window.as_ref().and_then(|w| w.upgrade());
+        !press.input.is_a_finger() && of.as_ref() == Some(window)
     };
-    for state in captures(shared, inside) {
-        state.cancel_now();
+    for input in shared.held.pressing(its) {
+        end(shared, &input);
     }
-}
-
-/// The captures that are `among` those asked for, by their widget.
-fn captures(
-    shared: &Shared,
-    among: impl Fn(&gtk4::Widget, &PointerState) -> bool,
-) -> Vec<Rc<PointerState>> {
-    let captured: Vec<_> = {
-        let state = shared.state.borrow();
-        let all = state.widgets.values().filter_map(|e| e.pointer.as_ref());
-        let captured = all.filter(|pointer| pointer.captured());
-        captured
-            .map(|pointer| (pointer.widget.clone(), pointer.state.clone()))
-            .collect()
-    };
-    let captured = captured
-        .into_iter()
-        .filter(|(widget, state)| among(widget, state));
-    captured.map(|(_, state)| state).collect()
 }
 
 /// The CSS cursor name for `kind`; `None` is the platform's default.
