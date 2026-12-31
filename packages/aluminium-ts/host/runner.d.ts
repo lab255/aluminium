@@ -1,5 +1,5 @@
-// The worker-model host contract shared by @aluminium/node and
-// @aluminium/bun (runner.js implements it).
+// The worker-model host contract shared by @able.online/aluminium-node and
+// @able.online/aluminium-bun (runner.js implements it).
 
 import type { DevMode } from './dev-mode.js';
 

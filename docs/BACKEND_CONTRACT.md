@@ -688,28 +688,49 @@ consumes it ends dispatch. "Plain" means no modifiers.
    press a focused button or submit a field beneath the dialog), and the
    key goes on to the dialog's roles. That is meant for every way the platform
    has to a focused control: its Edit menu, an input method. (AppKit and
-   UIKit give those to the first responder and GTK to the focus widget, so
-   there a control behind a dialog is none until the dialog closes; on GTK an
-   emoji chooser or a context menu it has open closes, and what it was
-   composing is cancelled. It keeps the focus for the core; on macOS and GTK
-   it has its selection back where nothing in the dialog took the focus. On
-   iPadOS a web page behind a dialog can still take the keyboard back if
-   WebKit itself makes it first responder. Win32 lets no key and no menu item
-   through, but an input method, the emoji panel included, still writes
-   there, and a web page that had the focus keeps the keyboard.)
+   UIKit give those to the first responder, GTK to the focus widget and
+   Win32 to the window with the focus, so there a control behind a dialog is
+   none until the dialog closes; on GTK and Win32 a context menu it has open
+   closes (GTK's emoji chooser too), and what it was composing is cancelled.
+   It keeps the focus for the core; on macOS, GTK and Win32 it has its
+   selection back where nothing in the dialog took the focus. On iPadOS a web
+   page behind a dialog can still take the keyboard back if WebKit itself
+   makes it first responder.)
    What had the focus as the dialog opened is what has it again: a click on
    another control behind it changes nothing in that, the app's own request
    for the focus does. A control behind the dialog also refuses what comes
    without the focus: a value or an action from assistive technology, or a
    paste the clipboard answers once the dialog is up. The app's own changes
    go through, and a number typed before the dialog came is taken. (On
-   Win32 assistive technology still writes there.)
+   Win32 assistive technology still reaches the content of a web page there.)
+   One input can do two things: a step takes the number that was typed first,
+   a click selects a row and then activates it, a press takes the focus from a
+   field, which commits, and then clicks. Ask again before each event: when
+   the app's answer to the first shows a dialog, the second does not come,
+   nor when that dialog is gone again by then: ask whether one came since the
+   input began, not whether one is there.
+   (A row of a list the core composes selects and activates in one event,
+   before the app shows anything.) A press or a drag that began before the
+   dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
+   native control's (a button, a slider, a split view's divider, a column's
+   edge or place) without a further event, showing what the app last heard.
+   On macOS a scroll bar that is being dragged follows the pointer to the
+   release: AppKit owns that drag, and it changes nothing of the app's.
+   Nothing behind the dialog scrolls under the user on Win32: the wheel and
+   assistive technology move nothing there.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and
    GTK show it disabled for as long, as under a dialog of their own. The
    window's own buttons (close, minimise, zoom) and its title bar work, and
    so do the app's menu and its shortcuts.
+   A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
+   on the modal surface: its buttons, toggles and menus then take a click and
+   an assistive press, and show as the app has them. The keyboard stays in the
+   dialog all the same, so a search field takes nothing and is disabled. With
+   several modal surfaces shown, each has to say `Active`. A backend without
+   native toolbars has nothing to do: the core draws the toolbar in the
+   content, under the scrim, where it stays covered.
    Undo and Redo, whoever sends them, change nothing behind the dialog, and
    their menu items are disabled where the dialog has nothing to undo. After it
    closes, what could be undone in a text area still can be. (On macOS each
@@ -1904,6 +1925,10 @@ that widget until the `Up` of the same button:
   takes the pointer away (the window loses key status, a system gesture
   begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
   last reported position, and end the capture. No `Up` follows.
+* If a modal surface (`Prop::Modal`) comes over the capturing widget, its
+  capture ends in the same way, in the batch that shows the surface. The
+  release reports nothing, not even once the surface has gone. A cell grid's
+  drag ends so too. See "Modal surfaces" for what a native control does.
 * If the capturing widget is destroyed, end the capture silently.
 * A `Clickable(true)` surface still reports `Clicked` when a primary press
   that started on it ends over it, after the `Up`. A press that was
@@ -2689,7 +2714,9 @@ WebView::new(url).on_download(move |request| {
   necessary and failing if that fails. Move only the completed file.
   Without overwrite, an existing name, even a dangling link or a racing
   file, means `Exists`. With overwrite, replace a link itself. Remove the
-  temporary directory on every end. On panel acceptance, use
+  temporary directory on every end, before reporting it. The engine may be
+  another process that is still making the file, which keeps the directory:
+  try again until it is gone. On panel acceptance, use
   `symlink_metadata` and call `confirm_download_replacement` only if the
   chosen path exists at that instant. A later file must survive. On volumes
   without exclusive rename, a crash between reserving the new name and

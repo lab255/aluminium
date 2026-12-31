@@ -1,6 +1,6 @@
 // One `List` with the props that the test gives it: `rows.mjs?strict` in
 // StrictMode, `rows.mjs?with=ui` its twin with signals.
-import { computed, run, RowStore, signal, ui } from 'aluminium';
+import { computed, run, RowStore, signal, ui } from '@able.online/aluminium';
 import { log, offer, params, untilCollected } from './tools.mjs';
 
 const store = new RowStore();
@@ -8,16 +8,21 @@ const chosen = signal(null);
 const severalChosen = signal([]);
 const word = signal('w');
 const api = {};
+/** How often `counted` was called. */
+let calls = 0;
 /** The props, as JSON can say them. */
 let given = { items: [], row: 'name', accessory: 'count', buildRows: 'visible', height: 200, ...JSON.parse(params.get('props') ?? '{}') };
 if (given.items === 'store') store.setAll(JSON.parse(params.get('store') ?? '[]'));
 
+const KEY = (it) => it.id;
 /** What is shown of an item, by name. */
 const ROWS = {
   name: (it) => it.name,
   detail: (it) => ({ title: it.name, detail: `d${it.id}` }),
   other: (it) => ({ title: `${it.name}!`, detail: `d${it.id}` }),
   follows: (it) => `${it.name} ${word.get()}`,
+  // Of the first rows only: the others read no signal.
+  counted: (it) => (calls++, it.id > 2 ? it.name : `${it.name} ${word.get()}`),
   throws: (it) => {
     if (it.bad) throw new Error(`no row for ${it.name}`);
     return it.name;
@@ -51,7 +56,7 @@ if (params.get('with') === 'ui') {
   });
 } else {
   const React = await import('react');
-  const kit = await import('@aluminium/react');
+  const kit = await import('@able.online/aluminium-react');
   offer({ taken: (await import('../../renderer.js')).takenNodes });
   const { Activity, createElement: h, Component, createContext, StrictMode, Suspense, use, useEffect, useRef, useState } = React;
   const { Button, EmptyState, flushSync, HStack, List, Text, TextInput, ThemeScope, useSignal, VStack } = kit;
@@ -136,7 +141,7 @@ if (params.get('with') === 'ui') {
     api.scrollTo = (key) => ref.current.scrollTo(key, 'start');
     api.handle = () => ref.current;
     const { row, accessory, inline, selection, multiSelection, items, onSelect, menu, empty, around, listKey, shown = true, beside, hides = false, ...others } = p;
-    const props = { ...others, ref, rowKey: (it) => it.id, items: items === 'store' ? store : items, row: inline ? (it) => ROWS[row](it) : ROWS[row], contextMenu: MENUS[menu] };
+    const props = { ...others, ref, rowKey: inline ? (it) => it.id : KEY, items: items === 'store' ? store : items, row: inline ? (it) => ROWS[row](it) : ROWS[row], contextMenu: MENUS[menu] };
     props.accessory = inline ? (it) => ACCESSORIES[accessory](it) : ACCESSORIES[accessory];
     if (selection !== undefined) props.selection = selection === 'signal' ? chosen : selection;
     if (multiSelection !== undefined) props.multiSelection = multiSelection === 'signal' ? severalChosen : multiSelection;
@@ -175,6 +180,7 @@ offer({
   unmount: () => void api.unmount(),
   answer: (text) => void api.answer(text),
   word: (text) => void word.set(text),
+  calls: () => [calls, (calls = 0)][0],
   chosen: (key) => (key === undefined ? chosen.peek() : void chosen.set(key)),
   severalChosen: () => severalChosen.peek(),
   store: (how, ...args) => void store[how](...args),

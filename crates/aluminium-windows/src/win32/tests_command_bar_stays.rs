@@ -29,7 +29,7 @@ use split_toolbar::{app, client_ops, FIELDS, HEIGHT, NARROW, SHOW_SIDEBAR, TINY,
 /// Search item `item`'s `EDIT`, and whether an input method composes in it.
 fn field(driver: &Win32TestDriver, item: ToolbarItemId) -> (HWND, bool) {
     let st = driver.session().shared.state.borrow();
-    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
     let field = bar.field(item).expect("a search field");
     (field.edit, field.composing)
 }
@@ -40,7 +40,7 @@ const TINIEST: f32 = 160.0;
 /// Whether search item `item`'s field shows, not its button.
 fn is_open(driver: &Win32TestDriver, item: ToolbarItemId) -> bool {
     let st = driver.session().shared.state.borrow();
-    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
     let index = bar.index_of(item).expect("an item");
     bar.layout.slot_of(index)
         == Some(Slot::Search {
@@ -63,7 +63,7 @@ fn type_next(driver: &mut Win32TestDriver, letter: char) {
 /// The bar's items by title or prompt.
 fn names(driver: &Win32TestDriver) -> Vec<String> {
     let st = driver.session().shared.state.borrow();
-    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
     let names = bar.items.iter().map(|i| match &i.kind {
         ToolbarItemKind::Search { placeholder } => placeholder.clone(),
         _ => i.title.clone(),
@@ -105,7 +105,7 @@ fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
         if client {
             driver.core().apply_ops(&client_ops()).expect("the ops");
             let batch = driver.core().flush();
-            super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+            super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
             driver.pump(SETTLE);
         }
         assert_eq!(names(&driver), FIELDS, "client: {client}");
@@ -195,7 +195,8 @@ fn the_next_character_after_show_sidebar_comes_goes_to_the_focused_field() {
             let apply = |driver: &mut Win32TestDriver, ops: &[Op]| {
                 driver.core().apply_ops(ops).expect("the ops");
                 let batch = driver.core().flush();
-                super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+                super::batch::apply_batch(&driver.session().shared.shell.shared, batch)
+                    .expect("apply");
                 driver.pump(SETTLE);
             };
             let mut ops = client_ops();
@@ -281,7 +282,7 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
             window: W,
             toolbar: Some(toolbar),
         }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let first = [button(901, "Back"), search("Find"), button(903, "Send")];
@@ -316,7 +317,7 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     // The keyboard on a button stays on it, wherever it goes.
     let slot = {
         let mut st = driver.session().shared.state.borrow_mut();
-        let bar = st.windows.get_mut(&W.0).and_then(|w| w.bar.as_mut());
+        let bar = st.shell.windows.get_mut(&W.0).and_then(|w| w.bar.as_mut());
         let bar = bar.expect("a command bar");
         bar.focus = Some(Slot::Item(3));
         bar.items[3].id
@@ -327,7 +328,7 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     );
     {
         let st = driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
         assert_eq!(bar.focus, Some(Slot::Item(0)));
         assert_eq!(bar.items[0].id, slot);
     }

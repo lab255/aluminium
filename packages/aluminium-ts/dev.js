@@ -800,7 +800,7 @@ export function install(host) {
     opening = I.declared.map(({ options }, i) => ({ options, name: names[i] }));
   }
 
-  const noWindows = () => new Error("the app never called run(...) from the 'aluminium' module");
+  const noWindows = () => new Error("the app never called run(...) from '@able.online/aluminium'");
 
   /** Why a version did not start; always with a place. */
   function describeLoad(error, kind, generation) {

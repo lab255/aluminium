@@ -208,10 +208,22 @@ fn closed() {
     play("closed");
 }
 
+/// The package's name on npm and the short one are the same modules.
+#[test]
+fn names() {
+    play("names");
+}
+
 /// What the app changes in what it declared is what runs and is shown.
 #[test]
 fn inplace() {
     play("inplace");
+}
+
+/// Rows follow their signals after their list was made anew.
+#[test]
+fn followed() {
+    play("followed");
 }
 
 #[test]

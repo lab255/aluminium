@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::heights::MeasuredHeights;
 use super::{click, map_index, map_ranges, normalize, Mapped};
 use crate::inspect::{PresentedFrame, PresentedRow, TableRowSnapshot};
 use crate::protocol::{
@@ -102,77 +103,39 @@ impl TablePolicy {
     };
 }
 
-/// The heights a table was given that differ from the estimate, with
-/// their running sum: the top of any row is a binary search, however many
-/// rows there are and however many were measured.
+/// The heights a table was given that differ from the estimate, with their
+/// sums: the top of any row costs the same however many rows there are and
+/// however many were measured, but for the first one asked for after a
+/// change (see `heights.rs`).
 #[derive(Clone, Debug, Default)]
 struct Heights {
-    /// Row index → height, only where it is not the estimate.
-    known: BTreeMap<u32, f32>,
-    /// `known` in index order with the sum of `height - estimate` of every
-    /// entry before it, built again after a change.
-    sums: std::cell::RefCell<Option<Vec<(u32, f64)>>>,
+    /// Only where it is not the estimate.
+    known: MeasuredHeights,
     estimate: f32,
 }
 
 impl Heights {
-    fn changed(&mut self) {
-        *self.sums.get_mut() = None;
-    }
-
     fn set_estimate(&mut self, estimate: f32) {
         self.estimate = estimate;
-        self.known.retain(|_, h| *h != estimate);
-        self.changed();
+        self.known.retain(|h| h != estimate);
     }
 
     fn get(&self, index: u32) -> f32 {
-        self.known.get(&index).copied().unwrap_or(self.estimate)
+        self.known.get(index).unwrap_or(self.estimate)
     }
 
     fn set(&mut self, index: u32, height: f32) {
         if height == self.estimate {
-            self.known.remove(&index);
+            self.known.remove(index);
         } else {
-            self.known.insert(index, height);
+            self.known.set(index, height);
         }
-        self.changed();
-    }
-
-    fn clear(&mut self) {
-        self.known.clear();
-        self.changed();
-    }
-
-    /// Keep each known height at the index `map` gives it, or drop it.
-    fn remap(&mut self, map: impl Fn(u32) -> Option<u32>) {
-        self.known = std::mem::take(&mut self.known)
-            .into_iter()
-            .filter_map(|(i, h)| map(i).map(|i| (i, h)))
-            .collect();
-        self.changed();
     }
 
     /// The sum of `height - estimate` over the known rows before `index`.
     fn delta_before(&self, index: u32) -> f64 {
-        let mut sums = self.sums.borrow_mut();
-        let sums = sums.get_or_insert_with(|| {
-            let mut total = 0.0;
-            self.known
-                .iter()
-                .map(|(i, h)| {
-                    let before = total;
-                    total += f64::from(*h) - f64::from(self.estimate);
-                    (*i, before)
-                })
-                .collect()
-        });
-        let at = sums.partition_point(|(i, _)| *i < index);
-        if at == 0 {
-            return 0.0;
-        }
-        let (i, before) = sums[at - 1];
-        before + f64::from(self.known[&i]) - f64::from(self.estimate)
+        let known = self.known.before(index);
+        known.height - known.count as f64 * f64::from(self.estimate)
     }
 }
 
@@ -803,11 +766,11 @@ impl TableState {
                         None => ended.push(r.id),
                     }
                 }
-                self.heights.remap(shift);
+                self.heights.known.splice(at, removed, inserted);
                 self.count = self.count - removed + inserted;
                 self.shift_selection(&edit);
             }
-            RowEdit::Move { .. } => {
+            RowEdit::Move { from, count, to } => {
                 let edit_copy = edit.clone();
                 let moved = move |i: u32| match map_index(&edit_copy, i) {
                     Mapped::Index(i) => i,
@@ -821,7 +784,7 @@ impl TableState {
                         (r.index, r)
                     })
                     .collect();
-                self.heights.remap(|i| Some(moved(i)));
+                self.heights.known.move_rows(*from, *count, *to);
                 self.shift_selection(&edit);
             }
             RowEdit::Reset { count, held } => {
@@ -847,7 +810,7 @@ impl TableState {
                     .keys()
                     .map(|i| (*i, self.heights.get(*i)))
                     .collect();
-                self.heights.clear();
+                self.heights.known.clear();
                 for mut r in old_rows.into_values() {
                     match new_index(r.id) {
                         Some(n) => {
@@ -1016,7 +979,7 @@ impl TableState {
         let estimate = self.estimate();
         self.waiting.values_mut().for_each(|r| r.height = estimate);
         self.ensure_anchor();
-        self.heights.clear();
+        self.heights.known.clear();
         self.restore_anchor();
         self.dirty = true;
     }

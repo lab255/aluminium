@@ -34,6 +34,14 @@ test('useSignal follows a signal and a computed, and renders only when the value
   assert.equal((await s.app('held')).scopes, 1);
 });
 
+test('an app may import the package by its short name beside this one', async () => {
+  const s = await scene('names');
+  assert.deepEqual(texts(s).slice(0, 2), ['the same: true', 'count is 0']);
+  await s.act(click('More'));
+  assert.deepEqual(texts(s)[1], 'count is 1');
+  await sound(s);
+});
+
 test('the window: its size, its breakpoint and its look are followed, its handle acts', async () => {
   const s = await scene('window');
   assert.deepEqual(texts(s), ['700 by 600, light', 'medium']);

@@ -870,36 +870,38 @@ fn a_field_in_a_tables_cell_is_in_the_dialog() {
 }
 
 /// A dialog opened from a control in a table's cell, whose row goes while the
-/// dialog is open: the focus stays in that table (whose other cells are built
-/// again with the rows), and does not go to the window's first control.
+/// dialog is open: the focus stays in that table, on the control of the row
+/// that is nearest (the next one, or the one before the last), and does not go
+/// to the window's first control.
 #[test]
 fn a_row_that_goes_under_its_dialog_leaves_the_focus_to_its_table() {
     use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn};
     for preset in Preset::ALL {
-        let rows = signal(vec![1u64, 2, 3]);
-        let mut ui = on(preset, move || {
-            let table = Table::new(move || rows.get(), |n| *n).column(TableColumn::new(
-                "edit",
-                "Edit",
-                |n: &u64| {
-                    let name = format!("edit {n}");
-                    TableCell::view(move || {
-                        let button = Button::new("Edit").test_id(name.clone());
-                        button.on_click(|| drop(rename(|| Text::new("Name").into()).show()))
-                    })
-                },
-            ));
-            Column::new()
-                .child(Button::new("First").test_id("first"))
-                .child(Column::new().height(200.0).child(table))
-                .into()
-        });
-        press(&mut ui, "edit 2");
-        rows.set(vec![1, 3]);
-        ui.flush();
-        key(&mut ui, Key::Escape);
-        let at = ui.focused().map(|id| ui.widget(id).kind);
-        assert_eq!(at, Some(WidgetKind::Table), "{preset}");
+        for (goes, stay, takes) in [(2, [1, 3], "edit 3"), (3, [1, 2], "edit 2")] {
+            let rows = signal(vec![1u64, 2, 3]);
+            let mut ui = on(preset, move || {
+                let table = Table::new(move || rows.get(), |n| *n).column(TableColumn::new(
+                    "edit",
+                    "Edit",
+                    |n: &u64| {
+                        let name = format!("edit {n}");
+                        TableCell::view(move || {
+                            let button = Button::new("Edit").test_id(name.clone());
+                            button.on_click(|| drop(rename(|| Text::new("Name").into()).show()))
+                        })
+                    },
+                ));
+                Column::new()
+                    .child(Button::new("First").test_id("first"))
+                    .child(Column::new().height(200.0).child(table))
+                    .into()
+            });
+            press(&mut ui, &format!("edit {goes}"));
+            rows.set(stay.to_vec());
+            ui.flush();
+            key(&mut ui, Key::Escape);
+            assert_eq!(focused(&ui), takes, "{preset}: row {goes} went");
+        }
     }
 }
 

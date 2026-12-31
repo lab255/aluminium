@@ -9,14 +9,14 @@
 //! | `dump` | | | `{ windows: [{ id, title, open }], widgets: [{ id, kind, text, surface, enabled }] }`, as the toolkit has them; `surface` is the id of the one a widget is in |
 //! | `posted` | | | whether posted work is queued |
 //! | `flush` | | runs the native loop until it is idle | `null` |
-//! | `click` | `id` | presses a button, native or drawn | `null` |
+//! | `click` | `id` | presses a button, native or drawn (its surface); an error for anything else | `null` |
 //! | `type` | `id`, `text` | replaces an input's text, as typed | `null` |
 //! | `close` | `window` | the window's close button | `null` |
 //! | `pixels` | `window` | | `{ colours, hash }` of what it shows, or `null` |
 
 use crate::{failure, guard, registry, take_app};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
-use aluminium_core::{NativeParent, WidgetId, WindowId};
+use aluminium_core::{NativeParent, WidgetId, WidgetKind, WindowId};
 use napi::Result;
 use napi_derive::napi;
 use serde_json::{json, Value};
@@ -95,7 +95,7 @@ fn perform(driver: &mut Driver, command: &Value) -> std::result::Result<Value, S
         "dump" => return Ok(dump(driver)),
         "pixels" => return Ok(pixels(driver, window()?)),
         "flush" => driver.pump(PUMP),
-        "click" => act(driver, WidgetId(number("id")?), NativeAction::Click)?,
+        "click" => click(driver, WidgetId(number("id")?))?,
         "type" => {
             let text = command["text"].as_str().ok_or("no `text`")?;
             let id = WidgetId(number("id")?);
@@ -107,6 +107,19 @@ fn perform(driver: &mut Driver, command: &Value) -> std::result::Result<Value, S
     Ok(Value::Null)
 }
 
+/// A driver ignores a press on what is no button, and the test would wait for
+/// what it does until its time is over.
+fn click(driver: &mut Driver, id: WidgetId) -> std::result::Result<(), String> {
+    let widget = driver.snapshot(id).ok_or(format!("no widget {id}"))?;
+    if !matches!(widget.kind, WidgetKind::Button | WidgetKind::Surface) {
+        return Err(format!("{id} is a {:?}, no button to press", widget.kind));
+    }
+    if !widget.enabled {
+        return Err(format!("{id}, a {:?}, is disabled", widget.kind));
+    }
+    act(driver, id, NativeAction::Click)
+}
+
 fn act(driver: &mut Driver, id: WidgetId, action: NativeAction) -> std::result::Result<(), String> {
     driver.snapshot(id).ok_or(format!("no widget {id}"))?;
     driver.perform(id, action);
@@ -114,20 +127,17 @@ fn act(driver: &mut Driver, id: WidgetId, action: NativeAction) -> std::result::
 }
 
 fn dump(driver: &Driver) -> Value {
-    let surfaces: HashMap<WidgetId, u64> = (driver.core().document_order().into_iter())
-        .filter_map(|(parent, widgets)| match parent {
-            NativeParent::SurfaceContent(id) => Some((id.0, widgets)),
-            _ => None,
-        })
-        .flat_map(|(surface, widgets)| widgets.into_iter().map(move |id| (id, surface)))
-        .collect();
+    let surface = |id| match driver.core().native_parent(id) {
+        Some(NativeParent::SurfaceContent(surface)) => Some(surface.0),
+        _ => None,
+    };
     let widgets = IDS.filter_map(|id| {
         let widget = driver.snapshot(WidgetId(id))?;
         Some(json!({
             "id": id,
             "kind": format!("{:?}", widget.kind),
             "text": widget.text,
-            "surface": surfaces.get(&WidgetId(id)),
+            "surface": surface(WidgetId(id)),
             "enabled": widget.enabled,
         }))
     });

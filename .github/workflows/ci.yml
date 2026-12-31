@@ -3,7 +3,7 @@ name: CI
 # Layout (docs/TESTING.md has the full picture):
 #
 #   plan          what this run builds (.github/scripts/ci-plan.sh): a
-#                 draft defaults to check on Linux only, a docs-only pull
+#                 draft defaults to check and test on Linux only, a docs-only pull
 #                 request to no builds. A ready pull request, a draft with
 #                 full-ci and main run the regular matrix.
 #                 Benchmarks only when code changes, their 2x self-test only
@@ -12,11 +12,13 @@ name: CI
 #                 A dispatch with `captures_only` is no gate: check only
 #                 builds the visual runner, native only takes the captures
 #                 (visual-<image>, for new goldens), and ci-ok fails.
-#   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots, the
-#                 headless visual layouts and the reconciler oracle included;
-#                 all blocking), headless example smoke (Rust;
+#   check (3 OS)  fmt, clippy, rustdoc, build, the binaries native runs,
+#                 headless example smoke (Rust;
 #                 TypeScript on QuickJS, Node and Bun), prebuilt Node/Bun
 #                 libraries staged and uploaded as prebuilt-<os>
+#   test          the Rust tests on the 3 OSes, beside check (golden
+#                 snapshots, the headless visual layouts and the reconciler
+#                 oracle included; all blocking), on Linux in three parts
 #   native (3 OS) native example runs with the ALUMINIUM_SMOKE_MS self-quit
 #                 hook (on macOS the TypeScript examples under Node and
 #                 Bun too),
@@ -47,9 +49,10 @@ name: CI
 #                 be skipped when check decided so (.github/scripts/ci-ok.sh)
 #
 # Runner minutes are the scarce resource (macOS bills ten times Linux,
-# Windows twice, and every job at least a minute), so each OS does all of
-# its Rust work in one job (one checkout, one toolchain, one cache restore),
-# the native job reuses its binaries, and only main saves caches.
+# Windows twice, and every job at least a minute), and so is the time a pull
+# request waits. Each OS builds once what later jobs run (`check`), its long
+# test programs run beside that (`test`; setting up and compiling again
+# costs each part about 5 minutes), and only main saves caches, one per OS.
 #
 # Runner images are pinned (not -latest), so a GitHub image roll-over cannot
 # change the visual baselines under tests/visual/baselines/<image>/ or the
@@ -109,6 +112,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       oses: ${{ steps.plan.outputs.oses }}
+      tests: ${{ steps.plan.outputs.tests }}
       ios: ${{ steps.plan.outputs.ios }}
       native: ${{ steps.plan.outputs.native }}
       bench: ${{ steps.plan.outputs.bench }}
@@ -123,6 +127,8 @@ jobs:
           fetch-depth: 2
       - name: ci-ok and ci-plan self-test
         run: .github/scripts/test-ci-ok.sh
+      - name: apt-install self-test
+        run: .github/scripts/test-apt-install.sh
       - name: Plan the run
         id: plan
         env:
@@ -160,22 +166,21 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.oses) }}
     runs-on: ${{ matrix.os }}
-    # On Windows the Test step alone takes about 40 minutes.
-    timeout-minutes: 75
+    # About 16 minutes, and 27 without any cache, with the tests' dependencies
+    # built too (then up to 4 to save it all). Main has more room: a job that
+    # runs out of time saves no cache, so the next would be as slow.
+    timeout-minutes: ${{ github.ref == 'refs/heads/main' && 75 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
 
-      # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
-      # session bus from dbus-run-session. libadwaita: aluminium-gtk's
-      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
-      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
+      # libadwaita: aluminium-gtk's default `libadwaita` feature (D1, WS-6
+      # Phase D). WebKitGTK 6: its default `webkit` feature (web views, WS-6
+      # Phase E).
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
+        run: .github/scripts/apt-install.sh libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -186,9 +191,12 @@ jobs:
       # main saves: a pull request restores main's cache (or the nearest
       # one by prefix) and saves nothing. Before, every pull request whose
       # key differed saved its own ~400 MB entry per OS, and those evicted
-      # main's: 28% of December's Rust jobs restored an exact key.
+      # main's: 28% of December's Rust jobs restored an exact key. The `test`
+      # jobs restore this one too ("Build the tests' dependencies" below).
       - uses: Swatinem/rust-cache@v2
+        id: cache
         with:
+          shared-key: check
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
@@ -228,62 +236,6 @@ jobs:
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         run: cargo build --workspace --bins --locked
 
-      # The hosted Windows runner leaves windows of its own on the desktop
-      # (a Windows Terminal on windows-2025 as of December 2026), which
-      # can cover the native tests' windows. Log every visible top-level
-      # window, then minimise all but the shell's.
-      - name: Minimise the runner's own windows (Windows)
-        if: ${{ !cancelled() && runner.os == 'Windows' && needs.plan.outputs.captures != 'true' }}
-        shell: pwsh
-        run: .github/scripts/minimise-runner-windows.ps1
-
-      # Includes aluminium-testkit: golden mutation streams and layout
-      # snapshots for every example, the scenario runners, and the
-      # reconciler oracle (1,000 cases, compared strictly; its time is in
-      # the log line "finished in ..." for tests/oracle.rs).
-      #
-      # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
-      # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
-      # it cannot.
-      #
-      # The conformance scenarios run here on the headless loopback driver
-      # (every scenario must pass on the reference); the `conformance` job
-      # runs the same binary on the native backend.
-      - name: Test
-        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
-        shell: bash
-        env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
-          ALUMINIUM_CONFORMANCE: headless
-          # Recorded in the headless visual report, for bless-headless.sh: a
-          # pull request's head, not the merge commit checked out here.
-          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- cargo test --workspace --locked
-          else
-            cargo test --workspace --locked
-          fi
-
-      # The plain GTK configuration (D1): aluminium-gtk built without its
-      # default libadwaita feature, native suite included.
-      - name: Test aluminium-gtk without libadwaita (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
-        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
-
-      - name: Test aluminium-core --features wire (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        run: cargo test -p aluminium-core --features wire --locked
-
-      # Dev mode is a default feature; a build without it has none of it.
-      - name: Build and test without dev mode (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
-        env:
-          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
-        run: dbus-run-session -- .github/scripts/without-dev.sh
-
       # The conformance, visual and polish runners are self-contained
       # (scenarios, expected-failure lists and examples are compiled in; the
       # visual baselines and scene files are read from the checkout), so the
@@ -307,21 +259,6 @@ jobs:
             cp "$exe" "conformance-bin/$test${{ runner.os == 'Windows' && '.exe' || '' }}"
           done
 
-      # The Test step ran the visual snapshots headless: every scene's
-      # layout against tests/visual/baselines/headless-<os>/, failing on any
-      # difference. tests/visual/bless-headless.sh takes new baselines from
-      # these reports (docs/TESTING.md, "Re-blessing"). The report
-      # goes up on every run, so every pull request has one, whether or
-      # not the native jobs run.
-      - name: Upload the headless visual report
-        if: ${{ always() && needs.plan.outputs.captures != 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-headless-${{ matrix.os }}
-          path: target/visual-report/
-          if-no-files-found: warn
-          retention-days: 14
-
       - name: Upload the conformance binary
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -343,6 +280,12 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
+
+      # In a second: cargo resolves the features and builds nothing.
+      - name: Test parts self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: .github/scripts/test-parts.sh
 
       - name: Rebaseline rule self-test
         if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
@@ -388,6 +331,25 @@ jobs:
           node packages/scripts/stage.mjs manifests --check
           node packages/scripts/stage.mjs binaries
 
+      # One symbol of a newer macOS, and dyld starts no program on an older one.
+      # This runner cannot notice, so the SDK's headers are asked. The
+      # `macos-oldest` job then starts these programs on the oldest macOS that
+      # GitHub has.
+      - name: Nothing newer than macOS 14 is linked (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        run: >-
+          node .github/scripts/macos-oldest.mjs target/debug/alu target/debug/gallery-rs
+          target/debug/libaluminium_node.dylib target/debug/libaluminium_capi.dylib
+
+      - name: Upload alu for the oldest macOS
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: alu-macOS
+          path: target/debug/alu
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Example sessions on Node and Bun (headless)
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
@@ -410,7 +372,14 @@ jobs:
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
 
-      # @aluminium/react on the same libraries: its own tests, and its examples
+      # The packages as npm would have them, installed by name with npm and Bun
+      # into an empty project outside the repository, and used there.
+      - name: The packages, packed and installed (npm and Bun)
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: node packages/scripts/test/install.test.mjs
+
+      # @able.online/aluminium-react on the same libraries: its own tests, and its examples
       # against those of the signals API. (The `typescript` job, which has no
       # core, checks its types.)
       - name: React on Node and Bun (headless)
@@ -483,6 +452,137 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # What only the `test` jobs compile goes into the cache they share with
+      # this one, so that there is one per OS (the repository has 10 GB). On
+      # main only, and only when a new cache is about to be saved.
+      - name: Build the tests' dependencies (a new cache)
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo test --workspace --no-run --locked
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cargo test -p aluminium-gtk --features aluminium-core/wire --no-run --locked
+            cargo test -p aluminium-gtk --no-default-features --no-run --locked
+            cargo test -p aluminium-core --features wire --no-run --locked
+          fi
+
+  # The Rust tests, beside `check` and not after it: `native` waits for the
+  # binaries only. Linux has three parts, which together run what one job
+  # ran before (ci-plan.sh lists them, test-ci-ok.sh checks that no package
+  # is left out):
+  #   gtk   aluminium-gtk, its native suite under Xvfb, with libadwaita and
+  #         without
+  #   core  aluminium-core, with `wire` as in a build of the whole workspace
+  #         (test-parts.sh checks that), once more as a build of its own, and
+  #         the four crates that have dev mode without it
+  #   rest  every other package of the workspace
+  # macOS and Windows have one part, `all`.
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
+    needs: plan
+    if: needs.plan.outputs.oses != '[]' && needs.plan.outputs.captures != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
+    runs-on: ${{ matrix.os }}
+    # About 45 minutes on macOS and Windows, 26 on Linux.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # Xvfb, at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
+      # session bus from dbus-run-session. libadwaita: aluminium-gtk's
+      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
+      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
+      - name: Install GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: .github/scripts/apt-install.sh libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # `check` saves it, on main.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+          save-if: false
+
+      # The hosted Windows runner leaves windows of its own on the desktop
+      # (a Windows Terminal on windows-2025 as of December 2026), which
+      # can cover the native tests' windows. Log every visible top-level
+      # window, then minimise all but the shell's.
+      - name: Minimise the runner's own windows (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+
+      # Includes aluminium-testkit: golden mutation streams and layout
+      # snapshots for every example, the scenario runners, and the
+      # reconciler oracle (1,000 cases, compared strictly; its time is in
+      # the log line "finished in ..." for tests/oracle.rs).
+      #
+      # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
+      # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
+      # it cannot.
+      #
+      # The conformance scenarios run here on the headless loopback driver
+      # (every scenario must pass on the reference); the `native` job
+      # runs the same binary on the native backend.
+      - name: Test
+        shell: bash
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
+          ALUMINIUM_CONFORMANCE: headless
+          # Recorded in the headless visual report, for bless-headless.sh: a
+          # pull request's head, not the merge commit checked out here.
+          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -r -a packages <<<"$PACKAGES"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- cargo test "${packages[@]}" --locked
+          else
+            cargo test "${packages[@]}" --locked
+          fi
+
+      # The Test step ran the visual snapshots headless: every scene's
+      # layout against tests/visual/baselines/headless-<os>/, failing on any
+      # difference. tests/visual/bless-headless.sh takes new baselines from
+      # these reports (docs/TESTING.md, "Re-blessing"). The report
+      # goes up on every run, so every pull request has one, whether or
+      # not the native jobs run.
+      - name: Upload the headless visual report
+        if: ${{ always() && (matrix.part == 'all' || matrix.part == 'rest') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-headless-${{ matrix.os }}
+          path: target/visual-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+      # The plain GTK configuration (D1): aluminium-gtk built without its
+      # default libadwaita feature, native suite included.
+      - name: Test aluminium-gtk without libadwaita (Linux)
+        if: ${{ !cancelled() && matrix.part == 'gtk' }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
+        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
+
+      - name: Test aluminium-core --features wire (Linux)
+        if: ${{ !cancelled() && matrix.part == 'core' }}
+        run: cargo test -p aluminium-core --features wire --locked
+
+      # Dev mode is a default feature; a build without it has none of it.
+      - name: Build and test without dev mode (Linux)
+        if: ${{ !cancelled() && matrix.part == 'core' }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
+        run: dbus-run-session -- .github/scripts/without-dev.sh
+
   # Native runs, on the binaries `check` built: first every example until
   # its smoke timer quits it, then the conformance scenarios (WS-7 Phase B):
   # every scenario in aluminium-testkit/src/conformance.rs and every
@@ -535,9 +635,7 @@ jobs:
       # a missing font shows as a layout difference.
       - name: Install the GTK 4 runtime, Xvfb, AT-SPI and Cantarell (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
+        run: .github/scripts/apt-install.sh libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
 
       # The hosted Windows runner leaves windows of its own on the desktop
       # (a Windows Terminal on windows-2025 as of December 2026), which
@@ -720,7 +818,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         run: |
-          sudo apt-get install -y --no-install-recommends fonts-adwaita || true
+          .github/scripts/apt-install.sh fonts-adwaita || true
           if fc-list | grep -q "Adwaita Sans"; then font="Adwaita Sans 11"; else font="Cantarell 11"; fi
           dir="$RUNNER_TEMP/gtk-capture-config"
           mkdir -p "$dir/gtk-4.0"
@@ -811,11 +909,45 @@ jobs:
           path: ${{ runner.temp }}/ios-simulator.log
           retention-days: 14
 
+  # The programs that `check` built, on the oldest macOS that GitHub has: they
+  # start, headless and with real windows. Builds nothing.
+  macos-oldest:
+    name: oldest macOS (macos-15)
+    needs: [plan, check]
+    if: needs.plan.outputs.native == 'true' && contains(needs.plan.outputs.oses, 'macos') && needs.plan.outputs.captures != 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: alu-macOS
+          path: bin
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: examples-macOS
+          path: bin
+
+      - name: alu runs an app headless
+        run: |
+          sw_vers
+          chmod +x bin/*
+          bin/alu run examples/counter.ts --headless
+
+      - name: Every Rust example opens its window and stays up
+        if: ${{ !cancelled() }}
+        env:
+          ALUMINIUM_SMOKE_MS: "1500"
+        run: .github/scripts/run-examples.sh native bin
+
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
   # other. A benchmark fails when it is more than 50% slower with 95%
   # confidence, on each of three attempts (hosted runners vary by 10-30%;
-  # .github/scripts/bench-check.sh). The self-test then runs the same check
+  # .github/scripts/bench-check.sh); the base is measured again before the
+  # second and the third. The self-test then runs the same check
   # with every iteration's work doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against
   # head: that must fail, or the check could not catch a 2x regression. Base has no benchmarks
   # before WS-7 Phase C, which the comparison reports and passes.
@@ -824,9 +956,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.bench == 'true'
     runs-on: ubuntu-26.04
-    # The rows bench runs about six times (base, head, the self-test's
-    # head and its three slowed attempts), 1.5-3 minutes each.
-    timeout-minutes: 50
+    # A pass over all benches takes about 5.5 minutes. Usually there are two
+    # (base and head, with their builds 19 minutes in all), on main four
+    # more for the self-test (22). A repeated attempt adds two (11), so at
+    # most about 65 minutes.
+    timeout-minutes: 80
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
       BENCH: cargo bench -p aluminium-testkit --bench list --locked --
@@ -844,9 +978,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install GTK 4 (the workspace links it on Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+        run: .github/scripts/apt-install.sh libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -888,6 +1020,10 @@ jobs:
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Before a repeated attempt; the base stays built.
+          MEASURE_BASE: .github/scripts/bench-base.sh "$BASE" ../base
         run: |
           if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
             case "${BASE_BENCH:-}" in
@@ -1147,7 +1283,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline, winui]
+    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

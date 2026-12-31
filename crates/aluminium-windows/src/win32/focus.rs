@@ -25,6 +25,8 @@
 //!   leaves native focus on it): the loss is reported and native focus moves
 //!   to the top-level window, from where Tab enters the controls again.
 //! * A destroyed widget's loss is not reported.
+//! * A widget behind a modal surface keeps its focus as far as the core can
+//!   tell, though the top-level window has it (`set_aside.rs`).
 //!
 //! **Requests.** `Focus { id }` is applied after its batch: the widget's
 //! window is activated and the control focused, unless it is hidden,
@@ -32,146 +34,36 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WidgetKind};
+use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WindowId};
 
+use super::line::{Content, Focused, InUse};
 use super::notices;
-use super::state::{Shared, State};
+use super::state::Shared;
 use super::util::key;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
+    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetLastActivePopup, GetParent, IsIconic, IsWindowVisible, SetForegroundWindow,
-    SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, SW_SHOWNOACTIVATE,
+    GetAncestor, GetLastActivePopup, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
 };
 
-/// While held, focus changes are reported as a pointer press's, which
-/// does not reveal what it focused (R5-W1). Held across delivering the
-/// press and the focus reports that follow it.
-pub(super) struct PointerPress<'a> {
-    shared: &'a Shared,
-    previous: bool,
-}
-
-impl<'a> PointerPress<'a> {
-    /// Hold it if `pressing`; otherwise leave the state as it is.
-    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
-        let previous = shared.pointer_press.get();
-        shared.pointer_press.set(previous || pressing);
-        PointerPress { shared, previous }
-    }
-}
-
-impl Drop for PointerPress<'_> {
-    fn drop(&mut self) {
-        self.shared.pointer_press.set(self.previous);
-    }
-}
-
-/// Whether `message` is a pointer button going down (in the client or the
-/// non-client area), the press that may move the focus.
-pub(super) fn is_pointer_press(message: u32) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_NCLBUTTONDBLCLK,
-        WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCRBUTTONDBLCLK,
-        WM_NCRBUTTONDOWN, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDBLCLK,
-        WM_RBUTTONDOWN, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
-    };
-    matches!(
-        message,
-        WM_LBUTTONDOWN
-            | WM_LBUTTONDBLCLK
-            | WM_RBUTTONDOWN
-            | WM_RBUTTONDBLCLK
-            | WM_MBUTTONDOWN
-            | WM_MBUTTONDBLCLK
-            | WM_XBUTTONDOWN
-            | WM_XBUTTONDBLCLK
-            | WM_NCLBUTTONDOWN
-            | WM_NCLBUTTONDBLCLK
-            | WM_NCRBUTTONDOWN
-            | WM_NCRBUTTONDBLCLK
-            | WM_NCMBUTTONDOWN
-            | WM_NCMBUTTONDBLCLK
-            | WM_NCXBUTTONDOWN
-            | WM_NCXBUTTONDBLCLK
-            | WM_POINTERDOWN
-    )
-}
-
-/// Whether a widget of `kind` takes keyboard focus at all (when enabled
-/// and visible). A surface does only with `Focusable(true)`.
-pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool {
-    match kind {
-        WidgetKind::Surface => focusable_surface,
-        WidgetKind::Button
-        | WidgetKind::TextInput
-        | WidgetKind::SecureInput
-        | WidgetKind::TextArea
-        | WidgetKind::Checkbox
-        | WidgetKind::Slider
-        | WidgetKind::Select
-        | WidgetKind::Switch
-        | WidgetKind::RadioGroup
-        | WidgetKind::NumberInput => true,
-        // A web view's page and a log's text take focus too (`web_view.rs`,
-        // `log_view.rs`): focus inside the page must never be taken back.
-        WidgetKind::WebView | WidgetKind::LogView => true,
-        // A drawn table takes focus as one control (`table/`), as does a
-        // cell grid (`cell_grid/`).
-        WidgetKind::Table | WidgetKind::CellGrid => true,
-        _ => false,
-    }
-}
-
-/// Whether widget `id` can hold focus right now: it exists, is a focusable
-/// kind, and its window is enabled and visible (an ancestor's `Hidden`
-/// counts: `IsWindowVisible` checks the whole parent chain).
-pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
-    let Some(w) = st.widgets.get(&id.0) else {
-        return false;
-    };
-    // SAFETY: plain queries on a live window of this thread.
-    focusable_kind(w.kind, w.focusable)
-        && unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
-        && unsafe { IsWindowVisible(w.hwnd) }.as_bool()
-}
-
-/// The widget that owns native focus window `hwnd`: the nearest widget
-/// window at or above it. `None` for a top-level window or anything that is
-/// not this session's.
-pub(super) fn focus_owner(st: &State, mut hwnd: HWND) -> Option<WidgetId> {
-    while !hwnd.0.is_null() {
-        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
-            return Some(*id);
+/// The window of this session that has the native focus, or a control in it;
+/// `None` when native focus tells nothing about them (no focus on the thread,
+/// or another app's or session's window has it).
+fn native_focus(shared: &Shared) -> Result<Option<WindowId>, InUse> {
+    let st = shared.state.try_borrow().map_err(|_| InUse)?;
+    // SAFETY: plain queries.
+    let root = unsafe {
+        let focus = GetFocus();
+        match focus.0.is_null() {
+            true => return Ok(None),
+            false => GetAncestor(focus, GA_ROOT),
         }
-        if st.window_ids.contains_key(&key(hwnd)) {
-            return None;
-        }
-        // SAFETY: plain window-manager query.
-        hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
-    }
-    None
-}
-
-/// Where native focus is, in widget terms: `Some(widget or None)` when the
-/// focus window is in one of this session's windows, `None` when native
-/// focus tells nothing about them (no focus on the thread, or another
-/// app's or session's window has it).
-fn native_focus(st: &State) -> Option<Option<WidgetId>> {
-    // SAFETY: plain query.
-    let focus = unsafe { GetFocus() };
-    if focus.0.is_null() {
-        return None;
-    }
-    // SAFETY: plain window-manager query.
-    let root = unsafe { GetAncestor(focus, GA_ROOT) };
-    st.window_ids
-        .contains_key(&key(root))
-        .then(|| focus_owner(st, focus))
+    };
+    Ok(st.shell.window_ids.get(&key(root)).copied())
 }
 
 /// The next focus report, if the reported focus and the native focus
@@ -179,72 +71,64 @@ fn native_focus(st: &State) -> Option<Option<WidgetId>> {
 /// delivered. Call only while the core is idle, and deliver the event
 /// before calling again: each report runs app code that may move focus.
 pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
+    let content = shared.content();
+    content.keep_in_reach();
     // A page's focus, while a menu has its keys: the page keeps it as far
     // as the app can tell.
     if super::drawn_menu::borrows_focus(shared) || super::drawn_menu_bar::borrows_focus(shared) {
         return None;
     }
-    let (event, clear_native) = {
-        let st = shared.state.try_borrow().ok()?;
-        let mut reported = shared.reported_focus.get();
-        if reported.is_some_and(|id| !st.widgets.contains_key(&id.0)) {
+    // What the content cannot tell now is told in a later turn.
+    next_report(shared, &*content).unwrap_or(None)
+}
+
+fn next_report(shared: &Shared, content: &dyn Content) -> Result<Option<Event>, InUse> {
+    let mut reported = shared.reported_focus.get();
+    let mut window = None;
+    if let Some(id) = reported {
+        window = content.window_of(id)?;
+        if window.is_none() {
             // Destroyed: its loss is not reported.
             reported = None;
             shared.reported_focus.set(None);
         }
-        let target = native_focus(&st).unwrap_or(reported);
-        // A widget that cannot hold focus (disabled, hidden) does not have
-        // it, whatever the window manager says.
-        let usable = target.filter(|id| can_take_focus(&st, *id));
-        let stuck = target.is_some() && usable.is_none();
-        if usable == reported {
-            return None;
-        }
-        match reported {
-            Some(old) => {
-                shared.reported_focus.set(None);
-                let clear = stuck.then(|| root_of(&st, old)).flatten();
-                (
-                    Event::FocusChanged {
-                        id: old,
-                        focused: false,
-                    },
-                    clear,
-                )
-            }
-            None => {
-                let id = usable?;
-                shared.reported_focus.set(Some(id));
-                (Event::FocusChanged { id, focused: true }, None)
-            }
-        }
+    }
+    let target = match native_focus(shared)? {
+        Some(window) => content.focused(window)?,
+        None => reported,
     };
-    // The default emphasis follows a focused push button.
-    super::keyboard::sync_default_emphasis(shared);
-    if let Some(root) = clear_native {
+    // A widget that cannot hold focus (disabled, hidden) does not have
+    // it, whatever the window manager says.
+    let usable = match target {
+        Some(id) => content.can_focus(id)?.then_some(id),
+        None => None,
+    };
+    let stuck = target.is_some() && usable.is_none();
+    if usable == reported {
+        return Ok(None);
+    }
+    let Some((id, focused)) = reported
+        .map(|id| (id, false))
+        .or(usable.map(|id| (id, true)))
+    else {
+        return Ok(None);
+    };
+    shared.reported_focus.set(focused.then_some(id));
+    content.focus_told(id, focused, shared.pointer_press.get());
+    if let Some(root) = window.filter(|_| stuck && !focused) {
+        let st = shared.state.borrow();
+        let root = st.shell.windows.get(&root.0).map(|w| w.hwnd);
+        drop(st);
         // Native focus would stay on the disabled or hidden control; park
         // it on the top-level window (no widget), where Tab starts over.
         // SAFETY: root is a live top-level window of this thread.
         unsafe {
-            let _ = SetFocus(Some(root));
+            if let Some(root) = root {
+                let _ = SetFocus(Some(root));
+            }
         }
     }
-    // R5-W1: focus that comes to a widget any way but a pointer press
-    // (Tab, a mnemonic, UI Automation's SetFocus, the app) brings it into
-    // view, once the batch its report answers is applied. A press focuses
-    // what is already under the pointer, and a held one goes on under it.
-    if let Event::FocusChanged { id, focused: true } = event {
-        if !shared.pointer_press.get() && !pointer_holds(shared, id) {
-            shared.state.borrow_mut().reveal.push(id);
-        }
-    }
-    Some(event)
-}
-
-/// The top-level window holding widget `id`.
-fn root_of(st: &State, id: WidgetId) -> Option<HWND> {
-    let w = st.widgets.get(&id.0)?;
-    st.windows.get(&w.window.0).map(|d| d.hwnd)
+    Ok(Some(Event::FocusChanged { id, focused }))
 }
 
 /// Record a `Focus { id }` request; the last one in a batch wins and is
@@ -260,54 +144,85 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
     let Some(id) = shared.focus_request.take() else {
         return;
     };
-    let (hwnd, root) = {
+    shared.focus_wish.set(None); // it is for another now
+    let content = shared.content();
+    if content.can_focus(id) != Ok(true) {
+        return;
+    }
+    let there = content.window_of(id).unwrap_or(None).and_then(|window| {
         let st = shared.state.borrow();
-        if !can_take_focus(&st, id) {
-            return;
-        }
-        let Some(w) = st.widgets.get(&id.0) else {
-            return;
-        };
-        let Some(root) = st.windows.get(&w.window.0).map(|d| d.hwnd) else {
-            return;
-        };
-        let hwnd = match w.radio.as_ref() {
-            // A radio group takes focus on its checked row (the dialog
-            // manager's tab stop for the group).
-            Some(r) => r.buttons.get(r.selected).copied().unwrap_or(w.hwnd),
-            None => w.hwnd,
-        };
-        (hwnd, root)
+        let root = st.shell.windows.get(&window.0).map(|w| w.hwnd);
+        root.map(|root| (window, root))
+    });
+    let Some((window, root)) = there else {
+        return;
     };
-    // SAFETY: live windows of this thread. Activating the window first
-    // makes it the key window, as the contract asks; SetFocus then raises
-    // the focus messages synchronously (their events are queued while the
-    // batch applies, and delivered afterwards).
+    // SAFETY: a live window of this thread. Activating the window first
+    // makes it the key window, as the contract asks.
     unsafe {
         if GetActiveWindow() != root {
             let _ = SetActiveWindow(root);
         }
-        let _ = SetFocus(Some(hwnd));
     }
-    // R5-W1: focus moved by the app is revealed as keyboard focus is, but
-    // for what a press is on, which would move under the pointer: a colour
-    // picker's square, taller than the flyout it scrolls in.
-    if !pointer_holds(shared, id) {
-        super::frames::scroll_to_visible(shared, id);
+    if content.focus(id) == Focused::NotNow {
+        shared.focus_wish.set(Some(Wish {
+            widget: id,
+            window,
+            instead: Instead::now(&*content, window),
+        }));
     }
 }
 
-/// Whether a pointer button is held on widget `id` or on something it is
-/// in, from the press until its release, its cancellation or the loss of
-/// the capture: the capture says so, whichever message is being handled.
-fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
-    let Some(hwnd) = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd) else {
-        return false;
+/// A focus that the content could not give yet.
+#[derive(Clone, Copy)]
+pub(super) struct Wish {
+    widget: WidgetId,
+    window: WindowId,
+    instead: Instead,
+}
+
+/// What has the focus while a wish waits.
+#[derive(Clone, Copy, PartialEq)]
+struct Instead {
+    hwnd: HWND,
+    widget: Result<Option<WidgetId>, InUse>,
+}
+
+impl Instead {
+    fn now(content: &dyn Content, window: WindowId) -> Self {
+        Instead {
+            // SAFETY: a plain query.
+            hwnd: unsafe { GetFocus() },
+            widget: content.focused(window),
+        }
+    }
+}
+
+/// With the queue empty: ask again for the focus that the content could not
+/// give. The window is not activated again. The wish is over when the focus
+/// has moved since, by the user or the app, or its widget is gone or cannot
+/// have it any more.
+pub(super) fn try_again(shared: &Shared, content: &dyn Content) {
+    let Some(mut wish) = shared.focus_wish.take() else {
+        return;
     };
-    // SAFETY: plain queries.
-    let capture = Some(unsafe { GetCapture() }).filter(|held| !held.is_invalid());
-    let around = std::iter::successors(Some(hwnd), |hwnd| unsafe { GetParent(*hwnd) }.ok());
-    crate::logic::held_on(capture, around)
+    let now = Instead::now(content, wish.window);
+    match (now.widget, wish.instead.widget) {
+        // It cannot tell: in a later turn.
+        (Err(InUse), _) => return shared.focus_wish.set(Some(wish)),
+        // It could not as the wish was made.
+        (Ok(_), Err(InUse)) if now.hwnd == wish.instead.hwnd => wish.instead = now,
+        _ if now != wish.instead => return,
+        _ => {}
+    }
+    let waits = match content.can_focus(wish.widget) {
+        Err(InUse) => true,
+        Ok(false) => false,
+        Ok(true) => content.focus(wish.widget) == Focused::NotNow,
+    };
+    if waits {
+        shared.focus_wish.set(Some(wish));
+    }
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to
@@ -317,7 +232,14 @@ fn pointer_holds(shared: &Shared, id: WidgetId) -> bool {
 pub(super) fn apply_window_focus_requests(shared: &Rc<Shared>) {
     let requests = shared.window_focus_requests.take();
     for id in requests {
-        let Some(hwnd) = shared.state.borrow().windows.get(&id.0).map(|w| w.hwnd) else {
+        let Some(hwnd) = shared
+            .state
+            .borrow()
+            .shell
+            .windows
+            .get(&id.0)
+            .map(|w| w.hwnd)
+        else {
             continue; // closed in the same batch
         };
         let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;
@@ -370,5 +292,28 @@ pub(super) fn bring_to_front(shared: &Shared, hwnd: HWND) {
             }
         };
         let _ = SetForegroundWindow(target);
+    }
+}
+
+/// While held, focus changes are reported as a pointer press's, which
+/// does not reveal what it focused (R5-W1). Held across delivering the
+/// press and the focus reports that follow it.
+pub(super) struct PointerPress<'a> {
+    shared: &'a Shared,
+    previous: bool,
+}
+
+impl<'a> PointerPress<'a> {
+    /// Hold it if `pressing`; otherwise leave the state as it is.
+    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
+        let previous = shared.pointer_press.get();
+        shared.pointer_press.set(previous || pressing);
+        PointerPress { shared, previous }
+    }
+}
+
+impl Drop for PointerPress<'_> {
+    fn drop(&mut self) {
+        self.shared.pointer_press.set(self.previous);
     }
 }

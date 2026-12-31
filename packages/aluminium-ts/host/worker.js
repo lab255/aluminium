@@ -40,6 +40,7 @@ import { writeSync } from 'node:fs';
 import { format } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inPackage, NAMES, PACKAGE, SPECIFIER } from './names.js';
 
 const { entry, aluminium, adapter, handle, state, capabilities, dev } = workerData;
 /** The runtime's own: in dev mode the app's reads a stack, to know whose it is. */
@@ -164,17 +165,10 @@ function fail(message) {
 }
 
 // ---------------------------------------------------------------------------
-// Module resolution: the app imports the bare specifier 'aluminium', which
-// must be the very module this worker loaded (it holds the runtime), even
-// when the app's directory has no node_modules (the examples in the repo).
-
-const packageDir = new URL('.', aluminium);
-
-function resolveAluminium(specifier) {
-  if (specifier === 'aluminium') return aluminium;
-  if (specifier.startsWith('aluminium/')) return new URL(specifier.slice('aluminium/'.length), packageDir).href;
-  return null;
-}
+// Module resolution: the app imports the package by one of its names
+// (names.js), which must be the very module this worker loaded (it holds the
+// runtime), even when the app's directory has no node_modules (the examples
+// in the repo).
 
 async function installResolver() {
   if (typeof Bun !== 'undefined') {
@@ -182,9 +176,14 @@ async function installResolver() {
     Bun.plugin({
       name: 'aluminium',
       setup(build) {
-        build.onResolve({ filter: /^aluminium(\/.*)?$/ }, (args) => ({
-          path: fileURLToPath(resolveAluminium(args.path)),
+        build.onResolve({ filter: SPECIFIER }, (args) => ({
+          path: fileURLToPath(inPackage(args.path, aluminium)),
         }));
+        // Bun does not ask a plugin about a bare name without a dot in it, so
+        // the short name is a module of its own that hands on the real one's.
+        for (const name of NAMES.filter((n) => !n.includes('.'))) {
+          build.module(name, () => ({ contents: `export * from ${JSON.stringify(fileURLToPath(aluminium))};`, loader: 'js' }));
+        }
       },
     });
     return;
@@ -195,7 +194,7 @@ async function installResolver() {
   }
   module.registerHooks({
     resolve(specifier, context, nextResolve) {
-      const url = resolveAluminium(specifier);
+      const url = inPackage(specifier, aluminium);
       return url ? { url, shortCircuit: true } : nextResolve(specifier, context);
     },
   });
@@ -309,7 +308,7 @@ parentPort.on('message', (message) => {
 /** Dev mode: the app's modules come from the session, version by version. */
 async function startDev() {
   const { devHost } = await import('./dev.js');
-  const { install } = await import(new URL('dev.js', packageDir).href);
+  const { install } = await import(new URL('dev.js', aluminium).href);
   return install(
     await devHost({
       ...dev,
@@ -339,7 +338,7 @@ async function main() {
   }
   const windows = runtime ? runtime.loaded() : 0;
   if (windows === 0) {
-    return fail(`${new URL(entry).pathname}: the script never called run(...) from the 'aluminium' module`);
+    return fail(`${new URL(entry).pathname}: the script never called run(...) from '${PACKAGE}'`);
   }
   if (native.listen) native.listen(handle, dispatch);
   phase = 'start';

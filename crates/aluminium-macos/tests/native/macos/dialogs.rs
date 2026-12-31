@@ -200,16 +200,39 @@ fn return_and_escape_choose_the_default_and_cancel_buttons() {
     );
 }
 
-/// A sheet alert is attached to its window (the driver answers it only
-/// once it is the window's attached sheet), and returns at once: the
-/// answer comes from its completion handler.
+/// A sheet alert is attached to its window and blocks neither the handler
+/// that shows it nor the event loop: the handler has ended while the alert is
+/// up, and the answer comes later, from its completion handler.
 fn a_sheet_alert_attaches_to_its_window() {
-    let mut driver = driver(asking(|| vec![delete_alert(AlertBehavior::Block)]));
-    driver.respond_to_next_alert(Some(2));
+    LOG.with(|l| l.borrow_mut().clear());
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Ask", || {
+                Button::new("Ask")
+                    .on_click(|| {
+                        show_alert(delete_alert(AlertBehavior::Block), |choice| {
+                            log(format!("answer: {choice:?}"))
+                        });
+                        log("shown");
+                    })
+                    .into()
+            })
+            .size(480.0, 320.0),
+        ),
+    );
+    // Nobody answers until the test does, so no answer can come first.
+    driver.hold_next_alert();
     ask(&mut driver);
-    assert!(logged().is_empty(), "a sheet does not block");
-    pump_for(&mut driver, 1);
-    assert_eq!(logged(), ["alert 0: Some(2)"]);
+    wait_for(&mut driver, "the sheet", |driver| {
+        driver.attached_sheet(WindowId(1)).is_some()
+    });
+    assert_eq!(logged(), ["shown"]);
+    let alert = driver.last_alert().expect("an alert was shown");
+    // "Keep", the default button, is laid out first and was sent last.
+    // SAFETY: a click on a live button, on the main thread.
+    unsafe { alert.buttons().objectAtIndex(0).performClick(None) };
+    pump_for(&mut driver, 2);
+    assert_eq!(logged(), ["shown", "answer: Some(2)"]);
     wait_for(&mut driver, "the sheet's end", |driver| {
         driver.attached_sheet(WindowId(1)).is_none()
     });

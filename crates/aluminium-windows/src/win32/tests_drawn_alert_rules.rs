@@ -481,8 +481,8 @@ fn in_a_short_window_the_buttons_show_and_the_rest_scrolls() {
 /// shows.
 #[test]
 fn a_drawn_alert_off_the_screen_renders_whole() {
-    use super::appearance::Palette;
     use super::drawn_alert::colors;
+    use super::palette::Palette;
     use super::tests_primitives::capture;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, SetWindowPos, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,

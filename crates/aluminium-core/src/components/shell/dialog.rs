@@ -8,7 +8,7 @@ use crate::components::content::{slot_tagged, Slot};
 use crate::components::layout::{GridCollapse, GridColumn};
 use crate::protocol::{
     AlertBehavior, AlertButton, AlertOptions, AlertPresentation, AlertStyle, AlertSuppression,
-    ButtonRole, Prop,
+    ButtonRole, ModalToolbar, Prop,
 };
 use crate::reactive::{signal, Signal};
 use crate::runtime::modal_focus::{ModalFocus, ModalPanel};
@@ -489,6 +489,8 @@ pub struct DialogProps {
     pub actions: Vec<AlertAction>,
     /// What dismisses it besides its buttons and the app.
     pub dismissal: Dismissal,
+    /// What the window's toolbar does meanwhile.
+    pub toolbar: ModalToolbar,
 }
 
 /// A dialog with custom content and actions by role, in the window's
@@ -546,6 +548,7 @@ impl Dialog {
                 title: title.into(),
                 actions: Vec::new(),
                 dismissal: Dismissal::default(),
+                toolbar: ModalToolbar::default(),
             },
             content: crate::components::content::slot(content),
             on_action: None,
@@ -563,6 +566,14 @@ impl Dialog {
     /// [`Dismissal::Explicit`] the cancel button loses Escape.
     pub fn dismissal(mut self, dismissal: Dismissal) -> Self {
         self.props.dismissal = dismissal;
+        self
+    }
+
+    /// What the window's toolbar does while the dialog is shown. By default
+    /// nothing in it reacts, as behind a dialog of the system's own. With
+    /// [`ModalToolbar::Active`] its buttons and menus work.
+    pub fn toolbar(mut self, toolbar: ModalToolbar) -> Self {
+        self.props.toolbar = toolbar;
         self
     }
 
@@ -640,6 +651,7 @@ impl Dialog {
         let dismissal = props.dismissal;
         let escape_surface =
             roles_cap || (modal && surface_roles && dismissal.escape() && cancel.is_none());
+        let toolbar = props.toolbar;
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let panel_handle = focus.clone();
@@ -811,6 +823,7 @@ impl Dialog {
             OverlayPlacement::Fill,
             build,
             modal,
+            toolbar,
             ModalFocus {
                 pick: Rc::new(pick),
                 panel: Some(ModalPanel {

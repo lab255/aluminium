@@ -14,7 +14,7 @@
 //!   pads it (`EM_SETMARGINS`, or `EM_SETRECTNP` on several lines).
 //! * **Themed field chrome** (`Prop::FieldChrome`, the core's surface
 //!   around an editor) keeps the theme's fill and border, and the backend
-//!   adds the bottom stroke (`procs::paint_surface`): the strong stroke at
+//!   adds the bottom stroke (`widget_procs::paint_surface`): the strong stroke at
 //!   rest, or the chrome's own border colour once the theme sets one that
 //!   is not a faint rest stroke (hover, focus, an error's critical
 //!   colour), 2 pixels while the editor inside has focus.
@@ -24,10 +24,9 @@
 //! none, and neither does a borderless native editor.
 
 use aluminium_core::protocol::Rgba;
-use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETRECTNP};
 
-use super::appearance::{sys_color, Palette};
-use super::state::Shared;
+use super::palette::{sys_color, Palette};
+use super::Win32Content;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -36,7 +35,7 @@ use windows::Win32::Graphics::Gdi::{
     FillRgn, GetSysColorBrush, GetWindowDC, RedrawWindow, ReleaseDC, COLOR_WINDOW, HBRUSH,
     RDW_FRAME, RDW_INVALIDATE, RDW_NOCHILDREN,
 };
-use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
+use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETRECTNP, STATE_SYSTEM_INVISIBLE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, GetPropW, GetScrollBarInfo, GetWindowLongPtrW, GetWindowRect,
@@ -250,12 +249,12 @@ pub(super) fn redraw(edit: HWND) {
 
 /// `WM_NCPAINT` for an editor with a drawn frame: what is behind it at the
 /// corners, the field's fill, then the strokes.
-pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
+pub(super) fn nc_paint(shared: &Win32Content, edit: HWND) {
     let (behind, palette) = {
         let st = shared.state.borrow();
         (
-            super::procs::color_behind(&st, edit),
-            super::procs::palette_at(&st, edit),
+            super::widget_procs::color_behind(&st, edit),
+            super::widget_procs::palette_at(&st, edit),
         )
     };
     let enabled = unsafe { IsWindowEnabled(edit) }.as_bool();

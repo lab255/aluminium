@@ -23,12 +23,13 @@ use std::rc::Rc;
 use aluminium_core::protocol::{CornerRadii, NativeParent, Rect, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{rings_its_parts, Band, ThemePlace};
 
-use super::appearance::Palette;
 use super::behind::Behind;
 use super::draw::{Mark, Ring};
 use super::list_focus::Px;
-use super::state::{Shared, State, WidgetData};
+use super::palette::Palette;
+use super::state::{State, WidgetData};
 use super::util::key;
+use super::Win32Content;
 use crate::logic::ring_cover;
 
 use windows::core::{w, PCWSTR};
@@ -80,7 +81,7 @@ pub(super) fn has(w: &WidgetData) -> bool {
 /// The focus is on `focus`, or something about the control that has it
 /// changed: show the ring where it goes now, or not at all. Nothing of the
 /// state may be borrowed.
-pub(super) fn update(shared: &Rc<Shared>, focus: HWND) {
+pub(super) fn update(shared: &Rc<Win32Content>, focus: HWND) {
     let now = match control(shared, focus) {
         None => None,
         Some(of) => match look(shared, &of) {
@@ -145,24 +146,24 @@ struct Control {
 struct Busy;
 
 /// The control in `focus`, if its ring shows in this window.
-fn control(shared: &Shared, focus: HWND) -> Option<Control> {
+fn control(shared: &Win32Content, focus: HWND) -> Option<Control> {
     let st = shared.state.try_borrow().ok()?;
-    let id = *st.widget_ids.get(&key(focus))?;
-    let w = st.widgets.get(&id.0).filter(|w| has(w))?;
+    let id = *st.content.widget_ids.get(&key(focus))?;
+    let w = st.content.widgets.get(&id.0).filter(|w| has(w))?;
     // SAFETY: plain queries on a live window.
     let there = unsafe { IsWindowVisible(focus).as_bool() && IsWindowEnabled(focus).as_bool() };
-    let shows = there && w.a11y.themed.enabled && super::procs::focus_cues_shown(focus);
+    let shows = there && w.a11y.themed.enabled && super::window::focus_cues_shown(focus);
     shows.then(|| Control {
         id,
         hwnd: focus,
-        dpi: st.windows.get(&w.window.0).map_or(96, |d| d.dpi),
+        dpi: st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi),
         palette: Palette::of(&st, w.window),
         on: super::behind::color_behind(&st, id),
     })
 }
 
 /// The ring of `of`. `None`: nothing of it is in view.
-fn look(shared: &Shared, of: &Control) -> Result<Option<Look>, Busy> {
+fn look(shared: &Win32Content, of: &Control) -> Result<Option<Look>, Busy> {
     let id = of.id;
     // The core answers with nothing borrowed.
     let theme = shared.core.theme_at(ThemePlace::Widget(id)).ok_or(Busy)?;
@@ -213,19 +214,19 @@ fn look(shared: &Shared, of: &Control) -> Result<Option<Look>, Busy> {
 
 /// The window that holds what is in `clip`, which widget `id` is somewhere in.
 fn host(st: &State, id: WidgetId, clip: NativeParent) -> Option<HWND> {
-    let mut at = st.widgets.get(&id.0)?;
+    let mut at = st.content.widgets.get(&id.0)?;
     while at.parent != clip {
         let (NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p)) = at.parent else {
             return None;
         };
-        at = st.widgets.get(&p.0)?;
+        at = st.content.widgets.get(&p.0)?;
     }
     // SAFETY: a plain query on a live window.
     Some(unsafe { GetAncestor(at.hwnd, GA_PARENT) }).filter(|h| !h.0.is_null())
 }
 
 /// The ring's window in `host`.
-fn create(shared: &Rc<Shared>, host: HWND) -> Option<HWND> {
+fn create(shared: &Rc<Win32Content>, host: HWND) -> Option<HWND> {
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: a child of a live window; `raw` is released by the window's
     // WM_NCDESTROY (`procs::handle_lifecycle`), or below if creation fails.
@@ -241,7 +242,7 @@ fn create(shared: &Rc<Shared>, host: HWND) -> Option<HWND> {
             0,
             Some(host),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const c_void),
         )
     };
@@ -293,7 +294,7 @@ pub(super) unsafe extern "system" fn ring_proc(
 }
 
 fn message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -328,7 +329,7 @@ fn message(
     }
 }
 
-fn paint(shared: &Shared, hdc: HDC) {
+fn paint(shared: &Win32Content, hdc: HDC) {
     let shown = shared.ring_window.borrow();
     let Some(Shown { look, .. }) = shown.as_ref() else {
         return;
@@ -340,7 +341,7 @@ fn paint(shared: &Shared, hdc: HDC) {
         right,
         bottom,
     };
-    super::behind::buffered(hdc, &all, |dc| {
+    super::buffer::buffered(hdc, &all, |dc| {
         super::draw::paint_layers(shared, dc, &all, &look.behind);
         let mark = Mark::Focus {
             rect: D2D_RECT_F {

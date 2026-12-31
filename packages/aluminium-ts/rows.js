@@ -361,6 +361,9 @@ class Rows {
     this.other = null;
     /** Rows whose record changed by itself: its signals did. */
     this.dirty = new Set();
+    /** Rows whose record read signals that the last view's functions followed:
+     *  nothing follows them until it is made again. */
+    this.stale = new Set();
     this.warned = false;
     this.sortedBy = null;
     this.selected = undefined;
@@ -401,7 +404,7 @@ class Rows {
     this.scope = createScope();
     // The old view's functions follow nothing any more.
     for (const entry of this.shown) {
-      if (entry.followed) entry.stale = true;
+      if (entry.followed) this.stale.add(entry);
       entry.followed = null;
     }
     let fresh = this.sent && !this.sameRows(props);
@@ -561,7 +564,7 @@ class Rows {
     // `failed`: its record is not of `item`, which could not be shown.
     // `era`: how often it became the row of another record. `made`: how often its
     // record was made.
-    return { m: this.m, era: 0, made: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false, failed: false };
+    return { m: this.m, era: 0, made: 0, item, raw, key, json: '', views: null, core: null, next: null, followed: null, failed: false };
   }
 
   /** Whether `raw` is another key than the one of `entry` which the core has by
@@ -582,7 +585,7 @@ class Rows {
     if (other) entry.json = '';
     entry.followed?.dispose();
     entry.followed = null;
-    entry.stale = false;
+    this.stale.delete(entry);
     const { value, read } = probe(() => this.try(entry));
     let json = value;
     if (read) {
@@ -706,6 +709,7 @@ class Rows {
     entry.followed?.dispose();
     dropUnsent(entry, entry.views, null);
     this.dirty.delete(entry);
+    this.stale.delete(entry);
     if (!isBound(this.how)) return;
     const batch = I.batchNow();
     if (this.gone.batch !== batch) this.gone = { batch, keys: new Set(), selects: this.selectedIn === batch };
@@ -816,6 +820,9 @@ class Rows {
         out.push(move(edit.from, edit.count, edit.to));
       }
     }
+    const changed = new Set();
+    for (const entry of this.stale) if (this.make(entry)) changed.add(entry);
+    out.push(...this.sets(changed));
     this.edits(out);
   }
 
@@ -849,7 +856,7 @@ class Rows {
         // of the same one, copied: there its views stay, and what is typed.
         const renewed = renamed || other === 'surely';
         if (renewed) entry.era++;
-        if (fresh || entry.stale || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
+        if (fresh || this.stale.has(entry) || entry.item !== item || touched.has(item) || renewed || (other && entry.failed)) {
           entry.item = item;
           if (this.make(entry, other || renamed)) changed.add(entry);
         }
@@ -919,6 +926,7 @@ class Rows {
     this.shown = [];
     this.byKey = new Map();
     this.dirty.clear();
+    this.stale.clear();
   }
 }
 

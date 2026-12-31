@@ -25,10 +25,11 @@ use aluminium_core::protocol::{
     Modifiers, RowAlign, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
 };
 
-use super::super::state::Shared;
+use super::super::modals::Began;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::super::uia_provider::text;
+use super::super::util::text_variant as text;
 use super::{read, step_now, table_dpi, with};
+use crate::win32::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -68,7 +69,7 @@ fn none<T>() -> Result<T> {
 #[derive(Clone, Copy)]
 struct TableRef {
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
     id: WidgetId,
 }
 
@@ -104,7 +105,7 @@ impl TableRef {
     /// `work` on the UI thread with the session.
     fn run<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Rc<Shared>, WidgetId) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&Rc<Win32Content>, WidgetId) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let id = self.id;
         on_ui(self.session, self.hwnd(), move |shared| work(shared, id)).ok_or_else(gone)?
@@ -132,7 +133,7 @@ impl TableRef {
 }
 
 /// Where row `key` of table `id` is now.
-fn index_of(shared: &Shared, id: WidgetId, key: RowKey) -> Result<u32> {
+fn index_of(shared: &Win32Content, id: WidgetId, key: RowKey) -> Result<u32> {
     read(shared, id, |t| {
         let at_index = (key.index < t.state.count).then_some(key.index);
         match key.id {
@@ -151,7 +152,7 @@ fn index_of(shared: &Shared, id: WidgetId, key: RowKey) -> Result<u32> {
 }
 
 /// The key of the row at `index` now.
-fn key_at(shared: &Shared, id: WidgetId, index: u32) -> Option<RowKey> {
+fn key_at(shared: &Win32Content, id: WidgetId, index: u32) -> Option<RowKey> {
     read(shared, id, |t| {
         (index < t.state.count).then(|| RowKey {
             index,
@@ -163,7 +164,7 @@ fn key_at(shared: &Shared, id: WidgetId, index: u32) -> Option<RowKey> {
 
 /// Ask the core for row `index` if the table does not hold it, and run
 /// the row step now so it arrives before the answer.
-fn realize(shared: &Rc<Shared>, id: WidgetId, index: u32) {
+fn realize(shared: &Rc<Win32Content>, id: WidgetId, index: u32) {
     let wanted = with(shared, id, |t| {
         let missing = t.state.row(index).is_none() && index < t.state.count;
         if missing {
@@ -177,7 +178,7 @@ fn realize(shared: &Rc<Shared>, id: WidgetId, index: u32) {
     }
 }
 
-fn read_row(shared: &Rc<Shared>, id: WidgetId, key: RowKey) -> Result<RowRead> {
+fn read_row(shared: &Rc<Win32Content>, id: WidgetId, key: RowKey) -> Result<RowRead> {
     let index = index_of(shared, id, key)?;
     realize(shared, id, index);
     let dpi = table_dpi(shared, id);
@@ -231,20 +232,18 @@ fn read_row(shared: &Rc<Shared>, id: WidgetId, key: RowKey) -> Result<RowRead> {
     .ok_or_else(gone)
 }
 
-fn semantics(shared: &Shared, id: WidgetId) -> Option<TableSemantics> {
+fn semantics(shared: &Win32Content, id: WidgetId) -> Option<TableSemantics> {
     read(shared, id, |t| t.state.model.as_ref().map(|m| m.semantics)).flatten()
 }
 
-fn is_grid(shared: &Shared, id: WidgetId) -> bool {
+fn is_grid(shared: &Win32Content, id: WidgetId) -> bool {
     semantics(shared, id) == Some(TableSemantics::Table)
 }
 
-fn enabled(shared: &Shared, id: WidgetId) -> bool {
-    read(shared, id, |t| {
-        // SAFETY: plain query on a live window.
-        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(t.hwnd) }.as_bool()
-    })
-    .unwrap_or(false)
+/// Whether the user may change the table now.
+fn enabled(shared: &Win32Content, id: WidgetId) -> bool {
+    let hwnd = read(shared, id, |t| t.hwnd);
+    hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
 }
 
 fn array_of(items: Vec<IRawElementProviderSimple>) -> Result<*mut SAFEARRAY> {
@@ -520,6 +519,7 @@ const NO_SCROLL: f64 = -1.0;
 impl IScrollProvider_Impl for Root_Impl {
     fn Scroll(&self, horizontal: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let step = |amount: ScrollAmount, line: f64, page: f64| match amount {
                 a if a == ScrollAmount_LargeDecrement => -page,
                 a if a == ScrollAmount_SmallDecrement => -line,
@@ -538,10 +538,12 @@ impl IScrollProvider_Impl for Root_Impl {
                 )
             })
             .ok_or_else(gone)?;
+            let began = Began::now(shared);
             if dy != 0.0 {
                 super::input::scroll(shared, id, super::input::Scroll::To(y + dy));
             }
             if dx != 0.0 {
+                still_reachable(shared, id, began)?;
                 super::input::scroll(shared, id, super::input::Scroll::Sideways(x + dx));
             }
             Ok(())
@@ -550,10 +552,12 @@ impl IScrollProvider_Impl for Root_Impl {
 
     fn SetScrollPercent(&self, horizontal: f64, vertical: f64) -> Result<()> {
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let (max_x, max_y) = read(shared, id, |t| {
                 (t.state.max_sideways(), t.state.max_offset())
             })
             .ok_or_else(gone)?;
+            let began = Began::now(shared);
             if vertical != NO_SCROLL {
                 super::input::scroll(
                     shared,
@@ -562,6 +566,7 @@ impl IScrollProvider_Impl for Root_Impl {
                 );
             }
             if horizontal != NO_SCROLL {
+                still_reachable(shared, id, began)?;
                 super::input::scroll(
                     shared,
                     id,
@@ -774,7 +779,7 @@ impl Item {
                 t.state.click_selection(id, row.index, modifiers)
             })
             .ok_or_else(gone)?;
-            super::super::dispatch::dispatch_event(shared, event);
+            shared.shell.deliver_now(event);
             super::invalidate(shared, id);
             Ok(())
         })
@@ -979,20 +984,31 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
         // The keyboard goes to the table, on this row, as a click.
         let key = self.key;
         self.table.run(move |shared, id| {
-            let row = read_row(shared, id, key)?;
+            read_row(shared, id, key)?;
             if !enabled(shared, id) {
                 return Err(not_enabled());
             }
+            let began = Began::now(shared);
             let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
             // SAFETY: a live window of this thread.
             unsafe {
                 let _ = SetFocus(Some(hwnd));
             }
+            step_now(shared);
+            // The app may have opened a dialog at that, or changed the rows:
+            // the row is found again by its key.
+            if !enabled(shared, id) {
+                return Err(not_enabled());
+            }
+            still_reachable(shared, id, began)?;
+            read_row(shared, id, key)?;
+            // Realized by now: another row in its old place is told from it.
+            let index = index_of(shared, id, key)?;
             let event = with(shared, id, |t| {
-                t.state.click_selection(id, row.index, Modifiers::NONE)
+                t.state.click_selection(id, index, Modifiers::NONE)
             })
             .ok_or_else(gone)?;
-            super::super::dispatch::dispatch_event(shared, event);
+            shared.shell.deliver_now(event);
             Ok(())
         })
     }
@@ -1046,6 +1062,7 @@ impl IScrollItemProvider_Impl for Item_Impl {
     fn ScrollIntoView(&self) -> Result<()> {
         let key = self.key;
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let index = index_of(shared, id, key)?;
             scroll_into_view(shared, id, index);
             Ok(())
@@ -1058,6 +1075,7 @@ impl IVirtualizedItemProvider_Impl for Item_Impl {
     fn Realize(&self) -> Result<()> {
         let key = self.key;
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let index = index_of(shared, id, key)?;
             realize(shared, id, index);
             scroll_into_view(shared, id, index);
@@ -1098,8 +1116,25 @@ impl ITableItemProvider_Impl for Item_Impl {
     }
 }
 
+/// Behind a dialog nothing scrolls.
+fn reachable(shared: &Win32Content, id: WidgetId) -> Result<()> {
+    match super::input::in_reach(shared, id) {
+        true => Ok(()),
+        false => Err(not_enabled()),
+    }
+}
+
+/// [`reachable`], for what goes on after the app was told of the first part.
+fn still_reachable(shared: &Win32Content, id: WidgetId, began: Began) -> Result<()> {
+    let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
+    match began.goes_on(shared, hwnd) {
+        true => Ok(()),
+        false => Err(not_enabled()),
+    }
+}
+
 /// Scroll row `index` into view, nearest edge, as the core would.
-fn scroll_into_view(shared: &Rc<Shared>, id: WidgetId, index: u32) {
+fn scroll_into_view(shared: &Rc<Win32Content>, id: WidgetId, index: u32) {
     let moved = with(shared, id, |t| {
         let before = t.state.offset();
         t.state.scroll_to_row(id, index, RowAlign::Nearest);
@@ -1122,7 +1157,7 @@ fn scroll_into_view(shared: &Rc<Shared>, id: WidgetId, index: u32) {
 /// `WM_GETOBJECT` on the table window: its provider for UI Automation's
 /// root-object request.
 pub(in super::super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -1157,7 +1192,7 @@ fn listening() -> bool {
 
 /// The selection changed: the lead row's ElementSelected (or the
 /// container's Invalidated for a change of several).
-pub(super) fn selection_changed(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn selection_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     if !listening() {
         return;
     }
@@ -1190,7 +1225,7 @@ pub(super) fn selection_changed(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// The rows scrolled: the children UI Automation sees changed.
-pub(super) fn scrolled(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn scrolled(shared: &Rc<Win32Content>, id: WidgetId) {
     if !listening() {
         return;
     }

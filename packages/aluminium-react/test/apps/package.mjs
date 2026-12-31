@@ -3,7 +3,8 @@ import { createElement as h, Fragment, memo, StrictMode, useEffect, useLayoutEff
 import {
   announce, Button, Checkbox, computed, createPortal, Dialog, flushSync, LogView, NavigationSplit, Page, run, showAlert, showToast, signal, StatusBar, Text,
   TextInput, ThemeScope, useAppearance, useBreakpoint, useSignal, useWindow, useWindowSize, VStack,
-} from '@aluminium/react';
+} from '@able.online/aluminium-react';
+import * as short from 'aluminium';
 import { log, offer, params } from './tools.mjs';
 
 const api = {};
@@ -150,6 +151,14 @@ function Brief() {
 }
 const even = computed(() => count.get() % 2 === 0);
 
+/** This package imports `@able.online/aluminium`, and the app `aluminium`. */
+const shorts = short.signal(0);
+function Names() {
+  const n = useSignal(shorts);
+  return h(Page, null, h(Text, null, `the same: ${short.signal === signal}`), h(Text, null, `count is ${n}`),
+    h(Button, { label: 'More', onInvoke: () => short.batch(() => shorts.update((n) => n + 1)) }));
+}
+
 /** What an app gets wrong. */
 function Wrong() {
   const what = params.get('what');
@@ -159,7 +168,7 @@ function Wrong() {
   return null;
 }
 
-const scenes = { signals: Signals, window: Window, dialogs: Dialogs, portals: Portals, themes: Themes, refs: Refs, actions: Actions, later: Later, brief: Brief, wrong: Wrong };
+const scenes = { signals: Signals, window: Window, dialogs: Dialogs, portals: Portals, themes: Themes, refs: Refs, actions: Actions, later: Later, brief: Brief, names: Names, wrong: Wrong };
 const options = { title: 'Package', width: 700, height: 600, ...(params.get('scene') === 'later' && { updates: params.get('updates') ?? undefined }) };
 const root = run(options, h(StrictMode, null, h(scenes[params.get('scene')])));
 offer({

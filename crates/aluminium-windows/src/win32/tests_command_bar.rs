@@ -263,7 +263,7 @@ fn a_checked_item_is_drawn_with_the_accent_and_follows_its_state() {
         .unwrap();
     driver.pump(SETTLE);
     let on = sample(&driver);
-    if !super::appearance::high_contrast() {
+    if !super::palette::high_contrast() {
         assert_eq!(off, face, "an unchecked button has no fill at rest");
     }
     assert_ne!(on, off, "a checked button is filled");
@@ -558,8 +558,8 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
     let bar = driver.toolbar_hwnd(W).unwrap();
     let edit = driver.focus_search(W, search).expect("the search field");
     // Taken away.
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetToolbar {
             window: W,
             toolbar: None,
@@ -1128,7 +1128,7 @@ fn ui_automation_focus_refuses_what_the_keyboard_cannot_reach() {
     assert_ne!(driver.toolbar_focus(W), Some(ToolbarFocus::Item(delete)));
     {
         let st = driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         assert!(
             bar.focus
                 .is_none_or(|f| crate::command_bar_logic::focusable(f, &bar.items)),

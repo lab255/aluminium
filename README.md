@@ -53,7 +53,7 @@ fn ui() -> View {
 <td valign="top">
 
 ```ts
-import { signal, Column, Row, Text, Button, run } from 'aluminium';
+import { signal, Column, Row, Text, Button, run } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
@@ -155,6 +155,8 @@ the contract's invariants on every batch.
   and Bun.
 * [docs/WINUI.md](docs/WINUI.md) — packaging WinUI's runtime beside an app
   (the backend that will use it is not released).
+* [docs/NOTICES.md](docs/NOTICES.md) — the licences an app has to pass on when
+  you ship it.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
@@ -167,7 +169,7 @@ the contract's invariants on every batch.
 
 | Platform | Backend                    | Status |
 |----------|----------------------------|--------|
-| macOS    | AppKit (`aluminium-macos`) | Native widgets |
+| macOS    | AppKit (`aluminium-macos`) | Native widgets — macOS 14 or later; tested on 26, and started on 15 in CI |
 | Linux    | GTK 4 (`aluminium-gtk`)    | Native widgets — compile-checked in CI (not yet executed); manual QA pending |
 | Windows  | Win32 (`aluminium-windows`)| Native widgets — compile-checked in CI (not yet executed); manual QA pending |
 | iOS      | UIKit (`aluminium-mobile`) | Early — runs in the iPad simulator (`examples/ipad-rs`), never on a device; compile-checked in CI; visual layer and timers not implemented |
@@ -228,7 +230,7 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 
 ## License
 
-MIT.
+MIT. An app also has code of other projects in it: [docs/NOTICES.md](docs/NOTICES.md).
 # Visual layer roadmap
 
 The Rust API includes renderable Surface containers (RGBA paint, borders,

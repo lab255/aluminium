@@ -22,6 +22,7 @@ use aluminium_core::protocol::{PointerButton, StatusItemId, WidgetId, WindowId};
 use super::driver::Win32TestDriver;
 use super::log_view::LogStats;
 use super::state::Shared;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -54,7 +55,7 @@ pub struct StatusItemReadback {
 }
 
 impl Win32TestDriver {
-    fn shared(&self) -> &Rc<Shared> {
+    fn shared(&self) -> &Rc<Win32Content> {
         &self.session().shared
     }
 
@@ -157,7 +158,7 @@ impl Win32TestDriver {
     /// Ask the app to quit as Windows does at logoff: `WM_QUERYENDSESSION`
     /// to the session's broadcast window. Returns whether it agreed.
     pub fn quit_request(&mut self) -> bool {
-        let target = self.shared().state.borrow().broadcast_hwnd;
+        let target = self.shared().state.borrow().shell.broadcast_hwnd;
         if target.0.is_null() {
             return false;
         }
@@ -195,8 +196,8 @@ impl Win32TestDriver {
                 }
             }
         }
-        let owner = shared.state.borrow().timer_hwnd;
-        super::services::read_system_clipboard(owner)
+        let owner = shared.state.borrow().shell.timer_hwnd;
+        super::clipboard::read_system_clipboard(owner)
     }
 
     /// URLs `OpenUrl` asked to open, in order (recorded, never opened).
@@ -441,7 +442,7 @@ impl Win32TestDriver {
         &mut self,
         batch: Vec<aluminium_core::protocol::Mutation>,
     ) -> Result<(), String> {
-        super::dispatch::apply_batch(self.shared(), batch).map_err(|e| format!("{e:?}"))
+        super::batch::apply_batch(&self.shared().shell.shared, batch).map_err(|e| format!("{e:?}"))
     }
 
     // ---- log views ---------------------------------------------------------

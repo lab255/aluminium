@@ -18,7 +18,9 @@ needs() {
     { plan: { result: $plan,
               outputs: (if $plan == "success" then { oses: $oses, native: $pnative, bench: $pbench } else {} end) },
       check: { result: $check, outputs: {} },
+      test: { result: $check, outputs: {} },
       native: { result: $native, outputs: {} },
+      "macos-oldest": { result: $native, outputs: {} },
       bench: { result: $bench, outputs: {} },
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
@@ -67,6 +69,24 @@ ok "WinUI planned, failed"                1 "$(winui true failure)"
 ok "WinUI planned, skipped"               1 "$(winui true skipped)"
 ok "WinUI not planned, failed"            1 "$(winui '' failure)"
 ok "WinUI missing"                        1 "$(winui '' skipped | jq 'del(.winui)')"
+# with_test <result>: a full run in which only `test` ended otherwise. A
+# matrix has one result: failure or cancelled as soon as one part has it.
+with_test() { jq --arg result "$1" '.test.result = $result' <<<"$(needs success "$ALL" true true success success)"; }
+ok "test succeeds"                        0 "$(with_test success)"
+ok "test failed"                          1 "$(with_test failure)"
+ok "test cancelled"                       1 "$(with_test cancelled)"
+ok "test skipped"                         1 "$(with_test skipped)"
+ok "test missing"                         1 "$(with_test success | jq 'del(.test)')"
+ok "linux draft, test failed"             1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "failure"')"
+ok "linux draft, test skipped"            1 "$(needs success "$LINUX" false false success skipped skipped | jq '.test.result = "skipped"')"
+ok "docs only, test failed"               1 "$(needs success '[]' false false skipped skipped skipped | jq '.test.result = "failure"')"
+# oldest <oses> <result>: a run with native jobs in which only the oldest macOS ended otherwise.
+oldest() { jq --arg result "$2" '."macos-oldest".result = $result' <<<"$(needs success "$1" true true success success)"; }
+ok "oldest macOS failed"                  1 "$(oldest "$ALL" failure)"
+ok "oldest macOS skipped"                 1 "$(oldest "$ALL" skipped)"
+ok "oldest macOS skipped, no macOS run"   0 "$(oldest '["windows-2025"]' skipped)"
+ok "oldest macOS failed, no macOS run"    1 "$(oldest '["windows-2025"]' failure)"
+ok "oldest macOS missing"                 1 "$(oldest "$ALL" success | jq 'del(."macos-oldest")')"
 ok "a job missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.deny)')"
 ok "bench missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.bench)')"
 ok "plan missing"                         1 "$(needs success "$ALL" true true success success | jq 'del(.plan)')"
@@ -74,13 +94,27 @@ ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
 # plan <name> <expected "oses native bench selftest"> EVENT DRAFT LABELS CHANGED [PLATFORMS]
-#      [CAPTURES_ONLY]. Keep the names of optional outputs.
+#      [CAPTURES_ONLY]. Keep the names of optional outputs. The tests follow
+#      from the images and are checked on their own.
 plan() {
   local name=$1 want=$2 have
   have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} CAPTURES_ONLY=${8:-} "$here/ci-plan.sh" 2>/dev/null \
-    | sed -E 's/^(oses|native|bench|selftest)=//' | paste -sd' ' -)
+    | sed -E '/^tests=/d; s/^(oses|native|bench|selftest)=//' | paste -sd' ' -)
   [[ $have == "$want" ]] || fail "plan $name: '$have', expected '$want'"
 }
+
+# parts <name> <expected "os/part[packages] ..."> EVENT DRAFT CHANGED [PLATFORMS]
+parts() {
+  local name=$1 want=$2 have
+  have=$(EVENT=$3 DRAFT=$4 LABELS='' CHANGED=$5 PLATFORMS=${6:-} "$here/ci-plan.sh" 2>/dev/null \
+    | sed -n 's/^tests=//p' | jq -r '[.[] | "\(.os)/\(.part)[\(.packages)]"] | join(" ")')
+  [[ $have == "$want" ]] || fail "tests $name: '$have', expected '$want'"
+}
+linux_parts="ubuntu-26.04/gtk[-p aluminium-gtk --features aluminium-core/wire] ubuntu-26.04/core[-p aluminium-core --features wire] ubuntu-26.04/rest[--workspace --exclude aluminium-gtk --exclude aluminium-core]"
+parts "on main"        "macos-26/all[--workspace] $linux_parts windows-2025/all[--workspace]" push "" x
+parts "on a draft"     "$linux_parts"                      pull_request true  Cargo.lock
+parts "on Windows"     "windows-2025/all[--workspace]"     workflow_dispatch "" "" windows
+parts "of docs only"   ""                                  pull_request false README.md
 
 docs=$'docs/TESTING.md\nREADME.md'
 core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
@@ -169,8 +203,31 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
   || fail "ci-ok does not need every required job"
+# Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
+# each.
+jobs=$(awk '/^jobs:/{on=1; next} on && /^  [a-z][a-z_-]*:$/{sub(":", ""); print $1}' "$workflow")
+for job in $jobs; do
+  [[ $job == ci-ok ]] && continue
+  grep -qE "needs: \[(.*, )?$job[],]" <<<"$block" || fail "ci-ok does not need $job"
+  grep -qE "^REQUIRED=\((.* )?$job[ )]" "$here/ci-ok.sh" || fail "ci-ok.sh does not require $job"
+done
+# Linux's three other configurations are tested, each in one part, and a test
+# that fails is never waved through.
+test_job=$(awk '/^  test:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+for run in 'cargo test -p aluminium-gtk --no-default-features --locked' \
+  'cargo test -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
+  'cargo test "${packages[@]}" --locked'; do
+  grep -qF -- "$run" <<<"$test_job" || fail "the test job does not run: $run"
+done
+[[ $(grep -oE "cancelled\(\) && matrix.part == '[a-z]+'" <<<"$test_job" | cut -d"'" -f2 | xargs) == "gtk core core" ]] \
+  || fail "the three configurations are not in the parts gtk, core and core"
+# Only main saves the cache, and only at the end: it must not run out of time.
+check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
+  || fail "check has no more time on main than on a pull request"
+if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
   fail "the workflow filters on a label event"

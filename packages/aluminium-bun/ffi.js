@@ -1,16 +1,36 @@
 // bun:ffi bindings to the Aluminium C ABI (crates/aluminium-capi,
-// include/aluminium.h). The library comes from the @aluminium/bun-<platform>
+// include/aluminium.h). The library comes from the @able.online/aluminium-bun-<platform>
 // package npm installed, a binary staged in npm/<platform>/, or a Cargo
 // build in the repository's target/; ALUMINIUM_CAPI_LIB names a file.
 // Loaded once per thread; every thread gets the same library image.
 
 import { CString, dlopen, ptr, toArrayBuffer } from 'bun:ffi';
-import { findNativeLibrary, cdylibName } from './host.js';
+import { findNativeLibrary, loadFailure, cdylibName } from './host.js';
 
 const FORMAT_JSON = 1;
 const STATUS = ['Ok', 'NullPointer', 'InvalidArgument', 'Decode', 'Op', 'Closed', 'WrongThread', 'Backend', 'Panic'];
 export const OK = 0;
 export const CLOSED = 5;
+
+/** The functions of the C ABI that every build of the library has. */
+const FUNCTIONS = {
+  alu_protocol_version: { args: [], returns: 'u32' },
+  alu_last_error: { args: ['ptr', 'usize'], returns: 'usize' },
+  alu_app_new: { args: ['u32', 'ptr'], returns: 'i32' },
+  alu_backend_capabilities: { args: ['u32', 'ptr', 'usize', 'ptr'], returns: 'i32' },
+  alu_handle_capabilities: { args: ['ptr', 'ptr', 'usize', 'ptr'], returns: 'i32' },
+  alu_app_free: { args: ['ptr'], returns: 'i32' },
+  alu_app_handle: { args: ['ptr', 'ptr'], returns: 'i32' },
+  alu_app_apply: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
+  alu_app_set_event_callback: { args: ['ptr', 'function', 'ptr'], returns: 'i32' },
+  alu_app_run: { args: ['ptr', 'u32'], returns: 'i32' },
+  alu_app_drive_headless: { args: ['ptr', 'ptr'], returns: 'i32' },
+  alu_driver_command: { args: ['ptr', 'ptr', 'usize', 'ptr', 'ptr'], returns: 'i32' },
+  alu_driver_free: { args: ['ptr'], returns: 'i32' },
+  alu_handle_post: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
+  alu_handle_quit: { args: ['ptr'], returns: 'i32' },
+  alu_handle_free: { args: ['ptr'], returns: 'i32' },
+};
 
 let lib = null;
 let libPath = null;
@@ -19,30 +39,17 @@ function open() {
   if (lib) return lib;
   const path = findNativeLibrary({
     env: 'ALUMINIUM_CAPI_LIB',
-    scope: '@aluminium/bun',
+    scope: '@able.online/aluminium-bun',
     file: cdylibName('aluminium_capi'),
     stem: 'aluminium_capi',
     packageUrl: import.meta.url,
   });
   libPath = path;
-  lib = dlopen(path, {
-    alu_protocol_version: { args: [], returns: 'u32' },
-    alu_last_error: { args: ['ptr', 'usize'], returns: 'usize' },
-    alu_app_new: { args: ['u32', 'ptr'], returns: 'i32' },
-    alu_backend_capabilities: { args: ['u32', 'ptr', 'usize', 'ptr'], returns: 'i32' },
-    alu_handle_capabilities: { args: ['ptr', 'ptr', 'usize', 'ptr'], returns: 'i32' },
-    alu_app_free: { args: ['ptr'], returns: 'i32' },
-    alu_app_handle: { args: ['ptr', 'ptr'], returns: 'i32' },
-    alu_app_apply: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
-    alu_app_set_event_callback: { args: ['ptr', 'function', 'ptr'], returns: 'i32' },
-    alu_app_run: { args: ['ptr', 'u32'], returns: 'i32' },
-    alu_app_drive_headless: { args: ['ptr', 'ptr'], returns: 'i32' },
-    alu_driver_command: { args: ['ptr', 'ptr', 'usize', 'ptr', 'ptr'], returns: 'i32' },
-    alu_driver_free: { args: ['ptr'], returns: 'i32' },
-    alu_handle_post: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
-    alu_handle_quit: { args: ['ptr'], returns: 'i32' },
-    alu_handle_free: { args: ['ptr'], returns: 'i32' },
-  }).symbols;
+  try {
+    lib = dlopen(path, FUNCTIONS).symbols;
+  } catch (e) {
+    throw loadFailure(e, path);
+  }
   return lib;
 }
 

@@ -205,7 +205,7 @@ fn hidden_hides_the_control_keeps_its_state_and_reports_lost_focus() {
         "native focus stayed on the hidden input"
     );
 
-    let top = driver.session().shared.state.borrow().windows[&1].hwnd;
+    let top = driver.session().shared.state.borrow().shell.windows[&1].hwnd;
     // Focus is on the window itself now: the shortcut still works there.
     press_with_control_on(&mut driver, top, b'H');
     let snap = driver.snapshot(input).unwrap();
@@ -328,7 +328,7 @@ fn tab_from_the_window_itself_enters_the_first_control() {
     assert_eq!(driver.focused(), None);
     let top = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&1].hwnd
+        st.shell.windows[&1].hwnd
     };
     // SAFETY: posting to this thread's live window.
     unsafe {
@@ -556,7 +556,7 @@ fn labelled(driver: &Win32TestDriver, label: &str) -> WidgetId {
 
 fn name_of(driver: &Win32TestDriver, id: WidgetId) -> Option<String> {
     let st = driver.session().shared.state.borrow();
-    Some(st.widgets.get(&id.0)?.a11y.label.clone())
+    Some(st.content.widgets.get(&id.0)?.a11y.label.clone())
 }
 
 /// Press Tab with `held` in the widget labelled `from`: the label of the
@@ -839,8 +839,8 @@ fn a_disabled_focused_surface_does_not_press_on_return() {
     let surface = nth(&driver, WidgetKind::Surface, 0);
     driver.perform(surface, NativeAction::Focus);
     driver.pump(SETTLE);
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id: surface,
             prop: Prop::Enabled(false),
@@ -898,7 +898,7 @@ fn a_dpi_change_reports_the_new_window_scale() {
     let mut driver = start(window(|| Column::new().child(Text::new("scale")).into()));
     let top = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&1].hwnd
+        st.shell.windows[&1].hwnd
     };
     let rect: RECT = screen_rect(top);
     // SAFETY: WM_DPICHANGED's lParam points at the suggested rectangle,
@@ -1153,11 +1153,11 @@ fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
     };
     let layout = {
         let st = driver.session().shared.state.borrow();
-        let mut ids: Vec<_> = st.widgets.keys().copied().collect();
+        let mut ids: Vec<_> = st.content.widgets.keys().copied().collect();
         ids.sort_unstable();
         ids.iter()
             .map(|id| {
-                let w = &st.widgets[id];
+                let w = &st.content.widgets[id];
                 format!(
                     "#{id} {:?} {:?} parent {:?} at {:?} lifted {}",
                     w.kind,
@@ -1165,7 +1165,7 @@ fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
                     // SAFETY: plain queries on windows of this thread.
                     unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(w.hwnd) },
                     screen_rect(w.hwnd),
-                    st.lifted.contains(id),
+                    st.content.lifted.contains(id),
                 )
             })
             .collect::<Vec<_>>()
@@ -1500,7 +1500,7 @@ fn decoded_images_are_released_before_com_when_a_session_ends() {
         "a decoded image outlived COM"
     );
     assert!(shared.wic.borrow().is_none());
-    assert!(shared.com.borrow().is_none());
+    assert!(shared.kit.com.borrow().is_none());
     drop(shared);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2064,8 +2064,8 @@ fn a_cleared_test_identifier_leaves_ui_automation() {
     // would, through the backend's batch.
     let shared = &driver.session().shared;
     let clear = |value: &str| {
-        super::dispatch::apply_batch(
-            shared,
+        super::batch::apply_batch(
+            &shared.shell.shared,
             vec![Mutation::SetProp {
                 id: label,
                 prop: Prop::AccessibilityIdentifier(value.into()),
@@ -2245,7 +2245,7 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
         children
             .iter()
             .copied()
-            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| w.backdrop))
+            .filter(|id| st.content.widgets.get(&id.0).is_some_and(|w| w.backdrop))
             .collect()
     };
     // The section's background (hidden while rows are cards) and, on
@@ -2290,7 +2290,7 @@ fn a_backdrop_stays_below_the_rows_it_lies_behind() {
             let st = driver.session().shared.state.borrow();
             backdrops
                 .iter()
-                .map(|id| st.widgets[&id.0].surface_brush.0 as isize)
+                .map(|id| st.content.widgets[&id.0].surface_brush.0 as isize)
                 .collect()
         };
         let rect = |hwnd: HWND| {
@@ -2715,7 +2715,7 @@ fn return_on_a_focused_destructive_button_in_a_dialog_does_nothing() {
 
 /// The text of a widget's window.
 fn window_text(driver: &Win32TestDriver, id: WidgetId) -> String {
-    super::widgets::get_window_text(driver.hwnd(id).expect("window"))
+    super::text::get_window_text(driver.hwnd(id).expect("window"))
 }
 
 /// Click (press and release through the window under the point) the
@@ -2811,9 +2811,13 @@ fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_
     let in_dialog = |driver: &Win32TestDriver| {
         let on = driver.focused().expect("something has the focus");
         let st = driver.session().shared.state.borrow();
-        assert!(super::keyboard::topmost_modal(&st, WindowId(1)).is_some());
-        assert_eq!(st.widgets[&on.0].kind, WidgetKind::Button, "the focused");
-        !super::keyboard::behind_modal(&st, on)
+        assert!(super::widget_keys::topmost_modal(&st, WindowId(1)).is_some());
+        assert_eq!(
+            st.content.widgets[&on.0].kind,
+            WidgetKind::Button,
+            "the focused"
+        );
+        !super::widget_keys::behind_modal(&st, on)
     };
     assert!(in_dialog(&driver), "the dialog has the focus");
     driver.perform(field, NativeAction::Focus);
@@ -2920,25 +2924,25 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
             .into()
     }));
     let shared = &driver.session().shared;
-    let passes = || shared.state.borrow().stack_passes;
+    let passes = || shared.state.borrow().content.stack_passes;
     let label = nth(&driver, WidgetKind::Label, 0);
     let before = passes();
     // A batch that changes nothing at the top level.
-    super::dispatch::apply_batch(
-        shared,
+    super::batch::apply_batch(
+        &shared.shell.shared,
         vec![Mutation::SetProp {
             id: label,
             prop: Prop::Text("Changed".into()),
         }],
     )
     .expect("apply");
-    super::dispatch::apply_batch(shared, vec![]).expect("apply");
+    super::batch::apply_batch(&shared.shell.shared, vec![]).expect("apply");
     assert_eq!(passes(), before, "an unrelated batch restacked");
     // Moving a top-level widget does.
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let frame = driver.snapshot(surface).unwrap().frame;
-    super::dispatch::apply_batch(
-        shared,
+    super::batch::apply_batch(
+        &shared.shell.shared,
         vec![Mutation::SetFrame {
             id: surface,
             frame: aluminium_core::protocol::Rect {
@@ -2985,7 +2989,8 @@ fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
     let save = nth(&driver, WidgetKind::Surface, 0);
     let ok = nth(&driver, WidgetKind::Surface, 1);
     let shared = driver.session().shared.clone();
-    let apply = |mutations| super::dispatch::apply_batch(&shared, mutations).expect("apply");
+    let apply =
+        |mutations| super::batch::apply_batch(&shared.shell.shared, mutations).expect("apply");
     // The core sends a themed button's shortcut and role so.
     apply(vec![
         Mutation::SetProp {
@@ -3161,7 +3166,7 @@ fn themed_field_chrome_is_no_element_of_its_own() {
 fn field_chrome(driver: &Win32TestDriver) -> WidgetId {
     let field = nth(driver, WidgetKind::TextInput, 0);
     let st = driver.session().shared.state.borrow();
-    match st.widgets[&field.0].parent {
+    match st.content.widgets[&field.0].parent {
         NativeParent::SurfaceContent(s) => s,
         other => panic!("the field is not in a surface: {other:?}"),
     }
@@ -3180,8 +3185,8 @@ fn field_chrome_that_gains_behaviour_becomes_an_element() {
     }));
     let chrome = field_chrome(&driver);
     let set = |prop: Prop| {
-        super::dispatch::apply_batch(
-            &driver.session().shared,
+        super::batch::apply_batch(
+            &driver.session().shared.shell.shared,
             vec![Mutation::SetProp { id: chrome, prop }],
         )
         .expect("apply");
@@ -3233,14 +3238,14 @@ fn an_editor_in_transparent_resting_chrome_has_no_frame() {
     let chrome = {
         let field = nth(&driver, WidgetKind::TextInput, 1);
         let st = driver.session().shared.state.borrow();
-        match st.widgets[&field.0].parent {
+        match st.content.widgets[&field.0].parent {
             NativeParent::SurfaceContent(s) => s,
             other => panic!("the field is not in a surface: {other:?}"),
         }
     };
     {
         let st = driver.session().shared.state.borrow();
-        let w = &st.widgets[&chrome.0];
+        let w = &st.content.widgets[&chrome.0];
         assert!(
             w.background.is_none_or(|c| c.a == 0)
                 && (w.border_width == 0.0 || w.border_color.is_none_or(|c| c.a == 0)),
@@ -3297,6 +3302,7 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
     let inner = {
         let st = driver.session().shared.state.borrow();
         let found = st
+            .content
             .widgets
             .iter()
             .find(|(_, w)| w.a11y.label == "Inner")
@@ -3328,8 +3334,8 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
     click(&mut driver);
     assert_eq!(*hits.borrow(), ["inner"], "an enabled inner surface");
     hits.borrow_mut().clear();
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetProp {
             id: inner,
             prop: Prop::Enabled(false),
@@ -3378,8 +3384,8 @@ fn overlapping_siblings_keep_document_order_and_the_later_takes_the_click() {
     // C moves over the right half of A, and only A.
     let fa = driver.snapshot(a).unwrap().frame;
     let fc = driver.snapshot(c).unwrap().frame;
-    super::dispatch::apply_batch(
-        &driver.session().shared,
+    super::batch::apply_batch(
+        &driver.session().shared.shell.shared,
         vec![Mutation::SetFrame {
             id: c,
             frame: Rect {
@@ -3498,8 +3504,8 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     };
     let shared = driver.session().shared.clone();
     // A in the middle, C at its left, neither overlapping.
-    super::dispatch::apply_batch(
-        &shared,
+    super::batch::apply_batch(
+        &shared.shell.shared,
         vec![
             Mutation::SetFrame {
                 id: a,
@@ -3514,8 +3520,8 @@ fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
     .expect("apply");
     driver.pump(SETTLE);
     // C travels to A's right over four seconds, through A.
-    super::dispatch::apply_batch(
-        &shared,
+    super::batch::apply_batch(
+        &shared.shell.shared,
         vec![
             Mutation::Transaction {
                 duration_ms: 4000,
@@ -3592,8 +3598,9 @@ fn a_field_in_a_cell_of_a_modal_table_gets_the_keys_after_a_click() {
         driver.pump(SETTLE);
         let hosted: Vec<WidgetId> = {
             let st = driver.session().shared.state.borrow();
-            let in_cell =
-                |id: &WidgetId| matches!(st.widgets[&id.0].parent, NativeParent::TableCell(_));
+            let in_cell = |id: &WidgetId| {
+                matches!(st.content.widgets[&id.0].parent, NativeParent::TableCell(_))
+            };
             driver.widgets().into_iter().filter(in_cell).collect()
         };
         let top = |id: &WidgetId| screen_rect(driver.hwnd(*id).unwrap()).top;

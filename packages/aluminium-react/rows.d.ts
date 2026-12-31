@@ -2,7 +2,7 @@
 import type { ReactElement, ReactNode, Ref } from 'react';
 import type {
   Cell, ColumnWidth, ListRow as Row, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RowStore, Signal, TableColumn as Column, TableSort, ui,
-} from 'aluminium';
+} from '@able.online/aluminium';
 import type { ReactProps } from './types.js';
 
 /** The user can select one row, or none. */

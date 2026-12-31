@@ -1,0 +1,11 @@
+[
+  { "name": "both names are the same module, also after a reload", "do": [
+    { "check": "text", "is": "the same: true" },
+    { "cmd": "click", "label": "More" },
+    { "check": "text", "is": "count is 1" },
+    { "apply": { "edit": { "app.ts": [["count is", "now it is"]] } }, "is": { "outcome": "applied" } },
+    { "check": "text", "is": "the same: true" },
+    { "check": "text", "is": "now it is 1" },
+    { "cmd": "click", "label": "More" },
+    { "check": "text", "is": "now it is 2" }] }
+]

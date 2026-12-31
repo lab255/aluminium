@@ -37,16 +37,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
     ColorValue, Icon, MenuItemStyle, NativeMenu, NativeMenuEntry, NativeMenuItem, Rgba,
-    StatusItemId, ToolbarItemId, WidgetId, WidgetKind, WindowId,
+    StatusItemId, ToolbarItemId, WidgetId, WindowId,
 };
-use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace, TypeStyle};
+use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace};
 
-use super::appearance::{self, Palette};
+use super::appearance;
 use super::draw::{paint_marks, Mark};
 use super::driver::MenuPick;
+use super::fonts::{make_font, Font};
+use super::line::Lent;
+use super::palette::{self, composite, Palette};
 use super::state::Shared;
 use super::util::{colorref, key, signed_x, signed_y, wheel_delta, wide};
-use super::widgets::composite;
 use crate::alert_layout::Area;
 use crate::drawn_menu_logic::{
     self as logic, item_of, submenu_of, Anchor, Canvas, Layout, Move, RowKind, Shadow, Spot, View,
@@ -62,8 +64,8 @@ use windows::Win32::Graphics::Gdi::{
     GdiFlush, GetMonitorInfoW, IntersectClipRect, MonitorFromPoint, MonitorFromWindow,
     SelectClipRgn, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HFONT,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, TRANSPARENT,
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -184,7 +186,7 @@ struct Open {
     /// What the pointer rests on, waiting for [`HOVER_TIMER`]: a level and
     /// a row of it, if any can be highlighted there.
     resting: Option<(usize, Option<usize>)>,
-    borrowed: Option<Borrowed>,
+    borrowed: Option<Lent>,
     /// How it is about to end, decided where it could not be closed
     /// ([`end_soon`]).
     ending: Option<End>,
@@ -228,13 +230,6 @@ impl Level {
     }
 }
 
-/// A web view's focus while a menu is open.
-#[derive(Clone, Copy)]
-struct Borrowed {
-    view: WidgetId,
-    host: HWND,
-}
-
 /// How the menu looks, and what the system's colours are there.
 #[derive(Clone, PartialEq, Debug)]
 struct Look {
@@ -274,20 +269,6 @@ impl Drop for Popup {
             unsafe {
                 let _ = DestroyWindow(self.0);
             }
-        }
-    }
-}
-
-pub(super) struct Font {
-    pub(super) font: HFONT,
-    pub(super) _face: Option<Arc<super::fonts::Installed>>,
-}
-
-impl Drop for Font {
-    fn drop(&mut self) {
-        // SAFETY: our own font, selected into no DC any more.
-        unsafe {
-            let _ = DeleteObject(self.font.into());
         }
     }
 }
@@ -489,7 +470,7 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
         return report(shared, purpose, End::Dismissed);
     };
     let (work, dpi) = room(shared, &purpose, owner, anchor);
-    let font = make_font(shared, &look.menu.font, dpi);
+    let font = make_font(&shared.kit, &look.menu.font, dpi);
     let mut pointer = POINT::default();
     // SAFETY: valid for writes.
     let _ = unsafe { GetCursorPos(&mut pointer) };
@@ -531,22 +512,15 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
     }
 }
 
-/// The web view in `owner` that has the keyboard focus.
-fn page_focus(shared: &Shared, owner: HWND) -> Option<Borrowed> {
+/// The web page in `owner` that has the keyboard focus.
+fn page_focus(shared: &Shared, owner: HWND) -> Option<Lent> {
+    let page = shared.content().lend()?;
     let mut st = shared.state.try_borrow_mut().ok()?;
-    // SAFETY: a plain query.
-    let focus = unsafe { GetFocus() };
-    let view = super::focus::focus_owner(&st, focus)?;
-    let w = st.widgets.get(&view.0)?;
-    if w.kind != WidgetKind::WebView {
-        return None;
-    }
-    let host = w.hwnd;
     // If the window is left with the menu open, the page has the focus when
     // it is active again.
-    let window = st.window_ids.get(&key(owner)).copied()?;
-    st.windows.get_mut(&window.0)?.last_focus = host;
-    Some(Borrowed { view, host })
+    let window = st.shell.window_ids.get(&key(owner)).copied()?;
+    st.shell.windows.get_mut(&window.0)?.last_focus = page.hwnd;
+    Some(page)
 }
 
 /// The work area the menu has, and the DPI it is drawn at: the monitor's
@@ -565,7 +539,7 @@ fn room(shared: &Shared, purpose: &Purpose, owner: HWND, anchor: Anchor) -> (Are
         | Purpose::Bar { window, .. } => Some(*window),
         Purpose::Status(_) => None,
     };
-    let of_window = window.and_then(|w| Some(shared.state.borrow().windows.get(&w.0)?.dpi));
+    let of_window = window.and_then(|w| Some(shared.state.borrow().shell.windows.get(&w.0)?.dpi));
     // SAFETY: plain queries; every out pointer is a local of the right
     // size.
     unsafe {
@@ -613,7 +587,7 @@ fn look_of(shared: &Shared, purpose: &Purpose) -> Option<Look> {
             let theme = shared.core.theme_at(ThemePlace::App)?;
             (
                 theme.in_appearance(appearance).menu(),
-                appearance::palette_for(appearance),
+                palette::palette_for(appearance),
             )
         }
     };
@@ -629,8 +603,8 @@ fn colors(look: &MenuLook, palette: Palette) -> Colors {
     let over = |color: ColorValue, under: Rgba| {
         let color = match color {
             ColorValue::Rgba(rgba) => rgba,
-            ColorValue::System(system) => appearance::system_rgba(system, palette),
-            other => appearance::resolve(other, palette),
+            ColorValue::System(system) => palette::system_rgba(system, palette),
+            other => palette::resolve(other, palette),
         };
         composite(color, under)
     };
@@ -653,21 +627,6 @@ fn colors(look: &MenuLook, palette: Palette) -> Colors {
         highlighted: item(look.highlighted),
         pressed: item(look.pressed),
         disabled: item(look.disabled),
-    }
-}
-
-/// `style` at `dpi`, in the app's registered font when it names one.
-pub(super) fn make_font(shared: &Shared, style: &TypeStyle, dpi: u32) -> Font {
-    let (weight, size) = (style.weight.0, style.size);
-    match super::fonts::resolve(style.family, weight, style.figures) {
-        Some(app) => Font {
-            font: super::text::create_font(&app.face, size, app.weight, dpi),
-            _face: Some(app.installed),
-        },
-        None => Font {
-            font: super::text::create_font(&shared.state.borrow().face, size, weight, dpi),
-            _face: None,
-        },
     }
 }
 
@@ -707,7 +666,7 @@ fn shadow_of(open: &Open) -> Option<Shadow> {
     let shadow = open.look.menu.shadow.as_ref()?;
     let color = match shadow.color {
         ColorValue::Rgba(c) => c,
-        other => appearance::resolve(other, open.look.palette),
+        other => palette::resolve(other, open.look.palette),
     };
     Some(Shadow {
         dx: to_px(shadow.offset_x, open.dpi),
@@ -819,7 +778,7 @@ fn create_popup(shared: &Rc<Shared>, owner: HWND, title: &str) -> Option<Popup> 
             0,
             Some(owner),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const std::ffi::c_void),
         )
     };
@@ -880,17 +839,16 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
 /// Give a page its focus back, if it is still there, nothing else took it
 /// and its window is still the active one. (Otherwise the window does when it
 /// is active again: `last_focus`.)
-fn give_back(shared: &Shared, owner: HWND, borrowed: Borrowed) {
-    let there = shared.state.try_borrow().is_ok_and(|st| {
-        let widget = st.widgets.get(&borrowed.view.0);
-        widget.is_some_and(|w| w.hwnd == borrowed.host) && st.window_ids.contains_key(&key(owner))
-    });
+fn give_back(shared: &Shared, owner: HWND, borrowed: Lent) {
+    let state = shared.state.try_borrow();
+    let there = state.is_ok_and(|st| st.shell.window_ids.contains_key(&key(owner)))
+        && shared.content().still_lent(&borrowed);
     // SAFETY: plain queries, and a focus change on a live window of this
     // thread, which hands the focus on to its page (`web_view.rs`).
     unsafe {
         let kept = GetActiveWindow() == owner && GetFocus() == owner;
-        if there && kept && IsWindowVisible(borrowed.host).as_bool() {
-            let _ = SetFocus(Some(borrowed.host));
+        if there && kept && IsWindowVisible(borrowed.hwnd).as_bool() {
+            let _ = SetFocus(Some(borrowed.hwnd));
         }
     }
 }
@@ -1068,13 +1026,7 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
         return;
     }
     // Not a report that comes late, of the focus the menu borrowed.
-    let in_page = shared.state.try_borrow().is_ok_and(|st| {
-        // SAFETY: a plain query.
-        let focus = super::focus::focus_owner(&st, unsafe { GetFocus() });
-        let widget = focus.and_then(|id| st.widgets.get(&id.0));
-        widget.is_some_and(|w| w.kind == WidgetKind::WebView)
-    });
-    if in_page {
+    if shared.content().lend().is_some() {
         dismiss(shared);
     }
 }
@@ -1110,7 +1062,7 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
     };
     let font = {
         let dpi = shared.drawn_menus.borrow().open.as_ref().map(|o| o.dpi);
-        make_font(shared, &look.menu.font, dpi.unwrap_or(96))
+        make_font(&shared.kit, &look.menu.font, dpi.unwrap_or(96))
     };
     let levels = {
         let mut menus = shared.drawn_menus.borrow_mut();
@@ -1697,7 +1649,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
                 super::drawn_menu_bar::switch(shared, window, to, false, held);
                 return true;
             }
-            (Some(to), m) if super::focus::is_pointer_press(m) => {
+            (Some(to), m) if super::window::is_pointer_press(m) => {
                 if to == slot {
                     close(shared, End::Dismissed);
                 } else {
@@ -1725,7 +1677,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
             true
         }
         WM_MOUSEHWHEEL => true,
-        m if super::focus::is_pointer_press(m) => {
+        m if super::window::is_pointer_press(m) => {
             let Some((level, spot)) = hit else {
                 close(shared, End::Dismissed);
                 // The press goes on to what is there, but for the button

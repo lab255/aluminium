@@ -1,15 +1,17 @@
 // One `Table` with the props that the test gives it: `table.mjs?strict` in
 // StrictMode, `table.mjs?with=ui` its twin with signals. The cells with a view
 // are those of rows.mjs: what is only a table's is here.
-import { __coverage, computed, run, signal, ui } from 'aluminium';
+import { __coverage, computed, RowStore, run, signal, ui } from 'aluminium';
 import { log, offer, params } from './tools.mjs';
 
 const sorted = signal(null);
 const placed = signal([]);
+const store = new RowStore();
 const word = signal('w');
 const api = {};
 /** The props, as JSON can say them. `columns` are names of those below. */
 let given = { items: [], columns: ['name', 'n', 'count'], height: 200, width: 380, ...JSON.parse(params.get('props') ?? '{}') };
+if (given.items === 'store') store.setAll(JSON.parse(params.get('store')));
 
 const byName = (a, b) => a.name.localeCompare(b.name);
 const named = (it) => it.name;
@@ -81,7 +83,7 @@ if (params.get('with') === 'ui') {
   }));
 } else {
   const React = await import('react');
-  const kit = await import('@aluminium/react');
+  const kit = await import('@able.online/aluminium-react');
   const { createElement: h, Component, StrictMode, useEffect, useRef, useState } = React;
   const { Button, EmptyState, flushSync, HStack, Table, Text, TextInput, VStack } = kit;
 
@@ -144,6 +146,7 @@ if (params.get('with') === 'ui') {
       };
     }
     if (props.disabled === 'signal') props.disabled = disabledBySignal;
+    if (props.items === 'store') props.items = store;
     if (empty) props.empty = h(EmptyState, { title: 'Nothing here' });
     if (columns !== 'none') props.columns = Array.isArray(columns) ? columnsOf(columns, (column, view) => (column.view = viewOf(column.id, view, inline)), p) : columns;
     rendered++;

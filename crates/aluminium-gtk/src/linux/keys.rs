@@ -43,7 +43,8 @@
 use super::native::Native;
 use super::{dispatch, focus, Shared};
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, Shortcut, TextTabPress, WidgetId, WidgetKind, WindowId,
+    ButtonRole, Event, Key, ModalToolbar, Modifiers, Shortcut, TextTabPress, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 use gtk4::gdk;
@@ -542,6 +543,16 @@ fn scope(shared: &Shared, window: WindowId) -> Option<Scope> {
 /// The topmost modal surface of `window`.
 pub(super) fn topmost_modal(shared: &Shared, window: WindowId) -> Option<WidgetId> {
     scope(shared, window).map(|scope| scope.modal)
+}
+
+/// What the modal surfaces shown in `window` leave of its toolbar; `None`
+/// when none is shown.
+pub(super) fn over_toolbar(shared: &Shared, window: WindowId) -> Option<ModalToolbar> {
+    let order = focus::document_order(shared, window, true);
+    let state = shared.state.borrow();
+    let shown = order.iter().filter_map(|id| state.widgets.get(id));
+    let modal = shown.filter(|entry| entry.state.modal);
+    ModalToolbar::together(modal.map(|entry| entry.state.modal_toolbar))
 }
 
 /// GTK's focus widget in `window`, and the core's widget it is in.

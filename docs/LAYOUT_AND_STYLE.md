@@ -771,7 +771,7 @@ fn ui() -> View {
 ```
 
 ```ts
-import { signal, useBreakpoint, run, Column, Row, Dyn } from 'aluminium';
+import { signal, useBreakpoint, run, Column, Row, Dyn } from '@able.online/aluminium';
 
 run({ title: 'Contacts', width: 560, height: 420 }, () => {
   const bp = useBreakpoint();       // grab the handle while building

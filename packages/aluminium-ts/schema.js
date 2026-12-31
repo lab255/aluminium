@@ -6715,7 +6715,8 @@ export const schema = {
     "dialog": {
       "actions": [],
       "dismissal": "OutsideOrEscape",
-      "title": ""
+      "title": "",
+      "toolbar": "Blocked"
     },
     "fileDialog": {
       "allowed_extensions": [],
@@ -7180,9 +7181,10 @@ export const schema = {
     "CellInput",
     "OptionAsMeta",
     "Figures",
-    "TextTabKey"
+    "TextTabKey",
+    "ModalToolbar"
   ],
-  "protocolVersion": 26,
+  "protocolVersion": 27,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -8572,6 +8574,11 @@ export const schema = {
           "dismissal": {
             "TYPENAME": "DismissalSpec"
           }
+        },
+        {
+          "toolbar": {
+            "TYPENAME": "ModalToolbar"
+          }
         }
       ]
     },
@@ -9350,6 +9357,19 @@ export const schema = {
           "Native": "UNIT"
         },
         "3": {
+          "Unknown": "UNIT"
+        }
+      }
+    },
+    "ModalToolbar": {
+      "ENUM": {
+        "0": {
+          "Blocked": "UNIT"
+        },
+        "1": {
+          "Active": "UNIT"
+        },
+        "2": {
           "Unknown": "UNIT"
         }
       }
@@ -11335,6 +11355,13 @@ export const schema = {
           "TextTabKey": {
             "NEWTYPE": {
               "TYPENAME": "TextTabKey"
+            }
+          }
+        },
+        "85": {
+          "ModalToolbar": {
+            "NEWTYPE": {
+              "TYPENAME": "ModalToolbar"
             }
           }
         },

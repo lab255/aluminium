@@ -24,20 +24,20 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{CornerRadii, NativeParent, Rgba, WidgetId, WidgetKind};
 
-use super::appearance::{resolve, Palette};
 use super::draw::{inside as inset, radii_px, ChildShadow, Clip};
-use super::state::{Shared, State, WidgetData};
+use super::palette::{composite, resolve, Palette};
+use super::state::{State, WidgetData};
 use super::util::colorref;
-use super::widgets::composite;
+use super::Win32Content;
 use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    FillRect, IntersectClipRect, MapWindowPoints, OffsetRect, OffsetViewportOrgEx, RedrawWindow,
-    RestoreDC, SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
-    HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, FillRect,
+    IntersectClipRect, MapWindowPoints, OffsetRect, OffsetViewportOrgEx, RedrawWindow, RestoreDC,
+    SaveDC, SelectObject, HBITMAP, HBRUSH, HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME,
+    RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, SendMessageW, GWL_STYLE, GW_CHILD,
@@ -108,15 +108,15 @@ pub(super) struct Behind {
 /// siblings that lie on it paint it, so they repaint. `was`: where it was
 /// before, in its parent's pixels, if it moved.
 pub(super) fn repaint_over(st: &State, id: WidgetId, was: Option<(i32, i32, i32, i32)>) {
-    let Some(w) = st.widgets.get(&id.0).filter(|w| w.backdrop) else {
+    let Some(w) = st.content.widgets.get(&id.0).filter(|w| w.backdrop) else {
         return;
     };
     let now = rect_px(st, w);
     let meets = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
         a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
     };
-    let siblings = st.top_order.get(&w.parent).into_iter().flatten();
-    for s in siblings.filter_map(|s| st.widgets.get(&s.0)) {
+    let siblings = st.content.top_order.get(&w.parent).into_iter().flatten();
+    for s in siblings.filter_map(|s| st.content.widgets.get(&s.0)) {
         let at = rect_px(st, s);
         let on = meets(at, now) || was.is_some_and(|was| meets(at, was));
         if !s.backdrop && !s.hidden && on {
@@ -165,10 +165,11 @@ pub(super) struct Snapshots {
 /// Widget `w`'s rectangle in its native parent's client pixels, as
 /// `frames::flush_frames` places it.
 pub(super) fn rect_px(st: &State, w: &WidgetData) -> (i32, i32, i32, i32) {
-    let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+    let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
     let frame = w.presented.unwrap_or(w.frame);
     let offset = match w.parent {
         NativeParent::ScrollContent(p) => st
+            .content
             .widgets
             .get(&p.0)
             .and_then(|p| p.scroll.as_ref())
@@ -193,26 +194,32 @@ fn intersects(r: &D2D_RECT_F, (w, h): (i32, i32)) -> bool {
 /// first: its parent's backdrops, and for a lifted widget the earlier
 /// siblings too. Nothing else overlaps it (`order.rs`).
 pub(super) fn siblings_below(st: &State, id: WidgetId) -> Vec<WidgetId> {
-    let Some(w) = st.widgets.get(&id.0) else {
+    let Some(w) = st.content.widgets.get(&id.0) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    if st.lifted.contains(&id.0) {
-        let order = st.top_order.get(&w.parent).map_or(&[][..], |o| &o[..]);
+    if st.content.lifted.contains(&id.0) {
+        let order = st
+            .content
+            .top_order
+            .get(&w.parent)
+            .map_or(&[][..], |o| &o[..]);
         let at = order.iter().position(|o| *o == id).unwrap_or(0);
         out.extend(order[..at].iter().rev().copied().filter(|o| {
-            st.widgets
+            st.content
+                .widgets
                 .get(&o.0)
                 .is_some_and(|s| s.kind == WidgetKind::Surface && !s.backdrop && !s.hidden)
         }));
     }
     if !w.backdrop {
-        let backdrops = st.backdrops.get(&w.parent).into_iter().flatten();
+        let backdrops = st.content.backdrops.get(&w.parent).into_iter().flatten();
         out.extend(
             backdrops
                 .rev()
                 .filter(|b| {
-                    st.widgets
+                    st.content
+                        .widgets
                         .get(b)
                         .is_some_and(|s| !s.hidden && shown(s.hwnd))
                 })
@@ -247,11 +254,12 @@ fn layer(
     size: (i32, i32),
 ) -> Option<Layer> {
     let w = st
+        .content
         .widgets
         .get(&id.0)
         .filter(|w| w.kind == WidgetKind::Surface)?;
     let (_, _, width, height) = rect_px(st, w);
-    let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+    let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
     let shadows = moved(shadows_on(st, id, Some(except)), (x, y), size);
     Some(Layer {
         rect: rect_at((x, y), (width, height)),
@@ -297,7 +305,7 @@ pub(super) fn in_table(w: &WidgetData, table: &WidgetData, inside: (i32, i32)) -
 /// windows round it decide.
 fn clips(st: &State, id: WidgetId) -> Vec<Clip> {
     let mut clips = Vec::new();
-    let Some(w) = st.widgets.get(&id.0) else {
+    let Some(w) = st.content.widgets.get(&id.0) else {
         return clips;
     };
     let (_, _, width, height) = rect_px(st, w);
@@ -314,7 +322,7 @@ fn clips(st: &State, id: WidgetId) -> Vec<Clip> {
             NativeParent::TableCell(cell) => cell.table,
             _ => break,
         };
-        let Some(p) = st.widgets.get(&within.0) else {
+        let Some(p) = st.content.widgets.get(&within.0) else {
             break;
         };
         if matches!(current.parent, NativeParent::TableCell(_)) {
@@ -327,7 +335,7 @@ fn clips(st: &State, id: WidgetId) -> Vec<Clip> {
         seen.right = seen.right.min(rect.right);
         seen.bottom = seen.bottom.min(rect.bottom);
         if has_outline(p) {
-            let dpi = st.windows.get(&p.window.0).map_or(96, |d| d.dpi);
+            let dpi = st.shell.windows.get(&p.window.0).map_or(96, |d| d.dpi);
             let radii = radii_px(p.radii, dpi).fitted(width as f32, height as f32);
             let border = border(p, dpi).map_or(0.0, |(_, width)| width);
             let (rect, radii) = inset(rect, radii, border);
@@ -357,7 +365,7 @@ pub(super) fn cut_in(
         NativeParent::TableCell(cell) => cell.table,
         _ => return Vec::new(),
     };
-    let Some(w) = st.widgets.get(&p.0) else {
+    let Some(w) = st.content.widgets.get(&p.0) else {
         return Vec::new();
     };
     // A table's cells are in a window in the table's.
@@ -367,7 +375,7 @@ pub(super) fn cut_in(
     let mut cut = Behind::face(Rgba::rgb(0, 0, 0));
     cut.clips = clips(st, p);
     if has_outline(w) {
-        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let (_, _, width, height) = rect_px(st, w);
         let radii = radii_px(w.radii, dpi).fitted(width as f32, height as f32);
         let border = border(w, dpi).map_or(0.0, |(_, width)| width);
@@ -413,7 +421,7 @@ pub(super) fn behind_cut(st: &State, id: WidgetId, hwnd: HWND) -> Option<Behind>
         return None;
     }
     let mut behind = behind_whole(st, id);
-    let own = st.widgets.get(&id.0)?.hwnd;
+    let own = st.content.widgets.get(&id.0)?.hwnd;
     if own != hwnd {
         // Between the windows, frames included: a tall one-line editor has
         // its client area in the middle.
@@ -436,7 +444,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
     let mut layers: Vec<Layer> = Vec::new(); // topmost first, until the end
     let mut size = (0, 0);
     let mut palette = Palette::Light;
-    if let Some(w) = st.widgets.get(&id.0) {
+    if let Some(w) = st.content.widgets.get(&id.0) {
         let (_, _, width, height) = rect_px(st, w);
         size = (width, height);
         palette = Palette::of(st, w.window);
@@ -445,9 +453,9 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
     // Where the target is in `current`'s client pixels.
     let (mut dx, mut dy) = (0, 0);
     let mut base = Base::Color(palette.face());
-    while let Some(w) = st.widgets.get(&current.0) {
+    while let Some(w) = st.content.widgets.get(&current.0) {
         if own || current != id {
-            if let Some(s) = st.snapshots.shown.get(&current.0) {
+            if let Some(s) = st.content.snapshots.shown.get(&current.0) {
                 base = Base::Snapshot(s.picture.clone(), (dx, dy));
                 break;
             }
@@ -459,7 +467,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
         dy += y;
         if own || current != id {
             for below in siblings_below(st, current) {
-                let Some(b) = st.widgets.get(&below.0) else {
+                let Some(b) = st.content.widgets.get(&below.0) else {
                     continue;
                 };
                 let (bx, by, ..) = rect_px(st, b);
@@ -486,7 +494,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
             // background, as its body painted them (`table/paint.rs`);
             // then on what is behind the table.
             NativeParent::TableCell(cell) => {
-                let Some(table) = st.widgets.get(&cell.table.0) else {
+                let Some(table) = st.content.widgets.get(&cell.table.0) else {
                     break;
                 };
                 let whole = D2D_RECT_F {
@@ -503,7 +511,7 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                     border: None,
                     shadows: Vec::new(),
                 };
-                if let Some(fills) = st.cell_fills.get(&cell.table.0) {
+                if let Some(fills) = st.content.cell_fills.get(&cell.table.0) {
                     if let Some(row) = fills.rows.get(&cell.row.0) {
                         layers.push(fill(*row));
                     }
@@ -839,6 +847,7 @@ fn bands(clips: &[Clip], (w, h): (i32, i32)) -> Vec<RECT> {
 /// The colour behind widget `id` (see [`Behind::color`]).
 pub(super) fn color_behind(st: &State, id: WidgetId) -> Rgba {
     let face = st
+        .content
         .widgets
         .get(&id.0)
         .map_or(Palette::Light, |w| Palette::of(st, w.window))
@@ -850,17 +859,17 @@ pub(super) fn color_behind(st: &State, id: WidgetId) -> Rgba {
 /// surface's own, or one kept per colour) and outlives the paint it is
 /// for; `None` means the window's own brush.
 pub(super) fn brush_behind(st: &State, id: WidgetId) -> Option<HBRUSH> {
-    let w = st.widgets.get(&id.0)?;
+    let w = st.content.widgets.get(&id.0)?;
     let face = Palette::of(st, w.window).face();
     let color = behind(st, id).color(face);
     let of = |s: WidgetId| {
-        let s = st.widgets.get(&s.0)?;
+        let s = st.content.widgets.get(&s.0)?;
         (s.surface_fill == Some(color) && !s.surface_brush.0.is_null()).then_some(s.surface_brush)
     };
     // The enclosing surface's brush, or a backdrop's.
     let mut parent = w.parent;
     while let NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) = parent {
-        let Some(surface) = st.widgets.get(&p.0) else {
+        let Some(surface) = st.content.widgets.get(&p.0) else {
             break;
         };
         if surface.kind == WidgetKind::Surface {
@@ -874,7 +883,7 @@ pub(super) fn brush_behind(st: &State, id: WidgetId) -> Option<HBRUSH> {
     // One that lies behind it: cards in other rows may share its colour.
     let (x, y, width, height) = rect_px(st, w);
     let overlaps = |s: &WidgetId| {
-        st.widgets.get(&s.0).is_some_and(|s| {
+        st.content.widgets.get(&s.0).is_some_and(|s| {
             let (l, t, w, h) = rect_px(st, s);
             l < x + width && x < l + w && t < y + height && y < t + h
         })
@@ -886,7 +895,7 @@ pub(super) fn brush_behind(st: &State, id: WidgetId) -> Option<HBRUSH> {
     if color == face {
         return None;
     }
-    let mut brushes = st.brushes.borrow_mut();
+    let mut brushes = st.content.brushes.borrow_mut();
     // An animated colour must not collect brushes without end.
     if brushes.len() > 64 && !brushes.contains_key(&colorref(color).0) {
         for (_, brush) in brushes.drain() {
@@ -913,21 +922,21 @@ pub(super) fn brush_behind(st: &State, id: WidgetId) -> Option<HBRUSH> {
 /// Keep the index of surfaces with a shadow in step (`State::shadowed`).
 pub(super) fn set_shadowed(st: &mut State, parent: NativeParent, id: WidgetId, on: bool) {
     if on {
-        st.shadowed.entry(parent).or_default().insert(id.0);
-    } else if let Some(set) = st.shadowed.get_mut(&parent) {
+        st.content.shadowed.entry(parent).or_default().insert(id.0);
+    } else if let Some(set) = st.content.shadowed.get_mut(&parent) {
         set.remove(&id.0);
         if set.is_empty() {
-            st.shadowed.remove(&parent);
+            st.content.shadowed.remove(&parent);
         }
     }
 }
 
 /// Surface `id`'s shadow, in its parent's client pixels, if it is shown.
 fn shadow_of(st: &State, id: u64) -> Option<ChildShadow> {
-    let w = st.widgets.get(&id).filter(|w| !w.hidden)?;
+    let w = st.content.widgets.get(&id).filter(|w| !w.hidden)?;
     let shadow = w.shadow?;
     let (x, y, width, height) = rect_px(st, w);
-    let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+    let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
     let s = dpi as f32 / 96.0;
     Some(ChildShadow {
         rect: D2D_RECT_F {
@@ -950,7 +959,8 @@ pub(super) fn shadows_in(
     parent: NativeParent,
     except: Option<WidgetId>,
 ) -> Vec<ChildShadow> {
-    st.shadowed
+    st.content
+        .shadowed
         .get(&parent)
         .into_iter()
         .flatten()
@@ -961,14 +971,17 @@ pub(super) fn shadows_in(
 
 /// Whether sibling `other` lies over surface `id`.
 fn lies_over(st: &State, other: u64, id: WidgetId) -> bool {
-    let (Some(o), Some(w)) = (st.widgets.get(&other), st.widgets.get(&id.0)) else {
+    let (Some(o), Some(w)) = (
+        st.content.widgets.get(&other),
+        st.content.widgets.get(&id.0),
+    ) else {
         return false;
     };
     if w.backdrop {
         return !o.backdrop;
     }
-    st.lifted.contains(&other)
-        && st.top_order.get(&w.parent).is_some_and(|order| {
+    st.content.lifted.contains(&other)
+        && st.content.top_order.get(&w.parent).is_some_and(|order| {
             let place = |id: u64| order.iter().position(|o| o.0 == id);
             place(other) > place(id.0)
         })
@@ -979,11 +992,11 @@ fn lies_over(st: &State, other: u64, id: WidgetId) -> bool {
 /// card, a dialog's panel over its scrim), without `except`'s.
 pub(super) fn shadows_on(st: &State, id: WidgetId, except: Option<WidgetId>) -> Vec<ChildShadow> {
     let mut out = shadows_in(st, NativeParent::SurfaceContent(id), except);
-    let Some(w) = st.widgets.get(&id.0) else {
+    let Some(w) = st.content.widgets.get(&id.0) else {
         return out;
     };
     let (x, y, width, height) = rect_px(st, w);
-    let siblings = st.shadowed.get(&w.parent).into_iter().flatten();
+    let siblings = st.content.shadowed.get(&w.parent).into_iter().flatten();
     for other in siblings.filter(|o| **o != id.0 && except.is_none_or(|e| e.0 != **o)) {
         if let Some(mut shadow) = shadow_of(st, *other) {
             shadow.offset_by(-x as f32, -y as f32);
@@ -1002,7 +1015,7 @@ pub(super) fn shadows_on(st: &State, id: WidgetId, except: Option<WidgetId>) -> 
 /// Whether `id` needs to know what it covers: it is lifted over other
 /// content and does not hide all of it.
 fn needs_snapshot(st: &State, id: WidgetId) -> bool {
-    st.widgets.get(&id.0).is_some_and(|w| {
+    st.content.widgets.get(&id.0).is_some_and(|w| {
         let opaque = w.background.is_some_and(|c| c.a == 255) && !super::draw::has_radius(w.radii);
         matches!(w.kind, WidgetKind::Surface | WidgetKind::Shape)
             && !w.hidden
@@ -1018,7 +1031,7 @@ fn inside(st: &State, mut id: WidgetId, ancestor: WidgetId) -> bool {
         if id == ancestor {
             return true;
         }
-        match st.widgets.get(&id.0).map(|w| w.parent) {
+        match st.content.widgets.get(&id.0).map(|w| w.parent) {
             Some(NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p)) => id = p,
             _ => return false,
         }
@@ -1028,24 +1041,25 @@ fn inside(st: &State, mut id: WidgetId, ancestor: WidgetId) -> bool {
 /// Widget `id` (`None`: anything) is about to change, or has: the
 /// snapshots it may be in are out of date.
 pub(super) fn changed(st: &mut State, id: Option<WidgetId>) {
-    if st.snapshots.shown.is_empty() {
+    if st.content.snapshots.shown.is_empty() {
         return;
     }
     let stale: Vec<u64> = st
+        .content
         .snapshots
         .shown
         .keys()
         .copied()
         .filter(|s| id.is_none_or(|id| !inside(st, id, WidgetId(*s))))
         .collect();
-    st.snapshots.stale.extend(stale);
+    st.content.snapshots.stale.extend(stale);
 }
 
 /// Widget `id`'s place in its window's client area, pixels.
 fn origin_in_window(st: &State, id: WidgetId) -> (i32, i32) {
     let (mut x, mut y) = (0, 0);
     let mut at = id;
-    while let Some(w) = st.widgets.get(&at.0) {
+    while let Some(w) = st.content.widgets.get(&at.0) {
         let (wx, wy, ..) = rect_px(st, w);
         x += wx;
         y += wy;
@@ -1091,7 +1105,7 @@ fn fingerprint(behind: &Behind) -> u64 {
 
 /// What surface `id`'s snapshot would be taken for now.
 fn snapshot_key(st: &State, id: WidgetId) -> Option<SnapshotKey> {
-    let w = st.widgets.get(&id.0)?;
+    let w = st.content.widgets.get(&id.0)?;
     let (_, _, width, height) = rect_px(st, w);
     Some(SnapshotKey {
         origin: origin_in_window(st, id),
@@ -1104,7 +1118,7 @@ fn snapshot_key(st: &State, id: WidgetId) -> Option<SnapshotKey> {
 fn depth(st: &State, id: WidgetId) -> usize {
     let (mut at, mut depth) = (id, 0);
     while let Some(NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p)) =
-        st.widgets.get(&at.0).map(|w| w.parent)
+        st.content.widgets.get(&at.0).map(|w| w.parent)
     {
         at = p;
         depth += 1;
@@ -1115,17 +1129,18 @@ fn depth(st: &State, id: WidgetId) -> usize {
 /// Print what the lifted surfaces cover, for those that are new or out of
 /// date, and repaint them. Called after a batch's frames and z-order are
 /// applied.
-pub(super) fn refresh(shared: &Rc<Shared>) {
+pub(super) fn refresh(shared: &Rc<Win32Content>) {
     let todo = {
         let mut st = shared.state.borrow_mut();
         let mut wanted: Vec<(usize, usize, WidgetId)> = st
+            .content
             .lifted
             .iter()
             .map(|id| WidgetId(*id))
             .filter(|id| needs_snapshot(&st, *id))
             .map(|id| {
-                let parent = st.widgets[&id.0].parent;
-                let order = st.top_order.get(&parent);
+                let parent = st.content.widgets[&id.0].parent;
+                let order = st.content.top_order.get(&parent);
                 let at = order.and_then(|o| o.iter().position(|o| *o == id));
                 (depth(&st, id), at.unwrap_or(0), id)
             })
@@ -1133,8 +1148,8 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
         // Outer ones first, then lower ones: each shows in those above it.
         wanted.sort_by_key(|(depth, at, _)| (*depth, *at));
         let keep: Vec<u64> = wanted.iter().map(|(.., id)| id.0).collect();
-        st.snapshots.shown.retain(|id, _| keep.contains(id));
-        let stale = std::mem::take(&mut st.snapshots.stale);
+        st.content.snapshots.shown.retain(|id, _| keep.contains(id));
+        let stale = std::mem::take(&mut st.content.snapshots.stale);
         // A snapshot is current only where and over what it was taken: a
         // surface that moved, grew or got another backdrop prints again.
         wanted
@@ -1144,6 +1159,7 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
                 let key = snapshot_key(&st, *id);
                 stale.contains(&id.0)
                     || st
+                        .content
                         .snapshots
                         .shown
                         .get(&id.0)
@@ -1155,10 +1171,10 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
         let snapshot = print_below(shared, id);
         let mut st = shared.state.borrow_mut();
         match snapshot {
-            Some(s) => st.snapshots.shown.insert(id.0, s),
-            None => st.snapshots.shown.remove(&id.0),
+            Some(s) => st.content.snapshots.shown.insert(id.0, s),
+            None => st.content.snapshots.shown.remove(&id.0),
         };
-        let hwnd = st.widgets.get(&id.0).map(|w| w.hwnd);
+        let hwnd = st.content.widgets.get(&id.0).map(|w| w.hwnd);
         drop(st);
         if let Some(hwnd) = hwnd {
             // SAFETY: a live window of this thread.
@@ -1175,137 +1191,28 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
 }
 
 /// Release every snapshot (the session is ending).
-pub(super) fn release_all(shared: &Shared) {
-    shared.state.borrow_mut().snapshots = Snapshots::default();
-}
-
-/// A top-down 32-bit bitmap of `w` by `h` pixels, and those pixels.
-fn bitmap(w: i32, h: i32) -> Option<(HBITMAP, *mut std::ffi::c_void)> {
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits = std::ptr::null_mut();
-    // SAFETY: info and bits are valid for the call; the section owns its
-    // memory.
-    let made = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) };
-    Some((made.ok()?, bits))
-}
-
-/// A memory DC and its bitmap, released however the paint into it ends (a
-/// panic in it unwinds through here).
-struct Buffer {
-    dc: HDC,
-    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
-    bitmap: HBITMAP,
-    bits: *mut std::ffi::c_void,
-}
-
-impl Buffer {
-    fn new(like: HDC, w: i32, h: i32) -> Option<Buffer> {
-        let (bitmap, bits) = bitmap(w, h)?;
-        // SAFETY: a memory DC and bitmap owned by the guard.
-        unsafe {
-            let dc = CreateCompatibleDC(Some(like));
-            let old = SelectObject(dc, bitmap.into());
-            let selected = !old.is_invalid();
-            let buffer = Buffer {
-                dc,
-                old,
-                bitmap,
-                bits,
-            };
-            // Otherwise its paint would go nowhere, and a blank be copied.
-            selected.then_some(buffer)
-        }
-    }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        // SAFETY: the DC and bitmap are owned here; the bitmap is
-        // deselected before both are deleted.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.bitmap.into());
-        }
-    }
-}
-
-/// Draw with `paint` into a bitmap of `rect`'s size, then copy it to `hdc`.
-/// Direct2D ignores a DC's origin and clipping, which a DC handed over with
-/// `WM_PRINTCLIENT` has. False when `paint` fails or `hdc` got nothing.
-pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -> bool {
-    buffered_with(hdc, rect, |dc, _| paint(dc))
-}
-
-/// [`buffered`], for a painter that reads what it drew: the bitmap's pixels
-/// come with its DC, top row first (blue in the low byte of each).
-pub(super) fn buffered_with(
-    hdc: HDC,
-    rect: &RECT,
-    paint: impl FnOnce(HDC, *const u32) -> bool,
-) -> bool {
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    if w <= 0 || h <= 0 {
-        return true;
-    }
-    let Some(buffer) = Buffer::new(hdc, w, h) else {
-        return false;
-    };
-    if !paint(buffer.dc, buffer.bits.cast()) {
-        return false;
-    }
-    #[cfg(test)]
-    if FAIL_COPY.with(std::cell::Cell::get) {
-        return false;
-    }
-    // SAFETY: both DCs are live for the copy.
-    unsafe {
-        BitBlt(
-            hdc,
-            rect.left,
-            rect.top,
-            w,
-            h,
-            Some(buffer.dc),
-            0,
-            0,
-            SRCCOPY,
-        )
-    }
-    .is_ok()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests: the copy out of [`buffered`] fails.
-    pub(super) static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+pub(super) fn release_all(shared: &Win32Content) {
+    shared.state.borrow_mut().content.snapshots = Snapshots::default();
 }
 
 /// Everything surface `id` covers, printed.
-fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
+fn print_below(shared: &Rc<Win32Content>, id: WidgetId) -> Option<Snapshot> {
     let (behind, origin, size, below, key, face) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         let (x, y, width, height) = rect_px(&st, w);
-        let order = st.top_order.get(&w.parent).map_or(&[][..], |o| &o[..]);
+        let order = st
+            .content
+            .top_order
+            .get(&w.parent)
+            .map_or(&[][..], |o| &o[..]);
         let at = order.iter().position(|o| *o == id)?;
         let mut below: Vec<(u8, usize, WidgetId)> = order
             .iter()
             .enumerate()
             .filter_map(|(i, o)| {
-                let s = st.widgets.get(&o.0).filter(|s| !s.hidden)?;
-                let lifted = st.lifted.contains(&o.0);
+                let s = st.content.widgets.get(&o.0).filter(|s| !s.hidden)?;
+                let lifted = st.content.lifted.contains(&o.0);
                 let (sx, sy, sw, sh) = rect_px(&st, s);
                 let touches = sx < x + width && x < sx + sw && sy < y + height && y < sy + sh;
                 // The z-order, bottom first: backdrops, the rest, then the
@@ -1321,7 +1228,7 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
         below.sort();
         let below: Vec<HWND> = below
             .iter()
-            .filter_map(|(.., o)| st.widgets.get(&o.0))
+            .filter_map(|(.., o)| st.content.widgets.get(&o.0))
             .flat_map(|s| {
                 s.number
                     .as_ref()
@@ -1339,7 +1246,7 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
     if size.0 <= 0 || size.1 <= 0 {
         return None;
     }
-    let (bitmap, _) = bitmap(size.0, size.1)?;
+    let (bitmap, _) = super::buffer::bitmap(size.0, size.1)?;
     let picture = Rc::new(Picture { bitmap, face });
     let mut at = RECT::default();
     let all = RECT {
@@ -1377,20 +1284,21 @@ fn print_below(shared: &Rc<Shared>, id: WidgetId) -> Option<Snapshot> {
 /// lifted window show over the earlier ones).
 fn paint_orders(st: &State) -> HashMap<isize, Vec<HWND>> {
     let mut out = HashMap::new();
-    for (parent, order) in &st.top_order {
-        if !order.iter().any(|id| st.lifted.contains(&id.0)) {
+    for (parent, order) in &st.content.top_order {
+        if !order.iter().any(|id| st.content.lifted.contains(&id.0)) {
             continue;
         }
         let Some(parent) = super::order::parent_hwnd(st, *parent) else {
             continue;
         };
-        let (lifted, rest): (Vec<WidgetId>, Vec<WidgetId>) =
-            order.iter().partition(|id| st.lifted.contains(&id.0));
+        let (lifted, rest): (Vec<WidgetId>, Vec<WidgetId>) = order
+            .iter()
+            .partition(|id| st.content.lifted.contains(&id.0));
         let hwnds = rest
             .iter()
             .rev()
             .chain(&lifted)
-            .filter_map(|id| st.widgets.get(&id.0))
+            .filter_map(|id| st.content.widgets.get(&id.0))
             .flat_map(|w| [w.number.as_ref().map(|n| n.updown), Some(w.hwnd)])
             .flatten()
             .collect();

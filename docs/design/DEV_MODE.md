@@ -292,7 +292,7 @@ I/O under QuickJS, and a pty is Appliance's trade. What Aluminium guarantees
 is the first row, and the slot that makes the other two rows possible:
 
 ```ts
-import { keep, onReload, ui } from 'aluminium';
+import { keep, onReload, ui } from '@able.online/aluminium';
 import { Session } from './terminal/session.ts';   // pinned: never reloaded
 
 const grid = keep('term:1:grid', () => ui.CellGrid.handle());
@@ -647,7 +647,7 @@ one result each, and events. Every way in carries those same messages:
 |---|---|---|
 | Rust: `DevSession::client(rights) -> DevClient` | an embedder; `alu dev` | what the embedder asks for |
 | C ABI: `alu_dev_request`, `alu_dev_set_event_callback` | Bun, any language | the same |
-| TypeScript, host side: `devMode(options)` from `@aluminium/node/dev` or `@aluminium/bun/dev`, on any thread by the app's handle | **Appliance's host process** | the same |
+| TypeScript, host side: `devMode(options)` from `@able.online/aluminium-node/dev` or `@able.online/aluminium-bun/dev`, on any thread by the app's handle | **Appliance's host process** | the same |
 | TypeScript, in the app: `devSession()` from `'aluminium/dev'` | an app that changes itself | `inApp`, default none |
 | A transport the driver brings: `session.attach(transport, rights)` | Appliance's relay to a VM | per attachment |
 | The built-in local transport: `session.listen(options)` | another process: a launcher, an agent's tool, `alu dev` as a client | per token |
@@ -801,12 +801,12 @@ char    *alu_dev_client_receive(uint32_t client, uint32_t wait_ms);        /* an
 void     alu_dev_client_free(uint32_t client);
 ```
 
-TypeScript, host side (`@aluminium/node/dev`, `@aluminium/bun/dev`; a module
+TypeScript, host side (`@able.online/aluminium-node/dev`, `@able.online/aluminium-bun/dev`; a module
 of its own, so a package that leaves the file out has no dev mode):
 
 ```ts
-import { run } from '@aluminium/node';
-import { devMode } from '@aluminium/node/dev';
+import { run } from '@able.online/aluminium-node';
+import { devMode } from '@able.online/aluminium-node/dev';
 
 const dev = devMode({ rights: ['read', 'replace'], pinned: ['src/terminal/**'] });
 const client = dev.client();                 // or dev.attach(transport, rights)
@@ -827,7 +827,7 @@ TypeScript, in the app (`'aluminium/dev'`, a module of the package that
 `index.js` never imports):
 
 ```ts
-import { devSession } from 'aluminium/dev';
+import { devSession } from '@able.online/aluminium/dev';
 const dev = devSession();      // null unless the embedder gave `inApp` rights
 ```
 
@@ -1039,7 +1039,7 @@ the dev modules may not name `std::env`, `process.env` or `argv` at all.
 - `alu run` never creates a session. `alu dev` is another command, typed by a
   person. An app shipped as "the `alu` binary plus a script" can have it
   removed: `alu` built without the `dev` feature has no `dev` command.
-- `@aluminium/node` and `@aluminium/bun` export `run` and `open` as today;
+- `@able.online/aluminium-node` and `@able.online/aluminium-bun` export `run` and `open` as today;
   `devMode` is in a module of its own.
 - The prebuilt libraries contain the feature, or a shipped Appliance could
   not opt in. With no session there is no thread, no socket, no hook (§10).

@@ -3,7 +3,7 @@
 // By hand, not in CI: after a change to the renderer, or to a test named here.
 // Each runs in a copy of the packages, in a temporary directory.
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,8 +14,7 @@ const INDEX = 'aluminium-react/index.js';
 const LISTS = 'aluminium-react/rows.js';
 const ROWS = 'aluminium-ts/rows.js';
 const mutants = {
-  'a cell is made of new components when its row changes': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'a component in a row keeps its state'],
-  'a cell that is taken over goes with the old one': [LISTS, 'cell.view !== view || ', '', 'rows', 'what is in the rows keeps its state'],
+  'a row that gets another cell has new components': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'what is in the rows keeps its state'],
   'a cell that is released stays': [LISTS, 'if (this.visible) cell.goes = this.ask();', '', 'rows', '4: nothing is held after 10,000 rows'],
   'it goes before the core may ask again': [LISTS, 'cell.goes = this.ask();\n    });', 'cell.goes = this.ask() - 1;\n      this.answered(cell.goes);\n    });', 'hidden', 'core holds: VStack'],
   'nothing goes while more is released': [ROWS, '    this.how.cells?.host.answered(this.answers);\n    this.waiting = this.asked;', '    this.waiting = this.asked;\n    if (!this.asked) this.how.cells?.host.answered(this.answers);', 'rows', '4: nothing is held after 10,000 rows'],
@@ -28,6 +27,9 @@ const mutants = {
   'every cell renders at each change': [LISTS, 'cell.made === cell.entry.made', 'false', 'rows', 'an edit of a RowStore'],
   'the functions of the first render stay': [LISTS, '    this.views = views;', '    if (this.views.size === 0) this.views = views;', 'rows', 'a theme, several views'],
   'a cell shows an item that its row could not': [LISTS, 'cell.entry.failed || ', '', 'rows', '`row` or `accessory` that throws'],
+  'rows of a store follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'rows', 'rows of a RowStore go on'],
+  'rows of a store of a table follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'table', 'a row of a RowStore goes on'],
+  'all rows of a store are made again': [ROWS, 'for (const entry of this.stale) if', 'for (const entry of this.shown) if', 'rows', 'only those of 10,000 rows of a RowStore'],
   'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0, 0))', 'rows', 'a render of the parent with new functions'],
   'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.views.get(0)?.(entry.item)))', 'if (cells?.views.has(0))', 'rows', 'a row without an accessory'],
   'what was on its way to a row that left is a fault': [RENDERER, '  if (batch <= taken.get(error.UnknownNode)) return true;\n', '', 'rows', 'what was on its way'],
@@ -140,14 +142,15 @@ const env = {
 };
 const dir = mkdtempSync(join(realpathSync(tmpdir()), 'react-mutants-'));
 
-/** A copy of the packages, with their own `aluminium`; npm's others are linked. */
+/** A copy of the packages, with their own `@able.online/aluminium`; npm's others are linked. */
 function copy(name) {
   const to = join(dir, name);
   for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-bun', 'aluminium-react']) {
     cpSync(join(packages, p), join(to, p), { recursive: true, filter: (from) => !/[\\/](node_modules|npm|dist)$/.test(from) });
   }
-  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](aluminium|typescript|@typescript)$/.test(from) });
-  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/aluminium'), 'junction');
+  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](@able\.online|typescript|@typescript)$/.test(from) });
+  mkdirSync(join(to, 'aluminium-react/node_modules/@able.online'));
+  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/@able.online/aluminium'), 'junction');
   return to;
 }
 const run = (at, file, words) =>
