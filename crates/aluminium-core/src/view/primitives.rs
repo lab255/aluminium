@@ -339,7 +339,8 @@ impl Surface {
     ///
     /// A surface that also has an `on_click` keeps it for the pointer; an
     /// assistive press is an `on_action` where `actions` has
-    /// [`AccessibilityActions::PRESS`].
+    /// [`AccessibilityActions::PRESS`]. Without
+    /// `Capabilities::accessibility_actions` nothing is offered.
     pub fn a11y_actions(
         mut self,
         actions: impl Fn() -> AccessibilityActions + 'static,

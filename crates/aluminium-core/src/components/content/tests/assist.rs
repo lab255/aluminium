@@ -264,3 +264,23 @@ fn a_surface_hears_of_its_range_and_of_its_actions() {
         assert_eq!(*heard.borrow(), ["3", "Press"], "{range_first}");
     }
 }
+
+/// A backend that cannot offer the actions is not sent them.
+#[test]
+fn a_backend_without_them_is_sent_none() {
+    for able in [false, true] {
+        let capabilities = Capabilities {
+            accessibility_actions: able,
+            ..crate::headless::headless_capabilities()
+        };
+        let own = || {
+            let own = Surface::new().test_id("own");
+            own.a11y_actions(|| Actions::PRESS, |_| {}).into()
+        };
+        let app = App::new().window(Window::new("t", own));
+        let ui = HeadlessUi::with_capabilities(app, capabilities);
+        let is = |w: &&crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("own");
+        let sent = ui.widgets.values().find(is).expect("it").wave6.actions;
+        assert_eq!(sent == Actions::PRESS, able);
+    }
+}

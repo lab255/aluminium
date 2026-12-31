@@ -7,6 +7,7 @@ export const schema = {
   },
   "capabilities": [
     "accessibility",
+    "accessibility_actions",
     "accessibility_range",
     "activation_policy",
     "alert_suppression",

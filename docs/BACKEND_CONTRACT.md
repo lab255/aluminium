@@ -3137,6 +3137,47 @@ sends it.
 * Polish tags (`.polish_tag(...)`) are core-only metadata and never reach a
   backend (see `inspect.rs`).
 
+## Accessibility actions
+
+`Prop::AccessibilityActions(AccessibilityActions)` on a `Surface` says what
+assistive technology may do with it as with a row of a native table: `PRESS`,
+`SELECT` (it alone) and `EXTEND` (add it to a selection, and take it away).
+The rows of a drawn list have it by themselves, and an app's own surface with
+`Surface::a11y_actions`. When a client asks, the backend sends
+`Event::AccessibilityAction { id, action }` and changes nothing itself: what is
+selected is the app's next `AccessibilitySelected`. It needs the
+`accessibility_actions` capability; without it the core sends no such prop.
+
+* **What is offered is what the prop says now.** It changes with the list: no
+  `on_activate`, no press; no selection, no select. A disabled row has none.
+  Bits and actions a peer does not know are ignored, and never read as a press.
+* **A press runs as a click does**, the focus included, since it may open
+  something. Where the surface is clickable too, an offered press is the action
+  and not `Clicked`; where it is not offered, a press is `Clicked` as before.
+* **Selecting leaves the keyboard focus where it is**, as the native table of
+  each system does. In UI Automation, `SetFocus` is a call of its own.
+* **Refused, with no event:** a disabled surface, and one behind a dialog or a
+  blocking alert.
+* **A late action** is checked by the core again: what the surface offers no
+  more does nothing. A row's widget id is never used for another row, and the
+  list's handler is told the key of the row that was asked.
+* **AppKit:** `accessibilityPerformPress`, and `AXSelected`, which can be set
+  while a selection is offered. The attribute is of that row alone: with
+  `EXTEND` setting it adds the row and clearing it takes the row away; without,
+  setting it selects and clearing it does nothing. So a client cannot select
+  one alone in a list of several in one step.
+* **Win32:** `Invoke` and `SelectionItem`. `AddToSelection` and
+  `RemoveFromSelection` without `EXTEND` are `UIA_E_INVALIDOPERATION`, unless
+  the row is so already; what is refused is `UIA_E_ELEMENTNOTENABLED`. A
+  changed `AccessibilitySelected` raises the `SelectionItem` events. This holds
+  for the roles `Group`, `Button` and `ListItem`, and none; another role keeps
+  its control's own patterns, and its press is the MSAA default action.
+* **GTK:** the actions `surface.press`, `surface.select`,
+  `surface.add-to-selection` and `surface.remove-from-selection` of AT-SPI's
+  Action interface, enabled while offered. GTK lets no widget of ours have the
+  Selection interface.
+* **UIKit:** no surface is an accessibility element there yet.
+
 ## Announcements
 
 `Capabilities::announcements`. `Mutation::Announce { window, message,
@@ -3921,6 +3962,7 @@ indicator and paints.
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
+| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 29; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target

@@ -8,11 +8,12 @@ use std::time::Duration;
 use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
+use aluminium_core::protocol::{Event, WidgetKind};
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
 
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests_command_bar::W;
 use super::tests_refused_changes::{element, send};
 
 use windows::core::Result;
@@ -42,16 +43,14 @@ fn activates(list: List<u32, u32>) -> List<u32, u32> {
     list.on_activate(|keys| ACTIVATED.with_borrow_mut(|all| all.push(keys)))
 }
 
-fn named(driver: &Win32TestDriver, name: &str) -> WidgetId {
-    let called = |id: &WidgetId| driver.snapshot(*id).and_then(|s| s.a11y_label);
-    let mut all = driver.widgets().into_iter();
-    all.find(|id| called(id).as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("no {name:?}"))
-}
-
 /// The element named `name` in the driver's window.
 fn of(driver: &Win32TestDriver, name: &str) -> IUIAutomationElement {
-    element(driver.hwnd(named(driver, name)).unwrap(), None)
+    element(driver.window_hwnd(W).unwrap(), Some(name))
+}
+
+fn window_of(driver: &Win32TestDriver, name: &str) -> HWND {
+    // SAFETY: a plain property of a live object.
+    unsafe { of(driver, name).CurrentNativeWindowHandle() }.unwrap()
 }
 
 fn invoke(element: &IUIAutomationElement) -> Option<IUIAutomationInvokePattern> {
@@ -184,8 +183,9 @@ fn what_is_offered_follows() {
             .a11y_actions(move || offers.get(), |_| {})
             .into()
     });
-    let id = named(&driver, "Own");
-    let hwnd: HWND = driver.hwnd(id).unwrap();
+    let hwnd = window_of(&driver, "Own");
+    let mut widgets = driver.widgets().into_iter();
+    let id = widgets.find(|id| driver.hwnd(*id) == Some(hwnd)).unwrap();
     let offer = |driver: &mut Win32TestDriver, actions| {
         let set = move || OFFERS.get().unwrap().set(actions);
         driver.core().handle().run_on_ui(set).expect("it runs");
@@ -279,7 +279,7 @@ fn a_changed_selection_is_told() {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
         for name in ["One 1", "Many 1"] {
-            let row = automation.ElementFromHandle(driver.hwnd(named(&driver, name)).unwrap());
+            let row = automation.ElementFromHandle(window_of(&driver, name));
             let row = row.expect("its element");
             for event in events {
                 automation

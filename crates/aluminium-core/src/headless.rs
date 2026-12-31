@@ -633,6 +633,7 @@ pub fn headless_capabilities() -> Capabilities {
         // `a11y_tree` and adjusted by `HeadlessUi::adjust_accessibility`.
         shape_gradients: true,
         accessibility_range: true,
+        accessibility_actions: true,
         ..Capabilities::default()
     }
 }

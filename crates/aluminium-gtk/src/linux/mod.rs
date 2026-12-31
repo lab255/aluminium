@@ -418,6 +418,7 @@ pub(crate) fn capabilities() -> Capabilities {
     caps.hidden = true;
     caps.accessibility = true;
     caps.accessibility_range = true;
+    caps.accessibility_actions = true;
     caps.focus = true;
     caps.key_events = true;
     caps.key_equivalents = true;

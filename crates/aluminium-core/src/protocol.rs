@@ -1401,6 +1401,10 @@ pub struct Capabilities {
     /// value and reports `Event::AccessibilityAdjusted`. Without it the
     /// surface is only pressable.
     pub accessibility_range: bool,
+    /// Offers assistive technology what `Prop::AccessibilityActions` names
+    /// and reports `Event::AccessibilityAction`. Without it a drawn list's
+    /// rows are neither selected nor pressed that way.
+    pub accessibility_actions: bool,
     /// Shows `WidgetKind::CellGrid` and honours its props, mutations and
     /// events. Without it the core shows read-only text, one label per
     /// line.
