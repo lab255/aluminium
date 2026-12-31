@@ -131,6 +131,7 @@ fn sample(p: &Value) -> Value {
         }
         "Color" => json!("accent"),
         "Length" => json!(["group", 2]),
+        "Insets" => json!({ "top": 4, "left": "control" }),
         "TextList" => json!(["a", "b"]),
         "IntList" => json!([1, 2]),
         "Record" => record(p),
@@ -225,6 +226,7 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
                 ("DatePicker" | "DateTimePicker", "value" | "min" | "max") => json!("2026-03-04"),
                 ("TimePicker", "value" | "min" | "max") => json!("09:30"),
                 (_, "disabledDates") => json!(["2026-03-04"]),
+                (_, "shortcut") => json!("primary+s"),
                 _ => sample(p),
             };
             if p["stream"] == true {

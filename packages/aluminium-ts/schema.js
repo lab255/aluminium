@@ -144,10 +144,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A push button. Reports `Invoked` when pressed.",
       "events": [
-        "Invoked"
+        "Invoked",
+        "FocusChanged"
       ],
       "name": "Button",
       "outerLayout": true,
@@ -201,6 +202,18 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The keys that press it while its window is active, as a command has them (`primary+s`).",
+          "fields": [],
+          "name": "shortcut",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
           "fields": [],
@@ -239,6 +252,68 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         },
         {
           "bound": false,
@@ -277,7 +352,8 @@ export const schema = {
       "doc": "A single-line text field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
-        "Submitted"
+        "Submitted",
+        "FocusChanged"
       ],
       "name": "TextInput",
       "outerLayout": true,
@@ -305,6 +381,18 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "No frame and no background: the text is on what is behind it. A change makes the field anew.",
+          "fields": [],
+          "name": "borderless",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
         },
         {
           "bound": false,
@@ -346,6 +434,68 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         },
         {
           "bound": false,
@@ -384,7 +534,8 @@ export const schema = {
       "doc": "A password field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
-        "Submitted"
+        "Submitted",
+        "FocusChanged"
       ],
       "name": "SecureInput",
       "outerLayout": true,
@@ -412,6 +563,18 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "No frame and no background: the text is on what is behind it. A change makes the field anew.",
+          "fields": [],
+          "name": "borderless",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
         },
         {
           "bound": false,
@@ -456,6 +619,68 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -486,7 +711,8 @@ export const schema = {
       "doc": "A search field. Reports `TextChanged` and `Submitted`.",
       "events": [
         "TextChanged",
-        "Submitted"
+        "Submitted",
+        "FocusChanged"
       ],
       "name": "SearchField",
       "outerLayout": true,
@@ -538,6 +764,29 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         }
       ],
       "record": [],
@@ -556,10 +805,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A checkbox with a label. Reports `Toggled`.",
       "events": [
-        "Toggled"
+        "Toggled",
+        "FocusChanged"
       ],
       "name": "Checkbox",
       "outerLayout": true,
@@ -631,6 +881,68 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -662,10 +974,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "An on/off switch. Reports `Toggled`.",
       "events": [
-        "Toggled"
+        "Toggled",
+        "FocusChanged"
       ],
       "name": "Switch",
       "outerLayout": true,
@@ -725,6 +1038,29 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -756,10 +1092,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A pop-up menu of choices. Reports `SelectionChanged`.",
       "events": [
-        "SelectionChanged"
+        "SelectionChanged",
+        "FocusChanged"
       ],
       "name": "Select",
       "outerLayout": true,
@@ -831,6 +1168,29 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -865,10 +1225,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A column of radio buttons. Reports `SelectionChanged`.",
       "events": [
-        "SelectionChanged"
+        "SelectionChanged",
+        "FocusChanged"
       ],
       "name": "RadioGroup",
       "outerLayout": true,
@@ -937,6 +1298,68 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         },
         {
           "bound": false,
@@ -1056,10 +1479,11 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A slider over a range. Reports `ValueChanged`.",
       "events": [
-        "ValueChanged"
+        "ValueChanged",
+        "FocusChanged"
       ],
       "name": "Slider",
       "outerLayout": true,
@@ -1155,6 +1579,29 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -1189,7 +1636,8 @@ export const schema = {
       "contextMenu": false,
       "doc": "A numeric field with a stepper. Reports `ValueChanged`.",
       "events": [
-        "ValueChanged"
+        "ValueChanged",
+        "FocusChanged"
       ],
       "name": "NumberInput",
       "outerLayout": true,
@@ -1285,6 +1733,68 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -1316,7 +1826,7 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A progress bar.",
       "events": [],
       "name": "ProgressBar",
@@ -1372,6 +1882,29 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
           "fields": [],
@@ -1403,12 +1936,35 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "A separator line.",
       "events": [],
       "name": "Divider",
       "outerLayout": true,
       "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
         {
           "bound": false,
           "default": "Auto",
@@ -2263,6 +2819,18 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The space around the children, all of them together: for every edge, or for each (none when unset).",
+          "fields": [],
+          "name": "padding",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Insets"
+        },
+        {
+          "bound": false,
           "default": "Default",
           "doc": "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
           "fields": [],
@@ -2374,6 +2942,18 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The space around the children, all of them together: for every edge, or for each (none when unset).",
+          "fields": [],
+          "name": "padding",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Insets"
         },
         {
           "bound": false,
@@ -2548,6 +3128,18 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The space around the children, all of them together: for every edge, or for each (none when unset).",
+          "fields": [],
+          "name": "padding",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Insets"
         },
         {
           "bound": false,
@@ -5777,7 +6369,8 @@ export const schema = {
       "contextMenu": true,
       "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off.",
       "events": [
-        "Invoked"
+        "Invoked",
+        "FocusChanged"
       ],
       "name": "Surface",
       "outerLayout": true,
@@ -5960,7 +6553,7 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "contextMenu": false,
+      "contextMenu": true,
       "doc": "Text, in a role of the theme's type scale and a colour of its palette.",
       "events": [],
       "name": "Text",
@@ -6043,6 +6636,57 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": null,
+          "doc": "The text's size in points, which no theme or control size changes (theirs when unset).",
+          "fields": [],
+          "name": "fontSize",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset).",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Digits as wide as each is, or all as wide as another (the theme's when unset).",
+          "fields": [],
+          "name": "figures",
+          "names": [
+            "Proportional",
+            "Tabular"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The height of a line, as a multiple of the font's own. A platform without line heights leaves it out.",
+          "fields": [],
+          "name": "lineHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
           "default": false,
           "doc": "Wrap onto more lines at the available width.",
           "fields": [],
@@ -6116,6 +6760,29 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The pointer over it (the platform's when unset).",
+          "fields": [],
+          "name": "cursor",
+          "names": [
+            "Default",
+            "PointingHand",
+            "Text",
+            "Crosshair",
+            "Move",
+            "Grab",
+            "Grabbing",
+            "ResizeHorizontal",
+            "ResizeVertical",
+            "NotAllowed"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
         }
       ],
       "record": [],
@@ -6885,6 +7552,10 @@ export const schema = {
     "DownloadRequested": {
       "handler": "onDownload",
       "mask": "DOWNLOADS"
+    },
+    "FocusChanged": {
+      "handler": "onFocus",
+      "mask": "FOCUS"
     },
     "Invoked": {
       "handler": "onInvoke",

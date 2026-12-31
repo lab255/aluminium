@@ -8,7 +8,7 @@ use crate::rows::RowStore;
 use crate::runtime::tree::{CallbackId, NodeEventKind, NodeId};
 use crate::runtime::CoreInner;
 use crate::style::Style;
-use crate::theme::{Color, Length};
+use crate::theme::{Color, Insets, Length};
 use crate::view::{Menu, View};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -259,6 +259,26 @@ impl Composite {
     /// A length prop, tokens included.
     pub fn length(&self, name: &str) -> Option<Length> {
         values::length_value(&self.value(name))
+    }
+
+    /// A prop of a length per edge ([`super::PropType::Insets`]), tokens
+    /// included. An edge that is not given has none.
+    pub fn insets(&self, name: &str) -> Option<Insets> {
+        let value = self.value(name);
+        let Value::Record(edges) = value else {
+            return values::length_value(&value).map(Insets::all);
+        };
+        let edge = |name| {
+            let given = edges.iter().rev().find(|(n, _)| n == name);
+            let length = given.and_then(|(_, v)| values::length_value(v));
+            length.unwrap_or(Length::Points(0.0))
+        };
+        Some(Insets {
+            left: edge("left"),
+            top: edge("top"),
+            right: edge("right"),
+            bottom: edge("bottom"),
+        })
     }
 
     /// A list of texts.

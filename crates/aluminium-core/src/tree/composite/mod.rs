@@ -303,6 +303,9 @@ pub enum PropType {
     Color,
     /// A [`LengthSpec`] (or a bare number of points), or `Null`.
     Length,
+    /// A length for every edge, or a [`Value::Record`] with one for each of
+    /// `left`, `top`, `right` and `bottom` (none for one left out), or `Null`.
+    Insets,
     /// A list of [`Value::Text`].
     TextList,
     /// A list of [`Value::Int`]s (a list of indexes).
@@ -313,6 +316,14 @@ pub enum PropType {
     /// One [`Value::Record`] with these fields, or `Null`.
     Record(&'static [FieldSpec]),
 }
+
+/// The fields of a [`PropType::Insets`] record.
+const EDGES: &[FieldSpec] = &[
+    FieldSpec::new("left", PropType::Length),
+    FieldSpec::new("top", PropType::Length),
+    FieldSpec::new("right", PropType::Length),
+    FieldSpec::new("bottom", PropType::Length),
+];
 
 impl PropType {
     /// The type's name, for generated bindings (`"Enum"`, `"TextList"`).
@@ -326,6 +337,7 @@ impl PropType {
             PropType::Enum(_) => "Enum",
             PropType::Color => "Color",
             PropType::Length => "Length",
+            PropType::Insets => "Insets",
             PropType::TextList => "TextList",
             PropType::IntList => "IntList",
             PropType::Records(_) => "Records",
@@ -364,6 +376,8 @@ impl PropType {
             (PropType::Color, Value::Color(color)) => values::color_is_valid(color),
             (PropType::Length, Value::Length(length)) => values::length_is_valid(length),
             (PropType::Length, Value::Number(_) | Value::Int(_)) => true,
+            (PropType::Insets, Value::Record(_)) => PropType::Record(EDGES).accepts(value),
+            (PropType::Insets, value) => PropType::Length.accepts(value),
             (PropType::IntList, Value::List(items)) => {
                 items.iter().all(|v| matches!(v, Value::Int(_)))
             }

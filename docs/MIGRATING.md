@@ -2,6 +2,21 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## TypeScript builders have only the methods their widget honours
+
+The types of the builders offered some methods on every view that all backends
+ignore on most of them. They are now where they do something, and a call
+elsewhere is a type error; what the program does is the same:
+
+| Method | Now on |
+|---|---|
+| `onKeyDown`, `onHover`, `focusable`, `shadow` | `Surface` |
+| `opacity`, `pointerEvents` | `Surface`, `Shape` |
+| `onFocus` | `Surface` and the controls that take the keyboard |
+| `contextMenu` | all but `TextInput`, `SecureInput`, `TextArea` and `NumberInput`, which have the platform's |
+
+Take the call away, or wrap the view in a `Surface` that has it.
+
 ## A themed control keeps the theme's font beside the app's
 
 `Button::font_size` on a control drawn by the theme changed the weight to

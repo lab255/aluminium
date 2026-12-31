@@ -12,6 +12,7 @@ import type {
   Dynamic,
   Edges,
   Handle,
+  InsetsValue,
   LengthValue,
   LoadFailure,
   MenuEntry,
@@ -155,12 +156,22 @@ export interface ButtonProps extends CommonProps, LayoutProps {
   role?: Dynamic<'normal' | 'default' | 'cancel' | 'destructive'>;
   /** The button's visual style (the role's and platform's when Automatic). Default: `'automatic'`. */
   buttonStyle?: Dynamic<'automatic' | 'bordered' | 'prominent' | 'plain' | 'link'>;
+  /** The keys that press it while its window is active, as a command has them (`primary+s`). */
+  shortcut?: Dynamic<string | null>;
   /** Whether the control accepts input. Default: `true`. */
   enabled?: Dynamic<boolean>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -177,8 +188,12 @@ export interface ButtonProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** It was pressed. */
   onInvoke?: () => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -192,12 +207,22 @@ export interface TextInputProps extends CommonProps, LayoutProps {
   text?: Bound<string>;
   /** Shown while the text is empty. */
   placeholder?: Dynamic<string>;
+  /** No frame and no background: the text is on what is behind it. A change makes the field anew. Default: `false`. */
+  borderless?: Dynamic<boolean>;
   /** Whether the control accepts input. Default: `true`. */
   enabled?: Dynamic<boolean>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -218,6 +243,8 @@ export interface TextInputProps extends CommonProps, LayoutProps {
   onInput?: (text: string) => void;
   /** Return was pressed in the field. */
   onSubmit?: () => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -231,12 +258,22 @@ export interface SecureInputProps extends CommonProps, LayoutProps {
   text?: Bound<string>;
   /** Shown while the text is empty. */
   placeholder?: Dynamic<string>;
+  /** No frame and no background: the text is on what is behind it. A change makes the field anew. Default: `false`. */
+  borderless?: Dynamic<boolean>;
   /** Whether the control accepts input. Default: `true`. */
   enabled?: Dynamic<boolean>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -257,6 +294,8 @@ export interface SecureInputProps extends CommonProps, LayoutProps {
   onInput?: (text: string) => void;
   /** Return was pressed in the field. */
   onSubmit?: () => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -274,6 +313,8 @@ export interface SearchFieldProps extends CommonProps, LayoutProps {
   enabled?: Dynamic<boolean>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
   /** A stable identifier for UI tests. */
@@ -282,6 +323,8 @@ export interface SearchFieldProps extends CommonProps, LayoutProps {
   onInput?: (text: string) => void;
   /** Return was pressed in the field. */
   onSubmit?: () => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -301,6 +344,14 @@ export interface CheckboxProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -317,8 +368,12 @@ export interface CheckboxProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** The user switched it. */
   onToggle?: (on: boolean) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -336,6 +391,8 @@ export interface SwitchProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -352,8 +409,12 @@ export interface SwitchProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** The user switched it. */
   onToggle?: (on: boolean) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -373,6 +434,8 @@ export interface SelectProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -389,8 +452,12 @@ export interface SelectProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** The user chose an item, by its index. */
   onSelect?: (index: number) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -410,6 +477,14 @@ export interface RadioGroupProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -426,8 +501,12 @@ export interface RadioGroupProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** The user chose an item, by its index. */
   onSelect?: (index: number) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -476,6 +555,8 @@ export interface SliderProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -492,8 +573,12 @@ export interface SliderProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** The user changed the value. */
   onChange?: (value: number) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -517,6 +602,14 @@ export interface NumberInputProps extends CommonProps, LayoutProps {
   controlSize?: Dynamic<'inherit' | 'small' | 'regular' | 'large'>;
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -535,6 +628,8 @@ export interface NumberInputProps extends CommonProps, LayoutProps {
   a11yRequired?: Dynamic<boolean>;
   /** The user changed the value. */
   onChange?: (value: number) => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -552,6 +647,8 @@ export interface ProgressBarProps extends CommonProps, LayoutProps {
   value?: Dynamic<number>;
   /** Show activity without a known amount. Default: `false`. */
   indeterminate?: Dynamic<boolean>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -570,6 +667,8 @@ export interface ProgressBarProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -579,6 +678,8 @@ export function ProgressBar(props?: ProgressBarProps): View;
 
 /** Props of {@link Divider}. */
 export interface DividerProps extends CommonProps, LayoutProps {
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Which tier draws the control: the platform's widget, the themed composition, or the theme's pick. Default: `'auto'`. */
   controlStyle?: Dynamic<'auto' | 'native' | 'themed'>;
   /** Hide the view; it keeps no space. */
@@ -597,6 +698,8 @@ export interface DividerProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -764,6 +867,8 @@ export interface VStackProps extends CommonProps, Omit<LayoutProps, 'grow'> {
   gap?: Dynamic<LengthValue | null>;
   /** Another name for `gap`. */
   spacing?: Dynamic<LengthValue | null>;
+  /** The space around the children, all of them together: for every edge, or for each (none when unset). */
+  padding?: Dynamic<InsetsValue | null>;
   /** Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack). Default: `'default'`. */
   align?: Dynamic<'default' | 'start' | 'center' | 'end' | 'stretch' | 'baseline'>;
   /** Main-axis distribution of the children. Default: `'start'`. */
@@ -789,6 +894,8 @@ export interface HStackProps extends CommonProps, Omit<LayoutProps, 'grow'> {
   gap?: Dynamic<LengthValue | null>;
   /** Another name for `gap`. */
   spacing?: Dynamic<LengthValue | null>;
+  /** The space around the children, all of them together: for every edge, or for each (none when unset). */
+  padding?: Dynamic<InsetsValue | null>;
   /** Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack). Default: `'default'`. */
   align?: Dynamic<'default' | 'start' | 'center' | 'end' | 'stretch' | 'baseline'>;
   /** Main-axis distribution of the children. Default: `'start'`. */
@@ -824,6 +931,8 @@ export interface GridProps extends CommonProps, LayoutProps {
   rowSpacing?: Dynamic<LengthValue | null>;
   /** Another name for `columnGap`. */
   columnSpacing?: Dynamic<LengthValue | null>;
+  /** The space around the children, all of them together: for every edge, or for each (none when unset). */
+  padding?: Dynamic<InsetsValue | null>;
   /** Cells' vertical alignment. Default: `'default'`. */
   align?: Dynamic<'default' | 'start' | 'center' | 'end' | 'stretch' | 'baseline'>;
   /** The size class: inherited from the enclosing container by default. Default: `'inherit'`. */
@@ -1327,7 +1436,7 @@ export interface CellGridBaseProps extends CommonProps, LayoutProps {
   /** Report the pointer as `CellInput` instead of selecting (Shift-drag still selects). Default: `false`. */
   mouseReport?: Dynamic<boolean>;
   /** A registered monospaced family; the platform's when unset. */
-  fontFamily?: Dynamic<string | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
   /** Line height as a multiple of the font's own; 0 for that, so box drawing joins. Default: `0`. */
   lineHeight?: Dynamic<number>;
   /** The 16 ANSI colours as `#RRGGBB`, instead of the theme's. */
@@ -1413,6 +1522,8 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** It was pressed. */
   onInvoke?: () => void;
+  /** It gained (`true`) or lost (`false`) the keyboard focus. */
+  onFocus?: (focused: boolean) => void;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }
@@ -1434,6 +1545,14 @@ export interface TextProps extends CommonProps, LayoutProps {
   align?: Dynamic<'start' | 'center' | 'end'>;
   /** A numeric weight from 1 to 1000 (400 is regular, 700 bold), over the role's. */
   weight?: Dynamic<number>;
+  /** The text's size in points, which no theme or control size changes (theirs when unset). */
+  fontSize?: Dynamic<number>;
+  /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
+  figures?: Dynamic<'proportional' | 'tabular' | null>;
+  /** The height of a line, as a multiple of the font's own. A platform without line heights leaves it out. */
+  lineHeight?: Dynamic<number>;
   /** Wrap onto more lines at the available width. Default: `false`. */
   wrap?: Dynamic<boolean>;
   /** Show at most this many lines (0 for no limit). Default: `0`. */
@@ -1446,6 +1565,8 @@ export interface TextProps extends CommonProps, LayoutProps {
   a11yLabel?: Dynamic<string | null>;
   /** Leave it out of the accessibility tree (decoration only). Default: `false`. */
   a11yHidden?: Dynamic<boolean>;
+  /** The pointer over it (the platform's when unset). */
+  cursor?: Dynamic<'default' | 'pointingHand' | 'text' | 'crosshair' | 'move' | 'grab' | 'grabbing' | 'resizeHorizontal' | 'resizeVertical' | 'notAllowed' | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
   /** Hover tooltip. */
@@ -1458,6 +1579,8 @@ export interface TextProps extends CommonProps, LayoutProps {
   a11ySelected?: Dynamic<boolean>;
   /** Announce it as required. */
   a11yRequired?: Dynamic<boolean>;
+  /** The menu a secondary click opens. */
+  contextMenu?: Dynamic<readonly MenuEntry[]>;
   /** For acting on it from outside its props. */
   handle?: Handle;
 }

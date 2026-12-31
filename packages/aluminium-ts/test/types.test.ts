@@ -28,6 +28,7 @@ import {
   Show,
   List,
   Surface,
+  Shape,
   SecureInput,
   useAppearance,
   useWindow,
@@ -237,7 +238,37 @@ Row().tooltip('tip');
 Row().clickable();
 // @ts-expect-error — a Dyn host is a stack.
 Dyn(() => Text('x')).onHover(() => {});
-TextInput().onKeyDown((e) => e.modifiers & 8);
+Surface(Column()).focusable().onKeyDown((e) => e.modifiers & 8).opacity(0.5);
+Shape({ viewBox: [1, 1], d: 'M 0 0' }).opacity(0.5).pointerEvents({ hover: true }).contextMenu([]);
+for (const view of [TextInput(), SecureInput(), TextArea(), Checkbox('x'), Slider(0, 1), NumberInput(0, 1), Switch(), Select([]), RadioGroup([]), Button('x')]) {
+  view.onFocus((focused: boolean) => focused).cursor('text');
+}
+for (const view of [Text('x'), Button('x'), Checkbox('x'), Slider(0, 1), Switch(), Select([]), RadioGroup([]), Image('x'), ProgressBar(), Divider(), Scroll(Column())]) {
+  view.contextMenu([{ title: 'One', onInvoke() {} }]);
+}
+// What does nothing on anything but a surface: put the control in one.
+// @ts-expect-error — a field gets no keys.
+TextInput().onKeyDown(() => {});
+// @ts-expect-error — a control tells nothing of the pointer over it.
+Button('x').onHover(() => {});
+// @ts-expect-error — whether a control takes the keyboard is the platform's.
+Button('x').focusable(false);
+// @ts-expect-error — a label is not translucent.
+Text('x').opacity(0.5);
+// @ts-expect-error — nor has it a shadow.
+Text('x').shadow(null);
+// @ts-expect-error — nor pointer events.
+Text('x').pointerEvents({ press: true });
+// @ts-expect-error — nor the keyboard.
+Text('x').onFocus(() => {});
+// @ts-expect-error — a field keeps the platform's editing menu.
+TextInput().contextMenu([]);
+// @ts-expect-error — as does an area.
+TextArea().contextMenu([]);
+// @ts-expect-error — and a number's field.
+NumberInput(0, 1).contextMenu([]);
+// @ts-expect-error — a shape takes no keyboard.
+Shape({ viewBox: [1, 1], d: 'M 0 0' }).focusable();
 List(
   () => [{ id: 1 }],
   (item) => Text(String(item.id)),
@@ -337,6 +368,24 @@ run(
 ui.Field({}, ui.TextInput());
 // @ts-expect-error — a field holds one control.
 ui.Field({ label: 'x' }, ui.TextInput(), ui.TextInput());
+ui.Text({ text: 'x', role: 'headline', fontSize: 20, fontFamily: 'Inter', figures: 'tabular', lineHeight: 1.5, cursor: 'text', contextMenu: [] });
+ui.Button({ label: 'x', shortcut: 'primary+s', fontFamily: 'mono', onFocus: (focused: boolean) => focused, contextMenu: [{ title: 'One', onInvoke() {} }] });
+ui.TextInput({ borderless: () => on.get(), fontSize: undefined, figures: null, cursor: null });
+ui.SearchField({ cursor: 'default', onFocus() {} });
+ui.VStack({ padding: 8 });
+ui.HStack({ padding: ['control', 4] });
+ui.VStack({ padding: [['control', 2], 0] });
+ui.Grid({ padding: { left: 'control', top: ['control', 0.5] } });
+// @ts-expect-error — a pair is of two.
+ui.VStack({ padding: [1, 2, 3] });
+// @ts-expect-error — not an edge.
+ui.VStack({ padding: { start: 1 } });
+// @ts-expect-error — not figures.
+ui.Text({ text: 'x', figures: 'old' });
+// @ts-expect-error — a field keeps the platform's editing menu.
+ui.TextInput({ contextMenu: [] });
+// @ts-expect-error — a switch has no text.
+ui.Switch({ fontSize: 12 });
 // @ts-expect-error — a control size scope has no layout: its content does.
 ui.ControlSizeScope({ controlSize: 'small', margin: 4 }, ui.TextInput());
 // @ts-expect-error — props come first.

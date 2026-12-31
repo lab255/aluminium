@@ -1,7 +1,10 @@
 //! Kinds for the themed controls: each mounts the native widget or the
 //! themed composition, as the theme in scope picks (`crate::controls`).
 
-use super::{control_size, pick, size_named, CONTROL_SIZE};
+use super::{
+    control_size, cursor, family, figures, pick, positive, shortcut, size_named, CONTROL_SIZE,
+    CURSOR, FIGURES, FONT_FAMILY, FONT_SIZE,
+};
 use crate::controls::color::{self, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
@@ -48,11 +51,47 @@ const NAMED_PROPS: &[&str] = &["Hidden", "AccessibilityLabel", "AccessibilityIde
 /// What a client may set on a picker.
 const PICKER_PROPS: &[&str] = &["Hidden", "AccessibilityLabel"];
 
+/// Put the pointer and the client's menu on a control that has both.
+macro_rules! pointed {
+    ($c:expr, $b:expr) => {{
+        let c: &Composite = $c;
+        let mut b = $b;
+        if let Some(cursor) = cursor(c) {
+            b = b.cursor(cursor);
+        }
+        if let Some(menu) = c.client_menu() {
+            b = b.context_menu(move || menu());
+        }
+        b
+    }};
+}
+
+/// Apply what the client gave of the font of a control's text.
+macro_rules! font {
+    ($c:expr, $b:expr) => {{
+        let c: &Composite = $c;
+        let mut b = $b;
+        if let Some(size) = positive(c, "fontSize") {
+            b = b.font_size(size);
+        }
+        if let Some(family) = family(c) {
+            b = b.font_family(family);
+        }
+        if let Some(figures) = figures(c) {
+            b = b.figures(figures);
+        }
+        b
+    }};
+}
+
 /// Apply the props every control kind shares, and mark it as the kind's.
 macro_rules! common {
     ($c:expr, $b:expr) => {{
         let c: &Composite = $c;
-        let mut b = $b.enabled(c.flag("enabled")).focus_handle(c.focus());
+        let mut b = pointed!(c, $b)
+            .enabled(c.flag("enabled"))
+            .focus_handle(c.focus())
+            .on_focus(c.emitter_with(NodeEventKind::FocusChanged));
         if let Some(size) = control_size(c) {
             b = b.control_size(size);
         }
@@ -102,7 +141,11 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
             ],
         ));
     }
-    common!(c, b).into()
+    // One that names no key is none.
+    if let Some(shortcut) = c.opt_text("shortcut").and_then(|s| shortcut(&s)) {
+        b = b.shortcut(shortcut);
+    }
+    common!(c, font!(c, b)).into()
 })
 .doc("A push button. Reports `Invoked` when pressed.")
 .client_props(WIDGET_PROPS)
@@ -120,12 +163,21 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
         "Automatic",
         "The button's visual style (the role's and platform's when Automatic).",
     ),
+    PropSpec::opt_text(
+        "shortcut",
+        "The keys that press it while its window is active, as a command has them (`primary+s`).",
+    ),
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    FONT_SIZE,
+    FONT_FAMILY,
+    FIGURES,
+    CURSOR,
     TIER,
 ])
-.events(&["Invoked"]);
+.takes_context_menu()
+.events(&["Invoked", "FocusChanged"]);
 
 // --- Text entry ---------------------------------------------------------------
 
@@ -136,39 +188,54 @@ const TEXT_PROPS: &[PropSpec] = &[
     )
     .bound(),
     PropSpec::text("placeholder", "Shown while the text is empty."),
+    PropSpec::flag(
+        "borderless",
+        false,
+        "No frame and no background: the text is on what is behind it. A change makes the field anew.",
+    ),
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    FONT_SIZE,
+    FONT_FAMILY,
+    FIGURES,
+    CURSOR,
     TIER,
 ];
 
 pub(crate) static TEXT_INPUT: CompositeSpec =
     CompositeSpec::new("TextInput", "view::TextInput", |c| {
-        let b = TextInput::new()
+        let mut b = TextInput::new()
             .bind(c.bound("text"))
             .placeholder(c.text("placeholder"))
             .on_input(c.emitter_with(text_changed))
             .on_submit(c.emitter(NodeEventKind::Submitted));
-        common!(c, b).into()
+        if c.flag("borderless") {
+            b = b.borderless();
+        }
+        common!(c, font!(c, b)).into()
     })
     .doc("A single-line text field. Reports `TextChanged` and `Submitted`.")
     .client_props(WIDGET_PROPS)
     .props(TEXT_PROPS)
-    .events(&["TextChanged", "Submitted"]);
+    .events(&["TextChanged", "Submitted", "FocusChanged"]);
 
 pub(crate) static SECURE_INPUT: CompositeSpec =
     CompositeSpec::new("SecureInput", "view::SecureInput", |c| {
-        let b = SecureInput::new()
+        let mut b = SecureInput::new()
             .bind(c.bound("text"))
             .placeholder(c.text("placeholder"))
             .on_input(c.emitter_with(text_changed))
             .on_submit(c.emitter(NodeEventKind::Submitted));
-        common!(c, b).into()
+        if c.flag("borderless") {
+            b = b.borderless();
+        }
+        common!(c, font!(c, b)).into()
     })
     .doc("A password field. Reports `TextChanged` and `Submitted`.")
     .client_props(WIDGET_PROPS)
     .props(TEXT_PROPS)
-    .events(&["TextChanged", "Submitted"]);
+    .events(&["TextChanged", "Submitted", "FocusChanged"]);
 
 pub(crate) static SEARCH_FIELD: CompositeSpec =
     CompositeSpec::new("SearchField", "controls::SearchField", |c| {
@@ -179,9 +246,13 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
             .on_input(c.emitter_with(text_changed))
             .on_submit(c.emitter(NodeEventKind::Submitted))
             .enabled(c.flag("enabled"))
-            .focus_handle(c.focus());
+            .focus_handle(c.focus())
+            .on_focus(c.emitter_with(NodeEventKind::FocusChanged));
         if let Some(label) = c.opt_text("a11yLabel") {
             b = b.a11y_label(label);
+        }
+        if let Some(cursor) = cursor(c) {
+            b = b.cursor(cursor);
         }
         b.into()
     })
@@ -192,8 +263,9 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
         PropSpec::text("placeholder", "Shown while the query is empty."),
         ENABLED,
         A11Y_LABEL,
+        CURSOR,
     ])
-    .events(&["TextChanged", "Submitted"]);
+    .events(&["TextChanged", "Submitted", "FocusChanged"]);
 
 // --- Toggles ----------------------------------------------------------------
 
@@ -201,7 +273,7 @@ pub(crate) static CHECKBOX: CompositeSpec = CompositeSpec::new("Checkbox", "view
     let b = Checkbox::new(c.text("label"))
         .bind(c.bound("checked"))
         .on_toggle(c.emitter_with(NodeEventKind::Toggled));
-    common!(c, b).into()
+    common!(c, font!(c, b)).into()
 })
 .doc("A checkbox with a label. Reports `Toggled`.")
 .client_props(WIDGET_PROPS)
@@ -216,9 +288,14 @@ pub(crate) static CHECKBOX: CompositeSpec = CompositeSpec::new("Checkbox", "view
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    FONT_SIZE,
+    FONT_FAMILY,
+    FIGURES,
+    CURSOR,
     TIER,
 ])
-.events(&["Toggled"]);
+.takes_context_menu()
+.events(&["Toggled", "FocusChanged"]);
 
 pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Switch", |c| {
     let b = Switch::new()
@@ -238,13 +315,15 @@ pub(crate) static SWITCH: CompositeSpec = CompositeSpec::new("Switch", "view::Sw
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    CURSOR,
     TIER,
 ])
-.events(&["Toggled"]);
+.takes_context_menu()
+.events(&["Toggled", "FocusChanged"]);
 
 // --- Choices ------------------------------------------------------------------
 
-const CHOICE_PROPS: &[PropSpec] = &[
+const ITEMS: [PropSpec; 2] = [
     PropSpec::new(
         "items",
         PropType::TextList,
@@ -259,9 +338,28 @@ const CHOICE_PROPS: &[PropSpec] = &[
         "The chosen item's index; the user's choice writes it back.",
     )
     .bound(),
+];
+
+const SELECT_PROPS: &[PropSpec] = &[
+    ITEMS[0],
+    ITEMS[1],
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    CURSOR,
+    TIER,
+];
+
+const RADIO_PROPS: &[PropSpec] = &[
+    ITEMS[0],
+    ITEMS[1],
+    ENABLED,
+    CONTROL_SIZE,
+    A11Y_LABEL,
+    FONT_SIZE,
+    FONT_FAMILY,
+    FIGURES,
+    CURSOR,
     TIER,
 ];
 
@@ -273,8 +371,9 @@ pub(crate) static SELECT: CompositeSpec = CompositeSpec::new("Select", "view::Se
 })
 .doc("A pop-up menu of choices. Reports `SelectionChanged`.")
 .client_props(WIDGET_PROPS)
-.props(CHOICE_PROPS)
-.events(&["SelectionChanged"])
+.props(SELECT_PROPS)
+.takes_context_menu()
+.events(&["SelectionChanged", "FocusChanged"])
 .record(&["items", "selected"]);
 
 pub(crate) static RADIO_GROUP: CompositeSpec =
@@ -282,12 +381,13 @@ pub(crate) static RADIO_GROUP: CompositeSpec =
         let b = RadioGroup::new(c.texts("items"))
             .bind(c.bound("selected"))
             .on_select(c.emitter_with(NodeEventKind::SelectionChanged));
-        common!(c, b).into()
+        common!(c, font!(c, b)).into()
     })
     .doc("A column of radio buttons. Reports `SelectionChanged`.")
     .client_props(WIDGET_PROPS)
-    .props(CHOICE_PROPS)
-    .events(&["SelectionChanged"]);
+    .props(RADIO_PROPS)
+    .takes_context_menu()
+    .events(&["SelectionChanged", "FocusChanged"]);
 
 pub(crate) static SEGMENTED: CompositeSpec =
     CompositeSpec::new("Segmented", "controls::Segmented", |c| {
@@ -355,9 +455,11 @@ pub(crate) static SLIDER: CompositeSpec = CompositeSpec::new("Slider", "view::Sl
     ENABLED,
     CONTROL_SIZE,
     A11Y_LABEL,
+    CURSOR,
     TIER,
 ])
-.events(&["ValueChanged"]);
+.takes_context_menu()
+.events(&["ValueChanged", "FocusChanged"]);
 
 pub(crate) static NUMBER_INPUT: CompositeSpec =
     CompositeSpec::new("NumberInput", "view::NumberInput", |c| {
@@ -367,7 +469,7 @@ pub(crate) static NUMBER_INPUT: CompositeSpec =
         if c.number("step") > 0.0 {
             b = b.step(c.number("step"));
         }
-        common!(c, b).into()
+        common!(c, font!(c, b)).into()
     })
     .doc("A numeric field with a stepper. Reports `ValueChanged`.")
     .client_props(WIDGET_PROPS)
@@ -379,9 +481,13 @@ pub(crate) static NUMBER_INPUT: CompositeSpec =
         ENABLED,
         CONTROL_SIZE,
         A11Y_LABEL,
+        FONT_SIZE,
+        FONT_FAMILY,
+        FIGURES,
+        CURSOR,
         TIER,
     ])
-    .events(&["ValueChanged"]);
+    .events(&["ValueChanged", "FocusChanged"]);
 
 pub(crate) static PROGRESS_BAR: CompositeSpec =
     CompositeSpec::new("ProgressBar", "view::ProgressBar", |c| {
@@ -396,7 +502,7 @@ pub(crate) static PROGRESS_BAR: CompositeSpec =
         if let Some(style) = tier(c) {
             b = b.control_style(style);
         }
-        c.control(b).into()
+        c.control(pointed!(c, b)).into()
     })
     .doc("A progress bar.")
     .client_props(WIDGET_PROPS)
@@ -409,19 +515,22 @@ pub(crate) static PROGRESS_BAR: CompositeSpec =
             false,
             "Show activity without a known amount.",
         ),
+        CURSOR,
         TIER,
-    ]);
+    ])
+    .takes_context_menu();
 
 pub(crate) static DIVIDER: CompositeSpec = CompositeSpec::new("Divider", "view::Divider", |c| {
     let mut b = Divider::new();
     if let Some(style) = tier(c) {
         b = b.control_style(style);
     }
-    View::from(c.control(b))
+    View::from(c.control(pointed!(c, b)))
 })
 .doc("A separator line.")
 .client_props(WIDGET_PROPS)
-.props(&[TIER]);
+.props(&[CURSOR, TIER])
+.takes_context_menu();
 
 // --- Pickers ------------------------------------------------------------------
 

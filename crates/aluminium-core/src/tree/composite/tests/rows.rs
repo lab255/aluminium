@@ -1449,8 +1449,9 @@ fn a_choice_late_for_its_row_is_no_command() {
 fn only_a_kind_that_shows_a_menu_takes_one() {
     let ui = client(&[
         commands(vec![command("stop", 5)]),
-        create(1, "Button"),
-        prop(1, "label", text("Go")),
+        // The platform's own editing menu.
+        create(1, "TextInput"),
+        prop(1, "text", text("Go")),
         open(1),
     ]);
     let refused = ui.core().apply_ops(&[menu_of(1, &["stop"])]);
