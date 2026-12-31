@@ -26,6 +26,38 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 });
 ```
 
+## Install
+
+> **Not published yet.** These commands do not work before the first release.
+> Until then use [this repository](#node-and-bun).
+
+On Node 22.18 or later, or on Bun 1.2 or later:
+
+```sh
+npm install @able.online/aluminium @able.online/aluminium-node
+npx alu-node run app.ts
+```
+
+```sh
+bun add @able.online/aluminium @able.online/aluminium-bun
+bunx alu-bun run app.ts
+```
+
+The name is `@able.online/aluminium`: `aluminium` on npm is a package of
+somebody else. For React see [REACT.md](REACT.md#getting-started). `alu` has the
+module built in and needs no package.
+
+| System | Processors | The oldest it is built for |
+|---|---|---|
+| macOS | arm64, x64 | 11.0, or what your Node or Bun needs |
+| Linux with glibc | x64, arm64 | glibc 2.39, GTK 4.14, libadwaita 1.5 and WebKitGTK 6.0, as in Ubuntu 24.04 |
+| Windows | x64, arm64 | what your Node or Bun needs |
+
+On Debian and Ubuntu, Linux needs
+`apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4`. There is no library
+for musl, as in Alpine. The library is an optional dependency of the host's
+package: with `--omit=optional` it is missing, and the host says so.
+
 ## What `alu run app.ts` does
 
 Three steps, all in-process and on the main thread:
@@ -1349,6 +1381,18 @@ package, then, in a checkout of this repository, the newest of a staged
 copy in `npm/<key>/` and Cargo's `target/{debug,release}` build. CI builds
 and stages the libraries on macOS, Linux and Windows and uploads them as
 `prebuilt-<os>`; the packages are not published yet.
+
+`node packages/scripts/stage.mjs pack <dir>` writes the tarballs, and
+`packages/scripts/test/install.test.mjs` installs them with npm and Bun into an
+empty project and uses them there. The workflow "npm release"
+(`.github/workflows/npm-release.yml`), started by hand with a version and a
+tag, builds all six platforms, does the same with the tarballs on each, and
+leaves them as an artifact. It has no step that publishes.
+
+The macOS libraries have the linker's ad hoc signature and no developer's. Node
+loads such an addon: its own build allows libraries of others. An app that you
+ship to other people as a download is another matter: sign and notarise it as a
+whole, with the library in it.
 
 On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should
