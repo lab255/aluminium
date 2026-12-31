@@ -1,8 +1,8 @@
 // What the types take and what they refuse. Each `@ts-expect-error` has to be one.
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
-  StatusBar, Table, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
+  Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Shape, Sidebar, signal, Slider,
+  StatusBar, Table, Tabs, Text, TextArea, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
   type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
 } from '@able.online/aluminium-react';
 
@@ -106,6 +106,24 @@ export function Tables() {
   );
 }
 
+export function Views() {
+  const [text, setText] = useState('');
+  const area = useRef<Handle>(null);
+  area.current?.focus();
+  return (
+    <VStack>
+      <TextArea ref={area} autoFocus grow text={text} onInput={setText} onFocus={(on: boolean) => void on} fontSize={14} borderless tabKey="insertsTab" scrollBars="overlay" fontFamily="mono" />
+      <TextArea defaultText="first" enabled={false} a11yLabel="Left alone" width="100%" contextMenu />
+      <TextArea text={name} contextMenu={[{ title: 'x', onInvoke() {} }]} />
+      <Image src="a.png" fit="cover" a11yLabel="A" width={10} height={10} />
+      <Image symbol="star" tint={{ system: 'accent' }} />
+      <Image src={name} ref={(handle) => handle?.focus()} />
+      <Shape path={{ viewBox: [8, 8], d: 'M 0 0 L 8 8' }} fill="#336699" stroke={{ color: '#336699', width: 1 }} onPointer={({ phase, x }) => void (phase === 'down' && x > 1)} />
+      <Shape path={{ viewBox: [8, 8], d: 'M 0 0' }} fill={null} gradient={{ stops: [[0, '#ffffff'], [1, '#000000']] }} pointerEvents={{ hover: true }} opacity={0.5} />
+    </VStack>
+  );
+}
+
 export const refused = [
   // @ts-expect-error a table needs columns
   <Table items={items} rowKey={id} />,
@@ -119,6 +137,18 @@ export const refused = [
   <Table items={items} rowKey={id} columns={columns} sort={{ column: 'name', direction: 'up' }} />,
   // @ts-expect-error either one or several
   <Table items={items} rowKey={id} columns={columns} selection={1} multiSelection={[1]} />,
+  // @ts-expect-error a file or a symbol
+  <Image fit="cover" />,
+  // @ts-expect-error and not both
+  <Image src="a.png" symbol="star" />,
+  // @ts-expect-error a shape needs its outline
+  <Shape fill="#336699" />,
+  // @ts-expect-error a text area has no placeholder
+  <TextArea placeholder="x" />,
+  // @ts-expect-error its text is a prop
+  <TextArea>text</TextArea>,
+  // @ts-expect-error `default…` is for what the user changes
+  <TextArea defaultFontSize={3} />,
   // @ts-expect-error a list needs what names its rows
   <List items={items} row={named} />,
   // @ts-expect-error React's `key` is not what names the rows

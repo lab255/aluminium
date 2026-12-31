@@ -4,7 +4,7 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { parentPort, workerData } from 'node:worker_threads';
-import { __coverage } from 'aluminium';
+import { __coverage } from '@able.online/aluminium';
 
 /** What the test asked for in the entry's query. */
 export const params = new URL(workerData.entry).searchParams;
