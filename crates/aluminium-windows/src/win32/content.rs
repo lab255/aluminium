@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeParent, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_core::{AluError, PlatformMetrics};
+use aluminium_core::AluError;
 
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::images::CachedImage;
