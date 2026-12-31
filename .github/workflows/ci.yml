@@ -903,7 +903,8 @@ jobs:
           retention-days: 14
 
   # The programs that `check` built, on the oldest macOS that GitHub has: they
-  # start, headless and with real windows. Builds nothing.
+  # start, headless and with real windows, and the conformance scenarios pass
+  # there. Builds nothing.
   macos-oldest:
     name: oldest macOS (macos-15)
     needs: [plan, check]
@@ -923,6 +924,11 @@ jobs:
           name: examples-macOS
           path: bin
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-macOS
+          path: conformance-bin
+
       - name: alu runs an app headless
         run: |
           sw_vers
@@ -934,6 +940,21 @@ jobs:
         env:
           ALUMINIUM_SMOKE_MS: "1500"
         run: .github/scripts/run-examples.sh native bin
+
+      # Controls differ between macOS 15 and 26 (a switch is 42x25, not 54x24)
+      # and so does when AppKit tracks the mouse. As in `native`, the Dock
+      # would make the runner's screen too low for a 640 pt window.
+      - name: Run the conformance scenarios natively
+        if: ${{ !cancelled() }}
+        env:
+          ALUMINIUM_CONFORMANCE: native
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+          chmod +x conformance-bin/conformance
+          conformance-bin/conformance
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
