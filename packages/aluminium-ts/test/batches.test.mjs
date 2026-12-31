@@ -381,14 +381,16 @@ test('commands in the batch of a repair may come after it', async () => {
   assert.equal(whole(free).length, from + 1);
 });
 
-/** Wait until nothing keeps what `held` tells of. */
-async function collected(held) {
+/** Wait until at most `most` of what `held` counts are left, for five seconds. A
+ *  weak reference says nothing before its object was collected, and an engine may
+ *  take several turns for that. */
+async function collected(held, most = 0) {
   if (!globalThis.gc && !globalThis.Bun) {
     const { setFlagsFromString } = await import('node:v8');
     setFlagsFromString('--expose-gc');
     globalThis.gc = (await import('node:vm')).runInNewContext('gc');
   }
-  for (let i = 0; i < 10 && held(); i++) {
+  for (const end = performance.now() + 5000; held() > most && performance.now() < end; ) {
     await turn();
     globalThis.Bun ? Bun.gc(true) : globalThis.gc();
   }
@@ -405,7 +407,7 @@ test('a widget that is gone is held by nothing', async () => {
   // The core keeps what a command runs until it has let go of it.
   const callbacks = sent.flatMap(({ ops }) => JSON.stringify(ops).match(/(?<="callback":)\d+/g) ?? []).map(Number);
   runtime.dispatch([{ CallbacksRetired: { callbacks } }]);
-  await collected(() => gone.deref());
+  await collected(() => (gone.deref() ? 1 : 0));
   assert.equal(gone.deref(), undefined);
 });
 
@@ -426,7 +428,7 @@ test('a handle without a component is held by nothing, whatever was asked of it'
   }
   await answer();
   const held = () => refs.filter((ref) => ref.deref()).length;
-  await collected(held);
+  await collected(held, kinds.length);
   // An engine may still have the last ones in a register.
   assert.ok(held() <= kinds.length, `${held()} of ${refs.length}`);
 });

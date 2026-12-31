@@ -401,7 +401,7 @@ fn todo_is_its_twin() {
 
 #[test]
 fn crud_is_its_twin() {
-    use Step::{Click, Do};
+    use Step::{Click, Do, Point};
     compare(
         "crud.ts",
         crud::app().0,
@@ -412,9 +412,15 @@ fn crud_is_its_twin() {
             Click("New Contact"),
             Do(r#"{"cmd":"type","label":"Name","text":"Ada"}"#),
             Do(r#"{"cmd":"type","label":"Surname","text":"Lovelace"}"#),
+            // Who creates it from a field goes on in that field.
+            Do(r#"{"cmd":"focus","label":"Surname"}"#),
             Click("Create"),
             Do(r#"{"cmd":"type","label":"Surname","text":"Byron"}"#),
             Click("Save"),
+            // From one contact to a new one, and back.
+            Do(r#"{"cmd":"menu","path":["File","New Contact"]}"#),
+            Do(r#"{"cmd":"type","label":"Name","text":"Zoe"}"#),
+            Point("Ada Byron"),
             Do(r#"{"cmd":"menu","path":["Edit","Delete Contact…"]}"#),
             Do(r#"{"cmd":"alert","title":"Delete Ada Byron?","button":"Cancel"}"#),
             Click("Delete…"),
