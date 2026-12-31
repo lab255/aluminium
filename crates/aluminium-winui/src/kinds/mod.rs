@@ -86,6 +86,7 @@ mod windows_only {
         usable: Usable,
         in_front: InFront,
         on_screen: OnScreen,
+        press_held: Usable,
         let_go: LetGo,
         covered: InFront,
         drawn: Rc<dyn Drawn>,
@@ -141,6 +142,7 @@ mod windows_only {
                 usable: Rc::new(usable),
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
+                press_held: Rc::new(|| false),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
@@ -163,7 +165,7 @@ mod windows_only {
         }
 
         /// `on_screen`: whether a release is a click is decided when its turn
-        /// comes, by where it was on the screen. Without one it is at once.
+        /// comes, by where it was on the screen. Without a place it is none.
         pub fn when_placed(
             mut self,
             on_screen: impl Fn(&PointerRoutedEventArgs) -> Option<(i32, i32)> + 'static,
@@ -174,6 +176,16 @@ mod windows_only {
 
         pub(super) fn on_screen(&self, args: &PointerRoutedEventArgs) -> Option<(i32, i32)> {
             (self.on_screen)(args)
+        }
+
+        /// `press_held`: whether the user holds a press in the widget's window.
+        pub fn when_press_held(mut self, press_held: impl Fn() -> bool + 'static) -> Self {
+            self.press_held = Rc::new(press_held);
+            self
+        }
+
+        pub(super) fn is_press_held(&self) -> bool {
+            (self.press_held)()
         }
 
         /// `let_go`: the widget held the pointer, and does not any more.

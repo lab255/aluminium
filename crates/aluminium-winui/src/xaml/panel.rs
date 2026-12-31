@@ -43,8 +43,11 @@ pub(crate) trait Parts {
     fn said(&self) -> Said {
         Said::default()
     }
-    /// Assistive technology asks for `value`, which is in `range`.
-    fn set_value(&self, _range: &Limits, _value: f64) {}
+    /// Assistive technology asks for `value`, which is in `range`. `false`: it
+    /// cannot be done now.
+    fn set_value(&self, _range: &Limits, _value: f64) -> bool {
+        false
+    }
     /// The panels in it that draw its options, and which is chosen: of a group
     /// of radio buttons.
     fn options(&self) -> Vec<UIElement> {

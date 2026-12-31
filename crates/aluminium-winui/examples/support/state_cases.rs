@@ -120,8 +120,11 @@ fn drawn() -> View {
                 .a11y_range(
                     move || {
                         let at = month.get();
-                        let (max, step) = if wide.get() { (24.0, 2.0) } else { (12.0, 1.0) };
-                        AccessibilityRange::new(at, 1.0, max, step).text(MONTHS[at as usize - 1])
+                        let (min, max, step) = match wide.get() {
+                            true => (2.0, 24.0, 2.0),
+                            false => (1.0, 12.0, 1.0),
+                        };
+                        AccessibilityRange::new(at, min, max, step).text(MONTHS[at as usize - 1])
                     },
                     move |to| {
                         say(format!("month {to}"));
@@ -344,25 +347,22 @@ struct Listener(&'static IUIAutomationPropertyChangedEventHandler_Vtbl);
 
 static LISTENER: Listener = Listener(&IUIAutomationPropertyChangedEventHandler_Vtbl {
     base__: windows::core::IUnknown_Vtbl {
-        QueryInterface: query,
+        QueryInterface: query::<IUIAutomationPropertyChangedEventHandler>,
         AddRef: count,
         Release: count,
     },
     HandlePropertyChangedEvent: changed,
 });
 
-unsafe extern "system" fn query(
+/// It is an `Own`, and nothing else.
+unsafe extern "system" fn query<Own: windows::core::Interface>(
     this: *mut c_void,
     id: *const windows::core::GUID,
     out: *mut *mut c_void,
 ) -> windows::core::HRESULT {
     // SAFETY: the caller's pointers, by COM's rules.
     unsafe {
-        let ours = [
-            windows::core::IUnknown::IID,
-            IUIAutomationPropertyChangedEventHandler::IID,
-            IUIAutomationStructureChangedEventHandler::IID,
-        ];
+        let ours = [windows::core::IUnknown::IID, Own::IID];
         let known = ours.contains(&*id);
         *out = if known { this } else { std::ptr::null_mut() };
         match known {
@@ -406,7 +406,7 @@ struct Structure(&'static IUIAutomationStructureChangedEventHandler_Vtbl);
 
 static STRUCTURE: Structure = Structure(&IUIAutomationStructureChangedEventHandler_Vtbl {
     base__: windows::core::IUnknown_Vtbl {
-        QueryInterface: query,
+        QueryInterface: query::<IUIAutomationStructureChangedEventHandler>,
         AddRef: count,
         Release: count,
     },
@@ -541,14 +541,15 @@ pub fn told() {
         }
         CHANGE.store(1, Ordering::SeqCst);
         for (what, property) in [
+            ("its lower limit", LEAST),
             ("its upper limit", MOST),
             ("its step", SMALL),
             ("its large step", LARGE),
         ] {
             once(what, &format!("month {}", property.0));
         }
-        let more = [NUMBER, LEAST].map(|other| heard(&format!("month {}", other.0)));
-        check("and nothing else of it", more == [1, 0], more);
+        let more = heard(&format!("month {}", NUMBER.0));
+        check("and nothing else of it", more == 1, more);
 
         let line = format!(
             "empty structure {}",
@@ -560,8 +561,11 @@ pub fn told() {
             CHANGE.store(change, Ordering::SeqCst);
             d.ends(what, at, &[&format!("named {}", change == 2)]);
             let told = wait(|| heard(&line) > was);
-            check("a client hears it", told, heard(&line) - was);
             d.until("and finds them", || d.options("empty").len() == count);
+            // A second one would be there by then.
+            std::thread::sleep(Duration::from_millis(200));
+            let more = heard(&line) - was;
+            check("a client hears it, once", told && more == 1, more);
         }
         drop(client.stdin.take());
         let done = client.wait();

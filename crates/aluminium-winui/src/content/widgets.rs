@@ -186,6 +186,7 @@ fn create(
     let held = content.me.clone();
     let covered = content.me.clone();
     let placed = content.me.clone();
+    let pressing = content.me.clone();
     let tell = tell
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
@@ -201,6 +202,10 @@ fn create(
         .when_placed(move |args| {
             let content = placed.upgrade()?;
             super::pointer::on_screen(&content, window, args)
+        })
+        .when_press_held(move || {
+            let content = pressing.upgrade();
+            content.is_some_and(|content| super::pointer::is_held(&content, window))
         })
         .when_let_go(move |args| {
             if let Some(content) = held.upgrade() {

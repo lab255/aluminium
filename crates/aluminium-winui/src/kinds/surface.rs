@@ -451,12 +451,13 @@ impl Parts for Look {
         self.states.borrow().said(self.role())
     }
 
-    fn set_value(&self, range: &Limits, value: f64) {
+    fn set_value(&self, range: &Limits, value: f64) -> bool {
         let Some(pointer) = self.pointer.borrow().upgrade() else {
-            return;
+            return false;
         };
         if range.is_asked {
-            return pointer.adjust(value);
+            pointer.adjust(value);
+            return true;
         }
         // A drawn slider hears it as a press on its track, whose parts are
         // what is filled, the thumb and the rest.
@@ -465,7 +466,7 @@ impl Parts for Look {
             _ => 0.0,
         };
         let (width, height) = self.size.get();
-        pointer.press_at((range.place(value, width, thumb), height / 2.0));
+        pointer.press_at((range.place(value, width, thumb), height / 2.0))
     }
 
     /// None if they are not drawn one by one.

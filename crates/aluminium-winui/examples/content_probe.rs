@@ -116,6 +116,7 @@ mod probe {
             "label-copy" => review_cases::label_copy(),
             "label-middle" => review_cases::label_middle(),
             "surface" => surface_cases::pointer(),
+            "surface-value" => press_cases::value(),
             "surface-stays" => press_cases::stays(),
             "listen" => state_cases::listen(),
             "surface-up" => press_cases::up(),
@@ -138,7 +139,7 @@ mod probe {
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);

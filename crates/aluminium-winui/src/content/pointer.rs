@@ -66,7 +66,8 @@ pub(super) fn pressed(
     }
 }
 
-fn is_held(content: &WinUiContent, window: WindowId) -> bool {
+/// Whether the user holds a press on a surface or a shape in `window`.
+pub(super) fn is_held(content: &WinUiContent, window: WindowId) -> bool {
     // It asks nothing of XAML.
     let widgets = content.widgets.borrow();
     let mut all = widgets.values().filter(|widget| widget.window == window);

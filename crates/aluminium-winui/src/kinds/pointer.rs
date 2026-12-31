@@ -12,9 +12,9 @@
 //! anything there.
 //!
 //! **A click is decided late.** The app hears of the release first, and what it
-//! does then may take the widget from under the pointer. So a release over it is
-//! queued as a `Release`, with its place on the screen, and the host looks
-//! again when its turn comes.
+//! does then may take the widget from under the pointer, or bring it there. So
+//! the end of a press that can be a click is queued as a `Release`, with its
+//! place on the screen, and the host looks when its turn comes.
 //!
 //! While one button is down XAML tells of another only as a move, and of the
 //! first one's release too: what is down is read from every event.
@@ -76,7 +76,7 @@ struct Held {
     at: (f32, f32),
 }
 
-/// The queue's word for a release over widget `id` that may be a click, at a
+/// The queue's word for the end of a press on widget `id` that may be a click, at a
 /// place on the screen, in pixels. In the queue it is an `Up` of no button, which
 /// nothing else is; it is never told.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -211,14 +211,19 @@ impl Pointer {
         (self.tell)(Event::AccessibilityAdjusted { id, value });
     }
 
-    /// As a press at `at`, and its end.
-    pub fn press_at(&self, at: (f32, f32)) {
+    /// As a press at `at`, and its end. `false`: not while the user holds
+    /// another in the window.
+    pub fn press_at(&self, at: (f32, f32)) -> bool {
+        if self.tell.is_press_held() {
+            return false;
+        }
         if self.mask.get().contains(PointerMask::PRESS) {
             for phase in [PointerPhase::Down, PointerPhase::Up] {
                 let button = Some(PointerButton::Primary);
                 self.send(phase, at, button, Modifiers::NONE, 1);
             }
         }
+        true
     }
 
     /// A press of it is not over.
@@ -447,10 +452,10 @@ impl Pointer {
             let (button, modifiers) = (Some(held.button), modifiers(&events)?);
             self.send(PointerPhase::Up, at, button, modifiers, held.count);
         }
-        if held.clicks && self.clickable.get() && self.enabled.get() && (self.is_on)(at) {
-            match self.tell.on_screen(args) {
-                Some(at) => (self.tell)(Release { id: self.id, at }.into()),
-                None => self.click(),
+        if held.clicks {
+            // Without a place nobody can say that it was on the widget.
+            if let Some(at) = self.tell.on_screen(args) {
+                (self.tell)(Release { id: self.id, at }.into());
             }
         }
         Ok(())

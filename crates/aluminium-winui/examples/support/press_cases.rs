@@ -13,7 +13,8 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, PT_TOUCH,
+    DispatchMessageW, PeekMessageW, SetWindowPos, TranslateMessage, MSG, PM_REMOVE, PT_TOUCH,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
 use super::surface_cases::{beat, clicked, press, told, RED, WHITE};
@@ -27,7 +28,20 @@ const MOVES: u32 = 1;
 const HIDES: u32 = 2;
 const ENDS: u32 = 3;
 const AROUND_HIDES: u32 = 4;
+const WINDOW_MOVES: u32 = 5;
 const RESET: u32 = 9;
+
+/// Our window `by` to the right.
+fn move_window(by: i32) {
+    let hwnd = window("Content").unwrap();
+    let mut rect = RECT::default();
+    // SAFETY: plain calls on a window of ours.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, rect.left + by, rect.top, 0, 0, flags);
+    }
+}
 
 fn changes_on_the_up() -> View {
     let up = signal(STAYS);
@@ -46,7 +60,11 @@ fn changes_on_the_up() -> View {
             .on_pointer_events(PointerMask::PRESS, move |e| {
                 told("pad")(e);
                 if format!("{:?}", e.phase) == "Up" {
-                    up.set(THEN.load(Ordering::SeqCst));
+                    let then = THEN.load(Ordering::SeqCst);
+                    if then == WINDOW_MOVES {
+                        move_window(100);
+                    }
+                    up.set(then);
                 }
             })
             .on_click(clicked("pad"))
@@ -73,22 +91,32 @@ fn changes_on_the_up() -> View {
 pub fn up() {
     let window = Window::new("Content", changes_on_the_up).size(420.0, 420.0);
     let done = run(App::new().window(window), WinUiBackend::new(), |d| {
-        for (what, then) in [
-            ("it stays", STAYS),
-            ("it moves away", MOVES),
-            ("it is hidden", HIDES),
-            ("it is taken away", ENDS),
-            ("what it is in is hidden", AROUND_HIDES),
+        // Where the button goes up, and whether that is a click.
+        for (what, then, to, clicks) in [
+            ("it stays", STAYS, 30, true),
+            ("it moves away", MOVES, 30, false),
+            ("it is hidden", HIDES, 30, false),
+            ("it is taken away", ENDS, 30, false),
+            ("what it is in is hidden", AROUND_HIDES, 30, false),
+            ("the window moves away", WINDOW_MOVES, 30, false),
+            ("it stays, and the pointer has left it", STAYS, 130, false),
+            ("it comes under the pointer", MOVES, 130, true),
         ] {
             THEN.store(then, Ordering::SeqCst);
             // Not a double click.
             std::thread::sleep(Duration::from_millis(700));
             let at = d.mark();
-            let pad = d.at("pad", 30.0, 30.0);
-            press(pad);
+            press(d.at("pad", 30.0, 30.0));
+            if to != 30 {
+                desk::move_to(d.at("pad", 30.0, 80.0));
+                beat();
+                desk::move_to(d.at("pad", 30.0, to.into()));
+                beat();
+            }
             desk::release();
-            let mut lines = vec!["pad Down 30,30 Primary x1", "pad Up 30,30 Primary x1"];
-            if then == STAYS {
+            let ended = format!("pad Up 30,{to} Primary x1");
+            let mut lines = vec!["pad Down 30,30 Primary x1", &ended];
+            if clicks {
                 lines.push("clicked pad");
             }
             d.told(what, at, &lines);
@@ -96,6 +124,10 @@ pub fn up() {
                 let at = d.mark();
                 THEN.store(RESET, Ordering::SeqCst);
                 d.told("and back", at, &["again"]);
+            }
+            if then == WINDOW_MOVES {
+                move_window(-100);
+                d.settle();
             }
         }
     });
@@ -315,6 +347,79 @@ pub fn stays() {
                 d.click("keys");
             }
         }
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// A drawn slider, and a surface beside it.
+fn slides() -> View {
+    let at = signal(2.0);
+    Column::new()
+        .gap(20.0)
+        .padding(20.0)
+        .child(
+            Surface::new()
+                .width(100.0)
+                .height(60.0)
+                .background(RED)
+                .on_pointer_events(PointerMask::PRESS, told("card"))
+                .test_id("card"),
+        )
+        .child(
+            Slider::new(0.0, 10.0)
+                .control_style(ControlStyle::Themed)
+                .step(1.0)
+                .value(move || at.get())
+                .on_change(move |to| {
+                    say(format!("slider {to}"));
+                    at.set(to);
+                })
+                .width(200.0)
+                .test_id("slider"),
+        )
+        .into()
+}
+
+/// Another program sets a drawn slider, which hears that as a press: not while
+/// the user holds one in the window.
+pub fn value() {
+    let window = Window::new("Content", slides).size(420.0, 420.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        // SAFETY: a UI Automation client.
+        let set = |to: f64| unsafe { d.range("slider").SetValue(to) };
+        // Of the slider itself: at its value, and another.
+        let middle = |d: &Driver| {
+            let rect = d.rect("slider");
+            POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            }
+        };
+        for (what, place, begins, ends) in [
+            (
+                "a press beside it",
+                d.at("card", 30.0, 30.0),
+                &["card Down 30,30 Primary x1"][..],
+                &["card Up 30,30 Primary x1"][..],
+            ),
+            ("a press on it", middle(d), &["slider 5"][..], &[][..]),
+        ] {
+            std::thread::sleep(Duration::from_millis(700));
+            let at = d.mark();
+            press(place);
+            d.told(what, at, begins);
+            let at = d.mark();
+            let done = set(8.0);
+            check("no other then, and it says so", done.is_err(), done);
+            d.told("the app hears of none", at, &[]);
+            let at = d.mark();
+            desk::release();
+            d.told("and it ends", at, ends);
+        }
+        let at = d.mark();
+        let done = set(8.0);
+        check("after it another program can", done.is_ok(), done);
+        d.told("and the app hears it", at, &["slider 8"]);
     });
     check("the app ends well", done.is_ok(), done);
 }
