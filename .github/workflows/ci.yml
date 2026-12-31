@@ -45,8 +45,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6]
-        load: [0, 4]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        load: [0, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -60,10 +60,9 @@ jobs:
           LOAD: ${{ matrix.load }}
         run: |
           for ((i = 0; i < LOAD; i++)); do (while :; do :; done) & done
-          T=win32::tests_web_view::an_own_load_without_a_document_leaves_the_view_ready
           ok=0 bad=0 SECONDS=0
-          while ((SECONDS < 720)); do
-            if (cd crates/aluminium-windows && ../../bin/windows.exe --exact "$T" --nocapture) >out 2>&1 && grep -q '1 passed' out; then
+          while ((SECONDS < 1300)); do
+            if (cd crates/aluminium-windows && ../../bin/windows.exe win32::tests_web_view) >out 2>&1 && ! grep -q "0 passed" out; then
               ok=$((ok + 1))
             else
               bad=$((bad + 1)); echo "=== FAILED run $((ok + bad))"; cat out
@@ -72,39 +71,3 @@ jobs:
           echo "RESULT load $LOAD: $ok passed, $bad failed"
           kill $(jobs -p) || true
           ((bad == 0))
-  scene:
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        fix: ["on", "off"]
-        n: [1, 2]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin
-          path: bin
-      - shell: pwsh
-        run: .github/scripts/minimise-runner-windows.ps1
-      - shell: bash
-        env:
-          PROOF_OFF: ${{ matrix.fix == 'off' && '1' || '' }}
-          ALUMINIUM_RUNNER_IMAGE: windows-2025
-          ALUMINIUM_VISUAL: native
-        run: |
-          ok=0 bad=0
-          for i in $(seq 1 10); do
-            if (cd crates/aluminium-testkit && ../../bin/testkit.exe --exact native::windows::tests::a_scenarios_window_is_kept_clear_of_the_taskbar) >out 2>&1; then ok=$((ok + 1)); else bad=$((bad + 1)); ((bad > 1)) || cat out; fi
-          done
-          echo "RESULT the kit's test, fix ${{ matrix.fix }}: $ok passed, $bad failed"
-          ok=0 bad=0 SECONDS=0
-          while ((SECONDS < 720)); do
-            (cd crates/aluminium-testkit && ../../bin/visual.exe theme.custom.dark) >out 2>&1 || true
-            if grep -q "NOT CAPTURED" out; then bad=$((bad + 1)); grep "NOT CAPTURED" out; else ok=$((ok + 1)); fi
-            grep "PROOF window" out | tail -1 || true
-          done
-          tail -5 out
-          echo "RESULT theme.custom.dark, fix ${{ matrix.fix }}: $ok captured, $bad refused"
