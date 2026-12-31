@@ -213,7 +213,7 @@ App::new()
   takes it; without one it stays a newline.
 
 Any widget can have a context menu, built when the user asks for it
-(secondary click, Control-click, the Menu key):
+(secondary click, Control-click, a finger's long press, the Menu key):
 
 ```rust
 Surface::new()

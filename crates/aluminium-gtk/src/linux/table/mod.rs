@@ -1635,7 +1635,7 @@ impl Table {
                 return glib::Propagation::Proceed;
             };
             match event.event_type() {
-                gtk4::gdk::EventType::ButtonPress => {
+                gtk4::gdk::EventType::ButtonPress | gtk4::gdk::EventType::TouchBegin => {
                     if let (Some((x, y)), Some(widget)) = (event.position(), controller.widget()) {
                         table.host_pressed(&widget, x, y);
                     }
@@ -1644,8 +1644,14 @@ impl Table {
                     table.host_released();
                     table.released(controller.widget(), event);
                 }
-                gtk4::gdk::EventType::TouchEnd => table.released(controller.widget(), event),
-                gtk4::gdk::EventType::TouchCancel => drop(table.let_go(event)),
+                gtk4::gdk::EventType::TouchEnd => {
+                    table.host_released();
+                    table.released(controller.widget(), event);
+                }
+                gtk4::gdk::EventType::TouchCancel => {
+                    table.host_released();
+                    drop(table.let_go(event));
+                }
                 _ => {}
             }
             glib::Propagation::Proceed
@@ -1732,6 +1738,50 @@ impl Table {
             }
         });
         view.add_controller(click);
+        // The menu of the row under a finger, as of a secondary click's.
+        let press = gtk4::GestureLongPress::new();
+        press.set_touch_only(true);
+        press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        press.connect_pressed(move |gesture, x, y| {
+            let table = weak.upgrade();
+            let menu = |t: &Rc<Self>| super::props::has_context_menu(t.root.upcast_ref());
+            if let Some(table) = table.filter(menu) {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                table.inner.borrow_mut().held = None;
+                table.ask_for_menu(x, y);
+            }
+        });
+        view.add_controller(press);
+    }
+
+    /// Ask the core for the menu of the row at `(x, y)` of the view.
+    fn ask_for_menu(&self, x: f64, y: f64) {
+        let Some(shared) = self.shared() else { return };
+        let index = self.row_at(x, y);
+        let view = view_widget(self);
+        let (revision, row) = {
+            let inner = self.inner.borrow();
+            (
+                inner.state.revision,
+                index.map(|i| RowRef::new(i, inner.state.row(i).map(|r| r.id))),
+            )
+        };
+        let point = view
+            .compute_point(&self.root, &gtk4::graphene::Point::new(x as f32, y as f32))
+            .unwrap_or_else(|| gtk4::graphene::Point::new(x as f32, y as f32));
+        let focused = view.has_focus() || view.focus_child().is_some();
+        self.inner.borrow_mut().focus_before_menu = Some(focused);
+        super::dispatch(
+            &shared,
+            Event::RowMenuRequested {
+                id: self.id,
+                revision,
+                row,
+                x: point.x(),
+                y: point.y(),
+            },
+        );
     }
 
     /// The row under `(x, y)` in the view's coordinates: its index, if a
@@ -1766,28 +1816,7 @@ impl Table {
         let index = self.row_at(x, y);
         let view = view_widget(self);
         if button == gtk4::gdk::BUTTON_SECONDARY {
-            let (revision, row) = {
-                let inner = self.inner.borrow();
-                (
-                    inner.state.revision,
-                    index.map(|i| RowRef::new(i, inner.state.row(i).map(|r| r.id))),
-                )
-            };
-            let point = view
-                .compute_point(&self.root, &gtk4::graphene::Point::new(x as f32, y as f32))
-                .unwrap_or_else(|| gtk4::graphene::Point::new(x as f32, y as f32));
-            let focused = view.has_focus() || view.focus_child().is_some();
-            self.inner.borrow_mut().focus_before_menu = Some(focused);
-            super::dispatch(
-                &shared,
-                Event::RowMenuRequested {
-                    id: self.id,
-                    revision,
-                    row,
-                    x: point.x(),
-                    y: point.y(),
-                },
-            );
+            self.ask_for_menu(x, y);
             return;
         }
         if button != gtk4::gdk::BUTTON_PRIMARY {

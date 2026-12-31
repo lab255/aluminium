@@ -98,6 +98,7 @@ mod status_item;
 mod status_popover;
 mod table;
 mod test_im;
+mod touch;
 mod waker;
 mod web_view;
 mod xtest;
@@ -1390,6 +1391,9 @@ fn create_window(
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
     pointer::watch_grab(shared, &window);
+    // (GTK asks the controller added last first: `pointer` begins the record of
+    // each input, which `touch` holds.)
+    touch::watch(shared, &window);
     pointer::watch_window(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);

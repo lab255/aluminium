@@ -47,6 +47,9 @@
 //! ([`watch_window`]) and handles the press for it, up to the release. A native
 //! control there cannot be handed a press: nothing comes of it.
 //!
+//! **Touch.** A finger comes another way, `touch.rs`, and to the same
+//! [`PointerState`]: a tap is the primary button's press and release.
+//!
 //! `Cursor` names a CSS cursor on the widget's native root, which GTK shows
 //! while the pointer is over it and, through the implicit grab, while it
 //! holds a capture.
@@ -72,6 +75,8 @@ struct Capture {
     clicks: u32,
     /// The last position reported (where a `Cancel` is reported).
     last: (f32, f32),
+    /// A finger's: it stands in for the primary button.
+    touch: bool,
 }
 
 /// The previous press, for click counting.
@@ -249,7 +254,7 @@ impl PointerState {
     /// subtracted in `f64`, so a whole-point position stays whole: going
     /// through `gtk_widget_compute_point`'s single-precision graphene
     /// transform would report 49.999996 for 50.
-    fn position(widget: &gtk4::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
+    pub(super) fn position(widget: &gtk4::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
         let native = widget.native()?;
         let (x, y) = event.position()?;
         let (dx, dy) = native.surface_transform();
@@ -312,49 +317,22 @@ impl PointerState {
                 let Some(input) = self.shared.upgrade().map(|s| s.held.input(widget)) else {
                     return glib::Propagation::Proceed;
                 };
-                let clicks = self.count_click(event.time(), x, y, button);
-                let at = (x as f32, y as f32);
-                self.capture.set(Some(Capture {
-                    button,
-                    clicks,
-                    last: at,
-                }));
-                self.input.replace(Some(input));
-                if mask.contains(PointerMask::PRESS) {
-                    self.report(PointerPhase::Down, at, Some(button), mods, clicks);
-                }
+                self.press((x, y), button, event.time(), mods, input);
                 glib::Propagation::Stop
             }
             gdk::EventType::MotionNotify => {
                 match self.capture.get() {
+                    // The finger's, not the mouse's.
+                    Some(capture) if capture.touch => glib::Propagation::Proceed,
                     Some(capture) if !button_held(event.modifier_state(), capture.button) => {
                         // The release went elsewhere (a control took the
                         // sequence): the capture cannot continue.
                         self.cancel_now();
                         glib::Propagation::Proceed
                     }
-                    Some(mut capture) => {
-                        if mask.contains(PointerMask::DRAG) {
-                            if let Some((x, y)) = Self::position(widget, event) {
-                                let at = (x as f32, y as f32);
-                                // A motion where the pointer already was is
-                                // no move. X delivers one at the press
-                                // position as the implicit grab begins (the
-                                // pointer's crossing into the grab), which
-                                // would be reported as a drag before any.
-                                if at == capture.last {
-                                    return glib::Propagation::Stop;
-                                }
-                                capture.last = at;
-                                self.capture.set(Some(capture));
-                                self.report(
-                                    PointerPhase::Move,
-                                    capture.last,
-                                    Some(capture.button),
-                                    mods,
-                                    0,
-                                );
-                            }
+                    Some(_) => {
+                        if let Some(at) = Self::position(widget, event) {
+                            self.moved(at, mods);
                         }
                         glib::Propagation::Stop
                     }
@@ -386,28 +364,10 @@ impl PointerState {
                     .downcast_ref::<gdk::ButtonEvent>()
                     .map(|e| e.button())
                     .unwrap_or(0);
-                if button != capture.button {
+                if button != capture.button || capture.touch {
                     return glib::Propagation::Stop;
                 }
-                self.capture.set(None);
-                let input = self.input.take();
-                let at = Self::position(widget, event)
-                    .map(|(x, y)| (x as f32, y as f32))
-                    .unwrap_or(capture.last);
-                if mask.contains(PointerMask::PRESS) {
-                    self.report(PointerPhase::Up, at, Some(button), mods, capture.clicks);
-                }
-                let inside = widget.contains(f64::from(at.0), f64::from(at.1));
-                if self.clickable.get()
-                    && button == gdk::BUTTON_PRIMARY
-                    && inside
-                    && !self.gone.get()
-                    && !input.is_some_and(|input| input.is_over())
-                {
-                    if let Some(shared) = self.shared.upgrade() {
-                        dispatch(&shared, Event::Clicked { id: self.id });
-                    }
-                }
+                self.release(widget, Self::position(widget, event), mods);
                 glib::Propagation::Stop
             }
             gdk::EventType::GrabBroken | gdk::EventType::TouchCancel => {
@@ -416,6 +376,77 @@ impl PointerState {
             }
             _ => glib::Propagation::Proceed,
         }
+    }
+
+    /// A press by `button`, or by a finger, at `(x, y)` begins a capture.
+    pub(super) fn press(
+        &self,
+        (x, y): (f64, f64),
+        button: u32,
+        time: u32,
+        mods: Modifiers,
+        input: Rc<Input>,
+    ) {
+        let clicks = self.count_click(time, x, y, button);
+        let at = (x as f32, y as f32);
+        self.capture.set(Some(Capture {
+            button,
+            clicks,
+            last: at,
+            touch: input.is_a_finger(),
+        }));
+        self.input.replace(Some(input));
+        if self.mask.get().contains(PointerMask::PRESS) {
+            self.report(PointerPhase::Down, at, Some(button), mods, clicks);
+        }
+    }
+
+    /// What was pressed moved to `(x, y)`.
+    pub(super) fn moved(&self, (x, y): (f64, f64), mods: Modifiers) {
+        let Some(mut capture) = self.capture.get() else {
+            return;
+        };
+        let at = (x as f32, y as f32);
+        // A motion where the pointer already was is no move. X delivers one
+        // at the press position as the implicit grab begins (the pointer's
+        // crossing into the grab), which would be reported as a drag before
+        // any.
+        if !self.drags() || at == capture.last {
+            return;
+        }
+        capture.last = at;
+        self.capture.set(Some(capture));
+        self.report(PointerPhase::Move, at, Some(capture.button), mods, 0);
+    }
+
+    /// What was pressed was let go, at `at`: the capture ends, with a click
+    /// where that was the primary button's over the widget.
+    pub(super) fn release(&self, widget: &gtk4::Widget, at: Option<(f64, f64)>, mods: Modifiers) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        let input = self.input.take();
+        let at = at.map_or(capture.last, |(x, y)| (x as f32, y as f32));
+        if self.mask.get().contains(PointerMask::PRESS) {
+            let button = Some(capture.button);
+            self.report(PointerPhase::Up, at, button, mods, capture.clicks);
+        }
+        let inside = widget.contains(f64::from(at.0), f64::from(at.1));
+        if self.clickable.get()
+            && capture.button == gdk::BUTTON_PRIMARY
+            && inside
+            && !self.gone.get()
+            && !input.is_some_and(|input| input.is_over())
+        {
+            if let Some(shared) = self.shared.upgrade() {
+                dispatch(&shared, Event::Clicked { id: self.id });
+            }
+        }
+    }
+
+    /// Whether it reports the moves of what was pressed.
+    pub(super) fn drags(&self) -> bool {
+        self.mask.get().contains(PointerMask::DRAG)
     }
 
     /// The click count of a press at `(x, y)`: one more than the previous
@@ -453,7 +484,7 @@ impl PointerState {
     }
 
     /// End the capture with `Cancel`, at once (outside batch application).
-    fn cancel_now(&self) {
+    pub(super) fn cancel_now(&self) {
         if let Some(capture) = self.capture.take() {
             if let Some(input) = self.input.take() {
                 input.over.set(true);
@@ -515,7 +546,7 @@ pub(crate) fn watch_grab(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) 
 }
 
 /// What a press is for ("Hit testing" in the contract).
-enum Taker {
+pub(super) enum Taker {
     /// A surface or shape that takes presses.
     Ours(WidgetId, gtk4::Widget),
     /// A native control: it has the press, and no other widget gets it.
@@ -606,6 +637,10 @@ impl Input {
     /// Whether `event` is of the button or the finger this is of.
     pub(super) fn is_of(&self, event: &gdk::Event) -> bool {
         self.by == Some(By::of(event))
+    }
+
+    fn is_a_finger(&self) -> bool {
+        matches!(self.by, Some(By::Finger(_)))
     }
 
     fn is_on_a_switch(&self) -> bool {
@@ -829,20 +864,53 @@ fn end_gestures(widget: &gtk4::Widget) {
 }
 
 /// A press the window handles for a surface or shape GTK did not send it to.
-struct HandedOn {
-    root: gtk4::Widget,
-    state: Rc<PointerState>,
+pub(super) struct HandedOn {
+    pub(super) root: gtk4::Widget,
+    pub(super) state: Rc<PointerState>,
+}
+
+impl HandedOn {
+    /// For the surface or shape `id` at `root`. With no pointer events, it
+    /// has a gesture for its clicks, which this stands in for.
+    pub(super) fn new(shared: &Rc<Shared>, id: WidgetId, root: gtk4::Widget) -> Self {
+        let own = {
+            let state = shared.state.borrow();
+            let own = state.widgets.get(&id).and_then(|e| e.pointer.as_ref());
+            own.map(|pointer| pointer.state.clone())
+        };
+        let clicks = || PointerState::new(shared, id, PointerMask::NONE, true);
+        let state = own.unwrap_or_else(clicks);
+        Self { root, state }
+    }
 }
 
 /// What the press `event` in `window` is for, if that is neither under the
 /// pointer for GTK nor around what is: GTK would send it past it. Or if it is
 /// disabled, wherever GTK would send it.
-fn let_through(
-    shared: &Rc<Shared>,
+fn let_through(shared: &Shared, window: &gtk4::Widget, event: &gdk::ButtonEvent) -> Option<Taker> {
+    let at = PointerState::position(window, event.upcast_ref())?;
+    let (picked, taker) = beneath(shared, window, at)?;
+    // The menu under the pointer opens, whatever is beneath.
+    let menu = |w: gtk4::Widget| super::props::has_context_menu(&w);
+    if event.button() == gdk::BUTTON_SECONDARY && around(&picked).any(menu) {
+        return None;
+    }
+    taker
+}
+
+/// `widget` and what it is in, from the inside out.
+pub(super) fn around(widget: &gtk4::Widget) -> impl Iterator<Item = gtk4::Widget> {
+    std::iter::successors(Some(widget.clone()), |w| w.parent())
+}
+
+/// What GTK sends a press at `(x, y)` of `window` to, and what the press is
+/// for if GTK would send it past that ([`let_through`]). `None` outside the
+/// app's content.
+pub(super) fn beneath(
+    shared: &Shared,
     window: &gtk4::Widget,
-    event: &gdk::ButtonEvent,
-) -> Option<Taker> {
-    let (x, y) = PointerState::position(window, event.upcast_ref())?;
+    (x, y): (f64, f64),
+) -> Option<(gtk4::Widget, Option<Taker>)> {
     let state = shared.state.borrow();
     let entry = state
         .windows
@@ -850,7 +918,7 @@ fn let_through(
         .find(|entry| entry.window.upcast_ref::<gtk4::Widget>() == window)?;
     let root = entry.root.upcast_ref::<gtk4::Widget>();
     let picked = window.pick(x, y, gtk4::PickFlags::DEFAULT)?;
-    let chain = || std::iter::successors(Some(picked.clone()), |w| w.parent());
+    let chain = || around(&picked);
     // Outside the content (a header bar, an alert), or on a widget the
     // backend put into a control: GTK's own.
     if !chain().any(|w| w == *root) {
@@ -866,17 +934,12 @@ fn let_through(
     if chain().any(|w| w.is::<gtk4::Scrollbar>() || divider(&w)) {
         return None;
     }
-    // The menu under the pointer opens, whatever is beneath.
-    if event.button() == gdk::BUTTON_SECONDARY
-        && chain().any(|w| super::props::has_context_menu(&w))
-    {
-        return None;
-    }
-    let taker = taker(&state, window, std::slice::from_ref(root), (x, y))?;
-    // One that is disabled and still sensitive (a cell the arrows reach) GTK
-    // would send its press.
-    let disabled = matches!(taker, Taker::Disabled(_));
-    (disabled || !chain().any(|w| w == *taker.root())).then_some(taker)
+    let taker = taker(&state, window, std::slice::from_ref(root), (x, y)).filter(|taker| {
+        // One that is disabled and still sensitive (a cell the arrows
+        // reach) GTK would send its press.
+        matches!(taker, Taker::Disabled(_)) || !chain().any(|w| w == *taker.root())
+    });
+    Some((picked, taker))
 }
 
 /// Handle the presses of `window` that GTK sends to a widget which lets them
@@ -925,20 +988,11 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
             Some(Taker::Control(_) | Taker::Disabled(_)) => return glib::Propagation::Stop,
             Some(Taker::Ours(id, root)) => (id, root),
         };
-        // With no pointer events, it has a gesture for its clicks, which
-        // this stands in for.
-        let state = {
-            let state = shared.state.borrow();
-            let own = state.widgets.get(&id).and_then(|e| e.pointer.as_ref());
-            own.map(|pointer| pointer.state.clone())
-        };
-        let clicks = || press.button() == gdk::BUTTON_PRIMARY;
-        let Some(state) = state
-            .or_else(|| clicks().then(|| PointerState::new(&shared, id, PointerMask::NONE, true)))
-        else {
+        let on = HandedOn::new(&shared, id, root);
+        let listens = on.state.mask.get() != PointerMask::NONE;
+        if !listens && press.button() != gdk::BUTTON_PRIMARY {
             return glib::Propagation::Proceed;
-        };
-        let on = HandedOn { root, state };
+        }
         let propagation = on.state.on_event(&on.root, event);
         keep(on);
         propagation

@@ -1938,6 +1938,30 @@ that widget until the `Up` of the same button:
   never reports `Clicked`, even if the surface is shown again before the
   release.
 
+**Touch.** A finger on what the backend takes presses for itself (surfaces,
+shapes, cell grids, and with them the lists, tables and sliders the core
+composes) follows one rule. A native control handles its own.
+
+* A *tap* is a press and a release of the primary button: `Down`, `Up` and
+  `Clicked`, by the same hit testing.
+* A *pan* that scrolls what the widget is in scrolls it, and is no press.
+  Where something scrolls, a press therefore waits until the finger has shown
+  what it does. It is reported, at the point where the finger came down, when
+  the finger lifts; when it moves in a direction nothing scrolls in, if the
+  widget takes drags (`DRAG`, a cell grid); or when it has been held still
+  for the platform's long press time and no context menu is there. Where
+  nothing scrolls, `Down` comes at once.
+* A *long press* opens the context menu where there is one, and is no press:
+  nothing is selected, activated or clicked when the finger lifts.
+* A press that was reported before a scroll or a menu takes the finger ends
+  with `Cancel`.
+* Only the first finger counts, and the mouse does nothing to its press.
+
+GTK sends fingers as events of their own, and the backend follows this rule
+(`touch.rs`). Windows turns a finger and a pen into mouse messages for a
+window that does not ask for them, a long press into a secondary click; the
+Win32 backend relies on that. A Mac has no touch screen.
+
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
 restores the platform's arrow. The core sends it only when the app set a

@@ -1099,6 +1099,12 @@ fn set_clickable(
         (true, None) => {
             let gesture = gtk4::GestureClick::new();
             gesture.set_button(gdk::BUTTON_PRIMARY);
+            // A finger's tap comes from `touch.rs`.
+            gesture.connect_begin(|gesture, finger| {
+                if finger.is_some() {
+                    gesture.set_state(gtk4::EventSequenceState::Denied);
+                }
+            });
             let weak = Rc::downgrade(shared);
             gesture.connect_released(move |gesture, _presses, x, y| {
                 let inside = gesture.widget().is_some_and(|widget| {
