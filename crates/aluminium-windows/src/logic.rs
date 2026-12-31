@@ -70,7 +70,7 @@ fn decimals(x: f64) -> usize {
 /// A `NumberInput` value range-clamped as the reference backend does
 /// (`f64::clamp` in `headless.rs`); a range with `max <= min` pins the value
 /// to `min` instead of panicking.
-pub(crate) fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
+pub fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
     if max > min {
         value.max(min).min(max)
     } else {
@@ -83,7 +83,7 @@ pub(crate) fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
 /// round-trip `Display` (no exponent form), so the text parses back to
 /// exactly the stored value: what is shown is what a commit keeps. Only
 /// negative zero is normalised (`0`).
-pub(crate) fn format_number(value: f64) -> String {
+pub fn format_number(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
     }
@@ -104,7 +104,7 @@ pub(crate) fn commit_number(value: f64, min: f64, max: f64) -> f64 {
 /// to the most decimals either operand has, which is exactly the decimal
 /// sum (0.2 + 0.1 gives 0.3, not 0.30000000000000004); it never moves a
 /// value onto the step grid (0.25 + 1 is 1.25, then clamped).
-pub(crate) fn step_number(value: f64, step: f64, delta: i32, min: f64, max: f64) -> f64 {
+pub fn step_number(value: f64, step: f64, delta: i32, min: f64, max: f64) -> f64 {
     let raw = value + f64::from(delta) * step;
     let digits = decimals(value).max(decimals(step));
     let denoised = if raw.is_finite() {

@@ -312,3 +312,17 @@ Microsoft.UI.Xaml.Automation.Peers.AutomationStructureChangeType
 Microsoft.UI.Xaml.Automation.Provider.IRawElementProviderSimple::{}
 Microsoft.UI.Xaml.Automation.ToggleState
 Microsoft.UI.Xaml.Automation.AutomationProperties::{GetAccessibilityView}
+// The other fields of one line. A number box has parts of its own, each with a
+// peer; it reads and writes numbers with a formatter of ours.
+Microsoft.UI.Xaml.Controls.Primitives.ButtonBase::{}
+Microsoft.UI.Xaml.UIElement::{PointerWheelChanged}
+Microsoft.UI.Input.PointerPointProperties::{MouseWheelDelta}
+Microsoft.UI.Xaml.Controls.Primitives.RepeatButton::{CreateInstance}
+Microsoft.UI.Xaml.Automation.Peers.PasswordBoxAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.NumberBoxAutomationPeer::{CreateInstance}
+Microsoft.UI.Xaml.Automation.Peers.RepeatButtonAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Controls.PasswordBox::{PasteFromClipboard,MaxLength}
+Microsoft.UI.Xaml.Controls.PasswordBoxPasswordChangingEventArgs::{IsContentChanging}
+Microsoft.UI.Xaml.Controls.Control::{IsTabStop}
+Windows.Globalization.NumberFormatting.INumberFormatter2
+Windows.Globalization.NumberFormatting.INumberParser

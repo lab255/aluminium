@@ -26,6 +26,8 @@ pub mod image;
 #[cfg(target_os = "windows")]
 pub mod label;
 #[cfg(target_os = "windows")]
+pub mod number_input;
+#[cfg(target_os = "windows")]
 pub mod pointer;
 pub(crate) mod presses;
 #[cfg(target_os = "windows")]
@@ -36,6 +38,8 @@ pub mod radio_group;
 pub mod ring;
 #[cfg(target_os = "windows")]
 pub mod scroll;
+#[cfg(target_os = "windows")]
+pub mod secure_input;
 #[cfg(target_os = "windows")]
 pub mod select;
 #[cfg(target_os = "windows")]
@@ -68,8 +72,8 @@ mod windows_only {
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, checkbox, divider, image, label, progress_bar, radio_group, scroll, select, shape,
-        slider, surface, switch, text_input,
+        button, checkbox, divider, image, label, number_input, progress_bar, radio_group, scroll,
+        secure_input, select, shape, slider, surface, switch, text_input,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -265,6 +269,11 @@ mod windows_only {
     /// What the host holds of a kind.
     pub trait Control {
         fn element(&self) -> Result<UIElement>;
+        /// The part of it that has the focus when it has: its element, but for
+        /// a control made of others.
+        fn focus_part(&self) -> Result<UIElement> {
+            self.element()
+        }
         /// A prop the kind does not know comes back.
         fn set(&self, prop: Prop) -> Result<Option<Prop>>;
         fn read(&self) -> Result<Read>;
@@ -278,6 +287,12 @@ mod windows_only {
         fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
             (!late).then_some(edit)
         }
+        /// The turn of a step up or down that it asked for with
+        /// `AccessibilityAdjusted`: what the core is told, from the value that
+        /// it has by now.
+        fn stepped(&self, _by: f64) -> Option<Event> {
+            None
+        }
         /// The core hears `event`, one of its own.
         fn told(&self, _event: &Event) {}
         /// The core does not hear of what the user changed, for a dialog came:
@@ -288,6 +303,12 @@ mod windows_only {
         /// Whether an input method has marked text in it, or just had: the
         /// focus is not told before that has ended for the core too.
         fn is_composing(&self) -> bool {
+            false
+        }
+        /// The focus has left it, or never was in it, and is about to be told:
+        /// tell what the user typed and has not confirmed. Whether there was
+        /// any.
+        fn leaving(&self) -> bool {
             false
         }
         /// A command of the Edit menu, for the control with the focus.
@@ -357,6 +378,8 @@ mod windows_only {
             WidgetKind::Slider => slider::make(id, tell)?.into(),
             WidgetKind::Select => select::make(id, tell)?.into(),
             WidgetKind::TextInput => text_input::make(id, tell)?.into(),
+            WidgetKind::SecureInput => secure_input::make(id, tell)?.into(),
+            WidgetKind::NumberInput => number_input::make(id, tell)?.into(),
             WidgetKind::ProgressBar => progress_bar::make()?.into(),
             WidgetKind::Scroll => scroll::make(tell)?.into(),
             WidgetKind::Image => image::make()?.into(),

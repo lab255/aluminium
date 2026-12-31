@@ -228,6 +228,17 @@ impl WinUiContent {
         texts.any(|(id, text)| Some(id) != focused && text.control.is_composing())
     }
 
+    /// Whether something typed was left behind in another widget than `focused`,
+    /// which tells it now: it comes before the focus.
+    fn is_left_typed(&self, focused: Option<WidgetId>) -> bool {
+        let left = self
+            .texts()
+            .into_iter()
+            .filter(|(id, _)| Some(*id) != focused);
+        // Each is asked, also after one that had something.
+        left.filter(|(_, text)| text.control.leaving()).count() > 0
+    }
+
     /// Scroll a widget into view, now or when what it is in is loaded. A later
     /// wish wins: where an earlier one would move the same view, it does not.
     fn show(&self, wish: Wish) -> crate::xaml::Result<()> {
@@ -438,6 +449,14 @@ impl Content for WinUiContent {
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
         ring::answered(self);
         let late = |id| self.is_late(began, id);
+        // A number field's step is a value only now: the app may have answered
+        // to what was typed before it.
+        if let Event::AccessibilityAdjusted { id, value } = event {
+            let widget = self.widget(id)?;
+            if widget.kind == WidgetKind::NumberInput {
+                return (!late(id)).then(|| widget.control.stepped(value))?;
+            }
+        }
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
@@ -659,7 +678,7 @@ impl Content for WinUiContent {
             Inside::Nothing => None,
             Inside::Else => return Err(InUse),
         };
-        if self.is_left_composing(now) {
+        if self.is_left_composing(now) || self.is_left_typed(now) {
             return Err(InUse);
         }
         Ok(now)

@@ -4,7 +4,7 @@
 // Windows' own names; and not each program asks for everything.
 #![allow(non_snake_case, dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aluminium_winui::xaml::local::OneThread;
@@ -62,6 +62,56 @@ interface_decl! {
 
 /// Told when the thread's text focus moves.
 struct Watcher(OneThread<Rc<dyn Fn()>>);
+
+/// Puts another context into a document that loses one.
+struct Again {
+    client: u32,
+    inside: OneThread<Cell<bool>>,
+}
+
+implement_decl! {
+    impl Again as Again_Impl: [IFocus]
+}
+
+impl IFocus_Impl for Again_Impl {
+    unsafe fn OnInitDocumentMgr(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    /// The last context of a document has gone.
+    unsafe fn OnUninitDocumentMgr(
+        &self,
+        document: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        if self.inside.get().replace(true) {
+            return windows_core::HRESULT(0);
+        }
+        let push = || -> windows::core::Result<()> {
+            // SAFETY: the document that is told of, alive for this call.
+            unsafe {
+                let document = ITfDocumentMgr::from_raw_borrowed(&document).ok_or(E_FAIL)?;
+                let (mut new, mut cookie) = (None, 0);
+                document.CreateContext(self.client, 0, None, &mut new, &mut cookie)?;
+                document.Push(new.as_ref().ok_or(E_FAIL)?)
+            }
+        };
+        println!("AGAIN {:?}", push());
+        self.inside.get().set(false);
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnSetFocus(
+        &self,
+        _: *mut core::ffi::c_void,
+        _: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnPushContext(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnPopContext(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+}
 
 implement_decl! {
     impl Watcher as Watcher_Impl: [IFocus]
@@ -404,6 +454,47 @@ impl Service {
         self.context().map_or(0, |c| c.as_raw() as usize)
     }
 
+    /// Whether an input method finds a context to write into: Windows has an
+    /// empty one of its own for a window without text.
+    pub fn is_open(&self) -> bool {
+        self.context().is_ok_and(|context| {
+            // SAFETY: plain calls on live objects.
+            let empty = unsafe {
+                context
+                    .cast::<ITfCompartmentMgr>()
+                    .and_then(|states| states.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT))
+                    .and_then(|state| state.GetValue())
+            };
+            !empty.is_ok_and(|value| i32::try_from(&value) == Ok(1))
+        })
+    }
+
+    /// A context more, in the document with the text focus.
+    pub fn push_now(&self) -> windows::core::Result<()> {
+        // SAFETY: plain calls on live objects; the out-values are valid.
+        unsafe {
+            let document = self.manager.GetFocus()?;
+            let (mut new, mut cookie) = (None, 0);
+            document.CreateContext(self.client, 0, None, &mut new, &mut cookie)?;
+            document.Push(new.as_ref().ok_or(E_FAIL)?)
+        }
+    }
+
+    /// From now on a context that is taken away is followed by another.
+    pub fn push_again(&self) -> windows::core::Result<()> {
+        let again = Again {
+            client: self.client,
+            inside: OneThread::new(Cell::new(false)),
+        };
+        let sink: windows::core::IUnknown = passed(IFocus::from(again));
+        // SAFETY: plain calls; the manager keeps the sink to the thread's end.
+        unsafe {
+            let source: ITfSource = self.manager.cast()?;
+            source.AdviseSink(&ITfThreadMgrEventSink::IID, &sink)?;
+        }
+        Ok(())
+    }
+
     /// Take the input context away from the field with the focus: the thread's
     /// text focus goes to a document without one.
     pub fn take_away(&self) -> windows::core::Result<()> {
@@ -424,7 +515,7 @@ impl Service {
         // SAFETY: plain calls; the manager keeps the sink to the thread's end.
         unsafe {
             let empty = self.manager.CreateDocumentMgr()?;
-            let (manager, inside) = (self.manager.clone(), std::cell::Cell::new(false));
+            let (manager, inside) = (self.manager.clone(), Cell::new(false));
             let look: Rc<dyn Fn()> = Rc::new(move || {
                 // Our own change is told too.
                 if inside.get() || !secret() {

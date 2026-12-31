@@ -5,13 +5,23 @@ Windows App SDK 2.7.2.
 
 ## 1. `PasswordBox` and input methods
 
-`SecureInput` is not there yet. Its field is to have no input method, as on the
-other platforms, and the backend has to see to that itself: when the thread's
-text focus moves (`ITfThreadMgrEventSink`) and XAML's focus is on a password
-field, and once more at the field's `GotFocus`, it takes the contexts off the
-field's document (`ITfDocumentMgr::Pop`). If one stays, the field takes no typed
-text and says so by name on stderr. Accents, dead keys, AltGr, characters
-outside the basic plane and Ctrl+V work without a context.
+The field has no input method, as on the other platforms, and the backend sees to
+that itself (`xaml/keep_out.rs`): when the thread's text focus moves
+(`ITfThreadMgrEventSink`) and XAML's focus is on a password field, and once more at
+the field's `GotFocus`, it takes the contexts off the field's document
+(`ITfDocumentMgr::Pop`). If one stays or comes back, the field takes no typed text
+from then on and says so by name on stderr; what another program sets counts still.
+And whatever brought it: what is typed while the document has a context is not
+taken, and the context goes. Accents, dead keys, AltGr, characters outside the basic
+plane and Ctrl+V work without a context.
+
+UI Automation gets the password's value pattern from our own peer, as a text field's:
+it can be set while nothing blocks the field, and never read.
+
+**Not tried:** no real input method has run against the finished field. The cases use
+text contexts of their own (`content_probe secure`, `secure-refused`): the field has
+none as it gets the focus, takes nothing that is typed into one, and refuses typed
+text if one comes back. The field is not called finished before a real one was tried.
 
 An app's write while the field has the focus puts the caret at the start.
 
@@ -439,3 +449,21 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   `TextBlock` answers for it by itself.
 - In a password field an app's write puts the caret at the start (section 1).
 - Text services (input methods) are kept out of password fields (section 1).
+
+## 7. `NumberInput`
+
+- **The steps are ours**, as the contract has a step go on from what the app makes of
+  a number that was typed. The control's `SmallChange` and `LargeChange` are 0. An
+  arrow, a key or the wheel tells what was typed, and queues an
+  `AccessibilityAdjusted` with the number of steps, which nobody else hears of: as
+  its turn comes `Control::stepped` makes a value of it, from the one the core has
+  then. If a dialog came in between there is no step. While a later value of the
+  user's is queued an app's write is held back, so a step before that value goes on
+  from what was typed, also if the app clamped it; the later value wins. UI
+  Automation is told the app's step and ten times that.
+- **What was typed is told before the focus** (`Control::leaving`): the control's own
+  look at its text comes later than ours, and finds nothing to do.
+- **A value of another program's** counts at once, also in the text part and while an
+  input method composes there; the draft does not then.
+- Numbers are read and written by a formatter of ours, as plain decimals in every
+  country.

@@ -14236,6 +14236,31 @@ pub struct INumberBox_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    INumberBoxAutomationPeer,
+    INumberBoxAutomationPeer_Vtbl,
+    0x235befeb_6c98_5d35_a2e7_001eae342509
+);
+#[repr(C)]
+pub struct INumberBoxAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    INumberBoxAutomationPeerFactory,
+    INumberBoxAutomationPeerFactory_Vtbl,
+    0x659719ac_4405_58f4_bde2_ef61dfe64c21
+);
+#[repr(C)]
+pub struct INumberBoxAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstance: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     INumberBoxFactory,
     INumberBoxFactory_Vtbl,
     0x6b81f3cb_45a4_5d19_9bbb_a9fe4656ac4d
@@ -14288,16 +14313,324 @@ pub struct INumberBoxValueChangedEventArgs_Vtbl {
 windows_core::imp::define_winrt_interface!(
     INumberFormatter2,
     INumberFormatter2_Vtbl,
-    0xd4a8c1f0_80d0_4b0d_a89e_882c1e8f8310
+    0xd4a8c1f0_80d0_4b0d_a89e_882c1e8f8310,
+    b"Windows.Globalization.NumberFormatting.INumberFormatter2"
 );
 windows_core::imp::interface_hierarchy!(
     INumberFormatter2,
     windows_core::IUnknown,
     windows_core::IInspectable
 );
+impl INumberFormatter2 {
+    pub fn FormatInt(&self, value: i64) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FormatInt)(
+                windows_core::Interface::as_raw(self),
+                value,
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn FormatUInt(&self, value: u64) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FormatUInt)(
+                windows_core::Interface::as_raw(self),
+                value,
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn FormatDouble(&self, value: f64) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FormatDouble)(
+                windows_core::Interface::as_raw(self),
+                value,
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+}
+impl windows_core::RuntimeName for INumberFormatter2 {
+    const NAME: &'static str = "Windows.Globalization.NumberFormatting.INumberFormatter2";
+}
+pub trait INumberFormatter2_Impl: windows_core::IUnknownImpl {
+    fn FormatInt(&self, value: i64) -> windows_core::Result<windows_core::HSTRING>;
+    fn FormatUInt(&self, value: u64) -> windows_core::Result<windows_core::HSTRING>;
+    fn FormatDouble(&self, value: f64) -> windows_core::Result<windows_core::HSTRING>;
+}
+impl INumberFormatter2_Vtbl {
+    pub const fn new<Identity: INumberFormatter2_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn FormatInt<
+            Identity: INumberFormatter2_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            value: i64,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberFormatter2_Impl::FormatInt(this, value) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn FormatUInt<
+            Identity: INumberFormatter2_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            value: u64,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberFormatter2_Impl::FormatUInt(this, value) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn FormatDouble<
+            Identity: INumberFormatter2_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            value: f64,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberFormatter2_Impl::FormatDouble(this, value) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            FormatInt: FormatInt::<Identity, OFFSET>,
+            FormatUInt: FormatUInt::<Identity, OFFSET>,
+            FormatDouble: FormatDouble::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<INumberFormatter2 as windows_core::Interface>::IID
+    }
+}
 #[repr(C)]
 pub struct INumberFormatter2_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+    pub FormatInt: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i64,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FormatUInt: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u64,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FormatDouble: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        f64,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    INumberParser,
+    INumberParser_Vtbl,
+    0xe6659412_4a13_4a53_83a1_392fbe4cff9f,
+    b"Windows.Globalization.NumberFormatting.INumberParser"
+);
+windows_core::imp::interface_hierarchy!(
+    INumberParser,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl INumberParser {
+    pub fn ParseInt(&self, text: &str) -> windows_core::Result<i64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ParseInt)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(text)),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+            .and_then(|r__: windows_reference::IReference<i64>| r__.Value())
+        }
+    }
+    pub fn ParseUInt(&self, text: &str) -> windows_core::Result<u64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ParseUInt)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(text)),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+            .and_then(|r__: windows_reference::IReference<u64>| r__.Value())
+        }
+    }
+    pub fn ParseDouble(&self, text: &str) -> windows_core::Result<f64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ParseDouble)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(text)),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+            .and_then(|r__: windows_reference::IReference<f64>| r__.Value())
+        }
+    }
+}
+impl windows_core::RuntimeName for INumberParser {
+    const NAME: &'static str = "Windows.Globalization.NumberFormatting.INumberParser";
+}
+pub trait INumberParser_Impl: windows_core::IUnknownImpl {
+    fn ParseInt(
+        &self,
+        text: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_reference::IReference<i64>>;
+    fn ParseUInt(
+        &self,
+        text: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_reference::IReference<u64>>;
+    fn ParseDouble(
+        &self,
+        text: &windows_core::HSTRING,
+    ) -> windows_core::Result<windows_reference::IReference<f64>>;
+}
+impl INumberParser_Vtbl {
+    pub const fn new<Identity: INumberParser_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn ParseInt<Identity: INumberParser_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            text: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberParser_Impl::ParseInt(this, &*(&raw const text).cast()) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn ParseUInt<Identity: INumberParser_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            text: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberParser_Impl::ParseUInt(this, &*(&raw const text).cast()) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn ParseDouble<Identity: INumberParser_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            text: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match INumberParser_Impl::ParseDouble(this, &*(&raw const text).cast()) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            ParseInt: ParseInt::<Identity, OFFSET>,
+            ParseUInt: ParseUInt::<Identity, OFFSET>,
+            ParseDouble: ParseDouble::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<INumberParser as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct INumberParser_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ParseInt: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ParseUInt: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ParseDouble: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IOutputStream,
@@ -14468,6 +14801,25 @@ impl IPasswordBox {
             .ok()
         }
     }
+    pub fn MaxLength(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).MaxLength)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetMaxLength(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetMaxLength)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
     pub fn PlaceholderText(&self) -> windows_core::Result<String> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -14575,6 +14927,14 @@ impl IPasswordBox {
                 .ok()
         }
     }
+    pub fn PasteFromClipboard(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).PasteFromClipboard)(
+                windows_core::Interface::as_raw(self),
+            )
+            .ok()
+        }
+    }
 }
 #[repr(C)]
 pub struct IPasswordBox_Vtbl {
@@ -14593,8 +14953,10 @@ pub struct IPasswordBox_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
     pub SetIsPasswordRevealButtonEnabled:
         unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
-    MaxLength: usize,
-    SetMaxLength: usize,
+    pub MaxLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetMaxLength:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
     Header: usize,
     SetHeader: usize,
     HeaderTemplate: usize,
@@ -14647,15 +15009,56 @@ pub struct IPasswordBox_Vtbl {
     pub RemovePasswordChanging:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     pub SelectAll: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub PasteFromClipboard:
+        unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IPasswordBoxAutomationPeer,
+    IPasswordBoxAutomationPeer_Vtbl,
+    0x49b18dba_fa3b_5106_a1e8_1aaa3d24d5e1
+);
+#[repr(C)]
+pub struct IPasswordBoxAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IPasswordBoxAutomationPeerFactory,
+    IPasswordBoxAutomationPeerFactory_Vtbl,
+    0x7b0d5cba_c5b3_553e_989a_a10ee04144af
+);
+#[repr(C)]
+pub struct IPasswordBoxAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstanceWithOwner: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IPasswordBoxPasswordChangingEventArgs,
     IPasswordBoxPasswordChangingEventArgs_Vtbl,
     0x9a2f3b79_c00c_5d27_bb67_92cab3db0477
 );
+impl IPasswordBoxPasswordChangingEventArgs {
+    pub fn IsContentChanging(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsContentChanging)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
 #[repr(C)]
 pub struct IPasswordBoxPasswordChangingEventArgs_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+    pub IsContentChanging:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IPath,
@@ -14856,6 +15259,16 @@ impl IPointerPointProperties {
             .map(|| result__)
         }
     }
+    pub fn MouseWheelDelta(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).MouseWheelDelta)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
     pub fn PointerUpdateKind(&self) -> windows_core::Result<PointerUpdateKind> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -14888,7 +15301,8 @@ pub struct IPointerPointProperties_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
     pub IsXButton2Pressed:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
-    MouseWheelDelta: usize,
+    pub MouseWheelDelta:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
     Orientation: usize,
     pub PointerUpdateKind: unsafe extern "system" fn(
         *mut core::ffi::c_void,
@@ -16218,6 +16632,40 @@ pub struct IRectangleGeometry_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
     pub Rect: unsafe extern "system" fn(*mut core::ffi::c_void, *mut Rect) -> windows_core::HRESULT,
     pub SetRect: unsafe extern "system" fn(*mut core::ffi::c_void, Rect) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IRepeatButton,
+    IRepeatButton_Vtbl,
+    0x97f4c728_4a94_56b5_91e4_e7c6f6a1251a
+);
+#[repr(C)]
+pub struct IRepeatButton_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IRepeatButtonAutomationPeer,
+    IRepeatButtonAutomationPeer_Vtbl,
+    0xe42a7cc2_ace8_56eb_9967_9b7fd157c37f
+);
+#[repr(C)]
+pub struct IRepeatButtonAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IRepeatButtonAutomationPeerFactory,
+    IRepeatButtonAutomationPeerFactory_Vtbl,
+    0x0fad55a4_1c62_595e_a189_bb43a219c699
+);
+#[repr(C)]
+pub struct IRepeatButtonAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstanceWithOwner: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IResourceContext,
@@ -20847,6 +21295,40 @@ impl IUIElement {
             ))
         }
     }
+    pub fn PointerWheelChanged<F>(
+        &self,
+        handler: F,
+    ) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(
+                windows_core::Ref<windows_core::IInspectable>,
+                windows_core::Ref<PointerRoutedEventArgs>,
+            ) + Send
+            + Sync
+            + 'static,
+    {
+        let handler: PointerEventHandler = {
+            let com = windows_core::imp::DelegateBox::<PointerEventHandler, F>::new(
+                &PointerEventHandlerBox::<F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).PointerWheelChanged)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemovePointerWheelChanged,
+            ))
+        }
+    }
     pub fn Tapped<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
     where
         F: Fn(
@@ -21305,8 +21787,13 @@ pub struct IUIElement_Vtbl {
     ) -> windows_core::HRESULT,
     pub RemovePointerCanceled:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
-    PointerWheelChanged: usize,
-    RemovePointerWheelChanged: usize,
+    pub PointerWheelChanged: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemovePointerWheelChanged:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     pub Tapped: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -24587,6 +25074,74 @@ impl windows_core::RuntimeName for NumberBox {
 unsafe impl Send for NumberBox {}
 unsafe impl Sync for NumberBox {}
 #[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NumberBoxAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    NumberBoxAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    NumberBoxAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl NumberBoxAutomationPeer {
+    pub fn CreateInstance_compose<P0, T>(owner: P0, compose: T) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<NumberBox>,
+        T: windows_core::Compose,
+    {
+        Self::INumberBoxAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstance)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn INumberBoxAutomationPeerFactory<
+        R,
+        F: FnOnce(&INumberBoxAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            NumberBoxAutomationPeer,
+            INumberBoxAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for NumberBoxAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, INumberBoxAutomationPeer>();
+}
+unsafe impl windows_core::Interface for NumberBoxAutomationPeer {
+    type Vtable = <INumberBoxAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <INumberBoxAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for NumberBoxAutomationPeer {
+    type Target = INumberBoxAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for NumberBoxAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.NumberBoxAutomationPeer";
+}
+unsafe impl Send for NumberBoxAutomationPeer {}
+unsafe impl Sync for NumberBoxAutomationPeer {}
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NumberBoxSpinButtonPlacementMode(pub i32);
 impl NumberBoxSpinButtonPlacementMode {
@@ -24773,6 +25328,77 @@ impl windows_core::RuntimeName for PasswordBox {
 }
 unsafe impl Send for PasswordBox {}
 unsafe impl Sync for PasswordBox {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PasswordBoxAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    PasswordBoxAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    PasswordBoxAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl PasswordBoxAutomationPeer {
+    pub fn CreateInstanceWithOwner_compose<P0, T>(
+        owner: P0,
+        compose: T,
+    ) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<PasswordBox>,
+        T: windows_core::Compose,
+    {
+        Self::IPasswordBoxAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstanceWithOwner)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn IPasswordBoxAutomationPeerFactory<
+        R,
+        F: FnOnce(&IPasswordBoxAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            PasswordBoxAutomationPeer,
+            IPasswordBoxAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for PasswordBoxAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IPasswordBoxAutomationPeer>();
+}
+unsafe impl windows_core::Interface for PasswordBoxAutomationPeer {
+    type Vtable = <IPasswordBoxAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IPasswordBoxAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for PasswordBoxAutomationPeer {
+    type Target = IPasswordBoxAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for PasswordBoxAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.PasswordBoxAutomationPeer";
+}
+unsafe impl Send for PasswordBoxAutomationPeer {}
+unsafe impl Sync for PasswordBoxAutomationPeer {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PasswordBoxPasswordChangingEventArgs(windows_core::IUnknown);
@@ -25828,6 +26454,132 @@ impl windows_core::RuntimeName for RectangleGeometry {
 }
 unsafe impl Send for RectangleGeometry {}
 unsafe impl Sync for RectangleGeometry {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepeatButton(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    RepeatButton,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    RepeatButton,
+    ButtonBase,
+    ContentControl,
+    Control,
+    FrameworkElement,
+    UIElement,
+    DependencyObject
+);
+impl RepeatButton {
+    pub fn new() -> windows_core::Result<Self> {
+        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+    }
+    fn IActivationFactory<
+        R,
+        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            RepeatButton,
+            windows_core::imp::IGenericFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for RepeatButton {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IRepeatButton>();
+}
+unsafe impl windows_core::Interface for RepeatButton {
+    type Vtable = <IRepeatButton as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IRepeatButton as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for RepeatButton {
+    type Target = IRepeatButton;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for RepeatButton {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.Primitives.RepeatButton";
+}
+unsafe impl Send for RepeatButton {}
+unsafe impl Sync for RepeatButton {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepeatButtonAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    RepeatButtonAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    RepeatButtonAutomationPeer,
+    ButtonBaseAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl RepeatButtonAutomationPeer {
+    pub fn CreateInstanceWithOwner_compose<P0, T>(
+        owner: P0,
+        compose: T,
+    ) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<RepeatButton>,
+        T: windows_core::Compose,
+    {
+        Self::IRepeatButtonAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstanceWithOwner)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn IRepeatButtonAutomationPeerFactory<
+        R,
+        F: FnOnce(&IRepeatButtonAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            RepeatButtonAutomationPeer,
+            IRepeatButtonAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for RepeatButtonAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IRepeatButtonAutomationPeer>();
+}
+unsafe impl windows_core::Interface for RepeatButtonAutomationPeer {
+    type Vtable = <IRepeatButtonAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IRepeatButtonAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for RepeatButtonAutomationPeer {
+    type Target = IRepeatButtonAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for RepeatButtonAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.RepeatButtonAutomationPeer";
+}
+unsafe impl Send for RepeatButtonAutomationPeer {}
+unsafe impl Sync for RepeatButtonAutomationPeer {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceContext(windows_core::IUnknown);

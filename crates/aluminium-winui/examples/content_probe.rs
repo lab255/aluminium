@@ -23,6 +23,7 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod ends_cases;
+    mod field_cases;
     mod kinds_cases;
     mod late_cases;
     mod press_cases;
@@ -109,6 +110,11 @@ mod probe {
             "scroll-start" => scroll_cases::at_start(),
             "text" => text_cases::text(),
             "text-compose" => text_cases::composed(),
+            "secure" => field_cases::secure(),
+            "secure-refused" => field_cases::refused(),
+            "number" => field_cases::number(),
+            "number-steps" => field_cases::steps(),
+            "fields-asked" => field_cases::asked(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),

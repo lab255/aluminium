@@ -52,7 +52,8 @@ pub(super) struct Widget {
 
 impl Widget {
     pub(super) fn focus(&self, shell: &Shell, state: FocusState) -> Result<Focused> {
-        let moved = self.element.cast::<IUIElement>()?.Focus(state)?;
+        let part = self.control.focus_part()?.cast::<IUIElement>()?;
+        let moved = part.Focus(state)?;
         Ok(match moved || self.is_loaded(shell)? {
             true => Focused::Moved,
             false => Focused::NotNow,
@@ -78,7 +79,8 @@ impl Widget {
     }
 
     pub(super) fn is_focused_by_pointer(&self) -> bool {
-        let state = (self.element.cast::<IUIElement>()).and_then(|ui| ui.FocusState());
+        let part = self.control.focus_part();
+        let state = part.and_then(|part| part.cast::<IUIElement>()?.FocusState());
         state == Ok(FocusState::Pointer)
     }
 }
@@ -291,7 +293,10 @@ pub(super) fn used(event: &Event) -> Option<WidgetId> {
 
 /// Whether the user can type into a `kind`.
 fn takes_text(kind: WidgetKind) -> bool {
-    kind == WidgetKind::TextInput
+    matches!(
+        kind,
+        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput
+    )
 }
 
 /// The system's colours in `window` once more.

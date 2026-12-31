@@ -35,7 +35,7 @@ use super::palette::Palette;
 use super::state::Shared;
 use super::util::key;
 /// The colour of a focus ring without a keyline.
-pub use crate::logic::readable_on;
+pub use crate::logic::{clamp_range, format_number, readable_on, step_number};
 /// The contract's table of who takes a key, and the buttons one clicks: the
 /// same for every content.
 pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, KeyButton};

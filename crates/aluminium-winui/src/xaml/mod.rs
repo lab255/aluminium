@@ -8,6 +8,7 @@ pub(crate) mod cursor;
 mod dialog;
 pub(crate) mod fade;
 pub mod host;
+pub(crate) mod keep_out;
 pub mod local;
 mod menus;
 pub(crate) mod panel;
