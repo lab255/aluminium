@@ -18,7 +18,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::cells::CellWidth;
@@ -32,6 +31,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::harness::Case;
+
+#[path = "../../../aluminium-core/tests/common/held_lock.rs"]
+mod held_lock;
+use held_lock::{Answers, LockHolder};
 
 #[allow(dead_code)]
 pub const CASES: &[Case] = &[
@@ -990,7 +993,7 @@ fn a11y_is_a_terminal_whose_text_caret_and_selection_agree_with_cell_text() {
 
 /// The GTK sequence of §6.8 — the text, the caret offset and the
 /// selection over AT-SPI — while a writer on another thread holds the
-/// grid's lock for 200 ms: each answer comes within 20 ms, from the
+/// grid's lock until all have answered: each comes within 20 ms, from the
 /// published text.
 fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     let mut w = writer(6);
@@ -1000,17 +1003,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     // A screen reader's client: connected to the bus, the terminal's
     // object found, once and outside the timing.
     let client = w.driver.cells_atspi_client(w.id).unwrap();
-    let (locked, wait) = mpsc::channel();
-    let sender = w.sender.clone();
-    let writer = std::thread::spawn(move || {
-        sender.update(|f| {
-            locked.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
-            f.put(0, 30, "late", CellStyle::new());
-        });
-    });
-    wait.recv().unwrap();
-    let held = Instant::now();
+    let writer = LockHolder::hold(w.sender.clone(), 0, 30);
     let timed = |what: &str, f: &mut dyn FnMut()| {
         let start = Instant::now();
         f();
@@ -1028,12 +1021,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
         }),
         timed("selection", &mut || selection = client_selection(&client)),
     ];
-    assert!(
-        held.elapsed() < Duration::from_millis(200),
-        "the sequence ran while the lock was held ({:?})",
-        held.elapsed()
-    );
-    writer.join().unwrap();
+    writer.let_go("the sequence");
     // Each number is the client's whole query: two D-Bus hops (through the
     // accessibility bus) and GTK's answer, while the writer holds the lock.
     for (what, took) in ["text", "caret offset", "selection"].iter().zip(took) {
@@ -1110,57 +1098,28 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     assert_eq!(whole.chars().count(), count);
     drop(whole);
     let client = driver.cells_atspi_client(id).unwrap();
-    let mut worst: std::collections::BTreeMap<&str, Duration> = Default::default();
+    let mut answers = Answers::default();
     for round in 0..3 {
         handle.update(|f| write(f, 1));
         driver.pump(SETTLE);
-        let s = sender.clone();
-        let (locked, wait) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            s.update(|f| {
-                locked.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(400));
-                f.put(0, 0, "late", CellStyle::new());
-            });
-        });
-        wait.recv().unwrap();
-        let held = Instant::now();
-        // `tries` asks a query that many times and keeps the quickest: an
-        // AT-SPI query is a D-Bus round trip through two processes, and on
-        // a loaded host one of them is sometimes not scheduled for a few
-        // milliseconds. The quickest of three is what the query costs; a
-        // query that is slow (one that read the history) is slow every time.
-        let mut time = |what: &'static str, tries: u32, f: &mut dyn FnMut()| {
-            let mut took = Duration::MAX;
-            for _ in 0..tries {
-                let start = Instant::now();
-                f();
-                took = took.min(start.elapsed());
-            }
-            let w = worst.entry(what).or_default();
-            *w = (*w).max(took);
-        };
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         // In the backend: the first query builds the text, so it is asked
         // once.
-        time(
-            "backend: whole text, length, caret, selection",
-            1,
-            &mut || {
-                let (text, count, _, _) = driver.cells_accessible_text(id).unwrap();
-                assert_eq!(text.len(), count);
-            },
-        );
-        time("AT-SPI: number of characters", 3, &mut || {
+        answers.time("backend: whole text, length, caret, selection", 1, || {
+            let (text, count, _, _) = driver.cells_accessible_text(id).unwrap();
+            assert_eq!(text.len(), count);
+        });
+        answers.time("AT-SPI: number of characters", 3, || {
             assert_eq!(client_int(&client, "CharacterCount"), 10_024 * 201 - 1);
         });
-        time("AT-SPI: string for a range", 3, &mut || {
+        answers.time("AT-SPI: string for a range", 3, || {
             let middle: i32 = 10_024 * 201 / 2;
             let reply = client
                 .text("GetText", Some(&(middle, middle + 200).to_variant()))
                 .unwrap();
             assert_eq!(reply.child_value(0).get::<String>().unwrap().len(), 200);
         });
-        time("AT-SPI: caret offset", 3, &mut || {
+        answers.time("AT-SPI: caret offset", 3, || {
             let _ = client_int(&client, "CaretOffset");
         });
         let start = Instant::now();
@@ -1170,20 +1129,10 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
             text.len() / 1_000_000,
             start.elapsed()
         );
-        assert!(
-            held.elapsed() < Duration::from_millis(400),
-            "round {round} ran while the lock was held ({:?})",
-            held.elapsed()
-        );
-        writer.join().unwrap();
+        writer.let_go(&format!("a query of round {round}"));
     }
-    println!("a11y, full history, worst of 3 rounds: {worst:?}");
-    for (what, took) in &worst {
-        assert!(
-            *took < Duration::from_millis(20),
-            "{what} took {took:?} while the writer held the lock"
-        );
-    }
+    // It had 20 ms by the clock before; its work still has.
+    answers.check(Duration::from_millis(20));
 }
 
 /// Appliance's repro (#141) over AT-SPI: an 84-column grid, a 100-digit

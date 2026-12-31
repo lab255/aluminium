@@ -2,6 +2,23 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## A `CellGrid` keeps the size it is given
+
+A grid without a fixed number of `columns` and `rows` fills its column or row.
+It did so even with a size of its own: with `height: 100` in a column that had
+400 points left, it was 400 high. Now the size that the app says wins, in Rust,
+TypeScript and React, and the grid fills only the direction for which the app
+said none. `grow` still wins over a size.
+
+A grid that has a size and got more than that is now smaller. To have it fill as
+before, take the size away, or make it a minimum:
+
+```rust
+CellGrid::new(&screen).min_height(100.0)
+```
+
+In TypeScript that is `minHeight: 100`.
+
 ## Rows of a `RowStore` that read a signal
 
 In TypeScript, when a list or table is made anew round the same `RowStore` with
