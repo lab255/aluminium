@@ -9,8 +9,8 @@
 //! messages, rectangles, ids and protocol values cross.
 //!
 //! The content is chosen when the session starts and stays until its end.
-//! [`Win32Content`](super::content::Win32Content) draws the widgets with
-//! common controls and its own painting.
+//! `Win32Content` (`content.rs`) draws the widgets with common controls and
+//! its own painting.
 //!
 //! **When.** The calls come from the loop, or from the procedure of a window
 //! of the shell's, inside whatever Windows is doing. Where one may come while
