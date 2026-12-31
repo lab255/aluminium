@@ -2,7 +2,7 @@
 import { createElement as h, StrictMode, useRef, useState } from 'react';
 import { __coverage } from '@able.online/aluminium';
 import * as ui from '@able.online/aluminium-react';
-import { log, offer, params, untilCollected } from './tools.mjs';
+import { log, offer, params, turn, untilCollected } from './tools.mjs';
 
 const { flushSync, run, signal } = ui;
 const { Image, Shape, TextArea } = ui;
@@ -51,7 +51,7 @@ const scenes = {
     api.renders = async (count) => {
       for (let i = 0; i < count; i++) {
         flushSync(() => setN((n) => n + 1));
-        if (i % 50 === 49) await new Promise((done) => setImmediate(done));
+        if (i % 50 === 49) await turn();
       }
     };
     const onPointer = () => {};

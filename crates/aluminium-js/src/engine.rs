@@ -432,6 +432,20 @@ impl ScriptRuntime {
     #[doc(hidden)]
     pub fn collect_and_eval(&self, source: &str) -> Result<String, String> {
         self.engine._runtime.run_gc();
+        self.eval(source)
+    }
+
+    /// Bytes that the runtime's live objects take, after a collection. For
+    /// tests, as [`ScriptRuntime::collect_and_eval`].
+    #[doc(hidden)]
+    pub fn collected_bytes(&self) -> i64 {
+        self.engine._runtime.run_gc();
+        self.engine._runtime.memory_usage().memory_used_size
+    }
+
+    /// [`ScriptRuntime::collect_and_eval`] without the collection.
+    #[doc(hidden)]
+    pub fn eval(&self, source: &str) -> Result<String, String> {
         self.engine.with_js(|ctx| {
             ctx.eval::<rquickjs::Coerced<String>, _>(source)
                 .map(|text| text.0)
@@ -711,6 +725,8 @@ impl Engine {
             },
             AluLoader {
                 dev: Some(dev.clone()),
+                #[cfg(feature = "react")]
+                development: true,
             },
         );
         let of = Rc::downgrade(&dev);
@@ -1058,6 +1074,22 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
     let core = UiCore::new(App::new());
     load(engine, core, path)
+}
+
+/// [`load_app`] with React's development build, which else only dev mode has:
+/// for the tests of React apps, which count what it does twice.
+#[doc(hidden)]
+#[cfg(all(feature = "dev", feature = "react"))]
+pub fn load_app_with_development_react(path: &Path) -> Result<ScriptApp, AluError> {
+    let engine = Engine::new()?;
+    engine._runtime.set_loader(
+        AluResolver::default(),
+        AluLoader {
+            dev: None,
+            development: true,
+        },
+    );
+    load(engine, UiCore::new(App::new()), path)
 }
 
 /// [`load_app`] with the dev mode that `make` gives for the app's core. The
@@ -1543,6 +1575,9 @@ fn builtin(name: &str) -> Option<&'static str> {
 struct AluLoader {
     #[cfg(feature = "dev")]
     dev: Option<Rc<Dev>>,
+    /// Whether React is its development build.
+    #[cfg(all(feature = "dev", feature = "react"))]
+    development: bool,
 }
 
 impl Loader for AluLoader {
@@ -1558,10 +1593,10 @@ impl Loader for AluLoader {
         #[cfg(feature = "react")]
         {
             #[cfg(feature = "dev")]
-            let dev = self.dev.is_some();
+            let development = self.development;
             #[cfg(not(feature = "dev"))]
-            let dev = false;
-            if let Some(source) = react::source(name, dev) {
+            let development = false;
+            if let Some(source) = react::source(name, development) {
                 return Module::declare(ctx.clone(), name, source);
             }
         }

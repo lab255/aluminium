@@ -59,6 +59,12 @@ const WITHIN = {
   'json-escape-simd': ['sonic-rs, in json-escape-simd (Apache-2.0)', () => join(root, 'packages/scripts/licenses/sonic-rs.txt')], // in `alu`
 };
 
+/** React, which `aluminium-js` has in it (react-bundle.mjs): the package's notices name what is theirs, with one text. */
+function react() {
+  const [, names, text] = /\n\n((?:\* .*\n)+)\n(MIT License\n[^]*)/.exec(read(join(root, 'packages/aluminium-react/THIRD_PARTY_NOTICES.md')));
+  return [text, names.trim().split('\n').map((line) => `${line.slice(2)} (MIT)`)];
+}
+
 /** The compiled libraries below `dir`. */
 export function compiled(dir) {
   return readdirSync(dir, { recursive: true }).map((path) => path.replaceAll('\\', '/')).filter((path) => /\.(lib|a|dll|dylib|so(\.\d+)*|o|obj)$/i.test(path));
@@ -168,6 +174,7 @@ export function notices(crate, triple) {
     const p = packages.get(id);
     if (!p) throw new Error(`cargo metadata does not know ${id}`);
     const dir = dirname(p.manifest_path);
+    if (p.name === 'aluminium-js') byText.set(...react());
     // Our own code is under the package's own LICENSE.
     if (dir.startsWith(join(root, 'crates'))) continue;
     let found = texts(dir, p.license, p.license_file);

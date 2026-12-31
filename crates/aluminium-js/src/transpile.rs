@@ -44,8 +44,9 @@ pub(crate) fn transpile_mapped(source: &str, file: &Path) -> Result<(String, Lin
 
 /// What a file gets that tells React of its components (Fast Refresh).
 pub(crate) struct Refresh {
-    /// The code at its end, which defines `$RefreshReg$` and `$RefreshSig$`.
-    pub tail: String,
+    /// Given the compiled code, what comes at its end: the definitions of
+    /// `$RefreshReg$` and `$RefreshSig$`.
+    pub tail: Box<dyn Fn(&str) -> String>,
 }
 
 /// [`transpile_mapped`], with the calls that tell React of the file's
@@ -123,7 +124,8 @@ fn transpile(
     });
     let mut code = generated.code;
     if let Some(refresh) = refresh {
-        code.push_str(&refresh.tail);
+        let tail = (refresh.tail)(&code);
+        code.push_str(&tail);
     }
     Ok((code, map))
 }
@@ -145,10 +147,10 @@ fn render_diagnostics<'d>(
 ) -> String {
     let mut lines = Vec::new();
     for diagnostic in errors {
-        let location = diagnostic
-            .labels
-            .as_slice()
-            .first()
+        // Of a name that is declared twice, the second place is the wrong one.
+        let labels = diagnostic.labels.as_slice();
+        let twice = diagnostic.message.contains("already been declared");
+        let location = if twice { labels.last() } else { labels.first() }
             .map(|label| line_col(source, label.offset() as usize));
         let head = match location {
             Some((line, col)) => format!("{}:{line}:{col}", file.display()),

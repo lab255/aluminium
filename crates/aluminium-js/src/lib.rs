@@ -39,6 +39,9 @@ mod transpile;
 #[cfg(feature = "dev")]
 pub use dev::load_app_dev;
 #[doc(hidden)]
+#[cfg(all(feature = "dev", feature = "react"))]
+pub use engine::load_app_with_development_react;
+#[doc(hidden)]
 pub use engine::thread_timer_usage;
 pub use engine::{build_app, load_app, ErrorLog, ScriptApp, ScriptCore, ScriptRuntime, ScriptUi};
 pub use transpile::{transpile_path, transpile_source};

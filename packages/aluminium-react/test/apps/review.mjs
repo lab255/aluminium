@@ -33,7 +33,7 @@ function Slow() {
   api.state = () => s;
   if (blocks.current) {
     blocks.current = false;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    for (const end = Date.now() + 300; Date.now() < end; );
   }
   return h(TextInput, {
     a11yLabel: 'slow',

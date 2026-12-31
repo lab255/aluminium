@@ -1,5 +1,5 @@
 // Suspense, errors, what is refused before the core hears of it, and what is held after teardown.
-import { assert, labelled, open, queued, shown, sound, test, texts, until, widgets } from './kit.mjs';
+import { assert, labelled, open, shown, sound, test, texts, TWICE, until, widgets } from './kit.mjs';
 
 test('4: nothing is held after teardown, in the binding or in the core', async () => {
   for (const app of ['counter.mjs', 'editor.mjs', 'form.mjs', 'lab.mjs?scene=mixed']) {
@@ -16,7 +16,7 @@ test('4: nothing is held after teardown, in the binding or in the core', async (
 
 test('4: an effect\'s clean-up runs when the app ends', async () => {
   const s = await open('lab.mjs?scene=effects');
-  const twice = ['+inner', '+app', '-app', '-inner', '+inner', '+app']; // StrictMode
+  const twice = ['+inner', '+app', '-app', '-inner', '+inner', '+app'].slice(0, TWICE === 2 ? 6 : 2); // StrictMode
   assert.deepEqual((await s.app('log')).sort(), [...twice].sort());
   await s.app('clearLog');
   const { held, log } = await s.close();
@@ -112,6 +112,6 @@ test('Activity hides and shows with its effects ended and started; a ViewTransit
 
 test('a ref of a fragment is refused in words', async () => {
   const s = await open('lab.mjs?scene=newer&what=fragment');
-  assert.equal(s.errors, 2); // StrictMode sets refs twice
+  assert.equal(s.errors, TWICE); // StrictMode sets refs twice
   assert.deepEqual(widgets(s), [], 'as React does with an error that no boundary takes');
 });

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { assert, click, labelled, open, queued, shown, sound, test, texts, type, until, widgets } from './kit.mjs';
+import { assert, click, labelled, open, queued, shown, sound, test, texts, TWICE, type, until, widgets } from './kit.mjs';
 
 const scene = (name) => open(`package.mjs?scene=${name}`);
 const told = (session) => session.app('log');
@@ -97,7 +97,7 @@ test('a dialog goes with the component that shows it, and is there from the firs
   const t = await scene('dialogs&open');
   const { held, log } = await t.close();
   assert.equal(held.nodes, 0);
-  assert.equal(log.filter((l) => l === '-in it').length, 2, 'once by StrictMode, once for good');
+  assert.equal(log.filter((l) => l === '-in it').length, TWICE, 'once by StrictMode, once for good');
 });
 
 test('a portal: into the children of a component, into a slot, from one to the other', async () => {

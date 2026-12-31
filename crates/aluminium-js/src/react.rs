@@ -104,8 +104,8 @@ pub(crate) fn resolve(base: &str, name: &str) -> Option<Result<String, String>> 
             _ => None,
         };
     }
-    if name.starts_with("react/") {
-        return Some(Err(format!("'react' has no '{}' here", &name[6..])));
+    if let Some(file) = name.strip_prefix("react/") {
+        return Some(Err(format!("'react' has no '{file}' here")));
     }
     if let (Some(inside), Some(file)) = (inside, name.strip_prefix("./")) {
         let ours = inside.starts_with("ours/");
@@ -118,6 +118,8 @@ pub(crate) fn resolve(base: &str, name: &str) -> Option<Result<String, String>> 
 pub(crate) fn source(name: &str, dev: bool) -> Option<&'static str> {
     let name = name.strip_prefix(PLACE)?;
     let _ = dev;
+    #[cfg(test)]
+    tests::LOADED.with_borrow_mut(|all| all.push(name.to_string()));
     if let Some(file) = name.strip_prefix("ours/") {
         #[cfg(feature = "dev")]
         if let (true, Some(source)) = (dev, find(&PACKAGE_DEV, file)) {
@@ -140,20 +142,25 @@ pub(crate) fn source(name: &str, dev: bool) -> Option<&'static str> {
 /// one that has none. By the same rules as `host/jsx.js` of the package.
 #[cfg(feature = "dev")]
 pub(crate) fn refresh(path: &str, mark: u64, source: &str) -> Option<Refresh> {
-    let names = names_react(source);
     let jsx = path.ends_with(".tsx") || path.ends_with(".jsx");
-    if !names && !jsx && !calls_a_hook(source) {
+    if !jsx && !names_react(source) && !calls_a_hook(source) {
         return None;
     }
-    let from = if names || jsx { "now" } else { "late" };
     let id = serde_json::Value::from(format!("{path} "));
-    // At the end, so that every line stays where the map has it.
-    let tail = format!(
-        "\nimport {{ register as $AluRegister$, sign as $AluSign$ }} from \"{PLACE}{from}.js\";\
-         \nfunction $RefreshSig$() {{ return $AluSign$({mark}); }}\
-         \nfunction $RefreshReg$(type, id) {{ $AluRegister$(type, {id} + id, {mark}); }}\n"
-    );
-    Some(Refresh { tail })
+    let tail = move |code: &str| {
+        // JSX names React once it is compiled. What does not is perhaps none
+        // of it, and does not load it.
+        let from = if names_react(code) { "now" } else { "late" };
+        // At the end, so that every line stays where the map has it.
+        format!(
+            "\nimport {{ register as $AluRegister$, sign as $AluSign$ }} from \"{PLACE}{from}.js\";\
+             \nfunction $RefreshSig$() {{ return $AluSign$({mark}); }}\
+             \nfunction $RefreshReg$(type, id) {{ $AluRegister$(type, {id} + id, {mark}); }}\n"
+        )
+    };
+    Some(Refresh {
+        tail: Box::new(tail),
+    })
 }
 
 /// Whether a module name in quotes is React's or ours.
@@ -187,4 +194,180 @@ fn calls_a_hook(source: &str) -> bool {
 /// For an import that is found nowhere: what there is.
 pub(crate) fn known() -> String {
     format!("'{PACKAGE}', 'react' and '{OURS}'")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{load_app, ScriptApp, ScriptUi};
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    thread_local! {
+        /// The modules of React that were read, on this thread.
+        pub(super) static LOADED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A directory of a test's own, removed at its end.
+    struct Project(PathBuf);
+
+    impl Project {
+        fn new(name: &str, files: &[(&str, &str)]) -> Project {
+            let root =
+                std::env::temp_dir().join(format!("alu react {} {name}", std::process::id()));
+            for (path, text) in files {
+                let file = root.join(path);
+                std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+                std::fs::write(file, text).expect("a file");
+            }
+            Project(root)
+        }
+        fn load(&self) -> Result<ScriptApp, String> {
+            LOADED.take();
+            load_app(&self.0.join("app.tsx")).map_err(|e| e.to_string())
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn texts(ui: &ScriptUi) -> Vec<String> {
+        let dump = aluminium_capi::driver::dump(ui);
+        let widgets = dump["widgets"].as_array().expect("widgets").iter();
+        widgets
+            .filter_map(|w| w["text"].as_str())
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    const COUNTER: &str = "import { useState, version } from 'react';
+import { Button, run, Text, VStack } from '@able.online/aluminium-react';
+function Counter() {
+  const [n, setN] = useState(0);
+  return <VStack><Text>{`${version.split('.')[0]}: ${n}`}</Text><Button label=\"add\" onInvoke={() => setN(n + 1)} /></VStack>;
+}
+run({ title: 'Counter' }, <Counter />);
+";
+
+    #[test]
+    fn an_app_of_react_runs_with_the_production_build() {
+        let app = Project::new("runs", &[("app.tsx", COUNTER)]);
+        let script = app.load().expect("it loads");
+        let mut ui = script.app.headless();
+        assert_eq!(texts(&ui), ["19: 0", "add"]);
+        ui.click("add");
+        assert_eq!(texts(&ui), ["19: 1", "add"]);
+        assert_eq!(script.errors.messages(), [""; 0]);
+        let development = script
+            .runtime
+            .eval("String(Object.getOwnPropertyNames(globalThis).filter((n) => /react/i.test(n)))");
+        assert_eq!(development.as_deref(), Ok(""), "nothing global");
+        let loaded = LOADED.take();
+        assert!(loaded.contains(&"vendor.js".into()), "{loaded:?}");
+        assert!(!loaded.contains(&"ours/refresh.js".into()), "{loaded:?}");
+    }
+
+    #[test]
+    fn an_app_without_react_reads_nothing_of_it() {
+        let signals = "import { run, Text } from '@able.online/aluminium';
+const useThing = () => 'signals';
+run({ title: 'S' }, () => Text(useThing()));
+";
+        let app = Project::new("without", &[("app.tsx", signals)]);
+        let ui = app.load().expect("it loads").app.headless();
+        assert_eq!(texts(&ui), ["signals"]);
+        assert_eq!(LOADED.take(), [""; 0]);
+
+        #[cfg(feature = "dev")]
+        {
+            let session = aluminium_capi::dev::DevSession::new(Default::default());
+            let script = crate::load_app_dev(&app.0.join("app.tsx"), &session).expect("dev mode");
+            assert_eq!(texts(&script.app.headless()), ["signals"]);
+            // `useThing` looks like a hook. That costs it one small module, and no React.
+            assert_eq!(LOADED.take(), ["late.js"]);
+        }
+    }
+
+    #[test]
+    fn the_react_of_a_node_modules_is_not_a_second_one() {
+        let other = "throw new Error('the other React');";
+        let package = "{ \"type\": \"module\", \"main\": \"index.js\" }";
+        let app = Project::new(
+            "one",
+            &[
+                ("app.tsx", COUNTER),
+                ("node_modules/react/index.js", other),
+                ("node_modules/react/package.json", package),
+                ("node_modules/react/jsx-runtime.js", other),
+                ("node_modules/@able.online/aluminium-react/index.js", other),
+                (
+                    "node_modules/@able.online/aluminium-react/package.json",
+                    package,
+                ),
+            ],
+        );
+        let ui = app.load().expect("it loads").app.headless();
+        assert_eq!(texts(&ui), ["19: 0", "add"]);
+        assert_eq!(
+            LOADED.take().iter().filter(|m| *m == "vendor.js").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn what_is_not_there_is_named() {
+        for (name, says) in [
+            ("react/compiler-runtime", "'react' has no 'compiler-runtime' here"),
+            (
+                "@able.online/aluminium-react/renderer.js",
+                "'@able.online/aluminium-react' has no '/renderer.js'",
+            ),
+            (
+                "jotai",
+                "only '@able.online/aluminium', 'react' and '@able.online/aluminium-react' and relative",
+            ),
+            ("react-reconciler", "only '@able.online/aluminium', 'react'"),
+        ] {
+            let app = Project::new("missing", &[("app.tsx", &format!("import '{name}';\n"))]);
+            let said = app.load().err().expect("it does not load");
+            assert!(said.contains(says), "{name}: {said}");
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_file_of_react_is_known_by_its_imports_its_name_or_its_hooks() {
+        let marked = |path: &str, source: &str| {
+            let refresh = super::refresh(path, 3, source)?;
+            let file = std::path::Path::new(path);
+            let code = crate::transpile::transpile_for(source, file, Some(&refresh));
+            Some(code.expect("it compiles").0.contains("/now.js"))
+        };
+        // Some(true): with React. Some(false): only once that is there.
+        for with in [
+            ("a.js", "import { useState } from 'react';"),
+            ("a.js", "import \"react/jsx-runtime\";"),
+            (
+                "a.js",
+                "import * as all from '@able.online/aluminium-react';",
+            ),
+            ("a.tsx", "export const a = <b />;"),
+        ] {
+            assert_eq!(marked(with.0, with.1), Some(true), "{with:?}");
+        }
+        assert_eq!(marked("a.tsx", "export const a = 1;"), Some(false));
+        assert_eq!(marked("a.ts", "const n = useCount<number>(1)"), Some(false));
+        for plain in [
+            "from 'react-query'",
+            "reuseState(1)",
+            "used(1)",
+            "const useX = 1",
+            "'reactive'",
+        ] {
+            assert_eq!(marked("a.js", plain), None, "{plain}");
+        }
+    }
 }
