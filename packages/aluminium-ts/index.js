@@ -52,7 +52,7 @@ import {
 import { schema } from './schema.js';
 import * as shell from './shell.js';
 import { heldCells } from './rows.js';
-import { cellInput, isNodeTimer, nodeTimer } from './cells.js';
+import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
@@ -266,6 +266,26 @@ function themeLength(v) {
   );
 }
 
+/** A length for every edge, for each, or `[horizontal, vertical]`: an array
+ *  is always the pair, whose lengths can be `[name, factor]`. */
+function themeInsets(v, what) {
+  if (Array.isArray(v)) {
+    if (v.length !== 2) throw new ViewError(`${what}: an array is [horizontal, vertical], got ${JSON.stringify(v)}`);
+    const [horizontal, vertical] = v;
+    v = { left: horizontal, top: vertical, right: horizontal, bottom: vertical };
+  }
+  if (typeof v !== 'object') return { Length: themeLength(v) };
+  const edges = Object.entries(v).filter(([, length]) => length !== undefined && length !== null);
+  return {
+    Record: edges.map(([edge, length]) => {
+      if (!EDGES.includes(edge)) throw new ViewError(`${what} has no edge '${edge}': expected ${EDGES.join(', ')}`);
+      return [edge, { Length: themeLength(length) }];
+    }),
+  };
+}
+
+const EDGES = ['left', 'top', 'right', 'bottom'];
+
 function num(v, what) {
   if (typeof v !== 'number' || Number.isNaN(v)) throw new ViewError(`${what} must be a number, got ${JSON.stringify(v)}`);
   return v;
@@ -291,11 +311,28 @@ const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
 /** The bit of the platform's main modifier: Command on a Mac, or Control. */
 const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
+/** Without the spaces, tabs and line ends around it: no other white space
+ *  goes from a shortcut (`trim()` would take more than the core does). */
+const trimKeys = (text) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+
+/** A key by the core's rule (`tree/composite/keys.rs`), with its tables. */
 function wireKey(key) {
-  if (typeof key === 'string' && [...key].length === 1) return { Character: key };
-  const f = /^[fF](\d{1,2})$/.exec(String(key));
-  if (f) return { F: Number(f[1]) };
-  return wireEnum('Key', key, 'key');
+  const given = String(key);
+  const name = trimKeys(given);
+  if (given !== '' && name === '') return 'Space';
+  const text = name.toLowerCase();
+  if ([...name].length === 1) {
+    // As the core has it: in its small form, the first character of a longer one.
+    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text][0] };
+  }
+  const f = /^f(\d+)$/.exec(text);
+  if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };
+  const bare = text.replace(/-/g, '');
+  if (Object.hasOwn(schema.shortcuts.keys, bare)) return schema.shortcuts.keys[bare];
+  const names = variantsOf('Key').filter((n) => n !== 'Character' && n !== 'F').map((n) => `'${apiName(n)}'`);
+  throw new ViewError(
+    `invalid key ${JSON.stringify(key)}: expected a character, 'plus', 'F1' to 'F${schema.shortcuts.functionKeys}' or one of ${names.join(', ')}`,
+  );
 }
 
 function modifierBits(mods) {
@@ -1852,6 +1889,10 @@ const specs = new Map();
 function specOf(name) {
   let spec = specs.get(name);
   if (spec) return spec;
+  if (Object.hasOwn(BUILDERS, name)) {
+    specs.set(name, (spec = plainSpec(name)));
+    return spec;
+  }
   const kind = schema.composites.find((c) => c.name === name);
   if (!kind) throw new Error(`aluminium: the core has no composite kind '${name}'`);
   const props = new Map(kind.props.map((p) => [p.name, p]));
@@ -1893,6 +1934,100 @@ function specOf(name) {
   };
   specs.set(name, spec);
   return spec;
+}
+
+// The views that are builders here and components in React (`__renderer` only).
+// The core has no composite kind for them, so what one takes is written down
+// here: that which the core sends to it (docs/BACKEND_CONTRACT.md). The
+// builder's method of a prop checks and converts it.
+
+/** The props of any of them, beside those that a component takes: `[method,
+ *  wire name]`, and what the core has where the prop is not given. A prop
+ *  without that cannot be taken back: it takes another node. */
+const PLAIN_PROPS = {
+  contextMenu: ['contextMenu', 'ContextMenu', false], // `true`: the platform's own
+  cursor: ['cursor', 'Cursor', 'Default'],
+};
+const BUILDERS = {
+  TextArea: {
+    builder: 'textArea',
+    props: {
+      text: ['text', 'Text', ''],
+      enabled: ['enabled', 'Enabled', true],
+      borderless: ['borderless', 'Borderless', false],
+      scrollBars: ['scrollBars', 'ScrollBars', 'Auto'],
+      tabKey: ['tabKey', 'TextTabKey', 'MovesFocus'],
+      controlSize: ['controlSize', 'ControlSize'],
+      fontSize: ['fontSize', 'FontSize'],
+      fontFamily: ['fontFamily', 'FontFamily'],
+      figures: ['figures', 'Figures', 'Proportional'],
+    },
+    events: ['TextChanged', 'FocusChanged'],
+  },
+  Image: {
+    builder: 'image',
+    props: {
+      src: ['src', 'Source'],
+      symbol: ['symbol', 'Symbol'],
+      fit: ['fit', 'Fit', 'Contain'],
+      tint: ['tint', 'ImageTint'],
+      a11yRole: ['accessibilityRole', 'AccessibilityRole'],
+    },
+    events: [],
+    given(props) {
+      if ((props.src === undefined) === (props.symbol === undefined)) throw new ViewError("ui.Image() needs a 'src' or a 'symbol', and not both");
+      return props;
+    },
+  },
+  Shape: {
+    builder: 'shape',
+    props: {
+      path: ['path', 'Path'],
+      fill: ['fill', 'Fill', null],
+      stroke: ['stroke', 'Stroke', null],
+      gradient: ['gradient', 'Gradient', null],
+      opacity: ['opacity', 'Opacity', 1],
+      pointerEvents: ['pointerEvents', 'PointerEvents', 0],
+    },
+    needs: 'path',
+    events: ['Pointer'],
+    // As `onPointer()` of the builder.
+    given: (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } }),
+  },
+};
+/** By event: the handler and the mask bit. */
+const EVENTS = { ...schema.handlers, FocusChanged: { handler: 'onFocus', mask: 'FOCUS' }, Pointer: { handler: 'onPointer', mask: 'POINTER' } };
+
+function plainSpec(name) {
+  const { builder, props: own, events, needs, given } = BUILDERS[name];
+  const props = new Map();
+  for (const [prop, [method, wire, ...unset]] of Object.entries({ ...own, ...PLAIN_PROPS })) {
+    const convert = (value, what) => {
+      if (prop === 'text') return { Text: value === null ? '' : String(value) };
+      if (value === null && unset[0] !== null) throw new ViewError(`${what} must not be null`);
+      return { [wire]: new V(builder)[method](value).props.get(wire) };
+    };
+    const reportedBy = prop === 'text' ? 'TextChanged' : null;
+    props.set(prop, { name: prop, convert, unset: unset.length > 0 ? { [wire]: unset[0] } : null, required: prop === needs, reportedBy });
+  }
+  return {
+    name,
+    plain: KINDS[builder],
+    given,
+    props,
+    client: new Map(Object.entries(schema.clientProps).map(([wire, api]) => [api, wire])),
+    handlers: new Map(events.map((event) => [EVENTS[event].handler, event])),
+    slots: [],
+    main: null,
+    hasView: true,
+    hasLayout: true,
+    hasMenu: true,
+    clears: false,
+    streams: [],
+    reported: new Map([...props.values()].filter((p) => p.reportedBy).map((p) => [p.reportedBy, p])),
+    selectsOne: false,
+    editor: name === 'TextArea',
+  };
 }
 
 /** The kinds whose `icon` is a symbol of the platform's own, by its name there. */
@@ -1938,6 +2073,7 @@ function checkDate(v, what) {
 
 /** The wire `Value` of `v` for a prop or field `p` of a kind. */
 function wireValue(p, v, what) {
+  if (p.convert) return p.convert(v, what); // of a plain view: the prop as it is sent
   if (v === null || v === undefined) return 'Null'; // the default
   switch (p.type) {
     case 'Bool':
@@ -1953,6 +2089,12 @@ function wireValue(p, v, what) {
         throw new ViewError(`${what}: unknown icon ${JSON.stringify(v)} (the names are ui.IconName)`);
       }
       if (DATED.has(p.name)) checkDate(v, what);
+      if (p.name === 'shortcut') shell.shortcut(v); // throws for one that is none
+      if (p.name === 'fontFamily' && typeof v === 'object') {
+        // In quotes it is the app's, also one called as the platform's are.
+        if (typeof v.named !== 'string' || v.named.trim() === '') throw new ViewError(`${what}: a family needs a name`);
+        return { Text: `"${v.named}"` };
+      }
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -1967,8 +2109,11 @@ function wireValue(p, v, what) {
       return { Color: themeColor(v) };
     case 'Length':
       return { Length: themeLength(v) };
+    case 'Insets':
+      return themeInsets(v, what);
     case 'TextList':
       if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
+      if (p.name === 'passThrough') for (const keys of list(v, what)) shell.shortcut(keys);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };
@@ -2025,6 +2170,7 @@ class Component {
       }
       props = rest;
     }
+    if (spec.given) props = spec.given(props);
     for (const [name, value] of Object.entries(props)) {
       if (value !== undefined) this._prop(name, value);
     }
@@ -2138,6 +2284,7 @@ class Handle {
     this._waiting = [];
     this._asked = 0; // for the keyboard: which request it was, or 0
     this._over = false; // whether no component will have it any more
+    this._stays = false; // whether it is of one component only, until that is over
   }
   /** Give the component's control the keyboard. */
   focus() {
@@ -2339,6 +2486,11 @@ function renumber(m, surely = true) {
 
 /** Set a prop of the component `m`. */
 function setProp(m, name, value) {
+  if (m.view.spec.plain) {
+    const prop = value === 'Null' ? m.view.spec.props.get(name).unset : value;
+    if (prop !== null) emit({ SetProp: { id: m.id, prop } });
+    return;
+  }
   m.told?.set(name, value);
   emit({ SetCompositeProp: { id: m.id, name, value } });
 }
@@ -2452,7 +2604,7 @@ function configureComponent(m, view, win, fresh, content) {
   }
 
   let mask = 0;
-  for (const event of [...view.user.keys(), ...view.writeback.keys()]) mask |= MASK[schema.handlers[event].mask];
+  for (const event of [...view.user.keys(), ...view.writeback.keys()]) mask |= MASK[EVENTS[event].mask];
   // The latest edit's number is needed to write the text.
   if (text && view.values.has(text.name)) mask |= MASK.TEXT;
   if (spec.clears && (view.user.has('DateChanged') || view.writeback.has('DateChanged'))) mask |= MASK.TEXT;
@@ -2553,6 +2705,8 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     value = { sizes: payload.sizes, collapsed: payload.collapsed };
   } else if (event === 'LoadFailed') {
     value = { ...payload, reason: apiName(payload.reason) };
+  } else if (event === 'Pointer') {
+    value = pointerEvent(payload);
   }
   const own = event === 'Selected' ? 'selected' : EDITED.get(view.spec.name);
   // Where the app gave one, that is what the core has now.
@@ -2565,7 +2719,7 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     try {
       handler(value, more);
     } catch (e) {
-      report(`error in ${schema.handlers[event].handler} handler`, e);
+      report(`error in ${EVENTS[event].handler} handler`, e);
     }
   }
 }
@@ -2841,7 +2995,7 @@ function mountDetached(view, win, content) {
   nodes.set(id, m);
   let kind = KINDS[view.kind];
   // A grid made by its own kind takes frames before it is shown.
-  if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : { Composite: view.spec.tag };
+  if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : view.spec.plain ?? { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
   configure(m, view, win, true, content);
   if (view.outside) view.outside.open(id, win);
@@ -3005,7 +3159,9 @@ function settledAs(view) {
 function patchable(m, view) {
   const old = m.view;
   if (old instanceof Component || view instanceof Component) {
-    return old.spec === view.spec && settledAs(old) === settledAs(view);
+    if (old.spec !== view.spec) return false;
+    if (!old.spec.plain) return settledAs(old) === settledAs(view);
+    return [...old.values.keys()].every((name) => view.values.has(name) || old.spec.props.get(name).unset !== null);
   }
   if (old.kind !== view.kind || old.outside !== view.outside) return false;
   if (!!old.controlled !== !!view.controlled) return false;
@@ -3804,7 +3960,7 @@ const sameMaps = (a, b) => a.size === b.size && [...a].every(([name, value]) => 
 
 /** Whether something of `view` is followed, and needs a scope that ends with it. */
 const isFollowed = (view) =>
-  view.adapter !== null || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
+  view.rows !== undefined || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
 
 /** Whether the select or picker `now`, which was `before`, is of something else (see `patch`). */
 function isOther(before, now) {
@@ -3829,11 +3985,14 @@ export const __renderer = Object.freeze({
    * when it goes, with all that is in it: nothing in it is to be removed then.
    */
   outside: (content) => Object.assign(new V('column'), { outside: content }),
+  /** Whether there is a component `kind`. */
+  has: (kind) => kind in ui || Object.hasOwn(BUILDERS, kind),
   /**
    * The component `kind` with `props`, checked. Its children are not given. Of a
-   * list, `cells` renders the views in its rows: `accessory(item)` gives what one
-   * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
-   * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
+   * list or a table, `cells` renders the views in its rows: `views` has, by slot (0
+   * for a list's accessory, else the column's id), the function of the item that
+   * gives what one shows, or nothing. `host.show(entry, id, slot)` gives the view that
+   * holds it, once the row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
    * that is there. `host.settled(cells, isRow, ask, later)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says
@@ -3841,11 +4000,14 @@ export const __renderer = Object.freeze({
    * `ask()` gives a number: `host.answered` runs with that one, or a higher one,
    * once the core has had all that was queued, and what it says to that has arrived.
    * `later(then)` runs `then` with the next one asked for, or when the list goes.
-   * `cells.rowsAre(isRow)` hears that other rows may be there, before the batch with
-   * them goes and before the selection is read: `isRow(key)` says of a key.
+   * `cells.rowsAre(isRow)` hears that other rows may be there, or enabled, before the
+   * batch with them goes and before the selection is read: `isRow(key)` says whether
+   * the core takes a key as selected.
    */
   component(kind, props, cells) {
     try {
+      // Its handle comes later, if it has one. What it may be told of is settled when it is shown.
+      if (kind === 'CellGrid') return tellsHandle(ui.CellGrid(props));
       if (cells === undefined) return new Component(specOf(kind), props, []);
       const view = ui[kind](props);
       view.rows.props.cells = cells;
@@ -3872,7 +4034,9 @@ export const __renderer = Object.freeze({
     }
   },
   /** Whether the node `m` can go on as `view`, which is of its kind. */
-  fits: patchable,
+  fits: (m, view) =>
+    // A grid of `component` has listened from the start, so it may take keys from any time on.
+    (view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view),
   /**
    * The node `m` shows `view` from now on: only what differs is written, and
    * the props named in `again`. It is of the same thing as before, unless a
@@ -3903,7 +4067,7 @@ export const __renderer = Object.freeze({
     };
     // Something followed came or went: all that is followed is followed anew.
     const anew =
-      all || view.adapter !== null || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      all || view.rows !== undefined || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
@@ -3966,8 +4130,9 @@ export const __renderer = Object.freeze({
     m.view.handle = m.handle = handle;
     handle._attach(m);
   },
-  /** A handle for a component of the `kind`, with what that adds. */
-  makeHandle: (kind) => ui[kind].handle?.() ?? component(kind).handle(),
+  /** A handle for a component of the `kind`, with what that adds. It is that one's,
+   *  whichever node shows it, until `endHandle`. */
+  makeHandle: (kind) => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true }),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */
@@ -3983,6 +4148,8 @@ export const __renderer = Object.freeze({
   beforeFlush,
   /** The name of the breakpoint of a window that is `width` wide. */
   breakpoint: breakpointOf,
+  /** Whether the app runs in dev mode. */
+  inDevMode: () => dev !== null,
   report,
 });
 
@@ -4077,6 +4244,7 @@ export const __internals = {
   wireButtons,
   wireEnum,
   wireKey,
+  trimKeys,
   unowned,
   windowOf,
   windowOptions,

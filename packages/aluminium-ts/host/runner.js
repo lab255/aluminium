@@ -252,8 +252,8 @@ export async function runEntry(native, entry, { headless = false, dev } = {}) {
   try {
     parts = await prepare(native, entry, headless, dev);
   } catch (e) {
-    // In dev mode the session says it, to whoever drives it.
-    if (!dev) process.stderr.write(`alu: ${e.message}\n`);
+    // In dev mode the session says it, to whoever drives it, if it can.
+    if (!dev || !(await dev.failedToStart())) process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
   const { app, handle, channel, state } = parts;

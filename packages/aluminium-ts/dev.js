@@ -938,9 +938,13 @@ export function install(host) {
     }
   }
 
-  /** Whether the window's root node can show `view`. */
+  /**
+   * Whether the window's root node can show `view`. Any builder's view can be
+   * put in that of another, but for one whose content somebody else keeps:
+   * nothing here knows what is in it.
+   */
   const fits = (m, view) =>
-    m.view instanceof I.Component || view instanceof I.Component ? I.patchable(m, view) : true;
+    [m.view, view].some((v) => v instanceof I.Component || v.outside) ? I.patchable(m, view) : true;
 
   /** A window by its `key`, or else by the place of its `run()` call. */
   function nameWindows(declared) {

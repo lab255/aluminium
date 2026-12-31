@@ -174,34 +174,31 @@ function confirmation(options) {
   return I.alertOptions(options, 'confirm');
 }
 
-const MODIFIERS = {
-  shift: 1,
-  control: 2,
-  ctrl: 2,
-  alt: 4,
-  option: 4,
-  meta: 8,
-  command: 8,
-  cmd: 8,
-};
-
-/** `'primary+shift+k'`: Command on a Mac and Control elsewhere, Shift, K. */
+/** `'primary+shift+k'`: Command on a Mac and Control elsewhere, Shift, K. The
+ *  core's rule (`tree/composite/keys.rs`), with its tables. */
 export function shortcut(value) {
+  const { modifiers: bits } = schema.shortcuts;
   const parts = String(value).split('+');
+  let key = parts.pop();
   // `primary++` is the plus key.
-  if (parts.length > 1 && parts.at(-1) === '' && parts.at(-2) === '') parts.splice(-2, 2, '+');
-  const key = parts.pop();
+  if (I.trimKeys(key) === '' && parts.length && I.trimKeys(parts.at(-1)) === '') {
+    parts.pop();
+    key = 'plus';
+  }
+  const invalid = (why) =>
+    new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: ${why} (write it as 'primary+shift+k', 'ctrl+F5' or 'alt+ArrowLeft')`);
   let modifiers = 0;
   for (const part of parts) {
-    const name = part.trim().toLowerCase();
-    const bit = name === 'primary' ? I.primary() : MODIFIERS[name];
-    if (!bit) {
-      throw new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: '${part}' is none of primary, ${Object.keys(MODIFIERS).join(', ')}`);
-    }
-    modifiers |= bit;
+    const name = I.trimKeys(part).toLowerCase();
+    if (!Object.hasOwn(bits, name)) throw invalid(`'${part}' is none of ${Object.keys(bits).join(', ')}`);
+    modifiers |= bits[name] ?? I.primary();
   }
-  if (!key) throw new I.ViewError(`invalid shortcut ${JSON.stringify(value)}: it has no key`);
-  return { key: I.wireKey(key), modifiers };
+  if (key === '') throw invalid('it has no key');
+  try {
+    return { key: I.wireKey(key), modifiers };
+  } catch (e) {
+    throw invalid(e.message);
+  }
 }
 
 /**

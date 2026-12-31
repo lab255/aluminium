@@ -1,6 +1,24 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "examples/*-rs", "examples/showcase-*"]
+# All but the WinUI proof and its tool, which a plain `cargo build` leaves out.
+default-members = [
+    "crates/alu",
+    "crates/aluminium",
+    "crates/aluminium-apple-web",
+    "crates/aluminium-capi",
+    "crates/aluminium-core",
+    "crates/aluminium-gtk",
+    "crates/aluminium-js",
+    "crates/aluminium-macos",
+    "crates/aluminium-mobile",
+    "crates/aluminium-node",
+    "crates/aluminium-testkit",
+    "crates/aluminium-web-bridge",
+    "crates/aluminium-windows",
+    "examples/*-rs",
+    "examples/showcase-*",
+]
 # Vendored third-party code, a path dependency of aluminium-core: kept out
 # of the workspace so its lints and tests stay upstream's.
 exclude = ["vendor/taffy"]

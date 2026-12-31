@@ -1,14 +1,46 @@
 // Each kind of the package, with each prop alone: what React sends for it,
-// beside what the `aluminium` package sends for the same.
+// beside what the `@able.online/aluminium` package sends for the same.
 import { createElement as h, useState } from 'react';
-import { __coverage, signal, ui } from 'aluminium';
-import { schema } from 'aluminium/schema.js';
+import * as aluminium from '@able.online/aluminium';
+import { __coverage, signal, ui } from '@able.online/aluminium';
+import { schema } from '@able.online/aluminium/schema.js';
 import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;
-// A list is of data: rows.test.mjs.
-const kinds = schema.composites.filter((c) => c.name in kit && c.name !== 'List');
+// Lists and tables are of data: rows.test.mjs and table.test.mjs.
+const kinds = schema.composites.filter((c) => c.name in kit && !['List', 'Table'].includes(c.name));
+
+// Those that are builders there, with two values of each prop. `anew`: one that
+// cannot be taken back.
+const anew = (...pair) => Object.assign(pair, { anew: true });
+const OUTLINES = [{ viewBox: [8, 8], d: 'M 0 0 L 8 8' }, { viewBox: [8, 8], d: 'M 0 8 L 8 0', fillRule: 'evenOdd' }];
+const VIEWS = {
+  TextArea: {
+    make: () => aluminium.TextArea(),
+    props: {
+      text: ['one', 'two'], enabled: [false, true], borderless: [true, false], scrollBars: ['overlay', 'classic'], tabKey: ['insertsTab', 'movesFocus'],
+      controlSize: anew('small', 'large'), fontSize: anew(12, 20), fontFamily: anew('mono', 'system'), figures: ['tabular', 'proportional'],
+    },
+    handlers: ['onInput', 'onFocus'],
+  },
+  Image: { make: (given) => (given.symbol === undefined ? aluminium.Image(given.src) : aluminium.Image('').symbol(given.symbol)), need: { src: 'a.png' }, props: { src: ['a.png', 'b.png'], fit: ['cover', 'stretch'], tint: anew('#112233', { system: 'accent' }), a11yRole: anew('button', 'link') }, handlers: [] },
+  Shape: { make: (given) => aluminium.Shape(given.path), need: { path: OUTLINES[0] }, props: { path: OUTLINES, fill: ['#112233', null], stroke: [{ color: '#112233', width: 1 }, { color: '#112233', width: 2, cap: 'round' }], gradient: [{ stops: [[0, '#ffffff'], [1, '#000000']] }, null], opacity: [0.5, 0.25], pointerEvents: [{ press: true }, { hover: true }] }, handlers: ['onPointer'] },
+};
+for (const [name, { make, props, handlers, need = {} }] of Object.entries(VIEWS)) kinds.push({ name, make, props, handlers, need, slots: [], clientProps: Object.keys(schema.clientProps) });
+const METHODS = { a11yLabel: 'accessibilityLabel', a11yHelp: 'accessibilityHelp', a11yHidden: 'accessibilityHidden', a11ySelected: 'accessibilitySelected', a11yRequired: 'accessibilityRequired', a11yRole: 'accessibilityRole' };
+/** The builder for the same. A size or a font is given as one that changes: a
+ *  fixed one is in the builder's style as well, which says the same twice. */
+function built(kind, given) {
+  const view = kind.make(given);
+  for (const [name, value] of Object.entries(given)) {
+    if (name in kind.need) continue;
+    if (name === 'text') view.text(() => value);
+    else if (['fontSize', 'fontFamily', 'controlSize'].includes(name)) view[name](() => value);
+    else view[METHODS[name] ?? name](name === 'grow' ? Number(value) : value);
+  }
+  return view;
+}
 const camel = (name) => (/^[A-Z]+$/.test(name) ? name.toLowerCase() : name[0].toLowerCase() + name.slice(1));
 
 const DATES = { DatePicker: ['2026-01-02', '2026-03-04'], TimePicker: ['10:20', '11:30'], DateTimePicker: ['2026-01-02T10:20', '2026-03-04T11:30'] };
@@ -21,6 +53,8 @@ const SPECIAL = {
   'Sidebar footer': [[{ key: 'f', title: 'F' }], [{ key: 'g', title: 'G' }]],
   'Sidebar selected': ['a', 'b'],
   'Icon icon': ['star', 'heart'],
+  // A grid that nobody types in is read-only by itself.
+  'CellGrid mode': ['readOnly', 'interactive'],
   'Grid columns': [['1fr', '2fr'], ['1fr']],
 };
 /** Two values of a prop, and what the kind needs beside. */
@@ -30,6 +64,8 @@ function values(kind, p) {
   if (p.name === 'disabledDates') return [['2026-01-02'], ['2026-01-03', '2026-01-04']];
   if (p.name === 'disabledWeekdays') return [['Saturday'], ['Sunday']];
   if (p.name === 'icon') return ['star', 'heart'];
+  if (p.name === 'shortcut') return ['primary+s', 'ctrl+shift+F5'];
+  if (p.name === 'fontFamily') return ['mono', 'Inter'];
   switch (p.type) {
     case 'Bool': return [p.default !== true, p.default === true];
     case 'Int': return [1, 2];
@@ -38,6 +74,7 @@ function values(kind, p) {
     case 'Enum': return p.names.filter((n) => n !== p.default).map(camel).slice(0, 2);
     case 'Color': return ['#112233', { system: 'accent' }];
     case 'Length': return [12, 24];
+    case 'Insets': return [['related', 8], { top: 4, left: 'control' }];
     case 'TextList': return [['x', 'y', 'z'], ['x']];
     case 'Record': return [{ min: 100 }, { min: 200, max: 300 }];
     default: throw new Error(`${kind.name} ${p.name}: no values for a ${p.type}`);
@@ -47,6 +84,7 @@ const LAYOUT = { width: [100, '50%'], height: [100, 120], minWidth: [10, 20], mi
 
 /** `{ name, need, pair, twoWay }` for each prop of a kind that the package types. */
 function* props(kind) {
+  if (kind.make) return yield* viewProps(kind);
   const need = {};
   for (const p of kind.props) if (p.required) need[p.name] = values(kind, p)[0];
   yield { name: null, need, pair: [] };
@@ -65,6 +103,14 @@ function* props(kind) {
     if (name && taken(kind, name, () => {}, need)) yield { name, need, pair: [() => {}], handler: true };
   }
   if (kind.contextMenu) yield { name: 'contextMenu', need, pair: [[{ title: 'One', onInvoke() {} }]] };
+}
+function* viewProps({ need, props, clientProps, handlers }) {
+  yield { name: null, need, pair: [] };
+  for (const [name, pair] of Object.entries({ ...props, cursor: ['pointingHand', 'text'] })) yield { name, need, pair, twoWay: name === 'text', required: name in need, anew: pair.anew };
+  for (const wire of clientProps) yield { name: schema.clientProps[wire], need, pair: ['Hidden', 'AccessibilityHidden', 'AccessibilitySelected', 'AccessibilityRequired'].includes(wire) ? [true, false] : ['one', 'two'] };
+  for (const [name, pair] of Object.entries(LAYOUT)) yield { name, need, pair, layout: true };
+  for (const name of handlers) yield { name, need, pair: [() => {}], handler: true };
+  yield { name: 'contextMenu', need, pair: [[{ title: 'One', onInvoke() {} }]] };
 }
 /** The layout and events that a kind leaves out are left out here too. */
 function taken(kind, name, value, need) {
@@ -129,15 +175,15 @@ offer({
     const byDefault = `default${prop[0].toUpperCase()}${prop.slice(1)}`;
     const given = { 'first A': { [byDefault]: pair[0] }, 'first B': { [byDefault]: pair[1] }, A: { [prop]: pair[0] }, B: { [prop]: pair[1] }, none: {} }[way];
     const kind = kinds.find((k) => k.name === name);
-    const own = kind.props.some((p) => p.name === 'a11yLabel');
+    const own = !kind.make && kind.props.some((p) => p.name === 'a11yLabel');
     const hasLabel = own || kind.clientProps.includes('AccessibilityLabel');
     const beside = hasLabel ? { name: 'a11yLabel', pair: ['one', 'two'] } : cases.find((c) => c.pair.length === 2 && !c.twoWay && !c.layout && !(c.name in need) && c.name !== 'footer'); // that goes in a record
     flushSync(() => show(element(name, { ...need, ...given, [beside.name]: beside.pair[second ? 1 : 0] })));
     return hasLabel && !own ? '"AccessibilityLabel"' : `"name":"${beside.name}"`;
   },
   info: (i) => {
-    const { name, pair, twoWay = false, required = false, layout = false, handler = false } = cases[i];
-    return { name, twoWay, required, layout, handler, pairs: pair.length, same: JSON.stringify(pair[0]) === JSON.stringify(pair[1]) };
+    const { name, pair, twoWay = false, required = false, layout = false, handler = false, anew = false } = cases[i];
+    return { name, twoWay, required, layout, handler, anew, pairs: pair.length, same: JSON.stringify(pair[0]) === JSON.stringify(pair[1]) };
   },
   /** What `aluminium` sends for the same. `followed`: with a signal, as a controlled prop hears of the user. */
   twin(name, i, { followed = false, second = false } = {}) {
@@ -145,7 +191,10 @@ offer({
     const kind = kinds.find((k) => k.name === name);
     const given = { ...need };
     const value = pair[second ? 1 : 0];
+    if (kind.make) return plain(__coverage.render(built(kind, prop === null ? given : { ...given, [prop]: value })));
     if (prop !== null) given[prop] = followed ? signal(value) : value;
+    // It may be written through a ref later: from the start it hears what its handle needs.
+    if (name === 'CellGrid') given.handle = ui.CellGrid.handle();
     return plain(__coverage.render(ui[name](given, ...(kids(kind) ? [ui.Text({ text: 'child' })] : []))));
   },
   plain,

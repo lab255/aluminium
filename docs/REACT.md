@@ -86,8 +86,8 @@ does not run React yet.
 
 The examples are in `packages/aluminium-react/examples`, each the twin of one
 in `examples/`: `counter.tsx`, `temperature.tsx` (a form) and
-`showcase-notes.tsx` (a whole app: lists, commands, toolbar, dialogs, alerts,
-toasts).
+`showcase-notes.tsx` (a whole app: lists, an editor, commands, toolbar,
+dialogs, alerts, toasts).
 
 ## Windows
 
@@ -134,8 +134,7 @@ twice at first. Put it outermost, around the element that `run` gets.
 ## Components
 
 Every component of [`ui`](TYPESCRIPT.md#components-ui) is here under its name,
-with the same props, but for those listed under
-[What comes later](#what-comes-later). Import them; there are no string
+with the same props. Import them; there are no string
 elements such as `<button>`.
 
 * **Children** are what a container shows: `<VStack>`, `<Page>`, `<Form>`. A
@@ -157,7 +156,8 @@ elements such as `<button>`.
   changes. An error boundary catches it; without one the window is left empty and
   the error is reported.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
-  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List`). `autoFocus` gives the
+  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`,
+  `update` and `requestFrame` of a `CellGrid`). `autoFocus` gives the
   component the keyboard when it is first shown.
   Once the component is gone, a call on a handle that the app still has does
   nothing.
@@ -290,7 +290,8 @@ for these:
   goes, `onSelect` is told once what is left, `null` or the other keys. If you
   do not take that, the row is selected again when it comes back. A first value
   waits for its row too, until the user selects something. A signal is written
-  to, as in the signals API: there the key is gone.
+  to, as in the signals API: there the key is gone. In a `<Table>` a `disabled`
+  row cannot be selected, so its key waits in the same way until it is enabled.
 * **A row can be empty.** If `row` or `accessory` throws for an item, the error
   is reported and that row shows nothing. With a `RowStore` it stays as it was.
 * **A list of another record's rows needs a key** (`<List key={folder.id} … />`),
@@ -355,6 +356,149 @@ field in a row its `text`, not a `defaultText`.
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
 `defaultSelected` and `onSelect` are as with other inputs. A key without a row
 waits for it, as in a list; when a filter hides the selected row, `onSelect` is not told.
+
+### Tables
+
+`<Table>` shows rows from data under column headers. All that is said of lists
+above holds for it too: the rows' keys, the selection, `RowStore`, and what a
+component in a row keeps.
+
+```tsx
+import { useState } from 'react';
+import { ProgressView, Table, type TableColumn, type TableSort } from '@able.online/aluminium-react';
+
+interface Download { url: string; name: string; bytes: number; done: number }
+
+const COLUMNS: readonly TableColumn<Download>[] = [
+  { id: 'name', title: 'Name', cell: (d) => d.name, sortBy: (a, b) => a.name.localeCompare(b.name) },
+  { id: 'size', title: 'Size', cell: (d) => ({ number: `${d.bytes} B` }), sortBy: (a, b) => a.bytes - b.bytes, width: 90 },
+  { id: 'done', title: 'Done', view: (d) => d.done < 1 && <ProgressView value={d.done} /> },
+];
+
+export function Downloads({ downloads }: { downloads: readonly Download[] }) {
+  const [sort, setSort] = useState<TableSort | null>({ column: 'name', direction: 'ascending' });
+  return (
+    <Table label="Downloads" items={downloads} rowKey={(d) => d.url} columns={COLUMNS} sort={sort} onSort={setSort} />
+  );
+}
+```
+
+| Signals | React |
+|---|---|
+| `view` in what `cell` returns | the column's `view`: `(item) => <ProgressView … />` |
+| `sort`: a signal | the value, or a signal; also `defaultSort` |
+| `layout`: a signal | the value, or a signal; also `defaultLayout` |
+
+* **`cell` is data, `view` is components.** A cell shows the text, the icon and
+  the view that it has. For a cell without a view return `null`, `undefined` or
+  `false`; a column that has only views needs no `cell`. The text is also what a
+  search by typing and a screen reader find, so give one where there is one.
+* **The sort is controlled or left alone.** Without a word from the app, a click on
+  the header of a column with a `sortBy` sorts by it. With `sort={sort}` the table
+  shows that, whatever the user does: take what `onSort` says. `null` is the order
+  of the items. A column without a `sortBy` is the app's to sort: its header
+  tells `onSort`, and the table shows the arrow.
+* **`layout`** is the columns' order and widths. To keep the user's, save what
+  `onColumnsChange` says and give it back as `defaultLayout` at the next start.
+  As with every first value, one that comes after the table is there counts for
+  nothing: render the table when it is loaded, or say it as `layout`.
+* **A column's `id` is its name.** Columns may come, go and change places: what is
+  in the cells of one that stays keeps its state.
+* **`columns` may be written in place**, as functions may. Defined outside the
+  component they cost nothing when it renders.
+
+### Cell grids
+
+`<CellGrid>` is the screen of a terminal
+([Cell grids](TYPESCRIPT.md#cell-grids) has its props and what a frame can
+write). Its text is not in its props: a program writes it through the grid's
+ref, so a frame costs no render.
+
+```tsx
+import { useRef } from 'react';
+import { CellGrid, type CellGridHandle } from '@able.online/aluminium-react';
+
+export function Terminal() {
+  const grid = useRef<CellGridHandle>(null);
+  const typed = useRef('');
+  /** Write the program's whole screen. */
+  const redraw = () =>
+    grid.current?.update((frame) => {
+      frame.clearAll().put(0, 0, '$ ').put(0, 2, typed.current);
+      frame.cursor({ row: 0, column: 2 + typed.current.length });
+    });
+  return (
+    <CellGrid
+      ref={grid}
+      label="Terminal"
+      grow={1}
+      autoFocus
+      onResize={redraw}
+      onClear={redraw}
+      onInput={(input) => {
+        if (input.type === 'text') typed.current += input.text;
+        redraw();
+      }}
+    />
+  );
+}
+```
+
+* **Keep the program's screen in a ref or outside React,** not in state: nothing
+  else shows it. Write from handlers, effects and the program's own events, not
+  while React renders.
+* **Write the whole screen in `onResize` and in `onClear`.** The first `onResize`
+  comes when the grid has its place, also when it is shown again after it was gone.
+  A grid of `columns` by `rows` has none at first: write its first frame in an effect. Under
+  `<StrictMode>` in development an effect runs twice, so write the whole screen
+  there too.
+* **It takes keys while it has an `onInput`.** That may come and go: the grid keeps
+  its text and its history. `mode` says otherwise.
+* **What `<Activity>` hides keeps its text and its history.** React takes the ref
+  back for that time, so `grid.current` is `null`: keep what is printed meanwhile,
+  and write it when the ref is there again, in a layout effect.
+
+### Text areas, images and shapes
+
+In the signals API these are builders, `TextArea()`, `Image()` and `Shape()`.
+Here they are components, and what the builder has as methods are props:
+
+```tsx
+import { useState } from 'react';
+import { Image, Shape, TextArea, VStack } from '@able.online/aluminium-react';
+
+const TICK = { viewBox: [16, 16] as [number, number], d: 'M 2 8 L 6 12 L 14 4' };
+
+export function Post() {
+  const [text, setText] = useState('');
+  return (
+    <VStack>
+      <Image src="cover.png" fit="cover" a11yLabel="Cover" height={160} />
+      <TextArea grow a11yLabel="Text" text={text} onInput={setText} />
+      {text !== '' && <Shape path={TICK} stroke={{ color: { system: 'accent' }, width: 2 }} />}
+    </VStack>
+  );
+}
+```
+
+They take the size, margin, `grow`, `hidden`, `tooltip`, `testId` and the
+accessibility props that other components do, and `cursor` and `contextMenu`.
+
+* **`<TextArea>`** is an input as [above](#inputs): `text` and `onInput`, or
+  `defaultText`. It also has `fontSize`, `fontFamily`, `figures`, `borderless`,
+  `scrollBars`, `tabKey`, `enabled`, `controlSize` and `onFocus`. It has no
+  placeholder.
+* **`<Image>`** needs a `src` (a file's path) or a `symbol` (of the platform's
+  own, so an SF Symbol on macOS). For a symbol that is on every platform use
+  `<Icon>`. It has no size of its own: without a `width` and a `height` it is
+  100 by 100.
+* **`<Shape>`** draws the outline `path` with a `fill`, a `gradient` and a
+  `stroke`. `onPointer` tells of presses and drags on it.
+
+The props can change, but for `borderless` and `scrollBars` on Windows, where
+the first value stays. When `fontSize`, `fontFamily` or `controlSize` is taken
+away again, the control is made anew, as the core has no way to unset them. A text area that has only a `defaultText` then starts with
+that. Give another value instead, or hold the text in the state.
 
 ### Themes
 
@@ -435,12 +579,10 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **Tables and the cell grid** (`Table`, `CellGrid`).
-* **A text area, images and shapes.** In the signals API these are builders
-  (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
-  component here yet.
 * **`alu run`**, and with it apps in one file without Node or Bun.
-* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API.
+* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
+  refuse an app that calls this package's `run`, and take no `.tsx` files. Start
+  a React app with `alu-node` or `alu-bun`, and again after a change.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each
@@ -463,6 +605,9 @@ package reports the error, and the renderer makes it good, once:
 * Mostly the core can say which component the op was for. That one gets all its
   values and its place again, and keeps what the user typed, its caret and its
   scroll position. If it is not there it is made again, with all that is in it.
+  A frame of a `CellGrid` that is lost is not written again: write the whole screen
+  now and then if that matters. A grid that is made again is empty, and has its
+  `onResize` called, one of `columns` by `rows` too.
 * If nobody can say it, or a component that is gone is still there, all that is in
   that window or dialog is made anew from what React has. State, effects and refs
   stay. Carets, scroll positions and what the user did in controls that are left

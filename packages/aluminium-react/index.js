@@ -2,18 +2,23 @@
 import { Children, createContext, createElement, Fragment, StrictMode, use, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as aluminium from '@able.online/aluminium';
 import { createScope, effect, untrack } from '@able.online/aluminium/reactive.js';
-import { ThemeContext } from './host.js';
+import { host, ThemeContext } from './host.js';
 import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Root, slotOf } from './renderer.js';
 import { Text } from './ui.js';
 
 export * from './ui.js';
-export { List, Sidebar } from './rows.js';
+export { List, Sidebar, Table } from './rows.js';
+/** Builders in the `@able.online/aluminium` package, and components here (views.d.ts). */
+export const TextArea = host('TextArea');
+export const Image = host('Image');
+export const Shape = host('Shape');
 export { flushSync } from './renderer.js';
 export {
   announce,
   batch,
   capabilities,
   cellStyle,
+  cellWidth,
   computed,
   designKit,
   invokeCommand,
@@ -45,6 +50,8 @@ function inWindow(element, win) {
 
 /** Declare a window that shows `element`, at the top level of a module. */
 export function run(options, element) {
+  // A new version would start with new state, and one that throws as it renders would empty the window.
+  if (seam.inDevMode()) throw new Error("dev mode does not reload React apps yet: start this one without 'dev'");
   const { updates, ...others } = options ?? {};
   if (updates !== undefined && updates !== 'sync' && updates !== 'react') {
     throw new TypeError(`run(): invalid updates ${JSON.stringify(updates)}: expected 'sync' or 'react'`);

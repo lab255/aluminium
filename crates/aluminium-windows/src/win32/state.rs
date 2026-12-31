@@ -8,8 +8,8 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue,
     CursorKind, Event, Figures, FontFamily, ImageFit, ModalToolbar, NativeParent, PointerButton,
-    PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind,
-    WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation, UntoldValues, WidgetId,
+    WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -268,9 +268,6 @@ pub(super) struct WidgetData {
     /// The end of the composition is in `Shared::pending`: until the core
     /// hears it, a programmatic `Text` waits in `held_text`.
     pub(super) end_queued: bool,
-    /// The same for a number the user committed: a programmatic `Value` that
-    /// arrives before the core hears it is older news, and dropped.
-    pub(super) value_queued: bool,
 }
 
 /// The accessibility props of one widget, as applied.
@@ -457,6 +454,9 @@ pub(super) struct Shared {
     /// The events to deliver, each with when it was queued, and the keys
     /// that wait among them.
     pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
+    /// The user's values among them, which win over what the core writes to
+    /// the same controls meanwhile.
+    pub(super) untold: RefCell<UntoldValues>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.

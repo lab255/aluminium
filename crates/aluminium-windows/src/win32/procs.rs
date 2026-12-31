@@ -518,6 +518,9 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         }
         return Some(LRESULT(0));
     }
+    if shared.content().give_back(id) {
+        return Some(LRESULT(0));
+    }
     if is_live_child(hwnd, saved) && is_shown_in(hwnd, saved) {
         // SAFETY: saved is a live child of this thread's window.
         unsafe {

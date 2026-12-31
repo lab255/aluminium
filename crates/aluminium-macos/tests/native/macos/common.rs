@@ -281,14 +281,24 @@ pub fn force_appearance(window: &NSWindow, name: &str) {
 /// Click `control` with the pointer, at its middle, through the event
 /// queue: for native controls that are no widget of ours (an alert's).
 pub fn click_native(driver: &mut MacosTestDriver, control: &objc2_app_kit::NSView) {
+    click_native_at(driver, control, 0.5);
+}
+
+/// [`click_native`] at `down` of `control`'s height from its top.
+pub fn click_native_at(driver: &mut MacosTestDriver, control: &objc2_app_kit::NSView, down: f64) {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     let window = control.window().expect("its window");
     let bounds = control.bounds();
-    let middle = objc2_foundation::NSPoint::new(
+    let down = if control.isFlipped() {
+        down
+    } else {
+        1.0 - down
+    };
+    let point = objc2_foundation::NSPoint::new(
         bounds.origin.x + bounds.size.width / 2.0,
-        bounds.origin.y + bounds.size.height / 2.0,
+        bounds.origin.y + bounds.size.height * down,
     );
-    let at = control.convertPoint_toView(middle, None);
+    let at = control.convertPoint_toView(point, None);
     let mtm = objc2::MainThreadMarker::new().expect("the main thread");
     let app = NSApplication::sharedApplication(mtm);
     for (kind, pressure) in [

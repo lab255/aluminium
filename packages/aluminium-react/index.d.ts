@@ -3,14 +3,17 @@ import type { Key, ReactElement, ReactNode, ReactPortal } from 'react';
 import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Theme, WindowHandle } from '@able.online/aluminium';
 
 export * from './ui.js';
-export { List } from './rows.js';
-export type { ListProps } from './rows.js';
+export { List, Table } from './rows.js';
+export type { ListProps, TableColumn, TableProps } from './rows.js';
+export { Image, Shape, TextArea } from './views.js';
+export type { ImageProps, ShapeProps, TextAreaProps } from './views.js';
 export type { Leaf, Parent, ReactProps, TextOf } from './types.js';
 export {
   announce,
   batch,
   capabilities,
   cellStyle,
+  cellWidth,
   computed,
   designKit,
   invokeCommand,
@@ -23,7 +26,8 @@ export {
   signal,
 } from '@able.online/aluminium';
 export type {
-  AlertButton, AlertOptions, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, Theme, ToastOptions, WindowHandle,
+  AlertButton, AlertOptions, CellCursor, CellFrame, CellGridHandle, CellInput, CellLine, CellSize, CellStyle, CellStyleOptions, ColumnWidth, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, TableSort, Theme, ToastOptions,
+  WindowHandle,
 } from '@able.online/aluminium';
 
 /** Options for {@link run}. */
