@@ -115,6 +115,9 @@ export const WebView: Leaf<ui.WebViewProps>;
 /** A scrolling, append-only log. Each write to `append` adds its text at the end, and each `true` written to `clear` empties it, in the order of the writes and including those made before the log is shown. */
 export const LogView: Leaf<ui.LogViewProps>;
 
+/** A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer), `CellsResized` (how many whole cells fit) and `CellsCleared` (the user chose Clear: empty your own screen and send a whole frame). */
+export const CellGrid: Leaf<ui.CellGridProps>;
+
 /** A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing. */
 export const Icon: Leaf<ui.IconProps>;
 

@@ -13,6 +13,7 @@ const SEAM = 'aluminium-ts/index.js';
 const INDEX = 'aluminium-react/index.js';
 const LISTS = 'aluminium-react/rows.js';
 const ROWS = 'aluminium-ts/rows.js';
+const CELLS = 'aluminium-ts/cells.js';
 const mutants = {
   'a cell is made of new components when its row changes': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'a component in a row keeps its state'],
   'a cell that is taken over goes with the old one': [LISTS, 'cell.view !== view || ', '', 'rows', 'what is in the rows keeps its state'],
@@ -106,6 +107,11 @@ const mutants = {
   'a toast in a commit sends it': [SEAM, '  if (outsider?.busy()) return emitApart(op);\n', '', 'review', 'a commit that fails half-way'],
   'a text takes elements': [RENDERER, "  if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;", '  return;', 'review', 'an element in a Text'],
   'a closure of each render is kept': [RENDERER, '    inst.props = props;\n    if (kind !== SLOT) dirty.add(inst);', '    inst.props = props;\n    (inst.every ??= []).push(props.onInvoke);\n    if (kind !== SLOT) dirty.add(inst);', 'traces', 'R8: 70,000 renders'],
+  'a grid is told of a Clear only where it has a ref at first': [SEAM, 'return tellsHandle(ui.CellGrid(props));', 'return ui.CellGrid(props);', 'cells', 'Clear where the app has no onClear'],
+  'a grid without a handler takes keys': [SEAM, 'return tellsHandle(ui.CellGrid(props));', "return tellsHandle(new Component(specOf(kind), props, []));", 'cells', 'it takes keys while'],
+  'a grid is another one with its first onInput': [SEAM, "(view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view)", 'patchable(m, view)', 'cells', 'it takes keys while'],
+  'a drawing ends where its grid is made anew': [CELLS, 'if (!handle._stays) draw = null;', 'draw = null;', 'cells', 'a grid that is made anew'],
+  'the handle of a grid that is gone keeps what is written': [CELLS, '    _end.call(handle);\n    edits = [];\n    draw = null;', '    _end.call(handle);', 'cells', 'a late write through'],
   'a signal is read once': [INDEX, '  return useSyncExternalStore(subscribe, () => signal.peek());', '  return signal.peek();', 'package', 'useSignal follows'],
 };
 

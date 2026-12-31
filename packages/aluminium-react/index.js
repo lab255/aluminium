@@ -14,6 +14,7 @@ export {
   batch,
   capabilities,
   cellStyle,
+  cellWidth,
   computed,
   designKit,
   invokeCommand,

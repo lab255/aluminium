@@ -344,7 +344,7 @@ function gridHandle() {
     // The last frame may have reached the grid after that.
     if (busy) edits.push('"ClearAll"', '"ClearHistory"');
   };
-  const { _attach, _detach } = handle;
+  const { _attach, _detach, _end } = handle;
   handle._attach = (m) => {
     const same = handle._node === m;
     _attach.call(handle, m);
@@ -355,6 +355,13 @@ function gridHandle() {
     _detach.call(handle, m);
     if (busy) I.emitApart({ StopTimer: { id: NODE_TIMERS + m.id } });
     busy = false;
+    edits = [];
+    // Where the same component is made anew, a program that draws each frame
+    // as the last one is drawn goes on.
+    if (!handle._stays) draw = null;
+  };
+  handle._end = () => {
+    _end.call(handle);
     edits = [];
     draw = null;
   };
@@ -392,7 +399,12 @@ export function CellGrid(props = {}, ...children) {
     given.mode = I.isReactive(mode) ? () => settled(I.read(mode)) : settled(mode);
   }
   const view = grid(given, ...children);
-  if (given.handle) view.adapter = clears;
+  return given.handle ? tellsHandle(view) : view;
+}
+
+/** The grid `view`, which has a handle, or may have one later. */
+export function tellsHandle(view) {
+  view.adapter = clears;
   return view;
 }
 

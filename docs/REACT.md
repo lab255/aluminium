@@ -123,8 +123,7 @@ twice at first. Put it outermost, around the element that `run` gets.
 ## Components
 
 Every component of [`ui`](TYPESCRIPT.md#components-ui) is here under its name,
-with the same props, but for those listed under
-[What comes later](#what-comes-later). Import them; there are no string
+with the same props. Import them; there are no string
 elements such as `<button>`.
 
 * **Children** are what a container shows: `<VStack>`, `<Page>`, `<Form>`. A
@@ -146,7 +145,8 @@ elements such as `<button>`.
   changes. An error boundary catches it; without one the window is left empty and
   the error is reported.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
-  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`). `autoFocus` gives the
+  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`,
+  `update` and `requestFrame` of a `CellGrid`). `autoFocus` gives the
   component the keyboard when it is first shown.
   Once the component is gone, a call on a handle that the app still has does
   nothing.
@@ -378,6 +378,57 @@ export function Downloads({ downloads }: { downloads: readonly Download[] }) {
 * **`columns` may be written in place**, as functions may. Defined outside the
   component they cost nothing when it renders.
 
+### Cell grids
+
+`<CellGrid>` is the screen of a terminal
+([Cell grids](TYPESCRIPT.md#cell-grids) has its props and what a frame can
+write). Its text is not in its props: a program writes it through the grid's
+ref, so a frame costs no render.
+
+```tsx
+import { useRef } from 'react';
+import { CellGrid, type CellGridHandle } from '@aluminium/react';
+
+export function Terminal() {
+  const grid = useRef<CellGridHandle>(null);
+  const typed = useRef('');
+  /** Write the program's whole screen. */
+  const redraw = () =>
+    grid.current?.update((frame) => {
+      frame.clearAll().put(0, 0, '$ ').put(0, 2, typed.current);
+      frame.cursor({ row: 0, column: 2 + typed.current.length });
+    });
+  return (
+    <CellGrid
+      ref={grid}
+      label="Terminal"
+      grow={1}
+      autoFocus
+      onResize={redraw}
+      onClear={redraw}
+      onInput={(input) => {
+        if (input.type === 'text') typed.current += input.text;
+        redraw();
+      }}
+    />
+  );
+}
+```
+
+* **Keep the program's screen in a ref or outside React,** not in state: nothing
+  else shows it. Write from handlers, effects and the program's own events, not
+  while React renders.
+* **Write the whole screen in `onResize` and in `onClear`.** The first `onResize`
+  comes when the grid has its place, also when it is shown again after it was gone.
+  A grid of `columns` by `rows` has none: write its first frame in an effect. Under
+  `<StrictMode>` in development an effect runs twice, so write the whole screen
+  there too.
+* **It takes keys while it has an `onInput`.** That may come and go: the grid keeps
+  its text and its history. `mode` says otherwise.
+* **What `<Activity>` hides keeps its text and its history.** React takes the ref
+  back for that time, so `grid.current` is `null`: keep what is printed meanwhile,
+  and write it when the ref is there again, in a layout effect.
+
 ### Themes
 
 `<ThemeScope theme={…}>` gives what is directly in it, and all that holds, a
@@ -457,7 +508,6 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **The cell grid** (`CellGrid`).
 * **A text area, images and shapes.** In the signals API these are builders
   (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
   component here yet.
@@ -485,6 +535,9 @@ package reports the error, and the renderer makes it good, once:
 * Mostly the core can say which component the op was for. That one gets all its
   values and its place again, and keeps what the user typed, its caret and its
   scroll position. If it is not there it is made again, with all that is in it.
+  A frame of a `CellGrid` that is lost is not written again: write the whole screen
+  now and then if that matters. A grid that is made again is empty, and has its
+  `onResize` called as at first.
 * If nobody can say it, or a component that is gone is still there, all that is in
   that window or dialog is made anew from what React has. State, effects and refs
   stay. Carets, scroll positions and what the user did in controls that are left

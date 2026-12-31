@@ -52,7 +52,7 @@ import {
 import { schema } from './schema.js';
 import * as shell from './shell.js';
 import { heldCells } from './rows.js';
-import { cellInput, isNodeTimer, nodeTimer } from './cells.js';
+import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
@@ -2138,6 +2138,7 @@ class Handle {
     this._waiting = [];
     this._asked = 0; // for the keyboard: which request it was, or 0
     this._over = false; // whether no component will have it any more
+    this._stays = false; // whether it is of one component only, until that is over
   }
   /** Give the component's control the keyboard. */
   focus() {
@@ -3804,7 +3805,7 @@ const sameMaps = (a, b) => a.size === b.size && [...a].every(([name, value]) => 
 
 /** Whether something of `view` is followed, and needs a scope that ends with it. */
 const isFollowed = (view) =>
-  view.adapter !== null || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
+  view.rows !== undefined || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
 
 /** Whether the select or picker `now`, which was `before`, is of something else (see `patch`). */
 function isOther(before, now) {
@@ -3844,6 +3845,8 @@ export const __renderer = Object.freeze({
    */
   component(kind, props, cells) {
     try {
+      // Its handle comes later, if it has one. What it may be told of is settled when it is shown.
+      if (kind === 'CellGrid') return tellsHandle(ui.CellGrid(props));
       if (cells === undefined) return new Component(specOf(kind), props, []);
       const view = ui[kind](props);
       view.rows.props.cells = cells;
@@ -3870,7 +3873,9 @@ export const __renderer = Object.freeze({
     }
   },
   /** Whether the node `m` can go on as `view`, which is of its kind. */
-  fits: patchable,
+  fits: (m, view) =>
+    // A grid of `component` has listened from the start, so it may take keys from any time on.
+    (view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view),
   /**
    * The node `m` shows `view` from now on: only what differs is written, and
    * the props named in `again`. It is of the same thing as before, unless a
@@ -3901,7 +3906,7 @@ export const __renderer = Object.freeze({
     };
     // Something followed came or went: all that is followed is followed anew.
     const anew =
-      all || view.adapter !== null || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      all || view.rows !== undefined || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
@@ -3964,8 +3969,9 @@ export const __renderer = Object.freeze({
     m.view.handle = m.handle = handle;
     handle._attach(m);
   },
-  /** A handle for a component of the `kind`, with what that adds. */
-  makeHandle: (kind) => ui[kind].handle?.() ?? component(kind).handle(),
+  /** A handle for a component of the `kind`, with what that adds. It is that one's,
+   *  whichever node shows it, until `endHandle`. */
+  makeHandle: (kind) => Object.assign(ui[kind].handle?.() ?? component(kind).handle(), { _stays: true }),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */

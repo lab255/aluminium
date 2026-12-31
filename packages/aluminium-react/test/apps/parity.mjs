@@ -21,6 +21,8 @@ const SPECIAL = {
   'Sidebar footer': [[{ key: 'f', title: 'F' }], [{ key: 'g', title: 'G' }]],
   'Sidebar selected': ['a', 'b'],
   'Icon icon': ['star', 'heart'],
+  // A grid that nobody types in is read-only by itself.
+  'CellGrid mode': ['readOnly', 'interactive'],
   'Grid columns': [['1fr', '2fr'], ['1fr']],
 };
 /** Two values of a prop, and what the kind needs beside. */
@@ -146,6 +148,8 @@ offer({
     const given = { ...need };
     const value = pair[second ? 1 : 0];
     if (prop !== null) given[prop] = followed ? signal(value) : value;
+    // It may be written through a ref later: from the start it hears what its handle needs.
+    if (name === 'CellGrid') given.handle = ui.CellGrid.handle();
     return plain(__coverage.render(ui[name](given, ...(kids(kind) ? [ui.Text({ text: 'child' })] : []))));
   },
   plain,
