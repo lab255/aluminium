@@ -1065,7 +1065,7 @@ function fillWindow(view) {
 
 /** The components that fill the space left along their parent, and the props that
  *  have them take their own size instead: `crate::style::Fills` in the core. */
-const FILLING = { CellGrid: ['columns', 'rows'], List: ['sizing', 'maxVisibleRows'], LogView: [], SplitView: [], Table: [], WebView: [] };
+const FILLING = { CellGrid: ['columns', 'rows'], List: ['sizing', 'maxVisibleRows'], LogView: [], NavigationSplit: [], SplitView: [], Table: [], WebView: [] };
 
 function fillsByDefault(view) {
   if (view.kind === 'scroll') return true;

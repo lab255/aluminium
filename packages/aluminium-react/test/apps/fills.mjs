@@ -23,6 +23,7 @@ if (params.get('with') === 'ui') {
   const props = { ...PROPS[kind] };
   if (props.items) props.key = (it) => it.id;
   const view = () => {
+    if (kind === 'NavigationSplit') return ui.NavigationSplit({ ...follows, sidebar: ui.Text({ text: 'a side' }), content: ui.Text({ text: 'the rest' }) });
     if (kind === 'SplitView') return ui.SplitView(follows, ui.Pane({}, ui.Text({ text: 'a pane' })), ui.Pane({}, ui.Text({ text: 'another' })));
     return ui[kind]({ ...props, ...follows });
   };
@@ -42,6 +43,7 @@ if (params.get('with') === 'ui') {
   const kit = await import('@able.online/aluminium-react');
   const props = { ...PROPS[kind] };
   if (props.items) props.rowKey = (it) => it.id;
+  if (kind === 'NavigationSplit') Object.assign(props, { sidebar: h(kit.Text, null, 'a side'), content: h(kit.Text, null, 'the rest') });
   const pane = (text) => h(kit.Pane, { key: text }, h(kit.Text, null, text));
   const inside = { SplitView: [pane('a pane'), pane('another')], ScrollView: [h(kit.Text, { key: 1 }, 'a line')] }[kind] ?? [];
   function App() {

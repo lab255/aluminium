@@ -2,9 +2,13 @@
 // React says them and as `ui.*` does with signals: a said `grow` wins, 0 too, then a
 // said size; and taken back, the view fills again. In Rust:
 // crates/aluminium-core/tests/filling_views.rs.
+import { readFileSync } from 'node:fs';
 import { assert, open, test, widgets } from './kit.mjs';
 
-const KINDS = ['CellGrid', 'List', 'LogView', 'SplitView', 'Table', 'WebView'];
+// The package's own list, which a test of the core compares with what fills there.
+const source = readFileSync(new URL('../../aluminium-ts/index.js', import.meta.url), 'utf8');
+const KINDS = [...source.match(/^const FILLING = \{(.*)\};$/m)[1].matchAll(/(\w+): \[/g)].map(([, kind]) => kind);
+assert.ok(KINDS.includes('List') && KINDS.length >= 6, KINDS.join());
 /** Of each view in the app only the first widget has the size. */
 const size = (s) => widgets(s)[0].frame.slice(2);
 

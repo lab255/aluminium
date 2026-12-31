@@ -349,8 +349,8 @@ All widgets except `Spacer` and `Dyn` have the style methods (`width`,
 [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md).
 
 **Views that fill their space.** `Scroll`, `List`, `Table`, `WebView`,
-`LogView`, `SplitView` and `CellGrid` take the space left along their column or
-row, by one rule, in Rust, TypeScript and React:
+`LogView`, `SplitView`, `NavigationSplit` and `CellGrid` take the space left
+along their column or row, by one rule, in Rust, TypeScript and React:
 
 1. a grow factor that the app says wins: `.grow()`, and `.flex_grow(0.0)` or
    `grow: 0`, with which the view does not fill;
@@ -360,10 +360,10 @@ row, by one rule, in Rust, TypeScript and React:
    `undefined` again) is not said.
 
 A list with another `sizing` and a grid with fixed `columns` and `rows` have
-their own size. In Rust `List`, `Table` and `SplitView` have no size of their own
-to say: put one in a `Column` that has it. The one exception is a view that is all of a window's content:
-it has the window's height, also where it says a height. Put it in a `Column` to
-give it another.
+their own size. In Rust `List`, `Table`, `SplitView` and `NavigationSplit` have
+no size of their own to say: put one in a `Column` that has it. The one exception
+is a view that is all of a window's content: it has the window's height, also
+where it says a height. Put it in a `Column` to give it another.
 
 `Column`, `Row` and `Surface` additionally have the container methods:
 `child`, `children` (any iterator of things that convert into a `View`:

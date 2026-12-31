@@ -521,6 +521,7 @@ fn a_clients_grow_factor_wins_over_its_size_and_the_size_over_filling() {
         "WebView",
         "LogView",
         "SplitView",
+        "NavigationSplit",
         "CellGrid",
     ] {
         views.push((name, composite(name)));
@@ -588,4 +589,41 @@ fn a_clients_scroll_view_with_a_tokens_margin_fills() {
     ui.core().apply_ops(&[theme]).unwrap();
     ui.flush();
     assert!(length_of(&ui, false) > 200.0);
+}
+
+/// The TypeScript package has the root of a window fill it, whatever height it
+/// says, and so has to know which kinds fill by default: its list is what the
+/// core does. That each then fills as the root is in `fills.test.mjs`.
+#[test]
+fn the_typescript_package_knows_every_kind_that_fills() {
+    let of = |spec: &CompositeSpec, edit: fn(&mut Style)| {
+        let mut style = Style::default();
+        edit(&mut style);
+        let ui = styled_line(false, &ThemeSpec::System, filled(spec), Some(&style));
+        length_of(&ui, false)
+    };
+    let mut fill: Vec<&str> = (registry().iter())
+        .filter(|spec| spec.outer_layout)
+        .filter(|spec| {
+            let unsaid = of(spec, |_| {});
+            // One that always grows does so with a height too.
+            unsaid > of(spec, |s| s.say_grow(Some(0.0)))
+                && of(spec, |s| s.height = Dim::Px(120.0)) < unsaid
+        })
+        .map(|spec| spec.name)
+        .collect();
+    fill.sort_unstable();
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/aluminium-ts/index.js"
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let list = source.split_once("const FILLING = {").unwrap().1;
+    let list = list.split_once("};").unwrap().0;
+    let mut known: Vec<&str> = (list.split(']'))
+        .filter_map(|entry| Some(entry.split_once(':')?.0.trim_matches([' ', ','])))
+        .collect();
+    known.sort_unstable();
+    assert_eq!(known, fill, "FILLING in packages/aluminium-ts/index.js");
 }
