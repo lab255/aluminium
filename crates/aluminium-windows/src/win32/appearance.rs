@@ -58,10 +58,14 @@ use super::palette::{
 use super::state::{Shared, State};
 use super::util::key;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+};
+use windows::Win32::Graphics::Gdi::{
+    RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
 };
 use windows::Win32::UI::WindowsAndMessaging::SPI_SETHIGHCONTRAST;
 
@@ -148,7 +152,7 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
         if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
             w.palette = palette;
         }
-        shared.content().appearance(window);
+        restyle(shared, window, palette);
     }
     if reported != Some(appearance) {
         if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
@@ -157,6 +161,39 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
         dispatch_event(
             shared,
             Event::WindowAppearanceChanged { window, appearance },
+        );
+    }
+}
+
+/// Apply `palette` to window `window`: its title bar and the fields of its
+/// toolbar, then its content, and repaint all of it.
+fn restyle(shared: &Shared, window: WindowId, palette: Palette) {
+    let hwnd = {
+        let st = shared.state.borrow();
+        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+    };
+    let Some(hwnd) = hwnd else {
+        return;
+    };
+    let dark = BOOL::from(palette.is_dark());
+    // SAFETY: hwnd is live; the value outlives the call. Builds before
+    // Windows 10 20H1 used attribute 19 for the same switch.
+    unsafe {
+        let size = std::mem::size_of::<BOOL>() as u32;
+        let ptr = &dark as *const BOOL as *const _;
+        if DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ptr, size).is_err() {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), ptr, size);
+        }
+    }
+    super::command_bar::theme_fields(shared, window, palette.is_dark());
+    shared.content().appearance(window);
+    // SAFETY: hwnd is live.
+    unsafe {
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
         );
     }
 }

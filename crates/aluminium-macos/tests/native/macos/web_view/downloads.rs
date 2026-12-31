@@ -372,7 +372,7 @@ pub(super) fn starts() {
     assert!(!b.log.questions.take().last().unwrap().1);
     assert_eq!(b.log.origins.take(), [Some(other.base.clone())]);
     b.js("(()=>{let s=document.createElement('iframe');s.sandbox='allow-scripts';s.srcdoc=`<script>let a=document.createElement('a');a.download='x';a.href='data:text/plain,abc';a.click()</script>`;document.body.append(s);})()");
-    b.driver.pump(Duration::from_millis(400));
+    b.driver.run_for(Duration::from_millis(400));
     assert!(b.log.questions.borrow().is_empty());
 }
 
@@ -601,9 +601,14 @@ pub(super) fn panel() {
     p.js(BLOB);
     assert!(p.driver.pump_until(WAIT, |_| target.exists()));
     assert_eq!(fs::read(&target).unwrap(), b"abc");
+    let window = p.driver.window(WindowId(1)).unwrap();
+    let shown = p.driver.presented_dialogs().len();
     p.driver.respond_to_next_file_dialog(None).unwrap();
     p.js(BLOB);
-    p.driver.pump(Duration::from_millis(500));
+    assert!(p.driver.pump_until(WAIT, |d| {
+        d.presented_dialogs().len() == shown + 1 && window.attachedSheet().is_none()
+    }));
+    p.driver.run_for(Duration::from_millis(300));
     assert_eq!(fs::read(&target).unwrap(), b"abc");
     assert!(p.seen.requests.borrow().is_empty());
 }
@@ -718,8 +723,11 @@ pub(super) fn teardown() {
             b.driver.apply(b.driver.core().flush());
             assert!(b.driver.view(b.id).is_none());
         }
+        // Gone with the view, though WebKit may still be making the file.
+        assert!(!stage.exists());
         b.server.release.store(true, Ordering::Release);
-        b.driver.pump(Duration::from_millis(500));
+        // Nothing comes of the rest that the server sends.
+        b.driver.run_for(Duration::from_millis(500));
         assert!(!b.target.exists());
         assert!(!stage.exists());
         assert!(b.log.ends.borrow().is_empty());
@@ -891,7 +899,7 @@ pub(super) fn pending_limit() {
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
     start_pending(&mut driver, id, false, 2, 20);
-    driver.pump(Duration::from_millis(500));
+    driver.run_for(Duration::from_millis(500));
     assert_eq!(driver.web_view_downloads_live(id), Some(2));
     close(&mut driver, true);
     assert_eq!(driver.web_view_downloads_live(id), Some(0));
@@ -940,7 +948,7 @@ pub(super) fn pending_frame() {
         .is_some_and(|s| s.ends_with("/page"))
         && d.web_view_loading(id) == Some(false)));
     start_pending(&mut driver, id, true, 6, 20);
-    driver.pump(Duration::from_millis(300));
+    driver.run_for(Duration::from_millis(300));
     assert_eq!(driver.web_view_downloads_live(id), Some(6));
     driver.evaluate_js(id, BLOB, WAIT).unwrap();
     assert!(driver.pump_until(WAIT, |_| export.get().is_some()));
@@ -1002,10 +1010,13 @@ pub(super) fn survives_one_turn() {
                 a.click();
             }
         })()"#);
-        b.driver.run_for(Duration::from_millis(500));
-        let live = b.driver.web_view_downloads_live(b.id).unwrap();
         // At least one of the clicks must start alongside the original file,
         // even on WebKit versions that discard all but the last click.
+        let id = b.id;
+        let started = |d: &MacosTestDriver| d.web_view_downloads_live(id) >= Some(2);
+        assert!(b.driver.pump_until(WAIT, started), "none after one turn");
+        b.driver.run_for(Duration::from_millis(500));
+        let live = b.driver.web_view_downloads_live(b.id).unwrap();
         assert!((2..=8).contains(&live), "{live} transfers after one turn");
         // A transfer refused after conversion no longer counts as live.
         let started = b.driver.web_view_downloads_started(b.id).unwrap();
@@ -1167,6 +1178,9 @@ pub(super) fn frame_targets_top() {
         );
         b.driver.pump(Duration::from_millis(100));
     }
+    assert!(b
+        .driver
+        .pump_until(WAIT, |_| b.log.held.borrow().len() == 3));
     b.driver.run_for(Duration::from_millis(300));
     assert_eq!(b.log.held.borrow().len(), 3);
     assert!(b.log.held.borrow().iter().all(|r| !r.trusted()));
@@ -1223,7 +1237,7 @@ pub(super) fn burst() {
     assert!(p
         .driver
         .pump_until(WAIT, |_| window.attachedSheet().is_some()));
-    p.driver.pump(Duration::from_millis(500));
+    p.driver.run_for(Duration::from_millis(500));
     assert_eq!(p.driver.presented_dialogs().len(), 1);
     assert!(p.driver.last_file_panel().is_some());
     close(&mut p.driver, true);

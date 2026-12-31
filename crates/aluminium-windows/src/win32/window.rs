@@ -24,14 +24,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW, RegisterClassW,
-    RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
-    BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, HTTRANSPARENT, IDC_ARROW, MSG,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX,
-    WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST,
-    WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO,
-    WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    GetAncestor, GetWindow, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassW, RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
+    BS_AUTOCHECKBOX, BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, GW_CHILD,
+    GW_HWNDNEXT, HTTRANSPARENT, IDC_ARROW, MSG, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND,
+    WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT,
+    WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
@@ -51,6 +51,14 @@ pub(super) fn is_live_child(window: HWND, child: HWND) -> bool {
     !child.0.is_null()
         && unsafe { IsWindow(Some(child)) }.as_bool()
         && unsafe { IsChild(window, child) }.as_bool()
+}
+
+/// The child windows of `window` itself, topmost first.
+pub(super) fn children(window: HWND) -> Vec<HWND> {
+    // SAFETY: plain window-manager queries.
+    let first = unsafe { GetWindow(window, GW_CHILD) }.ok();
+    let next = |child: &HWND| unsafe { GetWindow(*child, GW_HWNDNEXT) }.ok();
+    std::iter::successors(first, next).collect()
 }
 
 /// Whether `child`, a descendant of `window`, shows as far as the window

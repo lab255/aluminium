@@ -12,31 +12,19 @@ use super::Win32Content;
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
-};
-use windows::Win32::Graphics::Gdi::{
-    RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
-};
 use windows::Win32::UI::Controls::{SetWindowTheme, CLR_DEFAULT, PBM_SETBARCOLOR, PBM_SETBKCOLOR};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, GetClassNameW, GetWindowLongW, SendMessageW, ES_MULTILINE, GWL_STYLE,
 };
 
-/// Apply `palette` to window `window`: title bar, control themes, every
-/// widget's resolved colours, then repaint everything.
+/// Apply `palette` to the widgets of window `window`: control themes and every
+/// widget's resolved colours. The shell repaints the window after it.
 pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, palette: Palette) {
-    let dark = BOOL::from(palette.is_dark());
-    // SAFETY: hwnd is live; the value outlives the call. Builds before
-    // Windows 10 20H1 used attribute 19 for the same switch.
-    unsafe {
-        let size = std::mem::size_of::<BOOL>() as u32;
-        let ptr = &dark as *const BOOL as *const _;
-        if DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ptr, size).is_err() {
-            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), ptr, size);
+    for child in super::window::children(hwnd) {
+        if shared.shell.strip_window(child).is_none() {
+            theme_subtree(child, palette.is_dark());
         }
     }
-    theme_subtree(hwnd, palette.is_dark());
     let ids: Vec<_> = {
         let st = shared.state.borrow();
         st.content
@@ -105,15 +93,6 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
     };
     for id in images {
         super::images::refresh_image(shared, id, true);
-    }
-    // SAFETY: hwnd is live.
-    unsafe {
-        let _ = RedrawWindow(
-            Some(hwnd),
-            None,
-            None,
-            RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
-        );
     }
     super::behind::changed(&mut shared.state.borrow_mut(), None);
     if !shared.shell.is_telling() {
