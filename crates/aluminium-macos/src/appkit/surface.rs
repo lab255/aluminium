@@ -19,8 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use aluminium_core::protocol::{
-    AccessibilityRange, AccessibilityRole, CornerRadii, Event, ModalToolbar, PointerMask, Prop,
-    Shadow, WidgetId,
+    AccessibilityAction, AccessibilityActions, AccessibilityRange, AccessibilityRole, CornerRadii,
+    Event, ModalToolbar, PointerMask, Prop, Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -139,6 +139,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.refresh_colors();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
+        Prop::AccessibilityActions(actions) => view.ivars().actions.set(actions),
         Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
         // A themed control's state, reported as the control's.
@@ -259,6 +260,8 @@ pub(super) struct SurfaceViewIvars {
     explicit_role: Cell<Option<AccessibilityRole>>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
+    /// `AccessibilityActions`: what assistive technology may do.
+    actions: Cell<AccessibilityActions>,
     /// Whether `AccessibilityHelp` set a help (AppKit also reports the
     /// tooltip as help, so the attribute alone does not say).
     explicit_help: Cell<bool>,
@@ -454,6 +457,10 @@ define_class!(
                 || selector == sel!(accessibilityPerformDecrement);
             if adjusts {
                 self.is_adjustable()
+            } else if selector == sel!(setAccessibilitySelected:) {
+                self.selects_with(true).or(self.selects_with(false)).is_some()
+            } else if selector == sel!(accessibilityPerformPress) {
+                self.offers(AccessibilityAction::Press) || self.is_pressable()
             } else {
                 // SAFETY: the superclass implementation, same argument.
                 unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] }
@@ -503,12 +510,25 @@ define_class!(
         // SAFETY: as above.
         #[unsafe(method(accessibilityPerformPress))]
         fn accessibility_perform_press(&self) -> bool {
-            let clickable =
-                self.ivars().clickable.get() && self.ivars().control.borrow().enabled;
-            if clickable {
-                self.perform_press();
+            if self.offers(AccessibilityAction::Press) {
+                self.act(AccessibilityAction::Press)
+            } else {
+                let clickable = self.is_pressable();
+                if clickable {
+                    self.perform_press();
+                }
+                clickable
             }
-            clickable
+        }
+
+        /// Assistive technology sets `AXSelected`. (The app's own state goes
+        /// past this, see `show_selected`.)
+        // SAFETY: as above; the argument is a BOOL.
+        #[unsafe(method(setAccessibilitySelected:))]
+        fn set_accessibility_selected(&self, selected: bool) {
+            if let Some(action) = self.selects_with(selected) {
+                self.act(action);
+            }
         }
 
         // SAFETY: overrides NSView's method with the same signature.
@@ -652,6 +672,7 @@ impl SurfaceView {
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
             a11y_hidden: Cell::new(false),
+            actions: Cell::new(AccessibilityActions::NONE),
             explicit_help: Cell::new(false),
             control: RefCell::new(ControlState::default()),
             role: Cell::new(None),
@@ -811,6 +832,54 @@ impl SurfaceView {
         let control = self.ivars().control.borrow();
         let range = control.adjustable.as_ref().filter(|_| self.has_range())?;
         range.words().map(NSString::from_str)
+    }
+
+    /// Whether assistive technology may click it.
+    fn is_pressable(&self) -> bool {
+        self.ivars().clickable.get() && self.ivars().control.borrow().enabled
+    }
+
+    /// Whether assistive technology may do `action` now.
+    pub(super) fn offers(&self, action: AccessibilityAction) -> bool {
+        self.ivars().actions.get().offers(action) && self.ivars().control.borrow().enabled
+    }
+
+    /// What setting `AXSelected` to `selected` asks for. The attribute is
+    /// this element's alone: where more than one may be selected it adds and
+    /// removes this one, and leaves the others.
+    pub(super) fn selects_with(&self, selected: bool) -> Option<AccessibilityAction> {
+        let ways = if selected {
+            &[
+                AccessibilityAction::AddToSelection,
+                AccessibilityAction::Select,
+            ][..]
+        } else {
+            &[AccessibilityAction::RemoveFromSelection]
+        };
+        ways.iter().copied().find(|way| self.offers(*way))
+    }
+
+    /// Hand `action` to the core; whether it was.
+    fn act(&self, action: AccessibilityAction) -> bool {
+        let Some(shared) = self.ivars().shared.upgrade() else {
+            return false;
+        };
+        if !self.offers(action) || shared.refuse_change(self) {
+            return false;
+        }
+        shared.dispatch(Event::AccessibilityAction {
+            id: self.ivars().id,
+            action,
+        });
+        true
+    }
+
+    /// `AccessibilitySelected`, which is the app's to set.
+    pub(super) fn show_selected(&self, selected: bool) {
+        // SAFETY: the superclass's NSAccessibility BOOL setter.
+        let _: () = unsafe { msg_send![super(self), setAccessibilitySelected: selected] };
+        // A radio button's value is whether it is selected.
+        self.control_changed();
     }
 
     /// Whether assistive technology can set the value: an enabled slider or

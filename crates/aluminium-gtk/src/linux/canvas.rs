@@ -41,7 +41,7 @@
 //! frame's far edge.
 
 use super::shape::Shape;
-use aluminium_core::protocol::{CornerRadii, Rect};
+use aluminium_core::protocol::{AccessibilityAction, AccessibilityActions, CornerRadii, Rect};
 use aluminium_core::theme::Band;
 use gtk4::gdk;
 use gtk4::glib;
@@ -235,8 +235,33 @@ pub(crate) fn tab(forward: bool) -> gtk4::DirectionType {
     }
 }
 
-/// The action that presses a clickable surface.
+/// The action that presses a clickable surface, or one that offers that.
 const PRESS_ACTION: &str = "surface.press";
+
+/// What a surface offers besides (`Prop::AccessibilityActions`), under the
+/// names assistive technology gets.
+const SELECT_ACTIONS: [(&str, AccessibilityAction); 3] = [
+    ("surface.select", AccessibilityAction::Select),
+    (
+        "surface.add-to-selection",
+        AccessibilityAction::AddToSelection,
+    ),
+    (
+        "surface.remove-from-selection",
+        AccessibilityAction::RemoveFromSelection,
+    ),
+];
+
+/// The name of the action for `action`.
+pub(crate) fn action_name(action: AccessibilityAction) -> Option<&'static str> {
+    let its = |(_, of): &&(&str, AccessibilityAction)| *of == action;
+    match action {
+        AccessibilityAction::Press => Some(PRESS_ACTION),
+        _ => SELECT_ACTIONS.iter().find(its).map(|(name, _)| *name),
+    }
+}
+
+type ActionHandler = std::rc::Rc<dyn Fn(AccessibilityAction)>;
 
 mod imp {
     use super::*;
@@ -262,6 +287,10 @@ mod imp {
         pub(super) pass_through: Cell<bool>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
+        /// What assistive technology may do (`AccessibilityActions`), and who
+        /// hears of it.
+        pub(super) actions: Cell<AccessibilityActions>,
+        pub(super) on_action: RefCell<Option<ActionHandler>>,
         /// Disabled while it stays sensitive, to keep the keyboard (a
         /// focusable surface: a calendar's day the arrows reach).
         pub(super) disabled: Cell<bool>,
@@ -289,11 +318,19 @@ mod imp {
             // AT-SPI bridge offers a widget's enabled actions through the
             // Action interface, so `DoAction` clicks the surface.
             klass.install_action(PRESS_ACTION, None, |canvas, _, _| {
+                if canvas.act(AccessibilityAction::Press) {
+                    return;
+                }
                 let handler = canvas.imp().on_press.borrow().clone();
                 if let Some(handler) = handler {
                     handler();
                 }
             });
+            for (name, action) in SELECT_ACTIONS {
+                klass.install_action(name, None, move |canvas, _, _| {
+                    canvas.act(action);
+                });
+            }
         }
     }
 
@@ -301,10 +338,14 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             self.obj().action_set_enabled(PRESS_ACTION, false);
+            for (name, _) in SELECT_ACTIONS {
+                self.obj().action_set_enabled(name, false);
+            }
         }
 
         fn dispose(&self) {
             self.on_press.borrow_mut().take();
+            self.on_action.borrow_mut().take();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -894,8 +935,40 @@ impl Canvas {
     /// What pressing the surface through its accessible action does;
     /// `None` disables the action (the surface is not clickable).
     pub(crate) fn set_press_handler(&self, handler: Option<std::rc::Rc<dyn Fn()>>) {
-        self.action_set_enabled(PRESS_ACTION, handler.is_some());
         self.imp().on_press.replace(handler);
+        self.sync_press_action();
+    }
+
+    /// What assistive technology may do with the surface, which `on_action`
+    /// hears of.
+    pub(crate) fn set_actions(&self, actions: AccessibilityActions, on_action: ActionHandler) {
+        let before = self.imp().actions.replace(actions);
+        self.imp().on_action.replace(Some(on_action));
+        self.sync_press_action();
+        for (name, action) in SELECT_ACTIONS {
+            if before.offers(action) != actions.offers(action) {
+                self.action_set_enabled(name, actions.offers(action));
+            }
+        }
+    }
+
+    fn sync_press_action(&self) {
+        let offered = self.imp().actions.get().offers(AccessibilityAction::Press);
+        let clicked = self.imp().on_press.borrow().is_some();
+        self.action_set_enabled(PRESS_ACTION, offered || clicked);
+    }
+
+    /// Assistive technology asks for `action`. `false`: it is not offered.
+    fn act(&self, action: AccessibilityAction) -> bool {
+        let offered = self.imp().actions.get().offers(action);
+        let handler = self.imp().on_action.borrow().clone();
+        match handler.filter(|_| offered) {
+            Some(handler) => {
+                handler(action);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Call `handler` with the canvas's size whenever its allocation

@@ -1747,6 +1747,39 @@ impl BackendTestDriver for MacosTestDriver {
         Ok(())
     }
 
+    /// `accessibilityPerformPress`, or `setAccessibilitySelected:`, which
+    /// selects alone in a selection of one and otherwise adds and removes.
+    fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: aluminium_core::AccessibilityAction,
+    ) -> DriverResult {
+        use aluminium_core::AccessibilityAction as Action;
+        let view = self
+            .with_entry(id, |entry| match &entry.widget {
+                NativeWidget::Surface(view) => Some(view.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("{id} is not a surface"))?;
+        let heard = |driver: &Self| driver.shared.state.borrow().dispatches;
+        let before = heard(self);
+        match action {
+            Action::Press => {
+                view.accessibilityPerformPress();
+            }
+            Action::RemoveFromSelection if view.selects_with(false) == Some(action) => {
+                view.setAccessibilitySelected(false);
+            }
+            _ if view.selects_with(true) == Some(action) => view.setAccessibilitySelected(true),
+            _ => return Err(format!("AXSelected of {id} does not do {action:?}")),
+        }
+        if heard(self) > before {
+            Ok(())
+        } else {
+            Err(format!("{id} refused {action:?}"))
+        }
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
         super::table::driver::rows_in_view(&self.shared, id)
     }

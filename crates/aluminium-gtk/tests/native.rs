@@ -24,6 +24,9 @@ mod appliance_e;
 #[path = "native/apps.rs"]
 mod apps;
 #[cfg(target_os = "linux")]
+#[path = "native/assist.rs"]
+mod assist;
+#[cfg(target_os = "linux")]
 #[path = "native/behind.rs"]
 mod behind;
 #[cfg(target_os = "linux")]
@@ -95,7 +98,6 @@ mod themed_d;
 #[cfg(target_os = "linux")]
 #[path = "native/toolbar.rs"]
 mod toolbar;
-#[cfg(target_os = "linux")]
 #[path = "native/touch.rs"]
 mod touch;
 #[cfg(target_os = "linux")]
@@ -139,6 +141,7 @@ fn main() {
                 table::CASES,
                 toolbar::CASES,
                 touch::CASES,
+                assist::CASES,
                 polish::CASES,
             ]
             .concat(),

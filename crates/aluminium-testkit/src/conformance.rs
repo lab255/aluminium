@@ -587,6 +587,7 @@ pub fn scenarios() -> Vec<Scenario> {
         line_limit(),
         truncation(),
         list_rows(),
+        assistive_rows(),
         selectable(),
         ime_commit(),
         ime_tab(),
@@ -1878,6 +1879,50 @@ fn list_rows() -> Scenario {
     .expect_shown("pressed one")
     .click("Open all")
     .expect_shown("pressed all")
+}
+
+/// What assistive technology does with the rows of composed lists
+/// (`AccessibilityActions`): where one may be selected it selects one, and
+/// presses one, which activates it; where several may it adds and removes.
+fn assistive_rows() -> Scenario {
+    use aluminium_core::components::content::{BuildRows, List, ListRow};
+    use aluminium_core::AccessibilityAction as Action;
+    let row = |name: &str| Locator::test_id(format!("row-{name}"));
+    let list = |names: &'static [&'static str]| {
+        let row = |name: &&'static str| ListRow::new(*name).test_id(format!("row-{name}"));
+        List::new(|| names.to_vec(), |name| *name, row).build_rows(BuildRows::All)
+    };
+    Scenario::new("assistive-rows", move || {
+        window("Assistive rows", move || {
+            let (one, many) = (signal(None::<&str>), signal(Vec::<&str>::new()));
+            let opened = signal("nothing".to_string());
+            let single = list(&["a", "b"])
+                .selection(one)
+                .on_activate(move |names| opened.set(names.join(" ")));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("one {:?}", one.get())))
+                .child(Text::dynamic(move || format!("many {:?}", many.get())))
+                .child(Text::dynamic(move || format!("opened {}", opened.get())))
+                .child(single)
+                .child(list(&["c", "d"]).multi_selection(many))
+                .into()
+        })
+    })
+    .expect_shown("one None")
+    .perform_accessibility(row("b"), Action::Select)
+    .expect_shown("one Some(\"b\")")
+    .expect_shown("opened nothing")
+    .perform_accessibility(row("a"), Action::Press)
+    .expect_shown("one Some(\"a\")")
+    .expect_shown("opened a")
+    .perform_accessibility(row("d"), Action::AddToSelection)
+    .expect_shown("many [\"d\"]")
+    .perform_accessibility(row("c"), Action::AddToSelection)
+    .expect_shown("many [\"c\", \"d\"]")
+    .perform_accessibility(row("d"), Action::RemoveFromSelection)
+    .expect_shown("many [\"c\"]")
 }
 
 /// `Selectable` labels, read back, including after the text changes.
