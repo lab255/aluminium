@@ -33,7 +33,7 @@ use super::driver::VkPress;
 
 #[path = "../../../../aluminium-core/tests/common/held_lock.rs"]
 mod held_lock;
-use held_lock::{Answers, Writer};
+use held_lock::{Answers, LockHolder};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -1086,7 +1086,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         handle.update(|f| write(f, &mut written, 1));
         driver.pump(SETTLE);
         let last_text = line_text(written - 1);
-        let writer = Writer::hold(sender.clone(), 0, 0);
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         let document = answers.time("DocumentRange", 1, || c.document());
         let last = answers.time("move to the last line", 1, || {
             // SAFETY: calls on live ranges.

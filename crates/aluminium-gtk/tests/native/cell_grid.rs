@@ -34,7 +34,7 @@ use crate::harness::Case;
 
 #[path = "../../../aluminium-core/tests/common/held_lock.rs"]
 mod held_lock;
-use held_lock::{Answers, Writer};
+use held_lock::{Answers, LockHolder};
 
 #[allow(dead_code)]
 pub const CASES: &[Case] = &[
@@ -1003,7 +1003,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     // A screen reader's client: connected to the bus, the terminal's
     // object found, once and outside the timing.
     let client = w.driver.cells_atspi_client(w.id).unwrap();
-    let writer = Writer::hold(w.sender.clone(), 0, 30);
+    let writer = LockHolder::hold(w.sender.clone(), 0, 30);
     let timed = |what: &str, f: &mut dyn FnMut()| {
         let start = Instant::now();
         f();
@@ -1102,7 +1102,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     for round in 0..3 {
         handle.update(|f| write(f, 1));
         driver.pump(SETTLE);
-        let writer = Writer::hold(sender.clone(), 0, 0);
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         // In the backend: the first query builds the text, so it is asked
         // once.
         answers.time("backend: whole text, length, caret, selection", 1, || {
