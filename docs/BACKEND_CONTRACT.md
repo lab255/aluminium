@@ -705,7 +705,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    GTK and Win32; on Win32 assistive technology still reaches the content of a
    web page there. On macOS it still reaches all content behind a dialog. A
    toolbar button behind one takes a click, and an
-   assistive tool's press, on macOS and GTK, and neither on Win32.) Undo and Redo, whoever sends them, change nothing
+   assistive tool's press, on macOS and GTK, and neither on Win32.)
+   What the user is in the middle of as the dialog comes ends there: a drag
+   with `Cancel`, and of an input that would tell two things (a release and
+   its click, a typed number and the step after it) the app hears only what
+   came before the dialog. Nothing behind it scrolls under the user. (So on
+   Win32; not yet checked elsewhere.) Undo and Redo, whoever sends them, change nothing
    behind the dialog, and their menu items are disabled where the dialog has
    nothing to undo. After it closes, what could be undone in a text area
    still can be. (On macOS each text area and each web page has an undo

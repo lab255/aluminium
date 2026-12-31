@@ -404,6 +404,12 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
     };
     let (id, x, y) = target;
     for phase in [PointerPhase::Down, PointerPhase::Up] {
+        // The app may have opened a dialog at the first: the press ends as
+        // one that is taken away.
+        let phase = match super::set_aside::in_reach(shared, hwnd) {
+            true => phase,
+            false => PointerPhase::Cancel,
+        };
         let mut event = PointerEvent::new(id, phase, x, y);
         event.button = Some(PointerButton::Primary);
         event.click_count = 1;

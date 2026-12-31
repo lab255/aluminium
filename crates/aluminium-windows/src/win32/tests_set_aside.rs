@@ -737,6 +737,81 @@ fn an_input_method_writes_nothing() {
     }
 }
 
+/// A dialog with a button, which has the focus as it comes: the field would
+/// keep what is being composed as the focus leaves it.
+#[test]
+fn the_dialogs_button_does_not_commit_a_composition() {
+    let _serial = serial();
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let (app, finish) = covered_app(kind);
+        let Some((service, driver)) = with_input_method(native(app)) else {
+            return;
+        };
+        let mut on = finish(driver);
+        on.select(11, 11);
+        service.begin("か").expect("compose");
+        on.composes();
+        on.driver.take_events();
+        on.order(Order::Open { button: true });
+        let inner = nth(&on.driver, WidgetKind::Button, 1);
+        assert_eq!(Some(focus()), on.driver.hwnd(inner), "{kind:?}");
+        assert!(service.ended(), "{kind:?}: it goes on");
+        assert_eq!(on.text(), "a kept text", "{kind:?}");
+        assert_eq!(on.value.get_untracked(), "a kept text", "{kind:?}");
+        let told = on.driver.take_events();
+        let kept = |e: &Event| match e {
+            Event::TextEdited(edit) => !edit.composing && edit.text != "a kept text",
+            Event::TextChanged { .. } => true,
+            _ => false,
+        };
+        assert!(!told.iter().any(kept), "{kind:?}: {told:?}");
+        on.order(Order::Close);
+        assert_eq!(focus(), on.hwnd(), "{kind:?}");
+        assert_eq!(on.text(), "a kept text", "{kind:?}");
+        assert!(on.driver.take_error().is_none(), "{kind:?}");
+    }
+}
+
+/// What is selected behind the dialog stays, whoever asks from outside; the
+/// app's own texts keep the caret as they do without a dialog.
+#[test]
+fn a_covered_field_keeps_its_selection() {
+    let _serial = serial();
+    for kind in KINDS {
+        let mut on = covered(kind);
+        on.select(2, 6);
+        on.order(OPEN);
+        on.select(11, 11);
+        assert_eq!(on.selection(), (2, 6), "{kind:?}");
+        on.order(Order::Write("another text"));
+        assert_eq!(on.selection(), (2, 6), "{kind:?}: the app's text");
+        on.order(Order::Close);
+        assert_eq!(on.selection(), (2, 6), "{kind:?}");
+        on.select(4, 4);
+        assert_eq!(on.selection(), (4, 4), "{kind:?}");
+    }
+    let mut on = covered(WidgetKind::TextInput);
+    let item = search_id(&on.driver);
+    let edit = {
+        let st = on.driver.session().shared.state.borrow();
+        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        bar.field(item).unwrap().edit
+    };
+    on.order(OPEN);
+    let text = "find".to_string();
+    let write = Mutation::SetToolbarSearchText {
+        window: W,
+        item,
+        text,
+    };
+    on.driver.apply_mutations(vec![write]).unwrap();
+    // The caret at its end.
+    let end = 4 << 16 | 4;
+    assert_eq!(send(edit, EM_GETSEL, 0, 0), end);
+    send(edit, EM_SETSEL, 0, 0);
+    assert_eq!(send(edit, EM_GETSEL, 0, 0), end);
+}
+
 /// A dialog leaves what the user can undo in the field.
 #[test]
 fn what_can_be_undone_stays() {

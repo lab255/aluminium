@@ -48,7 +48,7 @@ mod text;
 pub(super) mod uia;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) use paint::cell_metrics;
 
@@ -646,10 +646,19 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, value: f64) -> bool {
     true
 }
 
+/// Whether nothing modal is over grid `id` (`set_aside.rs`).
+pub(super) fn in_reach(shared: &Shared, id: WidgetId) -> bool {
+    let hwnd = read(shared, id, |g| g.hwnd);
+    hwnd.is_some_and(|hwnd| super::set_aside::in_reach(shared, hwnd))
+}
+
 /// A wheel or touchpad `delta` over grid `id`: to the pixel, the rest kept
 /// for the next one (a precision touchpad's small deltas add up). A notch
 /// is the system's lines, each a row.
 pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+    if !in_reach(shared, id) {
+        return;
+    }
     let dpi = dpi(shared, id);
     let lines = super::procs::wheel_scroll_lines();
     let by = with(shared, id, |g| {
@@ -683,6 +692,7 @@ pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) 
         // SAFETY: plain queries.
         let visible =
             unsafe { GetWindowRect(hwnd, &mut r).is_ok() && IsWindowVisible(hwnd).as_bool() };
+        let visible = visible && super::set_aside::in_reach(shared, hwnd);
         if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
             if hit.is_none_or(|h| area < h.1) {
@@ -1083,6 +1093,9 @@ fn press(
     wparam: WPARAM,
     lparam: LPARAM,
 ) {
+    if !in_reach(shared, id) {
+        return;
+    }
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = dpi(shared, id);
     let t = track(hwnd, dpi);

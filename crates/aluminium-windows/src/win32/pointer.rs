@@ -591,6 +591,9 @@ fn take_press(
     if !reports && !clicks {
         return press_through(shared, hwnd, id, button, wparam, lparam);
     }
+    if !super::set_aside::in_reach(shared, hwnd) {
+        return Some(LRESULT(0));
+    }
     let at = position_of(hwnd, lparam);
     let count = {
         let mut st = shared.state.borrow_mut();

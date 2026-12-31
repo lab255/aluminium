@@ -1,0 +1,809 @@
+//! A dialog that comes in the middle of something the user does
+//! (`set_aside::dialog_came`, `set_aside::too_late`): of one input that comes
+//! to two events, of a drag, and of a message sent while the backend changes
+//! its state.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use aluminium_core::components::content::{
+    Activation, Cell as TableCell, Table, TableColumn, TableColumnWidth,
+};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, Key, Modifiers, PointerPhase, WidgetKind};
+use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+
+use super::driver::Win32TestDriver;
+use super::driver_front::bring_to_front;
+use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests_command_bar::{search_id, W};
+use super::tests_refused_changes::{changes, element, pattern, send, send_text, spin};
+use super::tests_set_aside::covered;
+use super::widgets::get_window_text;
+
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::{EM_LINESCROLL, EM_REPLACESEL, EM_SETSEL, EM_UNDO, TBM_SETPOS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, SetFocus};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, GetWindowRect, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL,
+    WM_CHAR, WM_CLEAR, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PASTE, WM_SETTEXT, WM_VSCROLL,
+};
+
+/// The app opens a dialog with a text and nothing that takes the focus.
+fn notice() {
+    let content = || Text::new("Notice").into();
+    std::mem::forget(show_modal_overlay(OverlayPlacement::Center, content));
+}
+
+/// A window with `content`, over which the app opens a dialog when `come` is
+/// set.
+struct Midway {
+    driver: Win32TestDriver,
+    come: Rc<Cell<bool>>,
+}
+
+fn midway(content: impl Fn() -> View + 'static) -> Midway {
+    let come: Rc<Cell<bool>> = Rc::default();
+    let comes = come.clone();
+    let mut driver = start(window(move || {
+        let comes = comes.clone();
+        interval(10, move || {
+            if comes.take() {
+                notice();
+            }
+        })
+        .detach();
+        Column::new().child(content()).into()
+    }));
+    bring_to_front(driver.window_hwnd(W).unwrap());
+    driver.pump(SETTLE);
+    driver.take_events();
+    Midway { driver, come }
+}
+
+impl Midway {
+    fn hwnd(&self, kind: WidgetKind, n: usize) -> HWND {
+        self.driver.hwnd(nth(&self.driver, kind, n)).unwrap()
+    }
+
+    fn open(&mut self) {
+        self.come.set(true);
+        self.shown();
+    }
+
+    /// Until there is a dialog.
+    fn shown(&mut self) {
+        super::tests_drawn_menus::until(&mut self.driver, "a dialog", |driver| {
+            !driver.session().shared.state.borrow().modals.is_empty()
+        });
+        self.driver.run_for(Duration::from_millis(50));
+    }
+}
+
+fn capture() -> HWND {
+    // SAFETY: a plain query.
+    unsafe { GetCapture() }
+}
+
+/// The message position of the client point `(x, y)`.
+fn at(x: i32, y: i32) -> isize {
+    (y << 16 | x & 0xffff) as isize
+}
+
+fn phases(events: &[Event]) -> Vec<PointerPhase> {
+    let phase = |e: &Event| match e {
+        Event::Pointer(e) => Some(e.phase),
+        _ => None,
+    };
+    events.iter().filter_map(phase).collect()
+}
+
+/// The arrow takes what was typed, and the app opens a dialog at that: the
+/// step it was pressed for does not come.
+#[test]
+fn a_number_is_not_stepped_after_the_dialog() {
+    let _serial = serial();
+    for opens in [true, false] {
+        let value = signal(1.0);
+        let mut on = midway(move || {
+            NumberInput::new(0.0, 10.0)
+                .value(move || value.get())
+                .on_change(move |to| {
+                    value.set(to);
+                    if opens && to == 7.0 {
+                        notice();
+                    }
+                })
+                .into()
+        });
+        let field = nth(&on.driver, WidgetKind::NumberInput, 0);
+        let hwnd = on.driver.hwnd(field).unwrap();
+        on.driver.perform(field, NativeAction::Focus);
+        on.driver.pump(SETTLE);
+        send(hwnd, EM_SETSEL, 0, -1);
+        on.driver
+            .key_press(W, Key::Character('7'), Modifiers::NONE)
+            .unwrap();
+        on.driver.take_events();
+        let up = {
+            let st = on.driver.session().shared.state.borrow();
+            st.widgets[&field.0].number.as_ref().unwrap().updown
+        };
+        spin(up);
+        on.driver.run_for(Duration::from_millis(100));
+        let expected = if opens { 7.0 } else { 8.0 };
+        assert_eq!(value.get_untracked(), expected, "opens {opens}");
+        assert_eq!(get_window_text(hwnd), expected.to_string(), "opens {opens}");
+        let told = changes(&mut on.driver);
+        let values = |e: &&Event| matches!(e, Event::ValueChanged { .. });
+        let expected = if opens { 1 } else { 2 };
+        assert_eq!(told.iter().filter(values).count(), expected, "{told:?}");
+    }
+}
+
+/// One click selects a row and activates it: the app opens a dialog at the
+/// selection, and hears of no activation.
+#[test]
+fn a_row_is_not_activated_after_the_dialog() {
+    let _serial = serial();
+    for opens in [true, false] {
+        let selected = signal(None::<u32>);
+        let activated: Rc<RefCell<Vec<Vec<u32>>>> = Rc::default();
+        let activates = activated.clone();
+        let mut on = midway(move || {
+            let activates = activates.clone();
+            effect(move || {
+                if selected.get().is_some() && opens {
+                    untrack(notice);
+                }
+            });
+            Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+                .label("Rows")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    TableCell::text(format!("Row {i}"))
+                }))
+                .selection(selected)
+                .activation(Activation::SingleClick)
+                .on_activate(move |rows| activates.borrow_mut().push(rows))
+                .into()
+        });
+        let table = nth(&on.driver, WidgetKind::Table, 0);
+        let (rows, _) = super::table::tests::rows_window(&on.driver, table);
+        send(rows, WM_LBUTTONDOWN, 1, at(20, 5));
+        send(rows, WM_LBUTTONUP, 0, at(20, 5));
+        on.driver.run_for(Duration::from_millis(100));
+        assert_eq!(selected.get_untracked(), Some(0), "opens {opens}");
+        let expected: &[Vec<u32>] = if opens { &[] } else { &[vec![0]] };
+        assert_eq!(*activated.borrow(), expected, "opens {opens}");
+    }
+}
+
+/// A surface that reports presses and is clicked: the dialog comes at the
+/// release, and there is no click. As the pointer brings it, and as assistive
+/// technology sets a slider, by a press and a release.
+#[test]
+fn a_release_that_opens_a_dialog_is_no_click() {
+    let _serial = serial();
+    for opens in [true, false] {
+        let clicks = Rc::new(Cell::new(0));
+        let counts = clicks.clone();
+        let mut on = midway(move || {
+            let counts = counts.clone();
+            Surface::new()
+                .width(200.0)
+                .height(100.0)
+                .on_pointer(move |e| {
+                    if opens && e.phase == PointerPhase::Up {
+                        notice();
+                    }
+                })
+                .on_click(move || counts.set(counts.get() + 1))
+                .into()
+        });
+        let hwnd = on.hwnd(WidgetKind::Surface, 0);
+        send(hwnd, WM_LBUTTONDOWN, 1, at(20, 20));
+        send(hwnd, WM_LBUTTONUP, 0, at(20, 20));
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(clicks.get(), u32::from(!opens));
+    }
+    let volume = signal(2.0);
+    let mut on = midway(move || {
+        let slider = Slider::new(0.0, 10.0)
+            .value(move || volume.get())
+            .on_change(move |to| {
+                volume.set(to);
+                notice();
+            })
+            .a11y_label("Volume");
+        ThemeScope::control_style(ControlStyle::Themed, slider).into()
+    });
+    let root = on.driver.window_hwnd(W).unwrap();
+    let range: IUIAutomationRangeValuePattern =
+        pattern(&element(root, Some("Volume")), UIA_RangeValuePatternId);
+    // SAFETY: a plain call on a live object.
+    unsafe { range.SetValue(7.0) }.expect("set");
+    on.shown();
+    let told = phases(&on.driver.take_events());
+    assert_eq!(told, [PointerPhase::Down, PointerPhase::Cancel]);
+}
+
+/// A press held on `hwnd` as the dialog comes ends there. What the pointer
+/// does after goes to nobody, and what `shown` says stays.
+#[track_caller]
+fn ends(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> String) -> Vec<Event> {
+    assert_eq!(capture(), hwnd, "{what}: the press holds the pointer");
+    on.driver.take_events();
+    on.open();
+    assert_eq!(capture(), HWND::default(), "{what}: it holds it still");
+    let told = on.driver.take_events();
+    // The pointer itself may have moved it until then.
+    let before = shown(on);
+    for x in [30, 60, 90] {
+        send(hwnd, WM_MOUSEMOVE, 1, at(x, 12));
+    }
+    send(hwnd, WM_LBUTTONUP, 0, at(90, 12));
+    let after = {
+        on.driver.run_for(Duration::from_millis(50));
+        let mut events = on.driver.take_events();
+        events.retain(|e| !matches!(e, Event::Tick { .. } | Event::HoverChanged { .. }));
+        events
+    };
+    assert!(after.is_empty(), "{what}: {after:?}");
+    assert_eq!(shown(on), before, "{what}");
+    assert!(on.driver.take_error().is_none(), "{what}");
+    told
+}
+
+/// Drags that the app hears of: `Cancel`, once.
+#[test]
+fn a_drag_is_cancelled_as_the_dialog_comes() {
+    let _serial = serial();
+    let mut on = midway(|| {
+        Surface::new()
+            .width(200.0)
+            .height(100.0)
+            .on_pointer(|_| {})
+            .into()
+    });
+    let hwnd = on.hwnd(WidgetKind::Surface, 0);
+    send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
+    send(hwnd, WM_MOUSEMOVE, 1, at(25, 10));
+    let told = ends(&mut on, hwnd, "a surface", |_| String::new());
+    assert_eq!(phases(&told), [PointerPhase::Cancel]);
+
+    let heard: Rc<RefCell<Vec<CellInput>>> = Rc::default();
+    let hears = heard.clone();
+    let mut on = midway(move || {
+        let hears = hears.clone();
+        let size = GridSize::Fixed {
+            columns: 20,
+            rows: 4,
+        };
+        CellGrid::new(&CellGridHandle::new())
+            .size(size)
+            .mouse(CellMouse::Report)
+            .on_input(move |input| hears.borrow_mut().push(input))
+            .into()
+    });
+    let hwnd = on.hwnd(WidgetKind::CellGrid, 0);
+    send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
+    let pointer = |heard: &RefCell<Vec<CellInput>>| {
+        let heard = heard.borrow();
+        let pointer = |input: &&CellInput| matches!(input, CellInput::Pointer(_));
+        heard.iter().filter(pointer).count()
+    };
+    assert_eq!(pointer(&heard), 1, "{heard:?}");
+    let told = ends(&mut on, hwnd, "a grid", |_| String::new());
+    assert_eq!(phases(&told), [PointerPhase::Cancel]);
+    assert_eq!(pointer(&heard), 1, "{heard:?}");
+}
+
+/// Drags of the controls themselves, which stay where they were.
+#[test]
+fn a_controls_own_drag_ends_as_the_dialog_comes() {
+    let _serial = serial();
+    // A column's edge.
+    let mut on = midway(|| {
+        Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+            .label("Rows")
+            .column(
+                TableColumn::new("name", "Name", |i: &u32| {
+                    TableCell::text(format!("Row {i}"))
+                })
+                .width(TableColumnWidth::Flexible {
+                    min: Some(40.0.into()),
+                    ideal: Some(100.0.into()),
+                    max: Some(300.0.into()),
+                })
+                .resizable(true),
+            )
+            .column(TableColumn::new("more", "More", |_: &u32| {
+                TableCell::text("x")
+            }))
+            .into()
+    });
+    let id = nth(&on.driver, WidgetKind::Table, 0);
+    let table = on.driver.hwnd(id).unwrap();
+    let width = |on: &Midway| super::table::tests::width_of(&on.driver, id, 0);
+    let dpi = super::table::table_dpi(&on.driver.session().shared, id);
+    let edge = crate::logic::to_px(width(&on), dpi);
+    send(table, WM_LBUTTONDOWN, 1, at(edge, 8));
+    send(table, WM_MOUSEMOVE, 1, at(edge - 20, 8));
+    let resized = |e: &Event| matches!(e, Event::ColumnResized { .. });
+    assert!(on.driver.take_events().iter().any(resized));
+    ends(&mut on, table, "a column", |on| width(on).to_string());
+
+    // A native slider's thumb.
+    let volume = signal(2.0);
+    let mut on = midway(move || Slider::new(0.0, 10.0).bind(volume).width(300.0).into());
+    let slider = on.hwnd(WidgetKind::Slider, 0);
+    let mut thumb = RECT::default();
+    const TBM_GETTHUMBRECT: u32 = 0x0400 + 25;
+    send(slider, TBM_GETTHUMBRECT, 0, &raw mut thumb as isize);
+    let (x, y) = (
+        (thumb.left + thumb.right) / 2,
+        (thumb.top + thumb.bottom) / 2,
+    );
+    send(slider, WM_LBUTTONDOWN, 1, at(x, y));
+    send(slider, WM_MOUSEMOVE, 1, at(x + 40, y));
+    on.driver.pump(SETTLE);
+    let before = volume.get_untracked();
+    assert!(before > 2.0, "it is dragged: {before}");
+    ends(&mut on, slider, "a slider", |_| {
+        let at = send(slider, super::TBM_GETPOS, 0, 0);
+        format!("{} {at}", volume.get_untracked())
+    });
+
+    // The thumb of a scroll view at the window's root.
+    let mut on = midway(|| {
+        let rows = (0..40).fold(Column::new(), |c, i| c.child(Text::new(format!("Row {i}"))));
+        Scroll::new(rows).height(120.0).into()
+    });
+    let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
+    let bar = on.driver.session().shared.state.borrow().widgets[&scroll.0].indicator;
+    send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
+    ends(&mut on, bar, "a scroll bar", |on| {
+        let shared = &on.driver.session().shared;
+        format!("{:?}", super::frames::snapshot_scroll(shared, scroll))
+    });
+
+    // A scroll bar of a text area, whose move would be the pointer's own.
+    let mut on = covered(WidgetKind::TextArea);
+    let lines = "a line\r\n".repeat(60);
+    super::widgets::set_text(&on.driver.session().shared.clone(), on.hwnd(), &lines);
+    super::overlay_scroll::update_all(&on.driver.session().shared.clone());
+    let bar = on.driver.session().shared.state.borrow().widgets[&on.field.0].indicator;
+    send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
+    assert_eq!(capture(), bar);
+    on.order(super::tests_set_aside::OPEN);
+    assert_eq!(capture(), HWND::default());
+}
+
+/// A press that another program sends to what a dialog is over holds nothing
+/// and tells nothing.
+#[test]
+fn a_press_behind_the_dialog_holds_nothing() {
+    let _serial = serial();
+    let mut on = midway(|| {
+        let size = GridSize::Fixed {
+            columns: 20,
+            rows: 4,
+        };
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .on_click(|| {})
+                    .on_pointer(|_| {}),
+            )
+            .child(
+                CellGrid::new(&CellGridHandle::new())
+                    .size(size)
+                    .mouse(CellMouse::Report)
+                    .on_input(|_| {}),
+            )
+            .child(
+                Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+                    .label("Rows")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        TableCell::text(format!("Row {i}"))
+                    })),
+            )
+            .into()
+    });
+    let table = nth(&on.driver, WidgetKind::Table, 0);
+    let (rows, _) = super::table::tests::rows_window(&on.driver, table);
+    let all = [
+        ("a surface", on.hwnd(WidgetKind::Surface, 0)),
+        ("a grid", on.hwnd(WidgetKind::CellGrid, 0)),
+        ("a header", on.hwnd(WidgetKind::Table, 0)),
+        ("rows", rows),
+    ];
+    for covered in [false, true] {
+        if covered {
+            on.open();
+        }
+        for (what, hwnd) in all {
+            on.driver.take_events();
+            send(hwnd, WM_LBUTTONDOWN, 1, at(20, 8));
+            let held = if covered { HWND::default() } else { hwnd };
+            assert_eq!(capture(), held, "{what}, covered {covered}");
+            send(hwnd, WM_LBUTTONUP, 0, at(20, 8));
+            on.driver.run_for(Duration::from_millis(50));
+            let told = phases(&on.driver.take_events());
+            assert!(!covered || told.is_empty(), "{what}: {told:?}");
+        }
+    }
+}
+
+/// A press takes the focus from a number field, which takes what was typed, and
+/// the app opens a dialog at that: the press is none, whatever it is on. So it
+/// is as assistive technology puts the focus on a row.
+#[test]
+fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
+    let _serial = serial();
+    let kinds = [
+        ("a surface", WidgetKind::Surface),
+        ("a grid", WidgetKind::CellGrid),
+        ("a header", WidgetKind::Table),
+        ("rows", WidgetKind::Table),
+        ("a row's focus", WidgetKind::Table),
+        ("a check box", WidgetKind::Checkbox),
+    ];
+    for (what, kind) in kinds {
+        for opens in [true, false] {
+            let heard = Rc::new(Cell::new(0));
+            let hears = heard.clone();
+            let mut on = midway(move || {
+                let tell = {
+                    let hears = hears.clone();
+                    move || hears.set(hears.get() + 1)
+                };
+                let (value, on_, selected) = (signal(1.0), signal(false), signal(None::<u32>));
+                let number = NumberInput::new(0.0, 10.0)
+                    .value(move || value.get())
+                    .on_change(move |to| {
+                        value.set(to);
+                        if opens {
+                            notice();
+                        }
+                    });
+                let size = GridSize::Fixed {
+                    columns: 20,
+                    rows: 4,
+                };
+                let below: View = match kind {
+                    WidgetKind::Surface => Surface::new()
+                        .width(200.0)
+                        .height(40.0)
+                        .focusable(true)
+                        .on_pointer(move |_| tell())
+                        .into(),
+                    WidgetKind::CellGrid => CellGrid::new(&CellGridHandle::new())
+                        .size(size)
+                        .mouse(CellMouse::Report)
+                        .on_input(move |input| {
+                            if matches!(input, CellInput::Pointer(_)) {
+                                tell();
+                            }
+                        })
+                        .into(),
+                    WidgetKind::Checkbox => Checkbox::new("Check")
+                        .checked(move || on_.get())
+                        .on_toggle(move |to| {
+                            on_.set(to);
+                            tell();
+                        })
+                        .into(),
+                    _ => {
+                        let sort = signal(None);
+                        effect(move || {
+                            if selected.get().is_some() || sort.get().is_some() {
+                                tell();
+                            }
+                        });
+                        let name = TableColumn::new("name", "Name", |i: &u32| {
+                            TableCell::text(format!("Row {i}"))
+                        });
+                        Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+                            .label("Rows")
+                            .column(name.sort_by(|a, b| a.cmp(b)))
+                            .sort(sort)
+                            .selection(selected)
+                            .into()
+                    }
+                };
+                Column::new().child(number).child(below).into()
+            });
+            let field = nth(&on.driver, WidgetKind::NumberInput, 0);
+            on.driver.perform(field, NativeAction::Focus);
+            on.driver.pump(SETTLE);
+            send(on.driver.hwnd(field).unwrap(), EM_SETSEL, 0, -1);
+            on.driver
+                .key_press(W, Key::Character('7'), Modifiers::NONE)
+                .unwrap();
+            let root = on.driver.window_hwnd(W).unwrap();
+            let id = nth(&on.driver, kind, 0);
+            let hwnd = match what {
+                "rows" => super::table::tests::rows_window(&on.driver, id).0,
+                _ => on.driver.hwnd(id).unwrap(),
+            };
+            heard.set(0);
+            if what == "a row's focus" {
+                // SAFETY: a plain call on a live object.
+                let _ = unsafe { element(root, Some("Row 0")).SetFocus() };
+            } else {
+                send(hwnd, WM_LBUTTONDOWN, 1, at(8, 8));
+                on.driver.pump(SETTLE);
+                if opens {
+                    assert_eq!(capture(), HWND::default(), "{what} holds the pointer");
+                }
+                send(hwnd, WM_LBUTTONUP, 0, at(8, 8));
+            }
+            on.driver.run_for(Duration::from_millis(50));
+            let modal = !on.driver.session().shared.state.borrow().modals.is_empty();
+            assert_eq!(modal, opens, "{what}");
+            assert_eq!(heard.get() == 0, opens, "{what}, opens {opens}");
+            assert!(on.driver.take_error().is_none(), "{what}");
+        }
+    }
+}
+
+/// Texts, sent while the state is borrowed for a change: refused, whatever the
+/// message, and no panic ends the session.
+#[test]
+fn a_text_sent_while_the_state_is_borrowed_is_refused() {
+    let _serial = serial();
+    for kind in [
+        WidgetKind::TextInput,
+        WidgetKind::SecureInput,
+        WidgetKind::TextArea,
+    ] {
+        let mut on = covered(kind);
+        let shared = on.driver.session().shared.clone();
+        let search = search_id(&on.driver);
+        let edit = {
+            let st = shared.state.borrow();
+            let bar = st.windows[&W.0].bar.as_ref().unwrap();
+            bar.field(search).unwrap().edit
+        };
+        on.driver.use_system_clipboard();
+        super::services::write_system_clipboard(on.root(), "pasted").expect("the clipboard");
+        super::widgets::set_text(&shared, edit, "find");
+        changes(&mut on.driver);
+        let field = on.hwnd();
+        {
+            let _held = shared.state.borrow_mut();
+            for hwnd in [field, edit] {
+                send_text(hwnd, WM_SETTEXT, 0, "set");
+                send_text(hwnd, EM_REPLACESEL, 1, "replaced");
+                send(hwnd, WM_PASTE, 0, 0);
+                send(hwnd, WM_CLEAR, 0, 0);
+                send(hwnd, WM_CHAR, 'x' as usize, 1);
+                send(hwnd, WM_KEYDOWN, 0x2E, 1); // Delete
+                send(hwnd, EM_UNDO, 0, 0);
+                send(hwnd, EM_SETSEL, 1, 2);
+                send(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
+                send(hwnd, EM_LINESCROLL, 0, 1);
+            }
+        }
+        assert_eq!(on.text(), "a kept text", "{kind:?}");
+        assert_eq!(get_window_text(edit), "find", "{kind:?}");
+        let told = changes(&mut on.driver);
+        assert!(told.is_empty(), "{kind:?}: {told:?}");
+        let error = on.driver.take_error();
+        assert!(error.is_none(), "{kind:?}: {error:?}");
+        send_text(field, EM_REPLACESEL, 1, "replaced");
+        send_text(edit, EM_REPLACESEL, 1, "replaced");
+        assert!(!changes(&mut on.driver).is_empty(), "{kind:?}");
+    }
+}
+
+/// The other controls: each shows after what it showed before.
+#[test]
+fn a_change_sent_while_the_state_is_borrowed_is_refused() {
+    let _serial = serial();
+    let (on_, size, side) = (signal(false), signal(0usize), signal(0usize));
+    let (volume, number) = (signal(2.0), signal(3.0));
+    let mut on = midway(move || {
+        let rows = (0..40).fold(Column::new(), |c, i| c.child(Text::new(format!("Row {i}"))));
+        Column::new()
+            .child(Button::new("Erase").on_click(|| {}))
+            .child(Checkbox::new("Check").bind(on_))
+            .child(Select::new(["Small", "Medium", "Large"]).bind(size))
+            .child(RadioGroup::new(["Left", "Right"]).bind(side))
+            .child(Slider::new(0.0, 10.0).bind(volume))
+            .child(NumberInput::new(0.0, 10.0).bind(number))
+            .child(
+                Surface::new()
+                    .width(60.0)
+                    .height(20.0)
+                    .on_click(|| {})
+                    .on_pointer(|_| {}),
+            )
+            .child(Scroll::new(rows).height(60.0))
+            .into()
+    });
+    let shared = on.driver.session().shared.clone();
+    let root = on.driver.window_hwnd(W).unwrap();
+    let [erase, check, combo, slider, pad] = [
+        WidgetKind::Button,
+        WidgetKind::Checkbox,
+        WidgetKind::Select,
+        WidgetKind::Slider,
+        WidgetKind::Surface,
+    ]
+    .map(|kind| on.hwnd(kind, 0));
+    let scroll_id = nth(&on.driver, WidgetKind::Scroll, 0);
+    let (rows, up, scroll, bar) = {
+        let st = shared.state.borrow();
+        let one = |kind| &st.widgets[&nth(&on.driver, kind, 0).0];
+        let scroll = one(WidgetKind::Scroll);
+        (
+            one(WidgetKind::RadioGroup)
+                .radio
+                .as_ref()
+                .unwrap()
+                .buttons
+                .clone(),
+            one(WidgetKind::NumberInput).number.as_ref().unwrap().updown,
+            scroll.hwnd,
+            scroll.indicator,
+        )
+    };
+    let shown = || {
+        let get = |hwnd, msg| send(hwnd, msg, 0, 0);
+        [
+            get(check, BM_GETCHECK),
+            get(combo, CB_GETCURSEL),
+            get(rows[0], BM_GETCHECK),
+            get(rows[1], BM_GETCHECK),
+            get(slider, super::TBM_GETPOS),
+            get(up, windows::Win32::UI::Controls::UDM_GETPOS32),
+            super::frames::snapshot_scroll(&shared, scroll_id).map_or(-1, |s| s.0) as isize,
+        ]
+    };
+    let mut middle = RECT::default();
+    // SAFETY: a plain query of a live window.
+    unsafe { GetWindowRect(scroll, &mut middle) }.unwrap();
+    let over = at(
+        (middle.left + middle.right) / 2,
+        (middle.top + middle.bottom) / 2,
+    );
+    let range = super::uia_provider::set_value_message();
+    let invoke = super::surface_acc::invoke_message();
+    let act = || {
+        // SAFETY: a plain query of a live window.
+        let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();
+        // The combo box has its choice made before it reports it.
+        shared.suppress.set(shared.suppress.get() + 1);
+        send(combo, CB_SETCURSEL, 2, 0);
+        shared.suppress.set(shared.suppress.get() - 1);
+        send(
+            parent(combo),
+            WM_COMMAND,
+            (CBN_SELCHANGE as usize) << 16,
+            combo.0 as isize,
+        );
+        send(slider, TBM_SETPOS, 1, super::SLIDER_TICKS as isize);
+        send(parent(slider), WM_HSCROLL, 4, slider.0 as isize);
+        spin(up);
+        send(root, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, over);
+        send(scroll, WM_VSCROLL, 1, 0);
+        send(bar, WM_NCHITTEST, 0, over);
+        send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
+        send(bar, WM_MOUSEMOVE, 1, at(2, 9));
+        send(bar, WM_LBUTTONUP, 0, at(2, 9));
+        send(pad, WM_NCHITTEST, 0, over);
+        send(pad, WM_LBUTTONDOWN, 1, at(5, 5));
+        send(pad, WM_LBUTTONUP, 0, at(5, 5));
+        send(pad, range, 0, 0);
+        send(pad, invoke, 0, 0);
+    };
+    // A press gives a button the focus first, which is no change of this kind.
+    for first in [erase, check, rows[1]] {
+        // SAFETY: a focus change on a live window of this thread.
+        let _ = unsafe { SetFocus(Some(first)) };
+        on.driver.pump(SETTLE);
+        changes(&mut on.driver);
+        let before = shown();
+        {
+            let _held = shared.state.borrow_mut();
+            send(first, BM_CLICK, 0, 0);
+        }
+        let told = changes(&mut on.driver);
+        assert!(told.is_empty(), "{told:?}");
+        assert_eq!(shown(), before);
+    }
+    let before = shown();
+    {
+        let _held = shared.state.borrow_mut();
+        act();
+    }
+    assert_eq!(capture(), HWND::default());
+    let told = changes(&mut on.driver);
+    assert!(told.is_empty(), "{told:?}");
+    let error = on.driver.take_error();
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(shown(), before);
+    act();
+    assert!(!changes(&mut on.driver).is_empty());
+    assert_ne!(shown(), before);
+}
+
+/// What had the focus in a window as a dialog came over it, and was disabled or
+/// hidden while another window was in use, has lost it for good: the window
+/// comes back, and the app hears of no focus.
+#[test]
+fn a_field_of_a_window_that_was_left_loses_the_focus_too() {
+    use aluminium_core::protocol::{Mutation, Prop, WindowId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    let _serial = serial();
+    for way in ["nothing", "disabled", "hidden"] {
+        let enabled = signal(true);
+        let heard: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let come: Rc<Cell<bool>> = Rc::default();
+        let (hears, comes) = (heard.clone(), come.clone());
+        let first = move || {
+            let (hears, comes) = (hears.clone(), comes.clone());
+            interval(10, move || {
+                if comes.take() {
+                    notice();
+                }
+            })
+            .detach();
+            TextInput::new()
+                .enabled(enabled)
+                .on_focus(move |has| hears.borrow_mut().push(has))
+                .into()
+        };
+        let app = App::new()
+            .window(Window::new("First", first).size(300.0, 200.0))
+            .window(Window::new("Second", || TextInput::new().into()).size(300.0, 200.0));
+        let mut on = Midway {
+            driver: start(app),
+            come,
+        };
+        let [here, there] = [0, 1].map(|n| nth(&on.driver, WidgetKind::TextInput, n));
+        let to = |on: &mut Midway, window: u32| {
+            let window = on.driver.window_hwnd(WindowId(window)).unwrap();
+            // SAFETY: a plain activation of a live window of this thread.
+            let _ = unsafe { SetActiveWindow(window) };
+            on.driver.run_for(Duration::from_millis(50));
+        };
+        bring_to_front(on.driver.window_hwnd(W).unwrap());
+        on.driver.perform(here, NativeAction::Focus);
+        on.driver.pump(SETTLE);
+        assert_eq!(on.driver.focused(), Some(here), "{way}");
+        on.open();
+        to(&mut on, 2);
+        on.driver.perform(there, NativeAction::Focus);
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(on.driver.focused(), Some(there), "{way}");
+        for off in [true, false] {
+            match way {
+                "disabled" => {
+                    on.driver.core().handle().setter(&enabled).set(!off);
+                }
+                "hidden" => {
+                    let prop = Prop::Hidden(off);
+                    let hide = Mutation::SetProp { id: here, prop };
+                    on.driver.apply_mutations(vec![hide]).unwrap();
+                }
+                _ => {}
+            }
+            on.driver.run_for(Duration::from_millis(50));
+        }
+        assert_eq!(on.driver.focused(), Some(there), "{way}");
+        heard.take();
+        to(&mut on, 1);
+        let keeps = way == "nothing";
+        assert_eq!(on.driver.focused(), keeps.then_some(here), "{way}");
+        assert_eq!(*heard.borrow(), if keeps { vec![true] } else { vec![] });
+    }
+}

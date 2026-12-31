@@ -1389,15 +1389,19 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
     // SAFETY: plain query on a live control.
     let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as u32;
     let (start, end) = clamp_selection(start, end, len);
-    // SAFETY: EM_SETSEL raises no EN_CHANGE.
+    select_text(shared, hwnd, start as usize, end as usize);
+}
+
+/// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
+pub(super) fn select_text(shared: &Shared, hwnd: HWND, start: usize, end: usize) {
+    shared.suppress.set(shared.suppress.get() + 1);
+    // SAFETY: a plain message to a live control. EM_SETSEL raises no
+    // EN_CHANGE.
     unsafe {
-        SendMessageW(
-            hwnd,
-            EM_SETSEL,
-            Some(WPARAM(start as usize)),
-            Some(LPARAM(end as isize)),
-        );
+        let (start, end) = (WPARAM(start), LPARAM(end as isize));
+        SendMessageW(hwnd, EM_SETSEL, Some(start), Some(end));
     }
+    shared.suppress.set(shared.suppress.get() - 1);
 }
 
 /// `top` composited over an opaque `under`.
@@ -2105,6 +2109,11 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
 /// backend's `spin`.
 pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
     commit_number_edit(shared, id);
+    // The app may have opened a dialog at that: what was typed is all.
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    if !hwnd.is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd)) {
+        return;
+    }
     let stepped = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {

@@ -267,7 +267,12 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
         _ => Pointer::Rest,
     };
     let (style, look, behind, palette, dpi) = {
-        let st = shared.state.borrow();
+        let Ok(st) = shared.state.try_borrow() else {
+            // A press sent while the backend changes the state: later.
+            // SAFETY: a live window of this thread; nothing is sent.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            return true;
+        };
         let Some((id, w)) = st
             .widget_ids
             .get(&super::util::key(hwnd))

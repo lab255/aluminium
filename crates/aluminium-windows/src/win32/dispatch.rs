@@ -106,7 +106,13 @@ impl Drop for Leaving<'_> {
 /// for it (`widgets.rs`, `command_bar.rs`), as it does during a composition:
 /// the user's committed text or number wins, and a cancelled composition
 /// leaves the app's. `None` when that is all there is to it.
+///
+/// Nor is anything told of what a dialog has come over in the meantime
+/// (`set_aside.rs`).
 fn when_told(shared: &Rc<Shared>, event: Event) -> Option<Event> {
+    if super::set_aside::too_late(shared, &event) {
+        return None;
+    }
     match event {
         Event::TextEdited(edit) if !edit.composing => {
             let mut st = shared.state.borrow_mut();
@@ -603,6 +609,8 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
         let mut st = shared.state.borrow_mut();
         st.fonts.sweep(&|font| used.contains(&font));
     }
+    // Before anything takes the focus.
+    super::set_aside::dialog_came(shared);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     shared.focus_seen.set(None);

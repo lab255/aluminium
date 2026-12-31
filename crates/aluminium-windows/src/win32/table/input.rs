@@ -338,6 +338,10 @@ fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
     focus_for_press(shared, id);
+    // The app may have opened a dialog at the focus.
+    if !in_reach(shared, id) {
+        return;
+    }
     let pressed = with(shared, id, |t| {
         if !in_header(t, y, dpi) {
             return false;
@@ -528,6 +532,9 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::table_dpi(shared, id);
     let size = client_size(hwnd);
+    if !in_reach(shared, id) {
+        return;
+    }
     // The scroll indicators take a press near their edge first.
     let bar = with(shared, id, |t| {
         let (ve, he) = super::paint::extents(t);
@@ -583,6 +590,11 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     })
     .flatten();
     focus_for_press(shared, id);
+    // The app may have opened a dialog at the focus.
+    if !in_reach(shared, id) {
+        let _ = with(shared, id, |t| t.press = None);
+        return;
+    }
     if pressed.is_some() {
         // SAFETY: a live window of this thread.
         unsafe {
@@ -667,6 +679,12 @@ pub(super) fn click_row(shared: &Rc<Shared>, id: WidgetId, modifiers: Modifiers,
     }
 }
 
+/// Whether nothing modal is over table `id` (`set_aside.rs`).
+pub(super) fn in_reach(shared: &Shared, id: WidgetId) -> bool {
+    let hwnd = read(shared, id, |t| t.hwnd);
+    hwnd.is_some_and(|hwnd| super::super::set_aside::in_reach(shared, hwnd))
+}
+
 fn uia_selection(shared: &Rc<Shared>, id: WidgetId) {
     super::uia::selection_changed(shared, id);
 }
@@ -739,7 +757,8 @@ pub(in super::super) fn wheel_at(
         }
         // SAFETY: plain query.
         let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(body) };
-        if visible.as_bool() && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+        let visible = visible.as_bool() && super::super::set_aside::in_reach(shared, body);
+        if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
             if hit.is_none_or(|h| area < h.1) {
                 hit = Some((id, area));

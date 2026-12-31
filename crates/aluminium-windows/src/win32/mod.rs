@@ -169,6 +169,8 @@ mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
 #[cfg(test)]
+mod tests_midway;
+#[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
 mod tests_polish;
@@ -420,6 +422,7 @@ impl Session {
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
             set_aside: Default::default(),
+            unheard_press: Cell::new(None),
             focus_seen: Cell::new(None),
             ring_window: RefCell::new(None),
             list_focus: Cell::new(None),

@@ -111,7 +111,8 @@ pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, kind: Widge
 }
 
 /// Whether another program, or assistive technology, chooses something in a
-/// combo box by `msg`, or opens its list: not behind a dialog. It tells
+/// combo box by `msg`, or opens its list: not behind a dialog, nor in one
+/// that is disabled. It tells
 /// nobody, so the notification that is refused (`procs.rs`) is not enough.
 fn chooses(msg: u32, wparam: WPARAM) -> bool {
     matches!(msg, CB_SETCURSEL | CB_SELECTSTRING) || (msg == CB_SHOWDROPDOWN && wparam.0 != 0)
@@ -144,7 +145,7 @@ unsafe extern "system" fn clip_proc(
         };
         return guarded(Some(&shared), || {
             let app = shared.suppress.get() > 0;
-            match app || super::set_aside::in_reach(&shared, hwnd) {
+            match app || super::set_aside::may_change(&shared, hwnd) {
                 true => forward(),
                 false => LRESULT(CB_ERR as isize),
             }

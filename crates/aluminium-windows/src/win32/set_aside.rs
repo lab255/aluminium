@@ -18,21 +18,30 @@
 //! **Changes.** What assistive technology or another program asks for comes
 //! as a message, without the focus. Where one would change something, it asks
 //! [`may_change`].
+//!
+//! **As the dialog comes** ([`dialog_came`], at the end of each batch): what
+//! is being composed is cancelled before anything else gets the focus, and
+//! what holds the pointer lets go of it. One input can also come to two events,
+//! and the app's answer to the first be a dialog: the second is not told
+//! ([`too_late`]).
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::focus::{can_take_focus, focus_owner, focus_window};
 use super::keyboard::{behind_modal, topmost_modal};
 use super::state::{Shared, State};
 use super::util::key;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, GA_ROOT, GUITHREADINFO, GUI_INMENUMODE,
+    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, SendMessageW, GA_ROOT, GUITHREADINFO,
+    GUI_INMENUMODE, WM_CANCELMODE,
 };
 
 /// What had the focus of a window when a modal surface came over it.
@@ -62,7 +71,9 @@ fn is_covered(shared: &Shared, st: &State, hwnd: HWND) -> bool {
     if st.modals.is_empty() {
         return false;
     }
-    if let Some(id) = focus_owner(st, hwnd) {
+    // A scroll bar's thumb is beside what it scrolls, not in it.
+    let owner = super::overlay_scroll::scrolled_by(st, hwnd).or_else(|| focus_owner(st, hwnd));
+    if let Some(id) = owner {
         return behind_modal(st, id);
     }
     let mut windows = st.windows.iter();
@@ -86,6 +97,85 @@ pub(super) fn in_reach(shared: &Shared, hwnd: HWND) -> bool {
 /// change is made; the app's own do not ask.
 pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
     super::procs::usable(hwnd) && in_reach(shared, hwnd)
+}
+
+/// A batch is applied, and what it asks the focus for has not got it yet. What
+/// a dialog is over now ends what it was doing, as something in the dialog may
+/// be about to take the focus, with which a field would commit what is being
+/// composed. And what is set aside and can have the focus no more has lost it,
+/// in the windows that are not active too.
+pub(super) fn dialog_came(shared: &Rc<Shared>) {
+    forget_unusable(shared);
+    if shared.state.borrow().modals.is_empty() {
+        return;
+    }
+    // SAFETY: plain queries.
+    let (focus, held) = unsafe { (GetFocus(), GetCapture()) };
+    if !focus.0.is_null() && !in_reach(shared, focus) {
+        leave(shared, focus);
+    }
+    if !held.0.is_null() && !in_reach(shared, held) {
+        // As the system takes the pointer away: a control ends its drag, a
+        // surface or a grid reports `Cancel`.
+        // SAFETY: a message to a live window of this thread; the capture is
+        // this thread's.
+        unsafe {
+            SendMessageW(held, WM_CANCELMODE, Some(WPARAM(0)), Some(LPARAM(0)));
+            if GetCapture() == held {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+}
+
+/// What is set aside and was disabled, hidden or removed has lost the focus
+/// for good: enabled again it does not have it back.
+fn forget_unusable(shared: &Shared) {
+    let st = shared.state.borrow();
+    for aside in shared.set_aside.borrow_mut().iter_mut() {
+        let root = st.windows.get(&aside.window.0).map(|w| w.hwnd);
+        aside.control = aside
+            .control
+            .filter(|control| root.is_some_and(|root| still_usable(&st, root, *control).is_some()));
+    }
+}
+
+/// Whether `event`, whose turn it is, says what the user did to something that
+/// is behind a modal surface by now: the app's answer to an event before it
+/// opened one. Only what changed nothing here, so that the app and the control
+/// do not come to differ; a change is asked for before it is made.
+pub(super) fn too_late(shared: &Shared, event: &Event) -> bool {
+    let st = shared.state.borrow();
+    if let Event::Pointer(press) = event {
+        match press.phase {
+            PointerPhase::Down => {
+                let unheard = behind_modal(&st, press.id).then_some(press.id);
+                shared.unheard_press.set(unheard);
+            }
+            PointerPhase::Cancel if shared.unheard_press.get() == Some(press.id) => {
+                shared.unheard_press.set(None);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if st.modals.is_empty() {
+        return false;
+    }
+    match event {
+        Event::Clicked { id }
+        | Event::Submitted { id }
+        | Event::KeyDown { id, .. }
+        | Event::RowsActivated { id, .. }
+        | Event::ColumnResized { id, .. }
+        | Event::SortRequested { id, .. }
+        | Event::AccessibilityAdjusted { id, .. }
+        | Event::CellText { id, .. }
+        | Event::CellSelectRequested { id, .. } => behind_modal(&st, *id),
+        Event::Pointer(event) if event.phase != PointerPhase::Cancel => behind_modal(&st, event.id),
+        Event::ToolbarAction { window, .. } => topmost_modal(&st, *window).is_some(),
+        _ => false,
+    }
 }
 
 /// What [`keep_in_reach`] does with the focus.

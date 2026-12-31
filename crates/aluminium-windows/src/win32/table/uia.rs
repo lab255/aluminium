@@ -518,6 +518,7 @@ const NO_SCROLL: f64 = -1.0;
 impl IScrollProvider_Impl for Root_Impl {
     fn Scroll(&self, horizontal: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let step = |amount: ScrollAmount, line: f64, page: f64| match amount {
                 a if a == ScrollAmount_LargeDecrement => -page,
                 a if a == ScrollAmount_SmallDecrement => -line,
@@ -540,6 +541,7 @@ impl IScrollProvider_Impl for Root_Impl {
                 super::input::scroll(shared, id, super::input::Scroll::To(y + dy));
             }
             if dx != 0.0 {
+                reachable(shared, id)?;
                 super::input::scroll(shared, id, super::input::Scroll::Sideways(x + dx));
             }
             Ok(())
@@ -548,6 +550,7 @@ impl IScrollProvider_Impl for Root_Impl {
 
     fn SetScrollPercent(&self, horizontal: f64, vertical: f64) -> Result<()> {
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let (max_x, max_y) = read(shared, id, |t| {
                 (t.state.max_sideways(), t.state.max_offset())
             })
@@ -986,6 +989,11 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
             unsafe {
                 let _ = SetFocus(Some(hwnd));
             }
+            step_now(shared);
+            // The app may have opened a dialog at that.
+            if !enabled(shared, id) {
+                return Err(not_enabled());
+            }
             let event = with(shared, id, |t| {
                 t.state.click_selection(id, row.index, Modifiers::NONE)
             })
@@ -1044,6 +1052,7 @@ impl IScrollItemProvider_Impl for Item_Impl {
     fn ScrollIntoView(&self) -> Result<()> {
         let key = self.key;
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let index = index_of(shared, id, key)?;
             scroll_into_view(shared, id, index);
             Ok(())
@@ -1056,6 +1065,7 @@ impl IVirtualizedItemProvider_Impl for Item_Impl {
     fn Realize(&self) -> Result<()> {
         let key = self.key;
         self.table.run(move |shared, id| {
+            reachable(shared, id)?;
             let index = index_of(shared, id, key)?;
             realize(shared, id, index);
             scroll_into_view(shared, id, index);
@@ -1093,6 +1103,14 @@ impl ITableItemProvider_Impl for Item_Impl {
 
     fn GetColumnHeaderItems(&self) -> Result<*mut SAFEARRAY> {
         empty_array()
+    }
+}
+
+/// Behind a dialog nothing scrolls.
+fn reachable(shared: &Shared, id: WidgetId) -> Result<()> {
+    match super::input::in_reach(shared, id) {
+        true => Ok(()),
+        false => Err(not_enabled()),
     }
 }
 

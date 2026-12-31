@@ -517,6 +517,9 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// The widget whose press the app did not hear of, as a dialog came over
+    /// it first: nor does it hear that the press is taken away.
+    pub(super) unheard_press: Cell<Option<WidgetId>>,
     /// The window with the focus that `set_aside::keep_in_reach` found in
     /// order, until the next batch.
     pub(super) focus_seen: Cell<Option<isize>>,

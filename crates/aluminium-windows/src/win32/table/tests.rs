@@ -55,6 +55,12 @@ pub(in super::super) fn rows_window(
     (t.body, t.state.height_of(0))
 }
 
+/// How wide column `n` of table `id` is, points.
+pub(in super::super) fn width_of(driver: &Win32TestDriver, id: WidgetId, n: usize) -> f32 {
+    let tables = driver.session().shared.tables.borrow();
+    tables.tables[&id].state.width_of(n)
+}
+
 /// How far down table `id` is scrolled, points.
 pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
     let tables = driver.session().shared.tables.borrow();
