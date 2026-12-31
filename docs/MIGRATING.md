@@ -13,7 +13,6 @@ elsewhere is a type error; what the program does is the same:
 | `onKeyDown`, `onHover`, `focusable`, `shadow` | `Surface` |
 | `opacity`, `pointerEvents` | `Surface`, `Shape` |
 | `onFocus` | `Surface` and the controls that take the keyboard |
-| `contextMenu` | all but `TextInput`, `SecureInput`, `TextArea` and `NumberInput`, which have the platform's |
 
 Take the call away, or wrap the view in a `Surface` that has it.
 

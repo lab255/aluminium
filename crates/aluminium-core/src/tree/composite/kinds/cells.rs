@@ -1,13 +1,14 @@
 //! The cell grid's kind (W6-D, `WAVE6.md` §6): what an ops client gets
 //! for `NodeKind::CellGrid`, written with `Op::UpdateCells`.
 
-use super::{font_family, shortcut};
+use super::family;
 use crate::cells::{
     CellGridHandle, CellMouse, CopyKey, CursorBlink, Follow, GridMode, GridSize, History,
     MinimumContrast, OptionKey, TabKey, TerminalPalette,
 };
 use crate::protocol::{CellFrame, Rgba};
 use crate::runtime::shell_ops::{register_cell_grid, CellGridOps};
+use crate::tree::composite::keys::shortcut_given;
 use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, Value};
 use crate::tree::{NodeEventKind, OpError};
 use crate::view::CellGrid;
@@ -108,8 +109,8 @@ pub(crate) static CELL_GRID: CompositeSpec =
             true => CellMouse::Report,
             false => CellMouse::Select,
         });
-        if let Some(family) = c.opt_text("fontFamily") {
-            grid = grid.font(font_family(&family));
+        if let Some(family) = family(c) {
+            grid = grid.font(family);
         }
         if c.number("lineHeight") > 0.0 {
             grid = grid.line_height(c.number("lineHeight") as f32);
@@ -132,7 +133,9 @@ pub(crate) static CELL_GRID: CompositeSpec =
             grid = grid.copy_key(CopyKey::CtrlShiftOnly);
         }
         let kept = c.texts("passThrough");
-        grid = grid.pass_through(kept.iter().filter_map(|text| shortcut(text)));
+        let kept = kept.iter();
+        grid = grid
+            .pass_through(kept.filter_map(|text| shortcut_given(text, "a CellGrid's passThrough")));
         if let Some(menu) = c.client_menu() {
             grid = grid.context_menu(move || menu());
         } else if !c.flag("contextMenu") {

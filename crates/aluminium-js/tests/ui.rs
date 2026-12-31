@@ -6,7 +6,7 @@
 
 use aluminium_capi::ui::ADAPTERS;
 use aluminium_core::tree::{wire, EventMask, Op};
-use aluminium_core::{Key, Modifiers, PointerButton, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{FontFamily, Key, Modifiers, PointerButton, WidgetId, WidgetKind, WindowId};
 use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptRuntime, ScriptUi};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -46,6 +46,7 @@ fn script(source: &str) -> PathBuf {
 fn start(body: &str) -> (ScriptUi, ErrorLog, ScriptRuntime) {
     let source = format!(
         "import * as alu from 'aluminium';\n\
+         import * as shell from 'aluminium/shell.js';\n\
          import {{ ui, run, signal, computed, designKit, createHandle, useWindow, ThemeScope }} from 'aluminium';\n\
          {body}\n"
     );
@@ -1718,6 +1719,101 @@ fn misuse_says_what_is_wrong() {
             "{call}: {got}"
         );
     }
+}
+
+/// A shortcut is read by one rule: what a command and a component make of a
+/// text is what the core makes of it, and what it refuses they refuse.
+#[test]
+fn a_shortcut_is_the_keys_the_core_makes_of_it() {
+    use aluminium_core::tree::composite::keys;
+    let mut names: Vec<String> = ('!'..='~').map(String::from).collect();
+    names.extend(["é", "ß", "İ", "日", "😀", " "].map(String::from));
+    for (name, key) in keys::KEYS {
+        // `arrowleft`, `ArrowLeft`, `arrow-left`.
+        names.push(name.to_string());
+        names.push(name.to_uppercase());
+        let variant = match key {
+            aluminium_core::Key::Character(_) => "Plus".into(),
+            key => format!("{key:?}"),
+        };
+        let hyphens = variant.chars().enumerate().flat_map(|(i, c)| {
+            let hyphen = (i > 0 && c.is_uppercase()).then_some('-');
+            hyphen.into_iter().chain(c.to_lowercase())
+        });
+        names.push(hyphens.collect());
+        names.push(variant);
+    }
+    names.extend((0..=30).flat_map(|n| [format!("F{n}"), format!("f{n}"), format!("F0{n}")]));
+    names.extend(["", "nope", "F", "f-5", "F1x", "F999", "constructor", "--"].map(String::from));
+    let mut texts = names.clone();
+    for (modifier, _) in keys::MODIFIERS {
+        texts.extend(names.iter().map(|name| format!("{modifier}+{name}")));
+    }
+    texts.extend(names.iter().map(|name| format!(" Ctrl + SHIFT+ {name} ")));
+    texts.extend(["+k", "hyper+k", "toString+k", "ctrl++k", "+ +", "ctrl+ +"].map(String::from));
+
+    let all = serde_json::to_string(&texts).unwrap();
+    // The same text in a command, as a button's prop and in a grid's list.
+    let read = eval(&format!(
+        "{all}.map((text: string) => {{\n\
+           const tried = (f: () => any) => {{ try {{ return f(); }} catch (e: any) {{ return String(e.message); }} }};\n\
+           return [\n\
+             tried(() => shell.shortcut(text)),\n\
+             tried(() => (ui.Button({{ label: 'x', shortcut: text }}), true)),\n\
+             tried(() => (ui.CellGrid({{ passThrough: ['ctrl+k', text] }}), true)),\n\
+           ];\n\
+         }})"
+    ));
+    let mut refused = 0;
+    for (text, read) in texts.iter().zip(list(&read)) {
+        let core = keys::shortcut(text).map(|s| serde_json::to_value(s).unwrap());
+        match core {
+            Some(core) => assert_eq!(*read, json!([core, true, true]), "{text:?}"),
+            None => {
+                refused += 1;
+                for said in list(read) {
+                    let said = said.as_str().unwrap_or_else(|| panic!("{text:?}: {said}"));
+                    for part in ["invalid shortcut", "primary+shift+k"] {
+                        assert!(said.contains(part), "{text:?}: {said}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused > 0 && refused < texts.len() / 2, "{refused}");
+}
+
+/// What can be unset can be by a signal, and a family of the app's own can
+/// have the name of a built-in one.
+#[test]
+fn a_signal_takes_a_font_away_and_a_family_goes_by_its_own_name() {
+    let (mut ui, errors, _runtime) = start(
+        "const size = signal<number | null>(31);\n\
+         const family = signal<any>({ named: 'Mono' });\n\
+         run({ title: 'x' }, () => ui.VStack({},\n\
+           ui.Text({ text: 'shown', fontSize: size, fontFamily: () => family.get() }),\n\
+           ui.Text({ text: 'plain' }),\n\
+           ui.CellGrid({ fontFamily: '' }),\n\
+           ui.Button({ label: 'code', onInvoke: () => family.set('mono') }),\n\
+           ui.Button({ label: 'none', onInvoke: () => { size.set(null); family.set(null); } })));",
+    );
+    let font = |ui: &ScriptUi, text| {
+        let w = ui.widget(labelled(ui, text));
+        (w.font_size, w.font_family)
+    };
+    let plain = font(&ui, "plain");
+    let given = |family| (Some(31.0), family);
+    assert_eq!(font(&ui, "shown"), given(FontFamily::named("Mono")));
+    press(&mut ui, "code");
+    assert_eq!(font(&ui, "shown"), given(FontFamily::Mono));
+    press(&mut ui, "none");
+    assert_eq!(font(&ui, "shown"), plain);
+    no_errors(&errors);
+    let refused = eval(
+        "(() => { try { ui.Text({ text: 'x', fontFamily: { named: ' ' } }); return ''; } \
+         catch (e: any) { return e.message; } })()",
+    );
+    assert_eq!(refused, json!("ui.Text fontFamily: a family needs a name"));
 }
 
 /// The mask bits the components listen with are the core's.

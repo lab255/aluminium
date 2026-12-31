@@ -243,7 +243,7 @@ Shape({ viewBox: [1, 1], d: 'M 0 0' }).opacity(0.5).pointerEvents({ hover: true 
 for (const view of [TextInput(), SecureInput(), TextArea(), Checkbox('x'), Slider(0, 1), NumberInput(0, 1), Switch(), Select([]), RadioGroup([]), Button('x')]) {
   view.onFocus((focused: boolean) => focused).cursor('text');
 }
-for (const view of [Text('x'), Button('x'), Checkbox('x'), Slider(0, 1), Switch(), Select([]), RadioGroup([]), Image('x'), ProgressBar(), Divider(), Scroll(Column())]) {
+for (const view of [Text('x'), Button('x'), Checkbox('x'), Slider(0, 1), Switch(), Select([]), RadioGroup([]), Image('x'), ProgressBar(), Divider(), Scroll(Column()), TextInput(), SecureInput(), TextArea(), NumberInput(0, 1)]) {
   view.contextMenu([{ title: 'One', onInvoke() {} }]);
 }
 // What does nothing on anything but a surface: put the control in one.
@@ -261,12 +261,6 @@ Text('x').shadow(null);
 Text('x').pointerEvents({ press: true });
 // @ts-expect-error — nor the keyboard.
 Text('x').onFocus(() => {});
-// @ts-expect-error — a field keeps the platform's editing menu.
-TextInput().contextMenu([]);
-// @ts-expect-error — as does an area.
-TextArea().contextMenu([]);
-// @ts-expect-error — and a number's field.
-NumberInput(0, 1).contextMenu([]);
 // @ts-expect-error — a shape takes no keyboard.
 Shape({ viewBox: [1, 1], d: 'M 0 0' }).focusable();
 List(
@@ -371,6 +365,14 @@ ui.Field({ label: 'x' }, ui.TextInput(), ui.TextInput());
 ui.Text({ text: 'x', role: 'headline', fontSize: 20, fontFamily: 'Inter', figures: 'tabular', lineHeight: 1.5, cursor: 'text', contextMenu: [] });
 ui.Button({ label: 'x', shortcut: 'primary+s', fontFamily: 'mono', onFocus: (focused: boolean) => focused, contextMenu: [{ title: 'One', onInvoke() {} }] });
 ui.TextInput({ borderless: () => on.get(), fontSize: undefined, figures: null, cursor: null });
+// What can be unset can be by a signal or a closure too.
+ui.Text({ text: 'x', fontSize: signal<number | null>(24), lineHeight: () => null, fontFamily: { named: 'Mono' }, figures: signal<'tabular' | null>(null) });
+ui.TextInput({ fontSize: null, fontFamily: () => ({ named: 'Mono' }) });
+ui.DatePicker({ disabledDates: signal<string[] | null>(null) });
+// @ts-expect-error — a prop with a default of its own has no "none".
+ui.NumberInput({ step: signal<number | null>(1) });
+// @ts-expect-error — a family's name is a text.
+ui.Text({ text: 'x', fontFamily: { named: 4 } });
 ui.SearchField({ cursor: 'default', onFocus() {} });
 ui.VStack({ padding: 8 });
 ui.HStack({ padding: ['control', 4] });

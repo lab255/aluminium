@@ -169,8 +169,7 @@ on `Surface` (`background`, `borderColor`, `borderWidth`, `cornerRadius`,
 `focusable`, `onClick`, `onHover`, `onKeyDown`), `opacity` and
 `pointerEvents` on a `Surface` and a `Shape`, what every drawn view has
 (`tooltip`, `cursor`, `accessibilityLabel`/`Help`/`Role`/`Hidden`,
-`testId`), `contextMenu` on all but the views with a menu of the platform's
-own (typed fields, a web view), `hidden` on every view, and handlers
+`testId`, `contextMenu`), `hidden` on every view, and handlers
 (`onClick`, `onInput`, `onSubmit`, `onToggle`, `onChange`, `onSelect`, and
 `onFocus` on what takes the keyboard) all chain and return `this`. `Column`, `Row` and `Dyn` are
 layout only, as in the Rust API: the platform draws nothing for them, so
@@ -309,7 +308,8 @@ In a form with its labels above the controls, a text field you give no
 
 **The font, the pointer, the space.** The components that show text take
 `fontSize`, `fontFamily` (`'system'`, `'mono'`, `'monoDigits'` or a family the
-app registered) and `figures`; a `ui.Text` also `lineHeight`, a multiple. Each
+app registered, as `{ named: 'Mono' }` when a built-in one has its name) and
+`figures` (`'monoDigits'` has tabular ones whatever `figures` says); a `ui.Text` also `lineHeight`, a multiple. Each
 wins over the theme, the role and the control's size, whatever the order, and
 the others stay the theme's: a size alone keeps the theme's family and weight.
 Without the prop the theme's is back. `cursor` is the pointer over a control.
@@ -328,10 +328,16 @@ run({ title: 'Snippet' }, () => {
 ```
 
 `shortcut` is written as for a [command](#commands-menus-and-dialogs), and
-presses the button while its window is active. `borderless` takes the frame
+presses the button while its window is active; a text that names no key is an
+error. `borderless` takes the frame
 and the background off a `ui.TextInput` or `ui.SecureInput`.
 
-**The keyboard and the menu.** What takes the keyboard has `onFocus(on)`. What
+**The keyboard and the menu.** `ui.Button`, `ui.Checkbox`, `ui.Switch`,
+`ui.Slider`, `ui.NumberInput`, `ui.Select`, `ui.RadioGroup`, `ui.TextInput`,
+`ui.SecureInput`, `ui.SearchField` and `ui.Surface` have `onFocus(on)`. The
+other components the user can tab to do not have it: `ui.Segmented`, the date,
+time and colour pickers, the lists, the tables and `ui.CellGrid`, whose
+`onInput` tells of the focus. What
 does not have an editing menu of the platform's own takes a `contextMenu`:
 `ui.Text`, `ui.Button`, the toggles, the choices, `ui.Slider`,
 `ui.ProgressBar`, `ui.Divider`, `ui.Surface`, the lists and the grid.

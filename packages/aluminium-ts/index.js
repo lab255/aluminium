@@ -311,11 +311,20 @@ const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
 /** The bit of the platform's main modifier: Command on a Mac, or Control. */
 const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
+/** A key by the core's rule (`tree/composite/keys.rs`), with its tables. */
 function wireKey(key) {
-  if (typeof key === 'string' && [...key].length === 1) return { Character: key };
-  const f = /^[fF](\d{1,2})$/.exec(String(key));
-  if (f) return { F: Number(f[1]) };
-  return wireEnum('Key', key, 'key');
+  const name = String(key).toLowerCase();
+  if (name !== '' && name.trim() === '') return 'Space';
+  const text = name.trim();
+  if ([...text].length === 1) return { Character: text };
+  const f = /^f(\d+)$/.exec(text);
+  if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };
+  const bare = text.replace(/-/g, '');
+  if (Object.hasOwn(schema.shortcuts.keys, bare)) return schema.shortcuts.keys[bare];
+  const names = variantsOf('Key').filter((n) => n !== 'Character' && n !== 'F').map((n) => `'${apiName(n)}'`);
+  throw new ViewError(
+    `invalid key ${JSON.stringify(key)}: expected a character, 'plus', 'F1' to 'F${schema.shortcuts.functionKeys}' or one of ${names.join(', ')}`,
+  );
 }
 
 function modifierBits(mods) {
@@ -1972,7 +1981,11 @@ function wireValue(p, v, what) {
       }
       if (DATED.has(p.name)) checkDate(v, what);
       if (p.name === 'shortcut') shell.shortcut(v); // throws for one that is none
-      if (p.name === 'fontFamily' && String(v).trim() === '') throw new ViewError(`${what}: a family needs a name`);
+      if (p.name === 'fontFamily' && typeof v === 'object') {
+        // In quotes it is the app's, also one called as the platform's are.
+        if (typeof v.named !== 'string' || v.named.trim() === '') throw new ViewError(`${what}: a family needs a name`);
+        return { Text: `"${v.named}"` };
+      }
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -1991,6 +2004,7 @@ function wireValue(p, v, what) {
       return themeInsets(v, what);
     case 'TextList':
       if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
+      if (p.name === 'passThrough') for (const keys of list(v, what)) shell.shortcut(keys);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };

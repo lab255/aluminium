@@ -2,8 +2,8 @@
 //! themed composition, as the theme in scope picks (`crate::controls`).
 
 use super::{
-    control_size, cursor, family, figures, pick, positive, shortcut, size_named, CONTROL_SIZE,
-    CURSOR, FIGURES, FONT_FAMILY, FONT_SIZE,
+    control_size, cursor, family, figures, pick, positive, size_named, CONTROL_SIZE, CURSOR,
+    FIGURES, FONT_FAMILY, FONT_SIZE,
 };
 use crate::controls::color::{self, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
 use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
@@ -11,6 +11,7 @@ use crate::controls::{SearchField, Segmented};
 use crate::metrics::Weekday;
 use crate::protocol::{ButtonRole, ButtonStyle, ColorUpdate, DateParts, DateTime, Rgba};
 use crate::theme::ControlStyle;
+use crate::tree::composite::keys::shortcut_given;
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, Value,
     WIDGET_PROPS,
@@ -91,7 +92,7 @@ macro_rules! common {
         let mut b = pointed!(c, $b)
             .enabled(c.flag("enabled"))
             .focus_handle(c.focus())
-            .on_focus(c.emitter_with(NodeEventKind::FocusChanged));
+            .on_focus(c.focus_emitter());
         if let Some(size) = control_size(c) {
             b = b.control_size(size);
         }
@@ -141,9 +142,10 @@ pub(crate) static BUTTON: CompositeSpec = CompositeSpec::new("Button", "view::Bu
             ],
         ));
     }
-    // One that names no key is none.
-    if let Some(shortcut) = c.opt_text("shortcut").and_then(|s| shortcut(&s)) {
-        b = b.shortcut(shortcut);
+    if let Some(text) = c.opt_text("shortcut") {
+        if let Some(shortcut) = shortcut_given(&text, "a Button's shortcut") {
+            b = b.shortcut(shortcut);
+        }
     }
     common!(c, font!(c, b)).into()
 })
@@ -247,7 +249,7 @@ pub(crate) static SEARCH_FIELD: CompositeSpec =
             .on_submit(c.emitter(NodeEventKind::Submitted))
             .enabled(c.flag("enabled"))
             .focus_handle(c.focus())
-            .on_focus(c.emitter_with(NodeEventKind::FocusChanged));
+            .on_focus(c.focus_emitter());
         if let Some(label) = c.opt_text("a11yLabel") {
             b = b.a11y_label(label);
         }

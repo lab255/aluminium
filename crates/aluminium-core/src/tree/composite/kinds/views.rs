@@ -430,7 +430,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(menu) = c.client_menu() {
         surface = surface.context_menu(move || menu());
     }
-    surface = surface.on_focus(c.emitter_with(NodeEventKind::FocusChanged));
+    surface = surface.on_focus(c.focus_emitter());
     if let Some(color) = c.color("borderColor") {
         surface = surface.border_color(color);
     }

@@ -13623,6 +13623,40 @@ export const schema = {
     "Op",
     "AppEvent"
   ],
+  "shortcuts": {
+    "functionKeys": 24,
+    "keys": {
+      "arrowdown": "ArrowDown",
+      "arrowleft": "ArrowLeft",
+      "arrowright": "ArrowRight",
+      "arrowup": "ArrowUp",
+      "backspace": "Backspace",
+      "delete": "Delete",
+      "end": "End",
+      "enter": "Enter",
+      "escape": "Escape",
+      "home": "Home",
+      "insert": "Insert",
+      "pagedown": "PageDown",
+      "pageup": "PageUp",
+      "plus": {
+        "Character": "+"
+      },
+      "space": "Space",
+      "tab": "Tab"
+    },
+    "modifiers": {
+      "alt": 4,
+      "cmd": 8,
+      "command": 8,
+      "control": 2,
+      "ctrl": 2,
+      "meta": 8,
+      "option": 4,
+      "primary": null,
+      "shift": 1
+    }
+  },
   "tokens": {
     "colors": [
       "Label",

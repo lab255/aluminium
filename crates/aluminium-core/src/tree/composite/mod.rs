@@ -63,6 +63,8 @@
 
 pub(crate) mod build;
 pub(crate) mod host;
+#[doc(hidden)]
+pub mod keys;
 pub(crate) mod kinds;
 pub(crate) mod record;
 pub(crate) mod values;

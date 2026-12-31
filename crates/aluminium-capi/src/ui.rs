@@ -687,10 +687,12 @@ fn prop(out: &mut String, spec: &CompositeSpec, p: &PropSpec) {
         if two_way { "Bound" } else { "Dynamic" },
         match p.doc.starts_with("A symbol name") {
             true => "string | null".into(),
-            // An enumeration without a default can be unset.
-            false => match (p.ty, p.default) {
-                (PropType::Enum(_), PropDefault::Null) => format!("{} | null", ts(p.name, p.ty)),
-                _ => ts(p.name, p.ty),
+            // One that can be unset, also by a signal or a closure.
+            false => match (p.default, ts(p.name, p.ty)) {
+                (PropDefault::Null, ty) if !p.required && !ty.ends_with("| null") => {
+                    format!("{ty} | null")
+                }
+                (_, ty) => ty,
             },
         }
     );
@@ -717,7 +719,7 @@ fn ts(name: &str, ty: PropType) -> String {
         PropType::Text if name == "icon" => "IconName".into(),
         PropType::OptText if name == "icon" => "IconName | null".into(),
         PropType::OptText if name == "fontFamily" => {
-            "'system' | 'mono' | 'monoDigits' | (string & {}) | null".into()
+            "'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null".into()
         }
         PropType::Text => "string".into(),
         PropType::OptText => "string | null".into(),

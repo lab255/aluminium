@@ -155,6 +155,17 @@ fn mono_is_the_themes_font_for_code() {
             let (_, shown, digits) = font(&ui);
             assert_eq!((shown, digits), (family, figures), "{kind}: {given}");
         }
+        // Its digits are tabular by its name, whatever the figures say.
+        give(&mut ui, "fontFamily", text("monoDigits"));
+        for figures in ["Proportional", "Tabular"] {
+            give(&mut ui, "figures", text(figures));
+            let (_, shown, digits) = font(&ui);
+            assert_eq!(
+                (shown, digits),
+                (sans, Figures::Tabular),
+                "{kind}: {figures}"
+            );
+        }
         let mut ui = one(&ThemeSpec::System, kind);
         give(&mut ui, "fontFamily", text("mono"));
         assert_eq!(font(&ui).1, FontFamily::Mono, "{kind}");
@@ -287,6 +298,77 @@ fn a_control_reports_the_focus_that_comes_and_goes() {
             assert_eq!(told, [true, false], "{kind} under {}", tier(&theme));
         }
     }
+}
+
+/// Nothing is looked up for a client that listens to no focus, and a listener
+/// may come and go while the control is shown.
+#[test]
+fn focus_costs_nothing_without_a_listener() {
+    let lookups = || host::FOCUS_LOOKUPS.with(|n| n.replace(0));
+    for theme in themes() {
+        for kind in POINTED {
+            let spec = registry().iter().find(|s| s.name == kind).unwrap();
+            if !spec.events.contains(&"FocusChanged") {
+                continue;
+            }
+            let at = format!("{kind} under {}", tier(&theme));
+            let mut ui = one(&theme, kind);
+            let mut told = |events: Option<EventMask>| {
+                if let Some(events) = events {
+                    let id = NodeId(1);
+                    ui.core().apply_ops(&[Op::Listen { id, events }]).unwrap();
+                    ui.flush();
+                }
+                lookups();
+                ui.tab(W, true);
+                assert!(ui.focused().is_some(), "{at}: nothing to focus");
+                ui.blur();
+                ui.flush();
+                let events = ui.core().take_app_events();
+                let ours = |e: &&AppEvent| {
+                    matches!(
+                        e,
+                        AppEvent::Node {
+                            kind: NodeEventKind::FocusChanged(_),
+                            ..
+                        }
+                    )
+                };
+                (events.iter().filter(ours).count(), lookups())
+            };
+            assert_eq!(told(None), (0, 0), "{at}: no listener yet");
+            assert_eq!(told(Some(EventMask::FOCUS)), (2, 2), "{at}: listened");
+            assert_eq!(told(Some(EventMask::NONE)), (0, 0), "{at}: taken away");
+            assert_eq!(told(Some(EventMask::FOCUS)), (2, 2), "{at}: again");
+        }
+    }
+}
+
+/// A wrong text is said by what it was given to, and the rest goes on.
+#[test]
+fn a_shortcut_that_names_no_key_is_said() {
+    use crate::tree::composite::keys::LINES;
+    LINES.take();
+    let mut ui = one(&ThemeSpec::System, "Button");
+    give(&mut ui, "shortcut", text("primary+arrow-left"));
+    assert_eq!(LINES.take(), Vec::<String>::new());
+    give(&mut ui, "shortcut", text("primary+nada"));
+    give(&mut ui, "label", text("Again"));
+    let said = LINES.take();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Button's shortcut \"primary+nada\""),
+        "{said:?}"
+    );
+
+    let keys = Value::List(vec![text("ctrl+nada"), text("ctrl+page-up")]);
+    client(&[create(1, "CellGrid"), prop(1, "passThrough", keys), open(1)]);
+    let said = LINES.take();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("CellGrid's passThrough \"ctrl+nada\""),
+        "{said:?}"
+    );
 }
 
 #[test]

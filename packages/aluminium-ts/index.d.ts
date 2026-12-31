@@ -646,6 +646,13 @@ export interface ViewMethods extends View {
   tooltip(s: Reactive<string>): this;
   /** The pointer shape over the view. */
   cursor(c: Reactive<Cursor>): this;
+  /**
+   * The menu a secondary click opens: entries, or a closure or signal of
+   * them. `true` asks for the platform's own, where the view has one. A field
+   * the user types in keeps the platform's editing menu in its place on macOS
+   * (but not a `NumberInput`) and on Windows.
+   */
+  contextMenu(menu?: boolean | Dynamic<readonly MenuEntry[]>): this;
   /** The name assistive technology announces. */
   accessibilityLabel(s: Reactive<string>): this;
   /** Extra help assistive technology reads after the name. */
@@ -660,15 +667,6 @@ export interface ViewMethods extends View {
   accessibilitySelected(b?: Reactive<boolean>): this;
   /** Tell assistive technology the field must be filled in. */
   accessibilityRequired(b?: Reactive<boolean>): this;
-}
-
-/** A menu of the app's own. A field the user types in keeps the platform's editing menu. */
-export interface MenuMethod {
-  /**
-   * The menu a secondary click opens: entries, or a closure or signal of
-   * them. `true` asks for the platform's own, where the view has one.
-   */
-  contextMenu(menu?: boolean | Dynamic<readonly MenuEntry[]>): this;
 }
 
 /** Views that take the keyboard. */
@@ -749,7 +747,7 @@ export interface DrawnMethods {
 }
 
 /** The visual layer of a `Surface`, and the pointer and keys it takes. */
-export interface SurfaceMethods extends DrawnMethods, MenuMethod, FocusMethod {
+export interface SurfaceMethods extends DrawnMethods, FocusMethod {
   /** A drop shadow, or `null` for none. */
   shadow(s: Reactive<Shadow | null>): this;
   /** Whether the surface takes keyboard focus. */
@@ -800,10 +798,10 @@ export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethod
 }
 
 /** A `Shape`: an outline with a fill, a stroke or a gradient. */
-export interface ShapeBuilder extends LayoutMethods, ViewMethods, MenuMethod, DrawnMethods {}
+export interface ShapeBuilder extends LayoutMethods, ViewMethods, DrawnMethods {}
 
 /** A `Text` label. */
-export interface TextBuilder extends LayoutMethods, ViewMethods, MenuMethod, FontSizeMethod {
+export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod {
   /** Bold text. */
   bold(b?: Reactive<boolean>): this;
   /** Text colour, or `null` for the platform default. */
@@ -834,7 +832,7 @@ export interface TextBuilder extends LayoutMethods, ViewMethods, MenuMethod, Fon
 }
 
 /** A `Button`. */
-export interface ButtonBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, FontSizeMethod, EnabledMethod {
+export interface ButtonBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Button activated (mouse or keyboard). */
   onClick(f: () => void): this;
   /** Replace the label. */
@@ -895,7 +893,7 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FocusMethod
 }
 
 /** A `Checkbox`. */
-export interface CheckboxBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, FontSizeMethod, EnabledMethod {
+export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Reactive checked state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -905,7 +903,7 @@ export interface CheckboxBuilder extends LayoutMethods, ViewMethods, MenuMethod,
 }
 
 /** A `Switch`. */
-export interface SwitchBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, EnabledMethod {
+export interface SwitchBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Reactive on/off state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -915,7 +913,7 @@ export interface SwitchBuilder extends LayoutMethods, ViewMethods, MenuMethod, F
 }
 
 /** A `Slider`. */
-export interface SliderBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, EnabledMethod {
+export interface SliderBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Reactive value (one-way — pair with `onChange`). */
   value(f: () => number): this;
   /** Two-way binding; composes with `onChange`. */
@@ -940,7 +938,7 @@ export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FocusMet
 }
 
 /** A `Select`. */
-export interface SelectBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, EnabledMethod {
+export interface SelectBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**
@@ -958,7 +956,7 @@ export interface SelectBuilder extends LayoutMethods, ViewMethods, MenuMethod, F
 }
 
 /** A `RadioGroup`. */
-export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, MenuMethod, FocusMethod, FontSizeMethod, EnabledMethod {
+export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**
@@ -976,7 +974,7 @@ export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, MenuMetho
 }
 
 /** An `Image`. */
-export interface ImageBuilder extends LayoutMethods, ViewMethods, MenuMethod {
+export interface ImageBuilder extends LayoutMethods, ViewMethods {
   /** How the image scales into its frame; the default is `'contain'`. */
   fit(mode: Reactive<ImageFit>): this;
   /** Replace the file path. */
@@ -988,7 +986,7 @@ export interface ImageBuilder extends LayoutMethods, ViewMethods, MenuMethod {
 }
 
 /** A `ProgressBar`. */
-export interface ProgressBarBuilder extends LayoutMethods, ViewMethods, MenuMethod {
+export interface ProgressBarBuilder extends LayoutMethods, ViewMethods {
   /** Change the value range; the default is `[0, 1]`. */
   range(min: number, max: number): this;
   /** Reactive value within the range. */
@@ -1001,10 +999,10 @@ export interface ProgressBarBuilder extends LayoutMethods, ViewMethods, MenuMeth
 }
 
 /** A `Divider`. */
-export interface DividerBuilder extends LayoutMethods, ViewMethods, MenuMethod {}
+export interface DividerBuilder extends LayoutMethods, ViewMethods {}
 
 /** A `Scroll` viewport. */
-export interface ScrollBuilder extends LayoutMethods, ViewMethods, MenuMethod {
+export interface ScrollBuilder extends LayoutMethods, ViewMethods {
   /**
    * How the scroll bars show; `auto` by default. A value, or a function
    * (`() => bars.get()`) that the view follows.

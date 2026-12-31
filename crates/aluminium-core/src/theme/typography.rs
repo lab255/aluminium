@@ -282,9 +282,9 @@ impl Text {
     }
 
     /// Draw in the last of `families`, and with `figures`, where the app gave
-    /// them, in place of the role's. The platform's own families are the
-    /// theme's fonts for them ([`FontSlots`]), now and whenever it changes; a
-    /// family by its name is that one.
+    /// them, in place of the role's (`MonoDigits` has its own figures). The
+    /// platform's own families are the theme's fonts for them ([`FontSlots`]),
+    /// now and whenever it changes; a family by its name is that one.
     pub(crate) fn themed_font(mut self, families: &[FontFamily], figures: Option<Figures>) -> Self {
         match families.last() {
             None => {}
@@ -317,6 +317,9 @@ impl Text {
             }
         }
         match figures {
+            // `MonoDigits` is a family of tabular digits: they stay so in a
+            // theme's own font too, as in the platform's.
+            Some(_) if families.last() == Some(&FontFamily::MonoDigits) => self,
             Some(figures) => self.figures(figures),
             None => self,
         }

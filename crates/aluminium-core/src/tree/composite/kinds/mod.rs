@@ -11,7 +11,7 @@ pub(crate) mod shell;
 pub(crate) mod views;
 
 use super::{Composite, PropDefault, PropSpec, PropType};
-use crate::protocol::{ControlSize, CursorKind, Figures, FontFamily, Key, Modifiers, Shortcut};
+use crate::protocol::{ControlSize, CursorKind, Figures, FontFamily};
 use crate::theme::Length;
 use crate::view::View;
 
@@ -113,8 +113,14 @@ pub(crate) fn positive(c: &Composite, name: &str) -> Option<f32> {
     (n.is_finite() && n > 0.0).then_some(n)
 }
 
-/// The family called `name`: one of the platform's, or one of the app's.
+/// The family called `name`: one of the platform's, or one of the app's. In
+/// double quotes it is always the app's, also one called as the platform's
+/// are (`"Mono"`).
 pub(crate) fn font_family(name: &str) -> FontFamily {
+    let quoted = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+    if let Some(name) = quoted.filter(|n| !n.trim().is_empty()) {
+        return FontFamily::named(name);
+    }
     match name.replace('-', "").to_ascii_lowercase().as_str() {
         "system" => FontFamily::System,
         "mono" => FontFamily::Mono,
@@ -155,86 +161,9 @@ pub(crate) fn cursor(c: &Composite) -> Option<CursorKind> {
     })
 }
 
-/// The shortcut `text` names: modifiers and one key joined with `+`, as
-/// `primary+shift+k` or `ctrl+F5`. A key is a character or a [`Key`]'s name;
-/// `Plus` is the character `+`, as is a second `+` (`primary++`). `None` for
-/// anything else.
-pub(crate) fn shortcut(text: &str) -> Option<Shortcut> {
-    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
-    let mut name = parts.pop()?;
-    if name.is_empty() && parts.last() == Some(&"") {
-        parts.pop();
-        name = "plus";
-    }
-    let mut modifiers = Modifiers::NONE;
-    for part in parts {
-        modifiers |= match part.to_ascii_lowercase().as_str() {
-            "primary" => Modifiers::PRIMARY,
-            "shift" => Modifiers::SHIFT,
-            "ctrl" | "control" => Modifiers::CONTROL,
-            "alt" | "option" => Modifiers::ALT,
-            "meta" | "cmd" | "command" => Modifiers::META,
-            _ => return None,
-        };
-    }
-    const NAMED: &[(&str, Key)] = &[
-        ("plus", Key::Character('+')),
-        ("enter", Key::Enter),
-        ("tab", Key::Tab),
-        ("space", Key::Space),
-        ("escape", Key::Escape),
-        ("backspace", Key::Backspace),
-        ("delete", Key::Delete),
-        ("arrowleft", Key::ArrowLeft),
-        ("arrowright", Key::ArrowRight),
-        ("arrowup", Key::ArrowUp),
-        ("arrowdown", Key::ArrowDown),
-        ("home", Key::Home),
-        ("end", Key::End),
-        ("pageup", Key::PageUp),
-        ("pagedown", Key::PageDown),
-        ("insert", Key::Insert),
-    ];
-    let lower = name.to_lowercase();
-    let mut chars = lower.chars();
-    let key = match (chars.next(), chars.as_str()) {
-        (Some(c), "") => Key::Character(c),
-        (Some('f'), n) if n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => {
-            Key::F(n.parse().ok()?)
-        }
-        _ => NAMED.iter().find(|(n, _)| *n == lower)?.1,
-    };
-    Some(Shortcut::new(key, modifiers))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_shortcut_is_modifiers_and_one_key() {
-        let is = |text, key, modifiers| {
-            assert_eq!(
-                shortcut(text),
-                Some(Shortcut::new(key, modifiers)),
-                "{text}"
-            )
-        };
-        is("primary+K", Key::Character('k'), Modifiers::PRIMARY);
-        is(
-            "ctrl+shift+F5",
-            Key::F(5),
-            Modifiers::CONTROL | Modifiers::SHIFT,
-        );
-        is("f", Key::Character('f'), Modifiers::NONE);
-        is("alt+Plus", Key::Character('+'), Modifiers::ALT);
-        is("primary++", Key::Character('+'), Modifiers::PRIMARY);
-        is("+", Key::Character('+'), Modifiers::NONE);
-        is("meta+ArrowLeft", Key::ArrowLeft, Modifiers::META);
-        for none in ["", "ctrl+", "+k", "hyper+k", "ctrl+F25", "ctrl+nope"] {
-            assert_eq!(shortcut(none), None, "{none:?}");
-        }
-    }
 
     #[test]
     fn a_family_is_the_platforms_or_one_by_its_name() {
@@ -245,6 +174,9 @@ mod tests {
             ("mono-digits", FontFamily::MonoDigits),
             ("Inter", FontFamily::named("Inter")),
             ("Mono Lisa", FontFamily::named("Mono Lisa")),
+            ("\"Mono\"", FontFamily::named("Mono")),
+            ("\"\"", FontFamily::named("\"\"")),
+            ("\"", FontFamily::named("\"")),
         ] {
             assert_eq!(font_family(name), family, "{name}");
         }

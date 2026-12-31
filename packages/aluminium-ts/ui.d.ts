@@ -165,9 +165,9 @@ export interface ButtonProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -216,9 +216,9 @@ export interface TextInputProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -267,9 +267,9 @@ export interface SecureInputProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -345,9 +345,9 @@ export interface CheckboxProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -478,9 +478,9 @@ export interface RadioGroupProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -603,9 +603,9 @@ export interface NumberInputProps extends CommonProps, LayoutProps {
   /** The accessible name, when the visible label is not enough. */
   a11yLabel?: Dynamic<string | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The pointer over it (the platform's when unset). */
@@ -720,9 +720,9 @@ export interface DatePickerProps extends CommonProps, LayoutProps {
   /** The last value the user may choose, as `value` is written. */
   max?: Dynamic<string | null>;
   /** Days of every week that cannot be chosen, by their English names (`Saturday`). */
-  disabledWeekdays?: Dynamic<readonly string[]>;
+  disabledWeekdays?: Dynamic<readonly string[] | null>;
   /** Days that cannot be chosen, as `YYYY-MM-DD`. */
-  disabledDates?: Dynamic<readonly string[]>;
+  disabledDates?: Dynamic<readonly string[] | null>;
   /** A field with a pop-up calendar, or a month in the page. Default: `'automatic'`. */
   pickerStyle?: Dynamic<'automatic' | 'field' | 'calendar'>;
   /** The first day of the week; the user's own when Automatic. Default: `'automatic'`. */
@@ -794,9 +794,9 @@ export interface DateTimePickerProps extends CommonProps, LayoutProps {
   /** Show and edit the seconds. Default: `false`. */
   seconds?: Dynamic<boolean>;
   /** Days of every week that cannot be chosen, by their English names (`Saturday`). */
-  disabledWeekdays?: Dynamic<readonly string[]>;
+  disabledWeekdays?: Dynamic<readonly string[] | null>;
   /** Days that cannot be chosen, as `YYYY-MM-DD`. */
-  disabledDates?: Dynamic<readonly string[]>;
+  disabledDates?: Dynamic<readonly string[] | null>;
   /** A field with a pop-up calendar, or a month in the page. Default: `'automatic'`. */
   pickerStyle?: Dynamic<'automatic' | 'field' | 'calendar'>;
   /** The first day of the week; the user's own when Automatic. Default: `'automatic'`. */
@@ -835,7 +835,7 @@ export interface ColorPickerProps extends CommonProps, LayoutProps {
   /** Whether the user can choose an alpha; a chosen colour is opaque otherwise. Default: `false`. */
   alpha?: Dynamic<boolean>;
   /** Colours to choose from: records with a `color`, written as `value` is, and a `name` for assistive technology. */
-  palette?: Dynamic<readonly { color?: string; name?: string }[]>;
+  palette?: Dynamic<readonly { color?: string; name?: string }[] | null>;
   /** Report each step while the user drags, or only the colour they end on. Default: `'live'`. */
   update?: Dynamic<'live' | 'onCommit'>;
   /** What Escape does in the pop-up panel: takes the change back, or keeps it. Automatic leaves it to the platform's panel; the drawn one takes it back. Default: `'automatic'`. */
@@ -918,7 +918,7 @@ export function HStack(props: HStackProps, children: () => readonly SlotChild[])
 /** Props of {@link Grid}. */
 export interface GridProps extends CommonProps, LayoutProps {
   /** The columns: each `fit`, `fill`, `fill:<weight>` or a width in points. */
-  columns?: Dynamic<readonly string[]>;
+  columns?: Dynamic<readonly string[] | null>;
   /** The gap between rows and columns. */
   gap?: Dynamic<LengthValue | null>;
   /** The gap between rows. */
@@ -1132,11 +1132,11 @@ export interface ListBaseProps extends CommonProps, LayoutProps {
   /** How tall it is: as its container gives it, scrolling its rows, or as its rows are. Default: `'fill'`. */
   sizing?: Dynamic<'fill' | 'fitContent'>;
   /** As tall as this many rows at most, then it scrolls; instead of `sizing`. */
-  maxVisibleRows?: Dynamic<number>;
+  maxVisibleRows?: Dynamic<number | null>;
   /** How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge. Default: `'plain'`. */
   style?: Dynamic<'plain' | 'sidebar' | 'pane'>;
   /** How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset. */
-  overscan?: Dynamic<number>;
+  overscan?: Dynamic<number | null>;
   /** Every row's height; when unset, the platform's, or the row's text if that is taller. */
   rowHeight?: Dynamic<LengthValue | null>;
   /** Every row is as tall as the first. Default: `false`. */
@@ -1176,7 +1176,7 @@ export interface TableBaseProps extends CommonProps, LayoutProps {
   /** How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge. Default: `'plain'`. */
   style?: Dynamic<'plain' | 'sidebar' | 'pane'>;
   /** How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset. */
-  overscan?: Dynamic<number>;
+  overscan?: Dynamic<number | null>;
   /** Every row's height; when unset, the platform's, or the row's text if that is taller. */
   rowHeight?: Dynamic<LengthValue | null>;
   /** Every row is as tall as the first. Default: `false`. */
@@ -1316,15 +1316,15 @@ export interface WebViewProps extends CommonProps, LayoutProps {
   /** The page's address. */
   url: Dynamic<string>;
   /** How many times in a row the page starts again after its process ended (the platform view's default, 3, when unset). */
-  maxRestarts?: Dynamic<number>;
+  maxRestarts?: Dynamic<number | null>;
   /** Download policy. */
-  downloadLive?: Dynamic<number>;
+  downloadLive?: Dynamic<number | null>;
   /** Download policy. */
-  downloadLiveInApp?: Dynamic<number>;
+  downloadLiveInApp?: Dynamic<number | null>;
   /** Save panels per origin before asking for confirmation. Use `-1` for no panel limit. */
-  downloadPanels?: Dynamic<number>;
+  downloadPanels?: Dynamic<number | null>;
   /** Download policy. */
-  downloadWithinMs?: Dynamic<number>;
+  downloadWithinMs?: Dynamic<number | null>;
   /** Download panel wording. */
   downloadTitle?: Dynamic<string | null>;
   /** Download panel wording. */
@@ -1436,11 +1436,11 @@ export interface CellGridBaseProps extends CommonProps, LayoutProps {
   /** Report the pointer as `CellInput` instead of selecting (Shift-drag still selects). Default: `false`. */
   mouseReport?: Dynamic<boolean>;
   /** A registered monospaced family; the platform's when unset. */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Line height as a multiple of the font's own; 0 for that, so box drawing joins. Default: `0`. */
   lineHeight?: Dynamic<number>;
   /** The 16 ANSI colours as `#RRGGBB`, instead of the theme's. */
-  palette?: Dynamic<readonly string[]>;
+  palette?: Dynamic<readonly string[] | null>;
   /** The contrast each foreground is moved to on its background (4.5, say); 0 shows colours as sent. Default: `0`. */
   minimumContrast?: Dynamic<number>;
   /** Whether the cursor blinks: `platform` is steady under reduced motion. Default: `'platform'`. */
@@ -1450,7 +1450,7 @@ export interface CellGridBaseProps extends CommonProps, LayoutProps {
   /** Who gets Ctrl-C on Windows and Linux while there is a selection. Default: `'ctrlCWithSelection'`. */
   copyKey?: Dynamic<'ctrlCWithSelection' | 'ctrlShiftOnly'>;
   /** Shortcuts the window keeps while the grid has focus, as `primary+shift+k`. */
-  passThrough?: Dynamic<readonly string[]>;
+  passThrough?: Dynamic<readonly string[] | null>;
   /** Read new output to screen readers. Default: `true`. */
   announce?: Dynamic<boolean>;
   /** Hide the view; it keeps no space. */
@@ -1544,15 +1544,15 @@ export interface TextProps extends CommonProps, LayoutProps {
   /** How the lines align within the text's width. Default: `'start'`. */
   align?: Dynamic<'start' | 'center' | 'end'>;
   /** A numeric weight from 1 to 1000 (400 is regular, 700 bold), over the role's. */
-  weight?: Dynamic<number>;
+  weight?: Dynamic<number | null>;
   /** The text's size in points, which no theme or control size changes (theirs when unset). */
-  fontSize?: Dynamic<number>;
+  fontSize?: Dynamic<number | null>;
   /** The text's family alone: `system`, `mono`, `monoDigits`, or one the app registered (the theme's when unset). */
-  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | null>;
+  fontFamily?: Dynamic<'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string } | null>;
   /** Digits as wide as each is, or all as wide as another (the theme's when unset). */
   figures?: Dynamic<'proportional' | 'tabular' | null>;
   /** The height of a line, as a multiple of the font's own. A platform without line heights leaves it out. */
-  lineHeight?: Dynamic<number>;
+  lineHeight?: Dynamic<number | null>;
   /** Wrap onto more lines at the available width. Default: `false`. */
   wrap?: Dynamic<boolean>;
   /** Show at most this many lines (0 for no limit). Default: `0`. */
@@ -1628,7 +1628,7 @@ export interface SidebarProps extends CommonProps, LayoutProps {
   /** The destinations: records with a `key` (its index when unset), `title`, `icon` (a symbol name), `badge`, `testId` (`nav.<key>` when unset) and `section` (consecutive items with the same section title share a section; none: untitled). */
   items: Dynamic<readonly { key?: string; title: string; icon?: IconName; badge?: string; section?: string; testId?: string }[]>;
   /** Destinations pinned at the foot of the sidebar, sharing the selection. */
-  footer?: Dynamic<readonly { key?: string; title: string; icon?: IconName; badge?: string; section?: string; testId?: string }[]>;
+  footer?: Dynamic<readonly { key?: string; title: string; icon?: IconName; badge?: string; section?: string; testId?: string }[] | null>;
   /** The sidebar's accessible name. */
   label?: Dynamic<string | null>;
   /** The current destination's key; the user's choice writes it back. Two-way with a signal. */
