@@ -1,6 +1,6 @@
 //! What the pickers' flyouts share: a calendar's and a colour panel's.
 
-use crate::style::{Dim, Style};
+use crate::style::{Dim, Fills, Style};
 use crate::theme::ThemeHandle;
 use crate::view::overlay::{popover_room, PopoverFit};
 use crate::view::{
@@ -64,7 +64,7 @@ fn scrolling(
     let window = crate::runtime::try_use_window_size().ok();
     let el = scroll.el_mut();
     // As high as its content while there is room.
-    el.style.flex_grow = 0.0;
+    el.style.fills = Fills::No;
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         let room = window.map_or(f32::INFINITY, |window| popover_room(window.get()));
         style.width = Dim::Px(width().min(room));

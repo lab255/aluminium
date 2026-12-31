@@ -11,6 +11,10 @@ fn main() {}
 mod desk;
 
 #[cfg(target_os = "windows")]
+#[path = "support/compose_text.rs"]
+mod compose_text;
+
+#[cfg(target_os = "windows")]
 fn main() {
     probe::main();
 }
@@ -20,7 +24,10 @@ fn main() {
 mod probe {
     mod ends_cases;
     mod kinds_cases;
+    mod late_cases;
     mod review_cases;
+    mod scroll_cases;
+    mod text_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -82,6 +89,7 @@ mod probe {
             "behind" => ends_cases::behind_a_dialog(),
             "handles" => ends_cases::two_handles(),
             "kept" => ends_cases::kept_core(),
+            "late" => late_cases::late(),
             "kinds" => kinds_cases::kinds(),
             "drop" => kinds_cases::drop_down(),
             "open" => kinds_cases::open_list(),
@@ -90,6 +98,10 @@ mod probe {
             "rows-keys" => kinds_cases::rows_change_by_keys(),
             "rows-stay" => kinds_cases::rows_stay(),
             "close-open" => kinds_cases::close_open(),
+            "scroll" => scroll_cases::scroll(),
+            "scroll-start" => scroll_cases::at_start(),
+            "text" => text_cases::text(),
+            "text-compose" => text_cases::composed(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),
@@ -101,7 +113,7 @@ mod probe {
             "label-copy" => review_cases::label_copy(),
             "label-middle" => review_cases::label_middle(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);
@@ -117,6 +129,7 @@ mod probe {
     fn run_by(app: App, backend: impl Backend, drive: fn(&Driver)) -> Result<(), String> {
         let driver = std::thread::spawn(move || {
             let window = Driver::find("Content");
+            desk::keys_to(window.hwnd);
             // A driver that gives up must not leave the app standing.
             struct Close(isize);
             impl Drop for Close {
@@ -512,7 +525,7 @@ mod probe {
         let ui = || {
             Column::new()
                 .child(plain("one"))
-                .child(TextInput::new().control_style(ControlStyle::Native))
+                .child(TextArea::new())
                 .into()
         };
         let window = Window::new("Refused", ui);
@@ -520,7 +533,7 @@ mod probe {
             .window(window)
             .run_with(WinUiBackend::new().in_shell())
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("TextInput"));
+        let named = matches!(&done, Err(error) if error.contains("TextArea"));
         check("what is not there is named", named, done);
     }
 

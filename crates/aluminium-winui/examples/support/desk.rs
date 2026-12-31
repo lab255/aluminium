@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
-use std::time::Duration;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, BOOL, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -37,8 +38,38 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 fn send(inputs: &[INPUT]) {
     // SAFETY: whole INPUT structures.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        println!("SendInput sent {sent} of {}", inputs.len());
+    assert_eq!(sent as usize, inputs.len(), "not all input was sent");
+}
+
+/// The window that the keys are for.
+static KEYS_TO: AtomicIsize = AtomicIsize::new(0);
+
+/// From now on keys are for `hwnd`, and what it has over it: a dialog, a menu.
+pub fn keys_to(hwnd: HWND) {
+    KEYS_TO.store(hwnd.0 as isize, Ordering::SeqCst);
+}
+
+/// Keys go to the window in front, whose ever it is: then a check that nothing
+/// happens would pass. So it has to be the one they are for.
+fn assert_in_front() {
+    let to = HWND(KEYS_TO.load(Ordering::SeqCst) as *mut c_void);
+    assert!(!to.is_invalid(), "no window said that the keys are for it");
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: plain queries.
+        let (front, owner) = unsafe {
+            let front = GetForegroundWindow();
+            (front, GetAncestor(front, GA_ROOTOWNER))
+        };
+        if front == to || owner == to {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "no key is sent: the window in front is not the one it is for, but {}",
+            describe(front)
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -57,6 +88,7 @@ fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 pub fn key_with(key: VIRTUAL_KEY, modifier: Option<VIRTUAL_KEY>) {
+    assert_in_front();
     let up = KEYEVENTF_KEYUP;
     let none = KEYBD_EVENT_FLAGS(0);
     // SAFETY: a plain query. Some input methods read the key's place.
@@ -71,6 +103,9 @@ pub fn key_with(key: VIRTUAL_KEY, modifier: Option<VIRTUAL_KEY>) {
 
 /// The key goes down, or up, and no more.
 pub fn key_half(key: VIRTUAL_KEY, up: bool) {
+    if !up {
+        assert_in_front();
+    }
     // SAFETY: a plain query.
     let place = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16;
     let flags = if up { KEYEVENTF_KEYUP.0 } else { 0 };
@@ -79,14 +114,18 @@ pub fn key_half(key: VIRTUAL_KEY, up: bool) {
 
 /// Type `text` as characters.
 pub fn type_text(text: &str) {
-    for unit in text.encode_utf16() {
-        let none = VIRTUAL_KEY(0);
-        send(&[
-            key_input(none, unit, KEYEVENTF_UNICODE),
-            key_input(none, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-        ]);
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    text.encode_utf16().for_each(type_unit);
+}
+
+/// Type one unit: of an emoji that is one half.
+pub fn type_unit(unit: u16) {
+    assert_in_front();
+    let none = VIRTUAL_KEY(0);
+    send(&[
+        key_input(none, unit, KEYEVENTF_UNICODE),
+        key_input(none, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+    ]);
+    std::thread::sleep(Duration::from_millis(15));
 }
 
 pub fn click(at: POINT) {

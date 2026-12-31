@@ -140,10 +140,10 @@ app, as our tests for React have found it by running there too:
 * **`react/compiler-runtime` is not there**, so code that React Compiler has
   compiled does not run.
 
-A small app (`counter.tsx`) starts in 48 ms and takes 9.8 MB; its twin with signals
-takes 35 ms and 7.7 MB. A click costs 0.65 ms with React and 0.11 ms with signals.
-(Release build, headless, on an M-series Mac that did other work too: read them
-against each other.) `alu` is 0.5 MB larger for React. If that matters, build it
+A small app (`counter.tsx`) starts in 24 ms and takes 9.8 MB; its twin with signals
+takes 18 ms and 7.7 MB. A click costs 0.28 ms with React and 0.05 ms with signals.
+(Release build, headless, on an M-series Mac: read them against each other, as a
+busy one takes twice as long.) `alu` is 0.5 MB larger for React. If that matters, build it
 without: `--no-default-features --features dev`, or with neither.
 
 ## Windows

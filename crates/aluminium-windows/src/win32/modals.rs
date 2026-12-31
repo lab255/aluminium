@@ -1,5 +1,7 @@
 //! The modal surfaces (`Prop::Modal`) that came, so that what the user did
-//! before one is not done after it, though it is gone again by then.
+//! before one is not done after it, though it is gone again by then. For a
+//! content that asks for it the alerts and file dialogs count too
+//! ([`Shell::count_dialogs`](super::line::Shell::count_dialogs)).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,6 +18,8 @@ pub(super) struct Came {
     last: RefCell<HashMap<u32, u64>>,
     /// The same of those that leave the toolbar nothing (`Prop::ModalToolbar`).
     last_over_bar: RefCell<HashMap<u32, u64>>,
+    /// The alerts and file dialogs count too.
+    pub(super) with_dialogs: Cell<bool>,
 }
 
 impl Came {
@@ -27,6 +31,25 @@ impl Came {
         if !ModalToolbar::lets_through(Some(toolbar), false) {
             self.last_over_bar.borrow_mut().extend([came]);
         }
+    }
+}
+
+/// The app asks for an alert or a file dialog that blocks `window`, or all
+/// windows. It comes on the screen when the queue is empty, so it counts from
+/// here on: what is in the queue now is from before it.
+pub(super) fn dialog_asked(shared: &Shared, window: Option<WindowId>) {
+    if !shared.came.with_dialogs.get() {
+        return;
+    }
+    let blocked = match window {
+        Some(window) => vec![window],
+        None => {
+            let st = shared.state.borrow();
+            st.shell.windows.keys().copied().map(WindowId).collect()
+        }
+    };
+    for window in blocked {
+        shared.came.note(window, ModalToolbar::Blocked);
     }
 }
 

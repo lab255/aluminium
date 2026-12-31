@@ -213,7 +213,7 @@ App::new()
   takes it; without one it stays a newline.
 
 Any widget can have a context menu, built when the user asks for it
-(secondary click, Control-click, the Menu key):
+(secondary click, Control-click, a finger's long press, the Menu key):
 
 ```rust
 Surface::new()
@@ -347,6 +347,23 @@ All widgets except `Spacer` and `Dyn` have the style methods (`width`,
 `max_width`/`max_height`, `grow`, `flex_grow`, `flex_shrink`, `padding`,
 `margin`, `align_self`, `style`). All are static. Details in
 [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md).
+
+**Views that fill their space.** `Scroll`, `List`, `Table`, `WebView`,
+`LogView`, `SplitView`, `NavigationSplit` and `CellGrid` take the space left
+along their column or row, by one rule, in Rust, TypeScript and React:
+
+1. a grow factor that the app says wins: `.grow()`, and `.flex_grow(0.0)` or
+   `grow: 0`, with which the view does not fill;
+2. otherwise a size along the column (`height`) or the row (`width`) that the
+   app says wins;
+3. otherwise the view fills. What the app takes back (a prop or a signal that is
+   `undefined` again) is not said.
+
+A list with another `sizing` and a grid with fixed `columns` and `rows` have
+their own size. In Rust `List`, `Table`, `SplitView` and `NavigationSplit` have
+no size of their own to say: put one in a `Column` that has it. The one exception
+is a view that is all of a window's content: it has the window's height, also
+where it says a height. Put it in a `Column` to give it another.
 
 `Column`, `Row` and `Surface` additionally have the container methods:
 `child`, `children` (any iterator of things that convert into a `View`:
@@ -1410,8 +1427,10 @@ Scroll::new(content: impl Into<View>)   // exactly one content view
 ```
 
 Vertical scrolling only. Wrap multiple children in a `Column` first.
-Defaults to `flex_grow = 1.0` and `align_self = Align::Stretch`, so it
-fills available space out of the box. Style methods only — no
+Fills the space left in its column or row out of the box, unless the app says
+a size or a grow factor
+([Views that fill their space](#shared-chainable-methods)), with
+`align_self = Align::Stretch`. Style methods only — no
 `child`/`children`/`gap`/`align`/`justify`, no props, no events.
 
 ```rust
@@ -1796,9 +1815,10 @@ WebView::new("https://example.com")
   times in a row; `.max_restarts(n)` chooses how often, `0` never. After that
   the view is blank and `on_load_failed` runs with `ProcessEnded`.
 * It fills the space it is given, as a `Scroll` does: the width of its
-  column, and the height left to it when it grows (`.grow()`). Where
-  nothing gives it a height (a page that scrolls) it has its default one.
-  `.width(..)`, `.height(..)` and the minimums override either.
+  column, and the height left to it. Where nothing gives it a height (a page
+  that scrolls) it has its default one. `.width(..)`, `.height(..)` and the
+  minimums override either
+  ([Views that fill their space](#shared-chainable-methods)).
 * Without the capability, the URL is shown as text.
 
 ## LogView
@@ -1857,7 +1877,7 @@ the selection and the text a screen reader reads.
 |---|---|---|
 | Typing | On when there is an `on_input`; otherwise read-only, and keys go on to the window (Return to the default button, Escape to the cancel button) | `.mode(GridMode::Interactive \| ReadOnly)` |
 | Size | As many whole cells as fit, reported by `on_resize`; the rest is padding | `.size(GridSize::Fixed { columns, rows })`: the widget takes that natural size and reports none |
-| Room | Fills the direction for which it has no size | `.width(..)`, `.height(..)`; `.grow()` fills with a size too |
+| Room | Fills the direction for which it has no size ([Views that fill their space](#shared-chainable-methods)) | `.width(..)`, `.height(..)`; `.grow()` fills with a size too, `.flex_grow(0.0)` never |
 | Font | The platform's monospaced font at body size | `.font_size(..)`, `.font(FontFamily)`: monospaced families only |
 | Line height | The font's own, so box drawing joins | `.line_height(1.2)` |
 | Colours | The theme's `terminal` style: 16 colours solved for contrast in every preset, kit and mode | `.palette(TerminalPalette)`, or an `Rgba` per cell |

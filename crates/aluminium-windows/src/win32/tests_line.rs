@@ -1160,6 +1160,65 @@ fn what_the_content_emits_is_told_in_its_turn() {
     assert_eq!(run.events(), [go, clicked]);
 }
 
+/// An alert is on the screen only when the queue is empty, and what is in the
+/// queue as the app asks for it is from before it.
+#[test]
+fn a_dialog_counts_from_when_the_app_asks_for_it() {
+    use super::alerts::{self, PendingAlert};
+    use aluminium_core::protocol::{
+        AlertBehavior, AlertStyle, DialogPresentation, FileDialogKind, FileDialogOptions,
+    };
+    let _serial = serial();
+    let window = |name: &str| Window::new(name, || Text::new("a").into());
+    let run = Run::quiet(native(App::new().window(window("A")).window(window("B"))));
+    let (shell, shared) = (&run.content.shell, &run.session.shared);
+    let windows = [W, WindowId(W.0 + 1)];
+    assert!(windows.iter().all(|w| shell.view(*w).is_some()));
+    let alert = |window, behavior| {
+        let alert = PendingAlert {
+            id: 1,
+            window,
+            style: AlertStyle::default(),
+            title: String::new(),
+            message: String::new(),
+            buttons: Vec::new(),
+            behavior,
+            suppression: None,
+            in_window: false,
+        };
+        alerts::request(shared, alert);
+    };
+    let file = |presentation| {
+        let mut options = FileDialogOptions::default();
+        options.presentation = presentation;
+        super::dialogs::request(shared, 1, W, FileDialogKind::Open, options);
+    };
+    // Which of the windows it is over, for an input from before it.
+    let over = |ask: &dyn Fn()| {
+        let began = Began::now(shared);
+        ask();
+        let after = Began::now(shared);
+        assert!(!windows.iter().any(|w| shell.came_since(after, *w)));
+        windows.map(|w| shell.came_since(began, w))
+    };
+    let every: [(&dyn Fn(), [bool; 2]); 6] = [
+        (&|| alert(Some(W), AlertBehavior::Block), [true, false]),
+        (&|| alert(Some(W), AlertBehavior::BlockApp), [true, true]),
+        (&|| alert(None, AlertBehavior::Block), [true, true]),
+        (&|| alert(Some(W), AlertBehavior::NonBlocking), [false; 2]),
+        (&|| file(DialogPresentation::Sheet), [true, false]),
+        (&|| file(DialogPresentation::Modal), [true, true]),
+    ];
+    // Only for a content that wants it.
+    for (ask, _) in &every {
+        assert_eq!(over(*ask), [false; 2]);
+    }
+    shell.count_dialogs();
+    for (n, (ask, want)) in every.iter().enumerate() {
+        assert_eq!(over(*ask), *want, "{n}");
+    }
+}
+
 #[test]
 fn the_toolbar_takes_nothing_while_the_content_cannot_tell() {
     let _serial = serial();

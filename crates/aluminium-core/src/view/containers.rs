@@ -305,7 +305,7 @@ pub struct Scroll {
 impl Scroll {
     pub fn new(content: impl Into<View>) -> Self {
         let mut el = Box::new(Element::new(ElementKind::Scroll));
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.style.align_self = Some(Align::Stretch);
         el.children.push(content.into());
         Self { el }

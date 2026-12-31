@@ -30,7 +30,8 @@ use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, Modifiers, Mutation, NativeParent, WidgetId, WidgetKind, WindowId,
+    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
+    WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
@@ -42,7 +43,7 @@ use aluminium_windows::line::{
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
-use widgets::Widget;
+use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
@@ -63,6 +64,11 @@ struct WinUiContent {
     /// The children of each parent in document order, as XAML has them.
     order: RefCell<HashMap<NativeParent, Vec<WidgetId>>>,
     windows: RefCell<HashMap<u32, Rc<Window>>>,
+    /// The widgets the user can type into.
+    texts: RefCell<Vec<WidgetId>>,
+    /// The widgets to be scrolled into view as soon as XAML can, in the order
+    /// of the app's wishes.
+    unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
     shell: Shell,
     /// What the core measures with, when it is ours.
@@ -76,8 +82,21 @@ struct Batch {
     touched: HashSet<u32>,
     /// What it asks for that this backend has not got.
     missing: Vec<String>,
+    /// The widgets to be scrolled into view.
+    show: Vec<WidgetId>,
     /// The widget that had the focus as it began, and its window.
     focused: Option<(WidgetId, WindowId)>,
+}
+
+/// Where a scroll view shows its content, for what the core places by it.
+struct Geometry(Weak<WinUiContent>);
+
+impl NativeGeometry for Geometry {
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let widget = self.0.upgrade()?.widget(scroll)?;
+        let offset = widget.control.as_scroll()?.offset().ok()?;
+        Some((0.0, offset))
+    }
 }
 
 /// Lives while a handler of ours runs in XAML's code.
@@ -111,17 +130,23 @@ impl WinUiContent {
             shell.core().set_measurer(measurer.clone());
             shell.core().set_metrics(Metrics);
         }
-        Ok(Rc::new_cyclic(|me| WinUiContent {
+        let content = Rc::new_cyclic(|me| WinUiContent {
             me: me.clone(),
             widgets: Default::default(),
             elements: Default::default(),
             order: Default::default(),
             windows: Default::default(),
+            texts: Default::default(),
+            unshown: Default::default(),
             batch: Default::default(),
             shell,
             measurer,
             _runtime: runtime,
-        }))
+        });
+        content.shell.count_dialogs();
+        let geometry = Geometry(content.me.clone());
+        content.shell.core().set_native_geometry(geometry);
+        Ok(content)
     }
 
     fn window(&self, id: WindowId) -> Option<Rc<Window>> {
@@ -147,11 +172,48 @@ impl WinUiContent {
         }
     }
 
+    /// Whether what the user began to do with widget `id` at `began` is from
+    /// before a dialog over it, though that may be gone again.
+    fn is_late(&self, began: Began, id: WidgetId) -> bool {
+        let window = self.widget(id).map(|widget| widget.window);
+        window.is_some_and(|window| self.shell.came_since(began, window))
+    }
+
     /// The widgets of `window`, to call them with nothing borrowed.
     fn widgets_in(&self, window: WindowId) -> Vec<(WidgetId, Rc<Widget>)> {
         let widgets = self.widgets.borrow();
         let all = widgets.iter().filter(|(_, w)| w.window == window);
         all.map(|(id, w)| (WidgetId(*id), w.clone())).collect()
+    }
+
+    /// The widgets the user can type into, to call them with nothing borrowed.
+    fn texts(&self) -> Vec<(WidgetId, Rc<Widget>)> {
+        let ids = self.texts.borrow().clone();
+        let all = ids.into_iter();
+        all.filter_map(|id| Some((id, self.widget(id)?))).collect()
+    }
+
+    /// Whether a composition is left behind in another widget than `focused`:
+    /// its end comes before the focus is told.
+    fn is_left_composing(&self, focused: Option<WidgetId>) -> bool {
+        let mut texts = self.texts().into_iter();
+        texts.any(|(id, text)| Some(id) != focused && text.control.is_composing())
+    }
+
+    /// Scroll a widget into view, now or when what it is in is loaded. A later
+    /// wish wins: where an earlier one would move the same view, it does not.
+    fn show(&self, wish: Wish) -> crate::xaml::Result<()> {
+        let moved = widgets::show(self, &wish)?;
+        let mut waiting = self.unshown.borrow_mut();
+        match moved {
+            None => waiting.push(wish),
+            Some(moved) => {
+                for earlier in waiting.iter_mut() {
+                    earlier.moved.extend(&moved);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_label(&self, id: WidgetId) -> bool {
@@ -195,6 +257,8 @@ impl Content for WinUiContent {
         c.selectable_text = true;
         c.font_weights = true;
         c.slider_step = true;
+        c.overlay_scroll_bars = true;
+        c.ime_composition = true;
         c
     }
 
@@ -237,6 +301,7 @@ impl Content for WinUiContent {
             (unsafe { GetFocus() }, widget)
         });
         window.left.set(had);
+        window.let_go();
     }
 
     fn moved(&self, _window: WindowId) {}
@@ -288,6 +353,7 @@ impl Content for WinUiContent {
         let Batch {
             touched,
             mut missing,
+            show,
             focused,
         } = self.batch.take();
         if !missing.is_empty() {
@@ -303,6 +369,10 @@ impl Content for WinUiContent {
                 self.park_focus(window);
             }
         }
+        for id in show {
+            let moved = Vec::new();
+            self.show(Wish { id, moved }).map_err(error)?;
+        }
         self.shell.strips_on_top(Strips::Bars);
         self.shell.strips_on_top(Strips::Captions);
         Ok(touched.into_iter().map(WindowId).collect())
@@ -312,18 +382,46 @@ impl Content for WinUiContent {
 
     fn batch_told(&self) {}
 
-    fn telling(&self, _began: Began, event: Event) -> Option<Event> {
-        Some(event)
+    /// The app's answer to an event before this one may have been a dialog:
+    /// then what the user did is not done any more, and what shows it is put
+    /// back.
+    fn telling(&self, began: Began, event: Event) -> Option<Event> {
+        let Some(id) = widgets::used(&event) else {
+            return Some(event);
+        };
+        let widget = self.widget(id)?;
+        let late = self.is_late(began, id);
+        if let Event::TextEdited(edit) = event {
+            let edit = widget.control.telling(edit, late)?;
+            return Some(Event::TextEdited(edit));
+        }
+        if !late {
+            widget.control.told(&event);
+            return Some(event);
+        }
+        self.report(widget.control.put_back());
+        None
     }
 
     fn idle(&self, _turn: &Turn) -> Vec<Event> {
+        for wish in self.unshown.take() {
+            // One that fails now is no more than a wish that is not met.
+            let _ = self.show(wish);
+        }
         Vec::new()
     }
 
     fn tick(&self) {}
 
-    fn composing(&self, _window: WindowId, _msg: &MSG) -> bool {
-        false
+    /// The toolbar asks too: F6 is the input method's while it composes.
+    fn composing(&self, window: WindowId, _msg: &MSG) -> bool {
+        match self.focus_in(window) {
+            Inside::Widget(id) => {
+                let widget = self.widget(id);
+                widget.is_some_and(|widget| widget.control.is_composing())
+            }
+            _ => false,
+        }
     }
 
     /// Who takes a key is decided before XAML has it, by the contract's table:
@@ -345,6 +443,9 @@ impl Content for WinUiContent {
                 let Some(widget) = self.widget(id) else {
                     return Offered::left(key, modifiers);
                 };
+                if widget.control.is_composing() {
+                    return Offered::Pass { walk: true };
+                }
                 if widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
@@ -424,12 +525,16 @@ impl Content for WinUiContent {
     }
 
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
-        match self.focus_in(window) {
-            Inside::Widget(id) if self.is_label(id) => Ok(None),
-            Inside::Widget(id) | Inside::Open(id) => Ok(Some(id)),
-            Inside::Nothing => Ok(None),
-            Inside::Else => Err(InUse),
+        let now = match self.focus_in(window) {
+            Inside::Widget(id) if self.is_label(id) => None,
+            Inside::Widget(id) | Inside::Open(id) => Some(id),
+            Inside::Nothing => None,
+            Inside::Else => return Err(InUse),
+        };
+        if self.is_left_composing(now) {
+            return Err(InUse);
         }
+        Ok(now)
     }
 
     fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse> {
@@ -476,7 +581,17 @@ impl Content for WinUiContent {
         Ok(widgets::bounds(self, widget))
     }
 
-    fn edit(&self, _command: Edit) {}
+    fn edit(&self, command: Edit) {
+        let windows = self.windows.borrow().keys().copied().collect::<Vec<_>>();
+        for window in windows.into_iter().map(WindowId) {
+            if let Inside::Widget(id) = self.focus_in(window) {
+                if let Some(widget) = self.widget(id) {
+                    // Nothing to paste, or nothing to undo.
+                    let _ = widget.control.edit(command);
+                }
+            }
+        }
+    }
 
     fn window_message(
         &self,

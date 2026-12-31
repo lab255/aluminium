@@ -123,11 +123,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The pull request's merge commit and its base, for the change
-          # list below.
-          fetch-depth: 2
+          # For the change list below: the pull request's merge commit and
+          # its base; for a push the history, without the files.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          filter: ${{ github.event_name == 'push' && 'blob:none' || '' }}
       - name: ci-ok and ci-plan self-test
         run: .github/scripts/test-ci-ok.sh
+      - name: ci-changed self-test
+        run: .github/scripts/test-ci-changed.sh
       - name: apt-install self-test
         run: .github/scripts/test-apt-install.sh
       - name: Plan the run
@@ -154,8 +157,13 @@ jobs:
             DRAFT=$(jq -r .isDraft <<<"$state")
             LABELS=$(jq -r '.labels[].name' <<<"$state")
           fi
-          CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export EVENT DRAFT LABELS CHANGED PLATFORMS CAPTURES_ONLY
+          CHANGED_UNKNOWN=false
+          if [[ "$EVENT" == push ]]; then
+            if ! CHANGED=$(.github/scripts/ci-changed.sh); then CHANGED_UNKNOWN=true; fi
+          else
+            CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          fi
+          export EVENT DRAFT LABELS CHANGED CHANGED_UNKNOWN PLATFORMS CAPTURES_ONLY
           .github/scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
 
   check:
@@ -259,6 +267,17 @@ jobs:
             echo "$test binary: $exe"
             cp "$exe" "conformance-bin/$test${{ runner.os == 'Windows' && '.exe' || '' }}"
           done
+
+      # `macos-oldest` runs a part of them on the oldest macOS. `test` builds the
+      # same program again, beside this job.
+      - name: Collect the AppKit backend's native tests (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
+        run: |
+          exe=$(cargo test -p aluminium-macos --test native --no-run --locked --message-format=json \
+                | jq -r 'select(.reason == "compiler-artifact" and .target.name == "native"
+                         and .executable != null) | .executable')
+          test -n "$exe"
+          cp "$exe" conformance-bin/appkit_native
 
       - name: Upload the conformance binary
         if: ${{ !cancelled() }}
@@ -924,14 +943,14 @@ jobs:
           retention-days: 14
 
   # The programs that `check` built, on the oldest macOS that GitHub has: they
-  # start, headless and with real windows, and the conformance scenarios pass
-  # there. Builds nothing.
+  # start, headless and with real windows, the conformance scenarios pass
+  # there, and so do the native tests of web downloads. Builds nothing.
   macos-oldest:
     name: oldest macOS (macos-15)
     needs: [plan, check]
     if: needs.plan.outputs.native == 'true' && contains(needs.plan.outputs.oses, 'macos') && needs.plan.outputs.captures != 'true'
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -976,6 +995,15 @@ jobs:
           sleep 2
           chmod +x conformance-bin/conformance
           conformance-bin/conformance
+
+      # Before macOS 27 WebKit starts only the last download that a page clicks
+      # in one turn. The macos-26 runner has that too, but not the WebKit of 15.
+      - name: Run the native tests of web downloads
+        if: ${{ !cancelled() }}
+        working-directory: crates/aluminium-macos
+        run: |
+          chmod +x ../../conformance-bin/appkit_native
+          ../../conformance-bin/appkit_native web_view::download
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
