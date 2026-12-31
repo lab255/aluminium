@@ -66,6 +66,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::dispatch_event;
 use super::procs::class_proc;
+use super::set_aside::Began;
 use super::state::Shared;
 use super::util::{key, signed_x, signed_y, wheel_delta};
 use crate::scroll_indicator::{Axis, Extent, Press, ScrollIndicator, Track, Wheel};
@@ -244,7 +245,7 @@ impl Grid {
         (h > 0).then(|| first as f64 + self.value / f64::from(h))
     }
 
-    fn extent(&self) -> Extent {
+    pub(super) fn extent(&self) -> Extent {
         Extent {
             offset: self.value,
             visible: self.page,
@@ -692,6 +693,7 @@ pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) 
         // SAFETY: plain queries.
         let visible =
             unsafe { GetWindowRect(hwnd, &mut r).is_ok() && IsWindowVisible(hwnd).as_bool() };
+        let visible = visible && super::procs::is_in_window_at((x, y), hwnd);
         let visible = visible && super::set_aside::in_reach(shared, hwnd);
         if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
@@ -706,7 +708,7 @@ pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) 
 }
 
 /// The scroll indicator's track: the whole window, pixels.
-fn track(hwnd: HWND, dpi: u32) -> Track {
+pub(super) fn track(hwnd: HWND, dpi: u32) -> Track {
     let r = client(hwnd);
     Track {
         x: 0.0,
@@ -912,7 +914,11 @@ fn message(
             Some(LRESULT(0))
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
-            release(shared, id, hwnd, wparam, lparam);
+            let button = match msg {
+                WM_LBUTTONUP => PointerButton::Primary,
+                _ => PointerButton::Middle,
+            };
+            release(shared, id, hwnd, button, wparam, lparam);
             Some(LRESULT(0))
         }
         WM_CAPTURECHANGED => {
@@ -1096,6 +1102,7 @@ fn press(
     if !in_reach(shared, id) {
         return;
     }
+    let began = Began::now(shared);
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = dpi(shared, id);
     let t = track(hwnd, dpi);
@@ -1117,7 +1124,7 @@ fn press(
         unsafe {
             SetCapture(hwnd);
         }
-        if let Some(to) = paged {
+        if let Some(to) = paged.filter(|_| began.goes_on(shared, hwnd)) {
             scroll_to(shared, id, to);
         }
         invalidate(shared, id);
@@ -1133,6 +1140,9 @@ fn press(
         unsafe {
             let _ = SetFocus(Some(hwnd));
         }
+    }
+    if !began.goes_on(shared, hwnd) {
+        return;
     }
     // SAFETY: plain queries.
     let (time, limits) = unsafe {
@@ -1150,6 +1160,7 @@ fn press(
     } else {
         2
     };
+    shared.unheard_press.set(Some(id));
     let Some((at, clicks)) = with(shared, id, |g| {
         let clicks = g.clicks.press(time, (x, y), code, limits);
         g.pressed = Some((button, clicks));
@@ -1160,6 +1171,11 @@ fn press(
     // SAFETY: a live window of this thread.
     unsafe {
         SetCapture(hwnd);
+    }
+    // As a surface's (`pointer.rs`): it may be taken away again already.
+    if !read(shared, id, |g| g.pressed.is_some()).unwrap_or(false) {
+        shared.unheard_press.set(None);
+        return;
     }
     send_pointer(
         shared,
@@ -1220,21 +1236,32 @@ fn moved(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, at: Opti
     }
 }
 
-fn release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+/// `button` was let go. Another one than is held ends nothing.
+fn release(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    hwnd: HWND,
+    button: PointerButton,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = dpi(shared, id);
     let state = with(shared, id, |g| {
-        let dragged = g.bar.release();
-        let pressed = g.pressed.take();
-        (dragged, pressed, viewport_point(g, (x, y), dpi))
+        // The indicator is dragged by the primary button only.
+        let dragged = button == PointerButton::Primary && g.bar.release();
+        let pressed = g.pressed.take_if(|(held, _)| *held == button);
+        let holds = g.pressed.is_some() || g.bar.dragging();
+        (dragged, pressed, holds, viewport_point(g, (x, y), dpi))
     });
+    let holds = matches!(state, Some((_, _, true, _)));
     // SAFETY: this thread's capture.
     unsafe {
-        if GetCapture() == hwnd {
+        if !holds && GetCapture() == hwnd {
             let _ = ReleaseCapture();
         }
     }
-    let Some((dragged, pressed, at)) = state else {
+    let Some((dragged, pressed, _, at)) = state else {
         return;
     };
     if let Some((button, clicks)) = pressed {

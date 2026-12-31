@@ -37,23 +37,72 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 thread_local! {
     static NOTICE: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
+    static FLASHES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// The app opens a dialog with a text and nothing that takes the focus.
-fn notice() {
+pub(super) fn notice() {
     let content = || Text::new("Notice").into();
     let shown = show_modal_overlay(OverlayPlacement::Center, content);
     std::mem::forget(NOTICE.replace(Some(shown)));
 }
 
+/// [`notice`] with a field that closes it as it gets the focus: come and gone
+/// before the app's answer to one event is through.
+fn flash() {
+    let gone = |has: bool| {
+        if let Some(shown) = NOTICE.take().filter(|_| has) {
+            shown.close();
+            FLASHES.set(FLASHES.get() + 1);
+        }
+    };
+    let content = move || TextInput::new().on_focus(gone).into();
+    let shown = show_modal_overlay(OverlayPlacement::Center, content);
+    std::mem::forget(NOTICE.replace(Some(shown)));
+}
+
+/// What the app does as it hears of an input.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Answer {
+    /// It opens a dialog.
+    Opens,
+    /// It opens one that is gone at once ([`flash`]).
+    Flashes,
+    Nothing,
+}
+
+impl Answer {
+    pub(super) const ALL: [Answer; 3] = [Answer::Opens, Answer::Flashes, Answer::Nothing];
+
+    pub(super) fn give(self) {
+        match self {
+            Answer::Opens => notice(),
+            Answer::Flashes => flash(),
+            Answer::Nothing => {}
+        }
+    }
+
+    /// Whether a dialog came.
+    pub(super) fn comes(self) -> bool {
+        self != Answer::Nothing
+    }
+
+    /// The dialog is there, or was, as it should be.
+    #[track_caller]
+    pub(super) fn was_given(self, on: &Midway, what: &str) {
+        assert_eq!(on.modals_are_gone(), self != Answer::Opens, "{what}");
+        assert_eq!(FLASHES.take() > 0, self == Answer::Flashes, "{what}");
+    }
+}
+
 /// A window with `content`, over which the app opens a dialog when `come` is
 /// set.
-struct Midway {
-    driver: Win32TestDriver,
+pub(super) struct Midway {
+    pub(super) driver: Win32TestDriver,
     come: Rc<Cell<bool>>,
 }
 
-fn midway(content: impl Fn() -> View + 'static) -> Midway {
+pub(super) fn midway(content: impl Fn() -> View + 'static) -> Midway {
     let come: Rc<Cell<bool>> = Rc::default();
     let comes = come.clone();
     let mut driver = start(window(move || {
@@ -73,16 +122,16 @@ fn midway(content: impl Fn() -> View + 'static) -> Midway {
 }
 
 impl Midway {
-    fn hwnd(&self, kind: WidgetKind, n: usize) -> HWND {
+    pub(super) fn hwnd(&self, kind: WidgetKind, n: usize) -> HWND {
         self.driver.hwnd(nth(&self.driver, kind, n)).unwrap()
     }
 
-    fn open(&mut self) {
+    pub(super) fn open(&mut self) {
         self.come.set(true);
         self.shown();
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         NOTICE.take().expect("a dialog").close();
         self.driver.run_for(Duration::from_millis(50));
         assert!(self.modals_are_gone());
@@ -102,13 +151,13 @@ impl Midway {
     }
 }
 
-fn capture() -> HWND {
+pub(super) fn capture() -> HWND {
     // SAFETY: a plain query.
     unsafe { GetCapture() }
 }
 
 /// The message position of the client point `(x, y)`.
-fn at(x: i32, y: i32) -> isize {
+pub(super) fn at(x: i32, y: i32) -> isize {
     (y << 16 | x & 0xffff) as isize
 }
 
@@ -125,15 +174,15 @@ fn phases(events: &[Event]) -> Vec<PointerPhase> {
 #[test]
 fn a_number_is_not_stepped_after_the_dialog() {
     let _serial = serial();
-    for opens in [true, false] {
+    for answer in Answer::ALL {
         let value = signal(1.0);
         let mut on = midway(move || {
             NumberInput::new(0.0, 10.0)
                 .value(move || value.get())
                 .on_change(move |to| {
                     value.set(to);
-                    if opens && to == 7.0 {
-                        notice();
+                    if to == 7.0 {
+                        answer.give();
                     }
                 })
                 .into()
@@ -153,13 +202,19 @@ fn a_number_is_not_stepped_after_the_dialog() {
         };
         spin(up);
         on.driver.run_for(Duration::from_millis(100));
+        answer.was_given(&on, "a number");
+        let opens = answer.comes();
         let expected = if opens { 7.0 } else { 8.0 };
-        assert_eq!(value.get_untracked(), expected, "opens {opens}");
-        assert_eq!(get_window_text(hwnd), expected.to_string(), "opens {opens}");
+        assert_eq!(value.get_untracked(), expected, "{answer:?}");
+        assert_eq!(get_window_text(hwnd), expected.to_string(), "{answer:?}");
         let told = changes(&mut on.driver);
         let values = |e: &&Event| matches!(e, Event::ValueChanged { .. });
         let expected = if opens { 1 } else { 2 };
-        assert_eq!(told.iter().filter(values).count(), expected, "{told:?}");
+        assert_eq!(
+            told.iter().filter(values).count(),
+            expected,
+            "{answer:?}: {told:?}"
+        );
     }
 }
 
@@ -168,15 +223,15 @@ fn a_number_is_not_stepped_after_the_dialog() {
 #[test]
 fn a_row_is_not_activated_after_the_dialog() {
     let _serial = serial();
-    for opens in [true, false] {
+    for answer in Answer::ALL {
         let selected = signal(None::<u32>);
         let activated: Rc<RefCell<Vec<Vec<u32>>>> = Rc::default();
         let activates = activated.clone();
         let mut on = midway(move || {
             let activates = activates.clone();
             effect(move || {
-                if selected.get().is_some() && opens {
-                    untrack(notice);
+                if selected.get().is_some() {
+                    untrack(|| answer.give());
                 }
             });
             Table::new(|| (0..5u32).collect(), |i: &u32| *i)
@@ -194,9 +249,11 @@ fn a_row_is_not_activated_after_the_dialog() {
         send(rows, WM_LBUTTONDOWN, 1, at(20, 5));
         send(rows, WM_LBUTTONUP, 0, at(20, 5));
         on.driver.run_for(Duration::from_millis(100));
-        assert_eq!(selected.get_untracked(), Some(0), "opens {opens}");
+        answer.was_given(&on, "a row");
+        let opens = answer.comes();
+        assert_eq!(selected.get_untracked(), Some(0), "{answer:?}");
         let expected: &[Vec<u32>] = if opens { &[] } else { &[vec![0]] };
-        assert_eq!(*activated.borrow(), expected, "opens {opens}");
+        assert_eq!(*activated.borrow(), expected, "{answer:?}");
     }
 }
 
@@ -206,7 +263,7 @@ fn a_row_is_not_activated_after_the_dialog() {
 #[test]
 fn a_release_that_opens_a_dialog_is_no_click() {
     let _serial = serial();
-    for opens in [true, false] {
+    for answer in Answer::ALL {
         let clicks = Rc::new(Cell::new(0));
         let counts = clicks.clone();
         let mut on = midway(move || {
@@ -215,8 +272,8 @@ fn a_release_that_opens_a_dialog_is_no_click() {
                 .width(200.0)
                 .height(100.0)
                 .on_pointer(move |e| {
-                    if opens && e.phase == PointerPhase::Up {
-                        notice();
+                    if e.phase == PointerPhase::Up {
+                        answer.give();
                     }
                 })
                 .on_click(move || counts.set(counts.get() + 1))
@@ -226,27 +283,31 @@ fn a_release_that_opens_a_dialog_is_no_click() {
         send(hwnd, WM_LBUTTONDOWN, 1, at(20, 20));
         send(hwnd, WM_LBUTTONUP, 0, at(20, 20));
         on.driver.run_for(Duration::from_millis(50));
-        assert_eq!(clicks.get(), u32::from(!opens));
+        answer.was_given(&on, "a surface");
+        assert_eq!(clicks.get(), u32::from(!answer.comes()), "{answer:?}");
     }
-    let volume = signal(2.0);
-    let mut on = midway(move || {
-        let slider = Slider::new(0.0, 10.0)
-            .value(move || volume.get())
-            .on_change(move |to| {
-                volume.set(to);
-                notice();
-            })
-            .a11y_label("Volume");
-        ThemeScope::control_style(ControlStyle::Themed, slider).into()
-    });
-    let root = on.driver.window_hwnd(W).unwrap();
-    let range: IUIAutomationRangeValuePattern =
-        pattern(&element(root, Some("Volume")), UIA_RangeValuePatternId);
-    // SAFETY: a plain call on a live object.
-    unsafe { range.SetValue(7.0) }.expect("set");
-    on.shown();
-    let told = phases(&on.driver.take_events());
-    assert_eq!(told, [PointerPhase::Down, PointerPhase::Cancel]);
+    for answer in [Answer::Opens, Answer::Flashes] {
+        let volume = signal(2.0);
+        let mut on = midway(move || {
+            let slider = Slider::new(0.0, 10.0)
+                .value(move || volume.get())
+                .on_change(move |to| {
+                    volume.set(to);
+                    answer.give();
+                })
+                .a11y_label("Volume");
+            ThemeScope::control_style(ControlStyle::Themed, slider).into()
+        });
+        let root = on.driver.window_hwnd(W).unwrap();
+        let range: IUIAutomationRangeValuePattern =
+            pattern(&element(root, Some("Volume")), UIA_RangeValuePatternId);
+        // SAFETY: a plain call on a live object.
+        unsafe { range.SetValue(7.0) }.expect("set");
+        on.driver.run_for(Duration::from_millis(50));
+        answer.was_given(&on, "a slider");
+        let told = phases(&on.driver.take_events());
+        assert_eq!(told, [PointerPhase::Down, PointerPhase::Cancel]);
+    }
 }
 
 /// A press held on `hwnd` as the dialog comes ends there. What the pointer
@@ -292,7 +353,7 @@ fn ends_silently(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway
 }
 
 /// How the press ended: the runner's own pointer may have moved before.
-fn ending(events: &[Event]) -> Vec<PointerPhase> {
+pub(super) fn ending(events: &[Event]) -> Vec<PointerPhase> {
     let mut all = phases(events);
     all.retain(|phase| *phase != PointerPhase::Move);
     all
@@ -555,6 +616,115 @@ fn a_press_from_before_clicks_nothing_after() {
     }
 }
 
+/// A dialog comes by itself and goes while the pointer rests in the middle of a
+/// drag: the drag does not go on after it.
+#[test]
+fn a_drag_from_before_does_not_go_on_after() {
+    let _serial = serial();
+    for what in ["a column", "a row", "a slider", "a grid", "a scroll bar"] {
+        let volume = signal(2.0);
+        let selected = signal(None::<u32>);
+        let mut on = midway(move || match what {
+            "a slider" => Slider::new(0.0, 10.0).bind(volume).width(300.0).into(),
+            "a scroll bar" => {
+                let row = |c: Column, i| c.child(Text::new(format!("Row {i}")));
+                Scroll::new((0..40).fold(Column::new(), row))
+                    .height(120.0)
+                    .into()
+            }
+            "a grid" => {
+                let size = GridSize::Fixed {
+                    columns: 20,
+                    rows: 4,
+                };
+                CellGrid::new(&CellGridHandle::new())
+                    .size(size)
+                    .mouse(CellMouse::Report)
+                    .on_input(|_| {})
+                    .into()
+            }
+            _ => {
+                let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+                let name = TableColumn::new("name", "Name", cell)
+                    .width(TableColumnWidth::Fixed(100.0.into()))
+                    .resizable(true);
+                Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+                    .label("Rows")
+                    .column(name)
+                    .column(TableColumn::new("more", "More", cell))
+                    .selection(selected)
+                    .into()
+            }
+        });
+        let (hwnd, x, y) = match what {
+            "a slider" => {
+                let slider = on.hwnd(WidgetKind::Slider, 0);
+                let (x, y) = thumb(slider);
+                (slider, x, y)
+            }
+            "a grid" => (on.hwnd(WidgetKind::CellGrid, 0), 20, 10),
+            "a scroll bar" => {
+                let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
+                let st = on.driver.session().shared.state.borrow();
+                (st.widgets[&scroll.0].indicator, 2, 2)
+            }
+            _ => {
+                let id = nth(&on.driver, WidgetKind::Table, 0);
+                if what == "a row" {
+                    (super::table::tests::rows_window(&on.driver, id).0, 20, 5)
+                } else {
+                    let dpi = super::table::table_dpi(&on.driver.session().shared, id);
+                    let width = super::table::tests::width_of(&on.driver, id, 0);
+                    (
+                        on.driver.hwnd(id).unwrap(),
+                        crate::logic::to_px(width, dpi),
+                        8,
+                    )
+                }
+            }
+        };
+        send(hwnd, WM_LBUTTONDOWN, 1, at(x, y));
+        assert_eq!(capture(), hwnd, "{what}");
+        on.open();
+        on.close();
+        let place = |on: &Midway| match what {
+            "a scroll bar" => {
+                let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
+                let shared = &on.driver.session().shared;
+                format!("{:?}", super::frames::snapshot_scroll(shared, scroll))
+            }
+            "a slider" => send(hwnd, super::TBM_GETPOS, 0, 0).to_string(),
+            _ => String::new(),
+        };
+        let before = place(&on);
+        on.driver.take_events();
+        for by in [10, 20, 30] {
+            let (dx, dy) = if what == "a scroll bar" {
+                (0, by)
+            } else {
+                (by, 0)
+            };
+            send(hwnd, WM_MOUSEMOVE, 1, at(x + dx, y + dy));
+        }
+        send(hwnd, WM_LBUTTONUP, 0, at(x, y));
+        on.driver.run_for(Duration::from_millis(50));
+        let mut told = on.driver.take_events();
+        told.retain(|e| {
+            matches!(
+                e,
+                Event::ValueChanged { .. }
+                    | Event::ColumnResized { .. }
+                    | Event::RowSelectionChanged { .. }
+                    | Event::RowSelectIntent { .. }
+                    | Event::Pointer(_)
+            )
+        });
+        assert!(told.is_empty(), "{what}: {told:?}");
+        assert_eq!(place(&on), before, "{what}");
+        assert_eq!(selected.get_untracked(), None, "{what}");
+    }
+}
+
 /// A press that another program sends to what a dialog is over holds nothing
 /// and tells nothing.
 #[test]
@@ -628,7 +798,8 @@ fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
         ("a check box", WidgetKind::Checkbox),
     ];
     for (what, kind) in kinds {
-        for opens in [true, false] {
+        for answer in Answer::ALL {
+            let opens = answer.comes();
             let heard = Rc::new(Cell::new(0));
             let hears = heard.clone();
             let mut on = midway(move || {
@@ -641,9 +812,7 @@ fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
                     .value(move || value.get())
                     .on_change(move |to| {
                         value.set(to);
-                        if opens {
-                            notice();
-                        }
+                        answer.give();
                     });
                 let size = GridSize::Fixed {
                     columns: 20,
@@ -722,9 +891,8 @@ fn a_press_that_opens_a_dialog_by_the_focus_is_none() {
                 send(hwnd, WM_LBUTTONUP, 0, at(8, 8));
             }
             on.driver.run_for(Duration::from_millis(50));
-            let modal = !on.driver.session().shared.state.borrow().modals.is_empty();
-            assert_eq!(modal, opens, "{what}");
-            assert_eq!(heard.get() == 0, opens, "{what}, opens {opens}");
+            answer.was_given(&on, what);
+            assert_eq!(heard.get() == 0, opens, "{what}, {answer:?}");
             assert!(on.driver.take_error().is_none(), "{what}");
         }
     }

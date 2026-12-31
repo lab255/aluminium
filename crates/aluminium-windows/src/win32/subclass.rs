@@ -233,6 +233,15 @@ unsafe fn edit_subclass(
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled, or behind a dialog.
             _ if shared.as_deref().is_some_and(|s| refuses(s, hwnd, msg)) => LRESULT(0),
+            // The focus went while the state was borrowed ([`left`]).
+            _ if msg == super::procs::later_message() => {
+                if let Some(shared) = shared.as_ref() {
+                    if super::procs::still_so(hwnd, wparam.0 as u32) {
+                        left(shared, id, hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
             // An editor without a frame is as tall as its field: its one line
             // of text goes in the middle, which an EDIT cannot do, so the
             // client area is that line and the rest is painted as a margin.
@@ -629,6 +638,10 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 /// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
 /// has no edit left. The app hears of both after the message.
 fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    if shared.state.try_borrow_mut().is_err() {
+        super::procs::later(hwnd, WM_KILLFOCUS);
+        return;
+    }
     end_composition(shared, id, hwnd);
     commit_number_edit(shared, id);
 }

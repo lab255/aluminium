@@ -475,7 +475,8 @@ pub(super) struct Shared {
     /// Above zero while a field handles `WM_KILLFOCUS`
     /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
-    pub(super) pending: RefCell<VecDeque<Event>>,
+    /// The events to deliver, each with when it was queued.
+    pub(super) pending: RefCell<VecDeque<(super::set_aside::Began, Event)>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -517,6 +518,8 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// The modal surfaces that came (`set_aside.rs`).
+    pub(super) came: super::set_aside::Came,
     /// The widget whose press the app did not hear of, as a dialog came over
     /// it first: nor does it hear that the press is taken away.
     pub(super) unheard_press: Cell<Option<WidgetId>>,

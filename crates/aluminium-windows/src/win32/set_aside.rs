@@ -23,8 +23,12 @@
 //! is being composed is cancelled before anything else gets the focus, and
 //! what holds the pointer lets go of it. One input can also come to two events,
 //! and the app's answer to the first be a dialog: the second is not told
-//! ([`too_late`]).
+//! ([`too_late`]). That holds when the dialog is gone again by then: what the
+//! user did before it is not done after it. So an input that goes on after the
+//! app was told of it asks whether one came since it [`Began`].
 
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
@@ -40,8 +44,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, SendMessageW, GA_ROOT, GUITHREADINFO,
-    GUI_INMENUMODE, WM_CANCELMODE,
+    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, IsWindowVisible, SendMessageW, GA_ROOT,
+    GUITHREADINFO, GUI_INMENUMODE, WM_CANCELMODE,
 };
 
 /// What had the focus of a window when a modal surface came over it.
@@ -63,6 +67,78 @@ struct Control {
     hwnd: HWND,
     /// The widget it is, or is in; `None` for a control of the command bar.
     widget: Option<WidgetId>,
+}
+
+/// The modal surfaces that came, counted.
+#[derive(Default)]
+pub(super) struct Came {
+    count: Cell<u64>,
+    /// By window, the count as the last one came there.
+    last: RefCell<HashMap<u32, u64>>,
+    /// Those that were shown as the last batch ended.
+    shown: RefCell<HashSet<u64>>,
+}
+
+impl Came {
+    /// A batch is applied: count the modal surfaces it showed.
+    fn note(&self, st: &State) {
+        let mut shown = self.shown.borrow_mut();
+        if st.modals.is_empty() && shown.is_empty() {
+            return;
+        }
+        let mut now = HashSet::new();
+        for id in &st.modals {
+            let Some(w) = st.widgets.get(id) else {
+                continue;
+            };
+            // SAFETY: a plain query.
+            if !unsafe { IsWindowVisible(w.hwnd) }.as_bool() {
+                continue;
+            }
+            if !shown.contains(id) {
+                self.count.set(self.count.get() + 1);
+                let mut last = self.last.borrow_mut();
+                last.insert(w.window.0, self.count.get());
+            }
+            now.insert(*id);
+        }
+        *shown = now;
+    }
+}
+
+/// When an input began: how many modal surfaces had come by then.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Began(u64);
+
+impl Began {
+    pub(super) fn now(shared: &Shared) -> Self {
+        Began(shared.came.count.get())
+    }
+
+    /// Whether the input still goes on on `hwnd`: that is [`in_reach`], and
+    /// no modal surface came to its window since, gone again or not.
+    pub(super) fn goes_on(self, shared: &Shared, hwnd: HWND) -> bool {
+        // SAFETY: a plain query.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let state = shared.state.try_borrow();
+        state.is_ok_and(|st| {
+            let window = st.window_ids.get(&key(root));
+            !is_covered(shared, &st, hwnd) && !window.is_some_and(|w| self.is_over(shared, *w))
+        })
+    }
+
+    /// Whether a modal surface came to `window` since.
+    fn is_over(self, shared: &Shared, window: WindowId) -> bool {
+        let last = shared.came.last.borrow();
+        last.get(&window.0).is_some_and(|at| *at > self.0)
+    }
+
+    /// Whether what the user did to widget `id` is from before a modal surface
+    /// that came over it.
+    pub(super) fn is_late(self, shared: &Shared, st: &State, id: WidgetId) -> bool {
+        let window = st.widgets.get(&id.0).map(|w| w.window);
+        behind_modal(st, id) || window.is_some_and(|w| self.is_over(shared, w))
+    }
 }
 
 /// Whether `hwnd`, in one of the session's windows, is behind a modal
@@ -105,6 +181,7 @@ pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
 /// composed. And what is set aside and can have the focus no more has lost it,
 /// in the windows that are not active too.
 pub(super) fn dialog_came(shared: &Rc<Shared>) {
+    shared.came.note(&shared.state.borrow());
     forget_unusable(shared);
     if shared.state.borrow().modals.is_empty() {
         return;
@@ -141,15 +218,17 @@ fn forget_unusable(shared: &Shared) {
 }
 
 /// Whether `event`, whose turn it is, says what the user did to something that
-/// is behind a modal surface by now: the app's answer to an event before it
-/// opened one. Only what changed nothing here, so that the app and the control
-/// do not come to differ; a change is asked for before it is made.
-pub(super) fn too_late(shared: &Shared, event: &Event) -> bool {
+/// a modal surface came over since it was queued (`began`): the app's answer to
+/// an event before it opened one. Only what changed nothing here, so that the
+/// app and the control do not come to differ; a change is asked for before it is
+/// made.
+pub(super) fn too_late(shared: &Shared, began: Began, event: &Event) -> bool {
     let st = shared.state.borrow();
+    let late = |id: WidgetId| began.is_late(shared, &st, id);
     if let Event::Pointer(press) = event {
         match press.phase {
             PointerPhase::Down => {
-                let unheard = behind_modal(&st, press.id).then_some(press.id);
+                let unheard = late(press.id).then_some(press.id);
                 shared.unheard_press.set(unheard);
             }
             PointerPhase::Cancel if shared.unheard_press.get() == Some(press.id) => {
@@ -158,9 +237,6 @@ pub(super) fn too_late(shared: &Shared, event: &Event) -> bool {
             }
             _ => {}
         }
-    }
-    if st.modals.is_empty() {
-        return false;
     }
     match event {
         Event::Clicked { id }
@@ -171,9 +247,11 @@ pub(super) fn too_late(shared: &Shared, event: &Event) -> bool {
         | Event::SortRequested { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
         | Event::CellText { id, .. }
-        | Event::CellSelectRequested { id, .. } => behind_modal(&st, *id),
-        Event::Pointer(event) if event.phase != PointerPhase::Cancel => behind_modal(&st, event.id),
-        Event::ToolbarAction { window, .. } => topmost_modal(&st, *window).is_some(),
+        | Event::CellSelectRequested { id, .. } => late(*id),
+        Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
+        Event::ToolbarAction { window, .. } => {
+            topmost_modal(&st, *window).is_some() || began.is_over(shared, *window)
+        }
         _ => false,
     }
 }

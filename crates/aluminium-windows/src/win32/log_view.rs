@@ -754,6 +754,13 @@ unsafe extern "system" fn log_proc(
         {
             return LRESULT(0);
         }
+        // What the backend scrolls itself it does with the logs borrowed.
+        if msg == EM_LINESCROLL
+            && shared.appliance.logs.try_borrow().is_ok()
+            && !super::set_aside::in_reach(&shared, hwnd)
+        {
+            return LRESULT(0);
+        }
         // SAFETY: standard forwarding along the subclass chain.
         let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         if panicked(&shared) {
