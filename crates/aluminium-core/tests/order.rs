@@ -3,8 +3,7 @@
 //! invariant after every batch, so every test in this crate checks it.
 
 mod common;
-use aluminium_core::components::content::BuildRows;
-use aluminium_core::theme::{ControlStyle, ThemeScope};
+use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::WidgetId;
 use common::*;
 
@@ -128,7 +127,7 @@ fn every_widget_has_its_native_parent_in_a_hosted_cell_too() {
             ControlStyle::Themed,
             Column::new()
                 .child(Button::new("outside"))
-                .child(list.build_rows(BuildRows::Visible).height(100.0)),
+                .child(list.build_rows(BuildRows::Visible)),
         )
         .into()
     });
