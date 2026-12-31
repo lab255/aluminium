@@ -479,7 +479,7 @@ class Rows {
   sameRows(how) {
     const old = this.how;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell), ...(h.cells ? [...h.cells.views].flat() : [])];
+    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).flatMap((c) => [c.id, c.cell]), ...(h.cells ? [...h.cells.views].flat() : [])];
     return same(made(old), made(how));
   }
 

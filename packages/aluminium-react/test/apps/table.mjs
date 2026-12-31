@@ -12,6 +12,7 @@ const api = {};
 let given = { items: [], columns: ['name', 'n', 'count'], height: 200, width: 380, ...JSON.parse(params.get('props') ?? '{}') };
 
 const byName = (a, b) => a.name.localeCompare(b.name);
+const named = (it) => it.name;
 /** The columns, by name: `view` names what is in the cells. */
 const COLUMNS = {
   name: { title: 'Name', cell: (it) => it.name, sortBy: byName },
@@ -20,7 +21,8 @@ const COLUMNS = {
   plain: { title: 'Plain', cell: (it) => `p${it.id}` },
   fixed: { title: 'Fixed', cell: (it) => `f${it.id}`, sortBy: byName, sortable: false },
   count: { title: 'Count', cell: (it) => ({ text: `c${it.id}`, secondary: true }), view: 'count' },
-  second: { title: 'Second', cell: (it) => it.name, view: 'count' },
+  second: { title: 'Second', cell: named, view: 'count' },
+  same: { title: 'Same', cell: named },
   only: { title: 'Only', view: 'say' },
   some: { title: 'Some', cell: (it) => `s${it.id}`, view: 'some' },
   field: { title: 'Field', view: 'field' },
@@ -47,6 +49,7 @@ const columnsOf = (names, views, { inline = false } = {}) =>
     return out;
   });
 const disabled = (it) => !!it.off;
+const idOf = (it) => it.id;
 
 if (params.get('with') === 'ui') {
   // A cell keeps its count in a signal of its own.
@@ -140,7 +143,7 @@ if (params.get('with') === 'ui') {
     if (empty) props.empty = h(EmptyState, { title: 'Nothing here' });
     if (columns !== 'none') props.columns = Array.isArray(columns) ? columnsOf(columns, (column, view) => (column.view = viewOf(column.id, view, inline)), p) : columns;
     rendered++;
-    return h(VStack, null, shown && h(Boundary, { key: tableKey }, h(Table, { ref, rowKey: (it) => it.id, disabled, onActivate: (keys) => log.push(`open ${keys}`), ...props })));
+    return h(VStack, null, shown && h(Boundary, { key: tableKey }, h(Table, { ref, rowKey: p.inline ? (it) => it.id : idOf, disabled, onActivate: (keys) => log.push(`open ${keys}`), ...props })));
   }
   const root = kit.run({ title: 'Table', width: 400, height: 300 }, params.has('strict') ? h(StrictMode, null, h(App)) : h(App));
   Object.assign(api, { unmount: () => root.render(null), rendered: () => rendered });
@@ -154,6 +157,7 @@ offer({
   word: (text) => void word.set(text),
   sorted: (sort) => (sort === undefined ? sorted.peek() : void sorted.set(sort)),
   placed: () => placed.peek(),
-  /** The user moved a column of the table `id` or changed its width: the headless driver has no hand for that. */
-  layOut: (id, columns) => __coverage.dispatch([{ Node: { id, seq: 0, kind: { ColumnsChanged: columns } } }]),
+  /** The user moved a column of the table `id` or changed its width, once for each of `layouts`:
+   *  the headless driver has no hand for that. */
+  layOut: (id, ...layouts) => __coverage.dispatch(layouts.map((columns) => ({ Node: { id, seq: 0, kind: { ColumnsChanged: columns } } }))),
 });
