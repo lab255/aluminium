@@ -71,7 +71,15 @@ pub(super) fn changes(driver: &mut Win32TestDriver) -> Vec<Event> {
     let mut events = driver.take_events();
     events.retain(|e| {
         let what = format!("{e:?}");
-        let other = ["Focus", "Tick", "Hover", "Pointer", "Window", "Environment"];
+        let other = [
+            "Focus",
+            "Tick",
+            "Hover",
+            "Pointer",
+            "Window",
+            "Environment",
+            "Wake",
+        ];
         !other.iter().any(|w| what.starts_with(w))
     });
     events

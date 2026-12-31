@@ -34,8 +34,8 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, SendMessageW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_ERR,
-    CB_GETCURSEL, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN, WM_CAPTURECHANGED, WM_COMMAND,
-    WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST, WM_MOUSEFIRST, WM_MOUSELAST,
+    CB_GETCURSEL, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN, EN_CHANGE, WM_CAPTURECHANGED,
+    WM_COMMAND, WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST, WM_MOUSEFIRST, WM_MOUSELAST,
 };
 
 /// Whether `msg` may set the state of a native control, or opens a combo
@@ -193,7 +193,8 @@ pub(super) unsafe fn write(
 ) -> bool {
     // SAFETY: the caller's word.
     let text = unsafe { text_of(lparam, lines) };
-    let hold = u32::from(composing);
+    // One with several lines would tell twice: of none, then of the new text.
+    let hold = u32::from(composing || lines);
     shared.suppress.set(shared.suppress.get() + hold);
     if composing {
         super::input_method::cancel(hwnd);
@@ -211,5 +212,15 @@ pub(super) unsafe fn write(
         send(hwnd, EM_SETMODIFY, 1, 0);
     }
     shared.suppress.set(shared.suppress.get() - hold);
+    // SAFETY: a plain query of a live window.
+    if let (true, true, false, Ok(parent)) = (changes, lines, composing, unsafe { GetParent(hwnd) })
+    {
+        send(
+            parent,
+            WM_COMMAND,
+            (EN_CHANGE as usize) << 16,
+            hwnd.0 as isize,
+        );
+    }
     changes
 }

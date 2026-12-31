@@ -69,7 +69,7 @@ fn a_text_from_outside_is_an_edit() {
         // The same text is no edit, an empty one is.
         send_text(hwnd, WM_SETTEXT, 0, "a kept text");
         assert!(texts(&mut on.driver).is_empty(), "{kind:?}: the same");
-        speak(hwnd, "");
+        send_text(hwnd, WM_SETTEXT, 0, "");
         assert_eq!(texts(&mut on.driver), [""], "{kind:?}: none");
         on.order(Order::Write("from the app"));
         assert_eq!(on.text(), "from the app", "{kind:?}");
