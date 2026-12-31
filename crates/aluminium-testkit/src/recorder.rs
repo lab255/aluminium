@@ -18,9 +18,9 @@ use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
 use aluminium_core::headless::{headless_capabilities, never_resolves, WebMessages};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
-    NativeToolbar, SplitPane, StatusItemId, TextTabPress, ToolbarItemId, ToolbarItemKind,
-    SPLIT_DIVIDER_THICKNESS,
+    next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, ModalToolbar,
+    NativeStatusItem, NativeToolbar, SplitPane, StatusItemId, TextTabPress, ToolbarItemId,
+    ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
 };
 use aluminium_core::protocol::{
     WebDownloadAnswer, WebDownloadChange, WebDownloadRequest, WebDownloadState, WebViewFailure,
@@ -84,6 +84,8 @@ pub struct MirrorWidget {
     pub button_role: ButtonRole,
     /// `Prop::Modal`: a surface that keeps the keyboard to itself.
     pub modal: bool,
+    /// `Prop::ModalToolbar`: what the toolbar does behind it.
+    pub modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// An input method has marked text in this input.
     pub composing: bool,
     /// A `Text` held while composing, discarded when the composition ends.
@@ -377,6 +379,7 @@ impl Mirror {
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         modal: false,
+                        modal_toolbar: Default::default(),
                         composing: false,
                         deferred_text: None,
                         composition_base: None,
@@ -1265,6 +1268,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Modal(on) => w.modal = *on,
+        Prop::ModalToolbar(toolbar) => w.modal_toolbar = *toolbar,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
         Prop::Selectable(on) => w.selectable = *on,
         Prop::LineLimit(n) => w.line_limit = *n,
@@ -1725,9 +1729,11 @@ impl RecordingTarget {
             Input::ClickToolbarItem { window, title, .. } => {
                 self.open_window(*window)?;
                 let (item, kind, enabled) = self.toolbar_item(*window, title)?;
-                // A disabled item is greyed out, and so is every item behind
-                // a modal surface: clicking does nothing.
-                if enabled && self.topmost_modal(*window).is_none() {
+                // A disabled item is greyed out, and so is one a modal
+                // surface covers: clicking does nothing.
+                let search = matches!(kind, ToolbarItemKind::Search { .. });
+                let over = self.over_toolbar(*window);
+                if enabled && ModalToolbar::lets_through(over, search) {
                     if kind != ToolbarItemKind::Button {
                         return Err(format!("toolbar item {title:?} is not a button"));
                     }
@@ -2212,6 +2218,16 @@ impl RecordingTarget {
             aluminium_core::Platform::current(),
             self.core.keyboard_platform(),
         )
+    }
+
+    /// What the modal surfaces leave of the toolbar, as `HeadlessUi`'s.
+    fn over_toolbar(&self, window: WindowId) -> Option<ModalToolbar> {
+        let shown = self.widgets_in_order(window).into_iter();
+        let modal = shown
+            .filter(|id| !self.mirror.is_hidden(*id))
+            .map(|id| &self.mirror.widgets[&id])
+            .filter(|w| w.modal);
+        ModalToolbar::together(modal.map(|w| w.modal_toolbar))
     }
 
     /// The topmost visible modal surface in `window`, as `HeadlessUi`'s.

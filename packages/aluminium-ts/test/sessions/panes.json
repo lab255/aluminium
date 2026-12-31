@@ -1,0 +1,92 @@
+[
+  { "name": "each of several quick events of one note is for it", "do": [
+    {"cmd": "click", "label": "Mark", "queued": true},
+    {"cmd": "click", "label": "Mark", "queued": true},
+    {"cmd": "menu", "path": ["Note", "Again"], "queued": true},
+    {"cmd": "click", "label": "Mark", "queued": true},
+    {"cmd": "type", "label": "Title", "text": "Alps", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "3: mark a"},
+    {"check": "text", "is": "Alps, Beta"}
+  ] },
+  { "name": "a click on the note before is for none", "do": [
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "click", "label": "Mark", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "3: mark a"},
+    {"cmd": "click", "label": "Mark"},
+    {"check": "text", "is": "4: mark b"}
+  ] },
+  { "name": "nor is what was typed in it, bound or heard", "do": [
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "type", "label": "Title", "text": "Wrong", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "Alps, Beta"},
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "type", "label": "Name", "text": "Wrong", "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "4: mark b"},
+    {"cmd": "type", "label": "Title", "text": "Bern"},
+    {"check": "text", "is": "Alps, Bern"}
+  ] },
+  { "name": "the menu of a note that is still there runs", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "choose", "path": ["Copy"]},
+    {"check": "text", "is": "5: copy b"},
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Again"]},
+    {"cmd": "choose", "path": ["More", "Deep"]},
+    {"check": "text", "is": "6: deep b"}
+  ] },
+  { "name": "so does one that the app took away from it", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Menu"]},
+    {"cmd": "choose", "path": ["Copy"]},
+    {"check": "text", "is": "7: copy b"},
+    {"cmd": "menu", "path": ["Note", "Menu"]}
+  ] },
+  { "name": "a menu still open when its note is gone runs nothing", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "choose", "path": ["Copy"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "7: copy b"},
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "choose", "path": ["More", "Deep"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "7: copy b"}
+  ] },
+  { "name": "a command of the menu bar's in it acts on what is open now", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "choose", "path": ["Print"], "queued": true},
+    {"cmd": "flush"},
+    {"check": "text", "is": "8: print a"}
+  ] },
+  { "name": "what it asked before the note went is answered for nothing", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"cmd": "alert", "title": "Erase it?", "button": "Erase"},
+    {"check": "text", "is": "9: erase a"},
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "choose", "path": ["Erase"]},
+    {"cmd": "menu", "path": ["Note", "Next"]},
+    {"cmd": "alert", "title": "Erase it?", "button": "Erase"},
+    {"check": "text", "is": "9: erase a"},
+    {"check": "alerts", "is": []}
+  ] },
+  { "name": "nor does it ask once the note is gone, and do it", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "menu", "path": ["Note", "Next"], "queued": true},
+    {"cmd": "choose", "path": ["Erase"], "queued": true},
+    {"cmd": "flush"},
+    {"cmd": "alert", "title": "Erase it?", "button": "Erase"},
+    {"check": "text", "is": "9: erase a"}
+  ] },
+  { "name": "the next note's own menu runs", "do": [
+    {"cmd": "contextMenu", "label": "Pane"},
+    {"cmd": "choose", "path": ["Copy"]},
+    {"check": "text", "is": "10: copy a"}
+  ] }
+]

@@ -2255,6 +2255,15 @@ impl HeadlessUi {
         before.into_iter().any(|other| *other == id)
     }
 
+    /// What the modal surfaces shown in `window` leave of its toolbar;
+    /// `None` when none is shown.
+    pub fn over_toolbar(&self, window: WindowId) -> Option<crate::protocol::ModalToolbar> {
+        let shown = self.widgets_in_order(window).into_iter();
+        let modal = shown.filter(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id));
+        let choices = modal.map(|id| self.widgets[&id].chrome.modal_toolbar);
+        crate::protocol::ModalToolbar::together(choices)
+    }
+
     /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]
     /// in `id`'s window, asserting that `id` is the focused widget.
     pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<WidgetId> {

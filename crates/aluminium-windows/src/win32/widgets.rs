@@ -6,8 +6,8 @@ use std::rc::Rc;
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
-    NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId,
-    WidgetKind,
+    ModalToolbar, NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign,
+    Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -375,6 +375,7 @@ pub(super) fn create_widget(
                 button_role: ButtonRole::Normal,
                 button_style: ButtonStyle::Bordered,
                 modal: false,
+                modal_toolbar: ModalToolbar::default(),
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -1226,6 +1227,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     w.modal = on;
                 }
                 super::keyboard::sync_default_emphasis(shared);
+            }
+        }
+        Prop::ModalToolbar(toolbar) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.modal_toolbar = toolbar;
             }
         }
         // A clickable surface (a themed button) takes one too

@@ -383,6 +383,32 @@ emit nothing), event handlers are rebound to the new closures, its dynamic
 props get fresh effects, and its children reconcile recursively. Nested
 `Dyn`s reuse their host and reconcile on their next run, so reuse cascades.
 
+#### Late events: which record they are for
+
+This is about TypeScript, where the app runs on a thread of its own and hears of
+what the user did a little later. If it goes on to another record in between, the
+event was made on the old one and finds the handlers of the new one.
+
+**Give the view of one record that record's key**:
+`ui.Page({ key: note.id }, …)` in the `Dyn` that shows it. The next record then has
+views of its own, and a click, an edit or a drag of the one before finds nothing. The
+rows of a list go by their keys already, and selects, pickers and the menus of rows
+tell for themselves when they go on to something else.
+
+The menu of such a view goes with it: an entry of its own that is chosen after that, or
+whose `confirm` is answered then, does nothing. A command of the menu bar's in that menu
+still runs, and acts on what is open now.
+
+Without a key such an event changes the wrong record: a title that is typed for one
+note is saved for the next. With one, this is still left to the app:
+
+* What follows an `await` should name the record it began with, not read which one is
+  selected by then.
+* The new views are other widgets, so the focus does not go along. Where the user is to
+  type on, give the new field a `createHandle()` made in the same builder and call its
+  `focus()` there. A request made with the old field's handle goes with that field. The
+  `showcase-notes.ts` example does this.
+
 #### The order of a rebuild
 
 A `Dyn` that runs again goes through these steps:

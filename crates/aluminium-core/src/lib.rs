@@ -359,18 +359,18 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, NavigationKind,
-        NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane, StandardMenuBar,
-        SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure, WebViewFailureReason,
-        WindowInsets, WindowStyle,
+        ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar,
+        NavigationKind, NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane,
+        StandardMenuBar, SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure,
+        WebViewFailureReason, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
         announce, announce_with, icon, open_url, set_clipboard_text, show_modal_overlay,
         show_overlay, use_window_insets, AnchorLost, Dismissal, Edge, FocusOnClose, IconView,
-        LogHandle, LogSender, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea,
-        SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        LogHandle, LogSender, LogView, ModalOverlay, OverlayHandle, OverlayPlacement, Pane,
+        Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;
