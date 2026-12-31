@@ -452,8 +452,11 @@ pub(super) struct Shared {
     /// Above zero while a field handles `WM_KILLFOCUS`
     /// ([`Hold`](super::line::Hold)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
-    /// The events to deliver, each with when it was queued.
-    pub(super) pending: RefCell<VecDeque<(super::modals::Began, Event)>>,
+    /// A turn was asked for meanwhile, and refused: it comes after.
+    pub(super) turn_refused: Cell<bool>,
+    /// The events to deliver, each with when it was queued, and the keys
+    /// that wait among them.
+    pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -480,6 +483,9 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// What the app asked the focus for and the content could not give it yet
+    /// (`focus::try_again`).
+    pub(super) focus_wish: Cell<Option<super::focus::Wish>>,
     /// The modal surfaces that came.
     pub(super) came: super::modals::Came,
     /// A pointer press is being delivered (`focus::PointerPress`): the
