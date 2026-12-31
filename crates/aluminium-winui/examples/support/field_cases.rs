@@ -1,6 +1,6 @@
 //! `SecureInput` and `NumberInput` in the real content, for `content_probe`:
-//! `secure`, `secure-refused`, `number`, `number-steps`, `fields-asked`,
-//! `fields-kept` and `fields-windows`.
+//! `secure`, `secure-refused`, `number`, `number-drafts`, `number-steps`,
+//! `fields-asked`, `fields-kept` and `fields-windows`.
 //! Assistive technology does not read a password, so what the field has shows in
 //! what the next letter tells: WinUI has the caret at the start after a write.
 
@@ -765,6 +765,22 @@ pub fn number() {
             d.hears(&what, at, lines);
             d.shows_number(&what, want);
         }
+        d.acts("app number:6");
+
+        d.invoke("Off");
+        d.settle();
+        let _ = desk::capture_screen("fields.bmp");
+        let at = d.mark();
+        d.acts("number:1");
+        d.hears("disabled, it takes nothing", at, &[]);
+        check("and stays", value("number") == 6.0, value("number"));
+        d.print();
+    });
+}
+
+/// Two writes while an input method composes in the number field.
+pub fn number_drafts() {
+    fields(|d| {
         // The app and another program write during one composition, in both
         // orders: what comes last is the value. The user has 5 before it, and
         // the control still has that as the other program sets it.
@@ -801,15 +817,6 @@ pub fn number() {
                 d.shows_number(&format!("{what}: it stays"), want);
             }
         }
-        d.acts("app number:6");
-
-        d.invoke("Off");
-        d.settle();
-        let _ = desk::capture_screen("fields.bmp");
-        let at = d.mark();
-        d.acts("number:1");
-        d.hears("disabled, it takes nothing", at, &[]);
-        check("and stays", value("number") == 6.0, value("number"));
         d.print();
     });
 }

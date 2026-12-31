@@ -113,6 +113,7 @@ mod probe {
             "secure" => field_cases::secure(),
             "secure-refused" => field_cases::refused(),
             "number" => field_cases::number(),
+            "number-drafts" => field_cases::number_drafts(),
             "number-steps" => field_cases::steps(),
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
