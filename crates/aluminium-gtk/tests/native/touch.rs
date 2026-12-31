@@ -75,6 +75,10 @@ pub const CASES: &[Case] = &[
         a_press_of_two_is_the_inner_ones,
     ),
     (
+        "touch_a_press_on_a_disabled_one_inside_is_nobodys",
+        a_press_on_a_disabled_one_inside_is_nobodys,
+    ),
+    (
         "touch_an_ended_finger_leaves_anothers_menu",
         an_ended_finger_leaves_anothers_menu,
     ),
@@ -1777,6 +1781,64 @@ fn ends_once(d: &mut GtkTestDriver, by: By, kind: Kind, end: End, at_once: bool)
         tap(d, (120.0, y));
         assert_eq!(told(d, on), whole, "{case}: then a finger, {on:?}");
     }
+}
+
+/// What is disabled before the press begins has it all the same, and nothing
+/// comes of it: the surface around it, which reports presses, hears nothing,
+/// from the mouse or a finger. Beside it the outer one hears the press.
+fn a_press_on_a_disabled_one_inside_is_nobodys() {
+    let mut wrong = Vec::new();
+    for what in ["surface", "focusable surface", "button"] {
+        let mut d = boot(move || {
+            let inner: View = match what {
+                "button" => Button::new("Off").height(40.0).enabled(false).into(),
+                _ => Surface::new()
+                    .height(40.0)
+                    .on_click(|| {})
+                    .focusable(what != "surface")
+                    .into(),
+            };
+            Surface::new()
+                .height(60.0)
+                .on_pointer(|_| {})
+                .child(inner)
+                .into()
+        });
+        let (outer, inner) = (of_height(&d, 60.0), of_height(&d, 40.0));
+        if what != "button" {
+            // As the themed controls do it: apps have no such setting.
+            let prop = Prop::Enabled(false);
+            d.apply_mutations(vec![Mutation::SetProp { id: inner, prop }]);
+            d.pump(SETTLE);
+        }
+        for finger in [false, true] {
+            for (y, whole) in [(20.0, &[][..]), (50.0, &["Down", "Up"][..])] {
+                d.clear_events();
+                match finger {
+                    true => tap(&mut d, (120.0, y)),
+                    false => {
+                        d.pointer_move(outer, 40.0, y).unwrap();
+                        d.pump(SETTLE);
+                        d.pointer_button(1, true).unwrap();
+                        d.pump(SETTLE);
+                        d.pointer_button(1, false).unwrap();
+                        d.pump(SETTLE);
+                    }
+                }
+                let case = format!("{what}, finger: {finger}, y: {y}");
+                if told(&d, outer) != whole {
+                    wrong.push(format!("{case}: the outer one: {:?}", told(&d, outer)));
+                }
+                if !told(&d, inner).is_empty() {
+                    wrong.push(format!("{case}: the inner one: {:?}", told(&d, inner)));
+                }
+                if !d.still_pressed().is_empty() {
+                    wrong.push(format!("{case}: held: {:?}", d.still_pressed()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The mouse presses a surface that is only clicked, in one that reports
