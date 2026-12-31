@@ -1732,6 +1732,38 @@ fn a_write_that_was_held_back_comes_when_the_value_is_not_told() {
     assert_eq!(run.writes(), [Prop::Value(30.0)]);
 }
 
+/// The queue is empty while a key does its work, and what was queued behind the
+/// key is back in it afterwards: a value among that is queued all the while.
+#[test]
+fn a_value_behind_a_key_is_queued_while_the_key_does_its_work() {
+    let _serial = serial();
+    let (run, app) = values(|app| app.level.update(|level| *level += 10.0));
+    let go = run.of_kind(WidgetKind::Button);
+    let id = run.of_kind(WidgetKind::Slider);
+    let shell = run.content.shell.clone();
+    run.answer(|a| a.role = Ok(Some(go)));
+    // The key presses the button, and the app writes.
+    let press_and_move = |value| {
+        let (key, none) = (Key::Enter, Modifiers::NONE);
+        shell.emit_key(W, id, None, key, none, Rest::StepsThenUntaken);
+        run.queue([Event::ValueChanged { id, value }]);
+        run.events();
+    };
+    press_and_move(54.0);
+    assert_eq!(run.writes(), []);
+    let moved = Event::ValueChanged { id, value: 54.0 };
+    assert_eq!(run.events(), [Event::Clicked { id: go }, moved]);
+    assert_eq!(app.has().0, 54.0);
+    // It is not told.
+    run.answer(|a| a.drops = "ValueChanged");
+    press_and_move(55.0);
+    assert_eq!(run.writes(), [Prop::Value(64.0)]);
+    assert_eq!(app.has().0, 64.0);
+    // Nothing is left of either.
+    run.queue([Event::Clicked { id: go }]);
+    assert_eq!(run.writes(), [Prop::Value(74.0)]);
+}
+
 /// The slider's limits change with its value: at once, and the user's value is
 /// shown again within them. A slider that goes takes all of it along.
 #[test]

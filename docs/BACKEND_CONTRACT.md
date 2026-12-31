@@ -370,6 +370,12 @@ while a `Toggled`, `ValueChanged`, `SelectionChanged`, `DateChanged` or
   held back or, if a value of the user's was told since that write, that value;
 * `Destroy` ends all of it: a widget that has the id later starts afresh.
 
+Two differences between the app and the control are left, which there are
+without a queue too. A value outside the limits: the control shows the nearest
+one it can, and the app keeps what the user gave. A queued value that is not
+told while the app has written none: the control keeps it, and the app has its
+old one.
+
 `aluminium_core::protocol::UntoldValues` keeps this account. The Windows shell
 has it for both of its contents, and so does iOS. Text has a rule of its own
 (see "Text input and IME composition").
