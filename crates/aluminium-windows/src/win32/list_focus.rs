@@ -14,8 +14,15 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, NativeParent, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{focused_row, FocusRow};
+
+use super::draw::Ring;
+use super::palette::{resolve, Palette};
+use super::state::{State, WidgetData};
+use super::util::key;
+use super::Win32Content;
+use crate::logic::{ring_px, to_px};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints};
@@ -23,12 +30,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetWindowRect, IsWindowVisible, GA_PARENT, GA_ROOT,
 };
-
-use super::appearance::Palette;
-use super::draw::Ring;
-use super::state::{Shared, State, WidgetData};
-use super::util::key;
-use crate::logic::to_px;
 
 /// Left, top, width and height.
 pub(super) type Px = (i32, i32, i32, i32);
@@ -55,7 +56,7 @@ enum At {
 
 /// The list and the row its focus visual is round, and what that keeps
 /// clear at the row's trailing edge.
-pub(super) fn row(shared: &Shared) -> Option<(WidgetId, WidgetId, i32)> {
+pub(super) fn row(shared: &Win32Content) -> Option<(WidgetId, WidgetId, i32)> {
     let ListFocus { list, at } = shared.list_focus.get()?;
     match at {
         At::Row { row, clear } => Some((list, row, clear)),
@@ -65,7 +66,7 @@ pub(super) fn row(shared: &Shared) -> Option<(WidgetId, WidgetId, i32)> {
 
 /// The strips of widget `id`'s window, left, top, width and height, that the
 /// focus visual of the list under it needs, or its table's.
-pub(super) fn strips_over(shared: &Shared, id: WidgetId) -> Vec<Px> {
+pub(super) fn strips_over(shared: &Win32Content, id: WidgetId) -> Vec<Px> {
     match shared.list_focus.get().map(|f| f.at) {
         Some(At::List {
             width,
@@ -93,14 +94,14 @@ pub(super) fn strips((x, y, w, h): Px, width: i32) -> Vec<Px> {
 /// Leave `strips` of table `id`'s body, in its pixels, to the ring of its
 /// focused row, instead of what they were: the cells hosted there give them
 /// up.
-pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
+pub(super) fn set_host_strips(shared: &Win32Content, id: WidgetId, strips: Vec<Px>) {
     let hosts: Vec<(u64, HWND)> = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
         };
         let hosted =
             |w: &WidgetData| matches!(w.parent, NativeParent::TableCell(k) if k.table == id);
-        let hosts = st.widgets.iter().filter(|(_, w)| hosted(w));
+        let hosts = st.content.widgets.iter().filter(|(_, w)| hosted(w));
         hosts.map(|(host, w)| (*host, w.hwnd)).collect()
     };
     leave_strips(shared, hosts, &strips);
@@ -108,7 +109,7 @@ pub(super) fn set_host_strips(shared: &Shared, id: WidgetId, strips: Vec<Px>) {
 
 /// Have each of `windows` leave out what of `strips`, in its parent's pixels,
 /// it covers, instead of what it left out before.
-fn leave_strips(shared: &Shared, windows: Vec<(u64, HWND)>, strips: &[Px]) {
+fn leave_strips(shared: &Win32Content, windows: Vec<(u64, HWND)>, strips: &[Px]) {
     let hosts: Vec<(WidgetId, HWND, Vec<Px>)> = {
         windows
             .into_iter()
@@ -145,7 +146,7 @@ fn leave_strips(shared: &Shared, windows: Vec<(u64, HWND)>, strips: &[Px]) {
 
 /// How far in from the edges of scroll view `id`, `(w, h)` pixels, the focus
 /// visual of the list under it reaches: nothing without one.
-pub(super) fn ring_over(shared: &Shared, id: WidgetId, (w, h): (i32, i32)) -> RECT {
+pub(super) fn ring_over(shared: &Win32Content, id: WidgetId, (w, h): (i32, i32)) -> RECT {
     match shared.list_focus.get().map(|f| f.at) {
         Some(At::List {
             width,
@@ -162,14 +163,14 @@ pub(super) fn ring_over(shared: &Shared, id: WidgetId, (w, h): (i32, i32)) -> RE
 
 /// The selection, the focus, whether it shows, or what can be seen of a
 /// list may have changed: move the focus visual to where it goes now.
-pub(super) fn update(shared: &Rc<Shared>) {
+pub(super) fn update(shared: &Rc<Win32Content>) {
     // SAFETY: a plain query.
     set(shared, unsafe { GetFocus() });
 }
 
 /// As [`update`], with the focus on `focus`: during `WM_SETFOCUS` and
 /// `WM_KILLFOCUS`, whose windows it is passing between.
-pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
+pub(super) fn set(shared: &Rc<Win32Content>, focus: HWND) {
     super::ring_window::update(shared, focus);
     let list = focused_list(&shared.state.borrow(), focus);
     // The theme is read with nothing borrowed.
@@ -187,7 +188,15 @@ pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
     if was == now {
         return;
     }
-    let window = |id: WidgetId| shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    let window = |id: WidgetId| {
+        shared
+            .state
+            .borrow()
+            .content
+            .widgets
+            .get(&id.0)
+            .map(|w| w.hwnd)
+    };
     for ListFocus { list, at } in [was, now].into_iter().flatten() {
         let on = match at {
             At::Row { row, .. } => Some(row),
@@ -211,18 +220,27 @@ pub(super) fn set(shared: &Rc<Shared>, focus: HWND) {
 
 /// The list that has the focus and shows it, and its window's DPI.
 fn focused_list(st: &State, focus: HWND) -> Option<(WidgetId, u32)> {
-    let list = *st.widget_ids.get(&key(focus))?;
-    let w = st.widgets.get(&list.0)?;
+    let list = *st.content.widget_ids.get(&key(focus))?;
+    let w = st.content.widgets.get(&list.0)?;
     let is_list = w.kind == WidgetKind::Surface
         && w.focusable
         && w.a11y.role == Some(AccessibilityRole::List);
-    let shows = is_list && super::procs::focus_cues_shown(focus);
-    shows.then(|| (list, st.windows.get(&w.window.0).map_or(96, |d| d.dpi)))
+    let shows = is_list && super::window::focus_cues_shown(focus);
+    shows.then(|| {
+        (
+            list,
+            st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi),
+        )
+    })
 }
 
 /// Where the focus visual of `list`, `width` pixels wide, goes.
 fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<ListFocus> {
-    let dpi = st.windows.get(&st.widgets.get(&list.0)?.window.0)?.dpi;
+    let dpi = st
+        .shell
+        .windows
+        .get(&st.content.widgets.get(&list.0)?.window.0)?
+        .dpi;
     // Only a selected row is looked at closely, and no further than two.
     let rows = rows(st, list).into_iter().map(|(id, w)| {
         let selected = w.a11y.selected;
@@ -238,9 +256,12 @@ fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<Lis
     });
     let on_row = focused_row(rows).map(|(row, clear)| At::Row { row, clear });
     let at = on_row.unwrap_or_else(|| {
-        let inside = st.top_order.get(&NativeParent::SurfaceContent(list));
+        let inside = st
+            .content
+            .top_order
+            .get(&NativeParent::SurfaceContent(list));
         let under = inside.into_iter().flatten().find_map(|id| {
-            let scroll = st.widgets.get(&id.0)?;
+            let scroll = st.content.widgets.get(&id.0)?;
             let shown = scroll.kind == WidgetKind::Scroll && !scroll.hidden;
             shown.then_some((*id, client_in(focus, Some(scroll.hwnd))?))
         });
@@ -263,10 +284,10 @@ fn rows(st: &State, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
         ];
         for child in children
             .iter()
-            .filter_map(|p| st.top_order.get(p))
+            .filter_map(|p| st.content.top_order.get(p))
             .flatten()
         {
-            let Some(w) = st.widgets.get(&child.0) else {
+            let Some(w) = st.content.widgets.get(&child.0) else {
                 continue;
             };
             match w.a11y.role {
@@ -301,9 +322,9 @@ fn clear_of_bars(st: &State, hwnd: HWND, dpi: u32) -> Option<i32> {
         {
             return None;
         }
-        let widget = st.widget_ids.get(&key(inside));
+        let widget = st.content.widget_ids.get(&key(inside));
         let overflows = widget
-            .and_then(|id| st.widgets.get(&id.0))
+            .and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| {
                 let content = w.scroll.as_ref().map_or(0.0, |s| s.content.height);
                 !w.classic_bars && to_px(content, dpi) > to_px(w.frame.height, dpi)
@@ -339,4 +360,45 @@ pub(super) fn client_in(hwnd: HWND, other: Option<HWND>) -> Option<RECT> {
         right: to.x,
         bottom: to.y,
     })
+}
+
+impl Ring {
+    /// The ring of the theme widget `id` is under, on a fill of `on`.
+    /// Fluent's own if the core has no theme for it.
+    ///
+    /// Not while the state is borrowed: a computed theme is the app's code.
+    pub(super) fn of(
+        shared: &Win32Content,
+        id: WidgetId,
+        palette: Palette,
+        dpi: u32,
+        on: Rgba,
+    ) -> Self {
+        let place = aluminium_core::theme::ThemePlace::Widget(id);
+        let fluent = Ring::fluent(palette, dpi);
+        let Some(theme) = shared.core.theme_at(place) else {
+            // The core is busy: what the widget had, if it is the last one.
+            let last = shared.last_ring.get();
+            return last.filter(|(w, _)| *w == id).map_or(fluent, |(_, r)| r);
+        };
+        let bands = ring_px(&theme.theme().metrics, dpi as f32 / 96.0);
+        let own = resolve(
+            theme.resolve(aluminium_core::theme::ColorToken::FocusRing),
+            palette,
+        );
+        // A contrast theme's colours are the system's. A keyline keeps the
+        // ring readable on any fill; without one, its colour has to be.
+        let outer = match palette {
+            Palette::HighContrast => fluent.outer,
+            _ if bands.keyline.is_some() => own,
+            _ => crate::logic::readable_on(on, [own, fluent.outer, fluent.inner]),
+        };
+        let ring = Ring {
+            bands,
+            outer,
+            inner: fluent.inner,
+        };
+        shared.last_ring.set(Some((id, ring)));
+        ring
+    }
 }

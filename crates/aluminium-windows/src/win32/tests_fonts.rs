@@ -173,7 +173,7 @@ fn measurer_at(dpi: u32) -> Win32Measurer {
 /// The DPI the backend measures at (its windows' DPI): the runner's may
 /// not be 96.
 fn window_dpi(driver: &super::driver::Win32TestDriver) -> u32 {
-    driver.session().shared.measure_dpi.get()
+    driver.session().shared.kit.measure_dpi.get()
 }
 
 #[test]

@@ -688,15 +688,14 @@ consumes it ends dispatch. "Plain" means no modifiers.
    press a focused button or submit a field beneath the dialog), and the
    key goes on to the dialog's roles. That is meant for every way the platform
    has to a focused control: its Edit menu, an input method. (AppKit and
-   UIKit give those to the first responder and GTK to the focus widget, so
-   there a control behind a dialog is none until the dialog closes; on GTK an
-   emoji chooser or a context menu it has open closes, and what it was
-   composing is cancelled. It keeps the focus for the core; on macOS and GTK
-   it has its selection back where nothing in the dialog took the focus. On
-   iPadOS a web page behind a dialog can still take the keyboard back if
-   WebKit itself makes it first responder. Win32 lets no key and no menu item
-   through, but an input method, the emoji panel included, still writes
-   there, and a web page that had the focus keeps the keyboard.)
+   UIKit give those to the first responder, GTK to the focus widget and
+   Win32 to the window with the focus, so there a control behind a dialog is
+   none until the dialog closes; on GTK and Win32 a context menu it has open
+   closes (GTK's emoji chooser too), and what it was composing is cancelled.
+   It keeps the focus for the core; on macOS, GTK and Win32 it has its
+   selection back where nothing in the dialog took the focus. On iPadOS a web
+   page behind a dialog can still take the keyboard back if WebKit itself
+   makes it first responder.)
    What had the focus as the dialog opened is what has it again: a click on
    another control behind it changes nothing in that, the app's own request
    for the focus does. A control behind the dialog also refuses what comes
@@ -709,17 +708,25 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there. An input begins before the app hears
-   anything of it, the focus it takes included, and lasts until the last event
-   it can cause is told, after the release too (a row's activation, a column's
-   new place). The batch that shows a dialog settles which inputs it ends, all
+   input began, not whether one is there. An input begins before the app
+   hears anything of it, the focus it takes included, and lasts until the
+   last event it can cause is told, after the release too (a row's
+   activation, a column's new place, a switch that turns once it has moved
+   there, a button that clicks a while after its key went down). What a
+   control has still to do by itself ends with the dialog whatever else is
+   pressed meanwhile. On GTK a key that is held is one press, its repeats
+   included. The batch that shows a dialog settles which inputs it ends, all
    of them, before the app is told of the first: that answer may take the
-   dialog away. What is over never begins again, only another press does. A
-   press or a drag that began before the dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a native
+   dialog away. What is over never begins again, only another press does. (A
+   row of a list the core composes selects and activates in one event, before
+   the app shows anything.) A press or a drag that began before the dialog
+   ends as it comes: a surface's and a cell grid's with `Cancel`, a native
    control's (a button, a slider, a split view's divider, a column's edge or
-   place) without a further event, showing what the app last heard. On macOS a
-   scroll bar that is being dragged follows the pointer to the release: AppKit
-   owns that drag, and it changes nothing of the app's.
+   place) without a further event, showing what the app last heard. On macOS
+   a scroll bar that is being dragged follows the pointer to the release:
+   AppKit owns that drag, and it changes nothing of the app's. Nothing behind
+   the dialog scrolls under the user on Win32: the wheel and assistive
+   technology move nothing there.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and
@@ -728,7 +735,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
    so do the app's menu and its shortcuts.
    A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
    on the modal surface: its buttons, toggles and menus then take a click and
-   an assistive press, and show as the app has them. The keyboard stays in the
+   an assistive press, and show as the app has them; one that is held as the
+   dialog comes goes on. The keyboard stays in the
    dialog all the same, so a search field takes nothing and is disabled. With
    several modal surfaces shown, each has to say `Active`. A backend without
    native toolbars has nothing to do: the core draws the toolbar in the

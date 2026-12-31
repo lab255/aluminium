@@ -26,13 +26,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::OnceLock;
-
-use super::state::{Shared, WidgetData};
-use super::util::key;
-use super::widgets::get_window_text;
 
 use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
+
+use super::state::WidgetData;
+use super::text::get_window_text;
+use super::util::key;
+use super::window::invoke_message;
+use super::Win32Content;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -45,31 +46,18 @@ use windows::Win32::UI::Accessibility::{
     LresultFromObject, NotifyWinEvent, UiaClientsAreListening,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, GetWindowLongW, PostMessageW, RegisterWindowMessageW, CHILDID_SELF,
-    EVENT_OBJECT_NAMECHANGE, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WM_NULL, WS_VISIBLE,
+    GetWindow, GetWindowLongW, PostMessageW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE,
+    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
 };
-
-/// The private message a pressed surface posts to itself.
-pub(super) fn invoke_message() -> u32 {
-    static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceInvoke")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
 
 /// Whether surface `hwnd` answers with an object of its own: it can be
 /// pressed, or its props give it a state.
-pub(super) fn serves(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.widget_ids
+    st.content
+        .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .is_some_and(|w| w.clickable || own_state(w) != 0)
 }
 
@@ -82,7 +70,7 @@ fn own_state(w: &WidgetData) -> u32 {
 /// it can be pressed. `None` for other object ids (and on failure), which
 /// the window procedure passes on.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -119,7 +107,7 @@ struct DrawnControl {
     inner: IAccessible,
     /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
     /// on.
-    session: super::ui_thread::SessionRef,
+    session: super::ui_thread::SessionRef<Win32Content>,
 }
 
 impl DrawnControl {
@@ -131,9 +119,10 @@ impl DrawnControl {
             let Ok(st) = shared.state.try_borrow() else {
                 return (0, false);
             };
-            st.widget_ids
+            st.content
+                .widget_ids
                 .get(&key(HWND(hwnd as *mut _)))
-                .and_then(|id| st.widgets.get(&id.0))
+                .and_then(|id| st.content.widgets.get(&id.0))
                 .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
         })
         .unwrap_or_default()
@@ -144,8 +133,8 @@ impl DrawnControl {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
             let st = shared.state.try_borrow().ok()?;
-            let id = st.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
-            st.widgets.get(&id.0).map(|w| w.clickable)
+            let id = st.content.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
+            st.content.widgets.get(&id.0).map(|w| w.clickable)
         })
         .flatten()
         .unwrap_or(false)
@@ -160,8 +149,8 @@ impl DrawnControl {
             let hwnd = HWND(hwnd as *mut _);
             let unnamed = {
                 let st = shared.state.try_borrow().ok()?;
-                let id = st.widget_ids.get(&key(hwnd))?;
-                let w = st.widgets.get(&id.0)?;
+                let id = st.content.widget_ids.get(&key(hwnd))?;
+                let w = st.content.widgets.get(&id.0)?;
                 super::a11y::content_names(w.kind, &w.a11y, w.clickable)
             };
             unnamed.then(|| text_inside(shared, hwnd))
@@ -171,7 +160,7 @@ impl DrawnControl {
 }
 
 /// What a surface is called by if the app has not named it.
-fn text_inside(shared: &Shared, surface: HWND) -> String {
+fn text_inside(shared: &Win32Content, surface: HWND) -> String {
     let mut texts = Vec::new();
     collect_texts(shared, surface, &mut texts);
     texts.join(" ")
@@ -179,7 +168,7 @@ fn text_inside(shared: &Shared, surface: HWND) -> String {
 
 /// The text of the labels under `parent`, in sibling order, without what
 /// is hidden from the user or from assistive technology.
-fn collect_texts(shared: &Shared, parent: HWND, texts: &mut Vec<String>) {
+fn collect_texts(shared: &Win32Content, parent: HWND, texts: &mut Vec<String>) {
     // SAFETY: plain window-manager queries (here and below).
     let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
     while let Some(child) = next {
@@ -188,9 +177,10 @@ fn collect_texts(shared: &Shared, parent: HWND, texts: &mut Vec<String>) {
                 return;
             };
             let widget = st
+                .content
                 .widget_ids
                 .get(&key(child))
-                .and_then(|id| st.widgets.get(&id.0));
+                .and_then(|id| st.content.widgets.get(&id.0));
             // A window that is no widget is part of a control.
             widget
                 .filter(|w| !w.a11y.hidden)
@@ -225,7 +215,7 @@ pub(super) struct NameChanges {
 
 impl NameChanges {
     /// `mutation` is about to be applied.
-    pub(super) fn before(&mut self, shared: &Shared, mutation: &Mutation) {
+    pub(super) fn before(&mut self, shared: &Win32Content, mutation: &Mutation) {
         // The widget whose text goes, comes or changes, or where it goes.
         let mut at = match mutation {
             Mutation::SetProp {
@@ -235,7 +225,10 @@ impl NameChanges {
             | Mutation::Destroy { id }
             | Mutation::Reorder { id, .. } => {
                 let st = shared.state.borrow();
-                st.widgets.get(&id.0).and_then(|w| w.parent.container())
+                st.content
+                    .widgets
+                    .get(&id.0)
+                    .and_then(|w| w.parent.container())
             }
             Mutation::Create { parent, .. } => parent.container(),
             _ => return,
@@ -249,7 +242,7 @@ impl NameChanges {
         while let Some(id) = at {
             let named = {
                 let st = shared.state.borrow();
-                let Some(w) = st.widgets.get(&id.0) else {
+                let Some(w) = st.content.widgets.get(&id.0) else {
                     return;
                 };
                 at = w.parent.container();
@@ -266,11 +259,11 @@ impl NameChanges {
     /// The batch is applied: tell of the names that are not what they were.
     /// UI Automation hears this event of the window as a change of its
     /// `Name`.
-    pub(super) fn raise(self, shared: &Shared) {
+    pub(super) fn raise(self, shared: &Win32Content) {
         for (id, before) in self.before {
             let hwnd = {
                 let st = shared.state.borrow();
-                (st.widgets.get(&id.0))
+                (st.content.widgets.get(&id.0))
                     .filter(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))
                     .map(|w| w.hwnd)
             };

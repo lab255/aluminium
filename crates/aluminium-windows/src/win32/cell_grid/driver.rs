@@ -71,7 +71,7 @@ impl Win32TestDriver {
                 let _ = SetFocus(Some(hwnd));
             }
         }
-        super::super::dispatch::pump(&self.session().shared.clone());
+        super::super::dispatch::pump(&self.session().shared.shell.shared.clone());
         self.pump(SETTLE);
         // SAFETY: plain query.
         if unsafe { GetFocus() } != hwnd {
@@ -148,7 +148,11 @@ impl Win32TestDriver {
             .ok_or_else(|| format!("{id} is not a native cell grid"))
     }
 
-    fn edit_script(&self, id: WidgetId, edit: impl FnOnce(&mut ScriptedIme)) -> Result<(), String> {
+    pub(super) fn edit_script(
+        &self,
+        id: WidgetId,
+        edit: impl FnOnce(&mut ScriptedIme),
+    ) -> Result<(), String> {
         with(&self.session().shared, id, |g| {
             let script = g.ime.script.get_or_insert_with(ScriptedIme::default);
             edit(script);
@@ -500,6 +504,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .get(&id.0)
             .map(|w| w.kind);

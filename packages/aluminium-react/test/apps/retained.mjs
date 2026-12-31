@@ -1,6 +1,6 @@
 // The app keeps the root of a window that closes.
 import { createElement as h, useEffect, useRef } from 'react';
-import { run, Text, TextInput } from '@aluminium/react';
+import { run, Text, TextInput } from '@able.online/aluminium-react';
 import { offer, untilCollected } from './tools.mjs';
 
 run({ title: 'first' }, h(Text, null, 'first'));

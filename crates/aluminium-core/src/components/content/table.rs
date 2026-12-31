@@ -435,6 +435,7 @@ impl Cell {
 
     /// A view hosted in the cell: any core widget. It keeps its row built
     /// while it has the focus, marked text or a held pointer.
+    /// When the row changes it is built again, and its controls stay.
     pub fn view<V: Into<View>>(build: impl Fn() -> V + 'static) -> Self {
         Self {
             props: CellProps::default(),
@@ -888,12 +889,16 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         while let Some(out) = outs.next() {
             match out {
                 Out::Mutation(m) => batch.push(m),
-                Out::Mount { cell, index } => {
+                Out::Mount { cell, index } | Out::Refresh { cell, index } => {
                     self.flush(&mut batch);
-                    self.mount_cell(cell, index);
+                    self.build_cell(cell, index);
                     // The row is sized when it has all its views.
-                    let row =
-                        |o: &Out| matches!(o, Out::Mount { cell: c, .. } if c.row == cell.row);
+                    let row = |o: &Out| match o {
+                        Out::Mount { cell: c, .. } | Out::Refresh { cell: c, .. } => {
+                            c.row == cell.row
+                        }
+                        _ => false,
+                    };
                     if outs.peek().is_some_and(row) {
                         continue;
                     }
@@ -948,14 +953,18 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         debug_assert!(sent, "a mounted table's mutations could not be sent");
     }
 
-    /// Mount `cell`'s content as a cell root, to be sized with its row.
-    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32) {
+    /// Build `cell`'s content, mounted as a cell root or matched with what the
+    /// cell shows, to be sized with its row.
+    fn build_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32) {
         let Some(hosted) = &self.hosted else {
             return;
         };
-        // A root already there goes first, controls then state.
-        if self.cells.borrow().contains_key(&cell) {
-            self.unmount_cell(cell);
+        // A root already there stays, with the controls that are still in
+        // it. What they followed ends first, as in any rebuild.
+        let root = self.cells.borrow_mut().remove(&cell);
+        let root = root.map(crate::rows::hosted::CellMount::end);
+        if let Some(old) = self.cell_scopes.borrow_mut().remove(&cell) {
+            crate::reactive::dispose_scope(old);
         }
         // In the cell's own scope: what the builder makes (a List's row
         // closure runs again) ends when the cell is unmounted, not before.
@@ -975,18 +984,19 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             crate::reactive::dispose_scope(scope);
             return;
         };
-        if let Some(old) = self.cell_scopes.borrow_mut().insert(cell, scope) {
-            crate::reactive::dispose_scope(old);
-        }
+        self.cell_scopes.borrow_mut().insert(cell, scope);
         let state = self.row_state(cell.row);
         let build: Rc<dyn Fn() -> View> = Rc::new(move || {
             crate::reactive::provide_context(state.clone());
             build()
         });
-        let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
-            return;
+        let root = match root {
+            Some(root) => Some(root.build(self.scope, build)),
+            None => self.handle.mount_cell(cell, self.scope, build),
         };
-        self.cells.borrow_mut().insert(cell, root);
+        if let Some(root) = root {
+            self.cells.borrow_mut().insert(cell, root);
+        }
     }
 
     /// The state `row` is drawn in, as [`HostedRowState`] says.
@@ -3883,7 +3893,7 @@ impl Edit {
 /// `make(index, record)`. A write with an edit [`Edit::read`] refuses is
 /// refused whole (`false`): no row of it is made, so what its rows name stays the
 /// client's.
-pub(crate) fn apply_row_edits<T: Clone + 'static>(
+pub(crate) fn apply_row_edits<T: HasViews + 'static>(
     store: &RowStore<T>,
     write: Value,
     make: &dyn Fn(usize, &Record) -> T,
@@ -3911,8 +3921,11 @@ pub(crate) fn apply_row_edits<T: Clone + 'static>(
             }
             Edit::Move { from, count, to } => store.move_row(from, count, to),
             Edit::Set { at, rows } => {
-                for (i, row) in made(at, &rows).into_iter().enumerate() {
-                    store.update(at + i, |t| *t = row);
+                for (i, mut row) in made(at, &rows).into_iter().enumerate() {
+                    store.update(at + i, |t| {
+                        row.take_over(t);
+                        *t = row;
+                    });
                 }
             }
             Edit::Splice { at, remove, insert } => {
@@ -4036,6 +4049,22 @@ impl HasViews for RecordRow {
             cell
         });
         self.options = Some(renewed.collect());
+    }
+
+    fn take_over(&mut self, old: &Self) {
+        let (Some(cells), Some(before)) = (&self.options, &old.options) else {
+            return;
+        };
+        if self.key != old.key {
+            return;
+        }
+        let kept = cells.iter().cloned().map(|mut cell| {
+            let there = before.iter().find(|b| b.column == cell.column);
+            let there = there.and_then(|b| b.view.as_ref());
+            cell.view = cell.view.map(|f| f.or_old(there));
+            cell
+        });
+        self.options = Some(kept.collect());
     }
 }
 

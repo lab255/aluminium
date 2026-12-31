@@ -8,8 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
-import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary } from '../../aluminium-ts/host/platform.js';
-import { HOSTS, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
+import { OLDEST_MACOS, PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { OLDEST_MACOS as LINKED_FOR } from '../../../.github/scripts/macos-oldest.mjs';
+import { bundled, noticesFault, notices } from '../notices.mjs';
+import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
@@ -33,7 +35,7 @@ test('each platform package is installable only where it runs and ships one libr
       assert.deepEqual(m.os, [platform.os]);
       assert.deepEqual(m.cpu, [platform.cpu]);
       assert.equal(m.libc?.[0], platform.os === 'linux' ? 'glibc' : undefined, m.name);
-      assert.deepEqual(m.files, [m.main]);
+      assert.deepEqual(m.files, [m.main, 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.txt']);
     }
   }
   assert.equal(platformManifest(HOSTS[1], PLATFORMS.find((p) => p.os === 'win32')).main, 'aluminium_capi.dll');
@@ -41,7 +43,7 @@ test('each platform package is installable only where it runs and ships one libr
 });
 
 test('every file a package lists exists, and its bin and main are among them', () => {
-  for (const dir of ['aluminium-ts', ...HOSTS.map((h) => h.dir)]) {
+  for (const dir of JS_PACKAGES) {
     const root = new URL(`../../${dir}/`, import.meta.url);
     const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
     for (const file of pkg.files) assert.ok(existsSync(new URL(file, root)), `${dir}: ${file} is listed but missing`);
@@ -124,6 +126,80 @@ test('a freshly staged library wins over an older cargo build', () => {
 test('with nothing built the error names every place it looked', () => {
   const c = fakeCheckout();
   assert.throws(() => find(c), (e) => e.message.includes(c.staged) && e.message.includes(c.built) && e.message.includes('cargo build -p fake-host'));
+});
+
+test('a version reaches every package of ours that a manifest names, and no other', () => {
+  const node = JSON.parse(readFileSync(new URL('../../aluminium-node/package.json', import.meta.url), 'utf8'));
+  const at = atVersion(node, '9.8.7-next.1');
+  assert.equal(at.version, '9.8.7-next.1');
+  assert.deepEqual(new Set([...Object.values(at.dependencies), ...Object.values(at.optionalDependencies)]), new Set(['9.8.7-next.1']));
+  const react = JSON.parse(readFileSync(new URL('../../aluminium-react/package.json', import.meta.url), 'utf8'));
+  const { peerDependencies, dependencies } = atVersion(react, '9.8.7');
+  assert.equal(peerDependencies['@able.online/aluminium'], '9.8.7');
+  assert.equal(peerDependencies.react, react.peerDependencies.react);
+  assert.deepEqual(dependencies, react.dependencies);
+});
+
+test('an installed host without its library says why, and what to do', () => {
+  const root = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  checkouts.push(root);
+  const dir = join(root, 'node_modules', '@able.online', 'aluminium-node');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'package.json'), '{"version":"9.8.7"}');
+  const scope = '@aluminium-test/none';
+  assert.throws(
+    () => findNativeLibrary({ env: 'ALU_FAKE_UNSET', scope, file: 'lib.bin', stem: 'fake_host', packageUrl: pathToFileURL(join(dir, 'index.js')).href }),
+    (e) => e.message.includes(`${scope}-${currentPlatform().key}@9.8.7`) && e.message.includes('--omit=optional') && !e.message.includes('cargo build'),
+  );
+  const target = PLATFORMS.find((p) => p.key === 'linux-x64-gnu');
+  assert.match(notInstalled({ scope, env: 'E', target, version: '1', musl: true }), /musl, such as Alpine/);
+  assert.match(notInstalled({ scope, env: 'E', target: undefined, version: '1', platform: 'freebsd', arch: 'x64' }), /no library for freebsd-x64.*linux-x64-gnu/);
+});
+
+test('the notices of a Windows library have those of the WebView2 loader, and only they', () => {
+  // `cargo metadata` needs the crates of every system: where they are not all there, CI's stage step has them.
+  const text = notices('aluminium-capi', 'x86_64-pc-windows-msvc');
+  assert.equal(noticesFault(text, 'win32'), null);
+  assert.match(text, /WebView2LoaderStatic\.lib of Microsoft\.Web\.WebView2 1\.0\.\d+\.\d+/);
+  assert.match(text, /The name of Microsoft Corporation/);
+  const mac = notices('aluminium-capi', 'aarch64-apple-darwin');
+  assert.ok(!mac.includes('Microsoft.Web.WebView2'));
+  assert.equal(noticesFault(mac, 'darwin'), null);
+  assert.match(noticesFault(mac, 'win32'), /without webview2-sdk-LICENSE/);
+});
+
+test('the notices of alu are whole, with QuickJS', () => {
+  assert.match(notices('alu', 'x86_64-pc-windows-msvc'), /QuickJS-ng \(MIT\)\n\nThe MIT License/);
+});
+
+test('a compiled library that nobody has looked at stops the notices', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'alu-stage-'));
+  checkouts.push(dir);
+  mkdirSync(join(dir, 'x64'));
+  assert.equal(bundled('some-sys', dir, 'x86_64-pc-windows-msvc'), null);
+  writeFileSync(join(dir, 'x64', 'WebView2LoaderStatic.lib'), 'another version');
+  assert.throws(() => bundled('some-sys', dir, 'x86_64-pc-windows-msvc'), /some-sys has compiled libraries in its source \(x64\/WebView2LoaderStatic\.lib\)/);
+  assert.throws(() => bundled('webview2-com-sys', dir, 'x86_64-pc-windows-msvc'), /is another one than/);
+  assert.throws(() => bundled('webview2-com-sys', dir, 'i686-pc-windows-msvc'), /nobody has looked/);
+});
+
+test('a library that does not load keeps the reason', () => {
+  const cause = new Error('the reason');
+  const e = loadFailure(cause, '/a/lib.node', false);
+  assert.match(e.message, /\/a\/lib\.node: the reason/);
+  assert.equal(e.cause, cause);
+});
+
+test('a library that does not load on a macOS that is too old says which one it needs', () => {
+  assert.equal(LINKED_FOR, `${OLDEST_MACOS}.0`);
+  for (const dir of ['aluminium-node', 'aluminium-bun']) {
+    assert.match(readFileSync(new URL(`../../${dir}/README.md`, import.meta.url), 'utf8'), new RegExp(`macOS ${OLDEST_MACOS} or later`), dir);
+  }
+  if (process.platform !== 'darwin') return;
+  const says = (kernel) => loadFailure(new Error('the reason'), '/a/lib.node', false, kernel).message;
+  assert.match(says('22.6.0'), /the reason\nAluminium needs macOS 14 or later/); // macOS 13
+  assert.doesNotMatch(says('23.0.0'), /macOS/); // macOS 14
+  assert.doesNotMatch(says('25.1.0'), /macOS/); // macOS 26
 });
 
 await run();

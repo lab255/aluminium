@@ -50,11 +50,11 @@ use aluminium_core::protocol::{
 };
 
 use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
-use super::appearance::{sys_color, Palette};
 use super::draw::{paint_marks, Mark};
+use super::palette::{composite, sys_color, Palette};
 use super::state::Shared;
+use super::text::draw_label;
 use super::util::wide;
-use super::widgets::composite;
 use crate::alert_layout::{
     card_layout, Area, CardLayout, Text, CHECK_BOX, CHECK_LABEL_GAP, CORNER,
 };
@@ -65,9 +65,9 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, InvalidateRect,
-    ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, DRAW_TEXT_FORMAT, DT_CALCRECT,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    ReleaseDC, SelectObject, SetBkColor, SetTextColor, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBITMAP, HBRUSH, HDC, HFONT,
+    HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
 use windows::Win32::UI::Controls::{
@@ -640,7 +640,7 @@ fn create_dialog(shared: &Rc<Shared>, owner: HWND) -> Option<HWND> {
     // WM_INITDIALOG and released by WM_NCDESTROY, or below.
     let popup = unsafe {
         CreateDialogIndirectParamW(
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             template.as_ptr() as *const DLGTEMPLATE,
             Some(owner),
             Some(dialog_proc),
@@ -685,7 +685,7 @@ fn create_controls(
                 0,
                 Some(popup),
                 Some(HMENU(id as isize as *mut c_void)),
-                Some(shared.hinstance),
+                Some(shared.kit.hinstance),
                 None,
             )
         }
@@ -750,6 +750,7 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
     let dpi = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map(|w| w.dpi)
@@ -759,8 +760,8 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
     let palette = Palette::of(&shared.state.borrow(), window);
     // Fonts for the DPI.
     if dpi != dpi_was {
-        let face = shared.state.borrow().face;
-        let body_size = shared.body_size;
+        let face = shared.kit.face;
+        let body_size = shared.kit.body_size.get();
         let title_face = display_face(&face);
         let fonts = (
             super::text::create_font(&title_face, 20.0, 600, dpi),
@@ -1500,27 +1501,6 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
     draw_label(draw.hdc, font, &label, text_rect, text_color, format);
 }
 
-/// `text` in `rect`, in `font` and an opaque `color` (a button's label,
-/// `button.rs`'s too).
-pub(super) fn draw_label(
-    hdc: HDC,
-    font: HFONT,
-    text: &str,
-    mut rect: RECT,
-    color: Rgba,
-    format: DRAW_TEXT_FORMAT,
-) {
-    let mut buffer: Vec<u16> = text.encode_utf16().collect();
-    // SAFETY: the control's paint DC; the font is selected back out.
-    unsafe {
-        let old = SelectObject(hdc, HGDIOBJ(font.0));
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, super::util::colorref(color));
-        DrawTextW(hdc, &mut buffer, &mut rect, format);
-        SelectObject(hdc, old);
-    }
-}
-
 /// The text colours and background of the title and the message.
 fn static_colors(shared: &Shared, popup: HWND, hdc: HDC) -> Option<LRESULT> {
     let (top, text) = with_drawn(shared, popup, |d| {
@@ -1866,13 +1846,13 @@ unsafe extern "system" fn dialog_proc(
     if msg == WM_NCDESTROY {
         return super::procs::guarded(None, || {
             // SAFETY: releases the reference taken at WM_INITDIALOG.
-            unsafe { super::procs::handle_lifecycle(hwnd, msg, lparam) };
+            unsafe { super::procs::handle_lifecycle::<Shared>(hwnd, msg, lparam) };
             LRESULT(0)
         })
         .0;
     }
     // SAFETY: the slot holds null or a live Rc<Shared> (WM_INITDIALOG).
-    let Some(shared) = (unsafe { super::procs::shared_from(hwnd) }) else {
+    let Some(shared) = (unsafe { super::procs::shared_from::<Shared>(hwnd) }) else {
         return 0;
     };
     super::procs::guarded(Some(&shared), || {
@@ -2119,7 +2099,7 @@ mod wave5_look_tests {
 
     #[test]
     fn dark_accent_fills_match_the_alerts_default_button() {
-        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use super::super::palette::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
         // A fixed seed, Windows' default blue, not the machine's accent
         // (review r1 minor: the result followed the runner's setting).
@@ -2140,7 +2120,7 @@ mod wave5_look_tests {
     /// that fill.
     #[test]
     fn text_on_the_dark_accent_fill_reads_whatever_the_accent() {
-        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use super::super::palette::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
         for seed in [
             Rgba::rgb(0, 120, 212),

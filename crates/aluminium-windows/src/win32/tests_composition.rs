@@ -122,9 +122,9 @@ fn has_focus(driver: &Win32TestDriver, id: WidgetId) -> bool {
     driver.hwnd(id) == Some(unsafe { GetFocus() })
 }
 
-fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
+pub(super) fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
     let st = driver.session().shared.state.borrow();
-    st.widgets.get(&id.0).is_some_and(|w| w.composing)
+    st.content.widgets.get(&id.0).is_some_and(|w| w.composing)
 }
 
 struct Stage {
@@ -511,7 +511,7 @@ impl Numbers {
         // SAFETY: posting to a live control of this thread.
         unsafe { PostMessageW(Some(hwnd), WM_CHAR, WPARAM(digit as usize), LPARAM(1)) }.unwrap();
         until(&mut self.driver, "the digit", |_| {
-            super::widgets::get_window_text(hwnd) == digit.to_string()
+            super::text::get_window_text(hwnd) == digit.to_string()
         });
     }
 
@@ -557,7 +557,7 @@ impl Numbers {
     fn shows(&self) -> Option<String> {
         self.driver
             .hwnd(self.field)
-            .map(super::widgets::get_window_text)
+            .map(super::text::get_window_text)
     }
 }
 

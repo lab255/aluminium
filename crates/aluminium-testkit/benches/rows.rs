@@ -6,15 +6,26 @@
 //! scripted stand-in): `mount_100k`, `core_scroll_step_1000` and
 //! `core_scroll_step_1000000` (must differ by less than 20%),
 //! `page_jump_1m`, `closure_update_100k`, `store_update_100k`,
-//! `core_select_all` and `core_select_all_holes`.
+//! `core_select_all` and `core_select_all_holes`; and
+//! `core_hosted_step_measured_100` and `core_hosted_step_measured_10000`, a
+//! step of a table with a view in every row after so many of its rows were
+//! measured (must differ by less than 20%); and
+//! `end_after_first_row_measured_<n>` and `end_after_last_row_measured_<n>`,
+//! where the end of the table is after that row got another height, with n
+//! rows measured: the first grows with n (a step for every 128 rows), the
+//! last must not.
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench.
 
 use aluminium_core::components::content::{Cell, RowInfo, RowStore, Table, TableColumn};
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::protocol::{SelectIntent, WidgetId, WidgetKind};
-use aluminium_core::{signal, App, Signal, Window};
+use aluminium_core::protocol::{
+    AnchorRule, ColumnId, RowEdit, RowId, SelectIntent, TableCell, TableColumnSpec, TableModel,
+    TableRow, WidgetId, WidgetKind,
+};
+use aluminium_core::rows::{TablePolicy, TableState};
+use aluminium_core::{signal, App, Button, Signal, Window};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 use std::rc::Rc;
@@ -107,6 +118,57 @@ fn closure_table(items: Signal<Rc<Vec<u64>>>, holes: bool) -> HeadlessUi {
     }))
 }
 
+/// A table with a view in every row, whose first `measured` rows were on
+/// the screen: scrolled through, a page at a time.
+fn hosted_table(measured: u32) -> (HeadlessUi, WidgetId) {
+    let mut ui = HeadlessUi::new(window(|| {
+        let items = || (0..200_000u64).collect();
+        Table::new(items, |k: &u64| *k)
+            .column(TableColumn::new("key", "Key", |k: &u64| {
+                Cell::text(k.to_string())
+            }))
+            .column(TableColumn::new("view", "View", |k: &u64| {
+                let title = format!("Open {k}");
+                Cell::view(move || Button::new(title.clone()))
+            }))
+            .into()
+    }));
+    let table = the_table(&ui);
+    let page = ui.table(table).visible().map_or(10, |v| v.count);
+    for top in (0..measured).step_by(page as usize) {
+        ui.scroll_table_to(table, top);
+    }
+    (ui, table)
+}
+
+const TABLE: WidgetId = WidgetId(1);
+
+fn bare_row(index: u32, height: f32) -> TableRow {
+    let cells = vec![TableCell::text("")];
+    TableRow::new(RowId(u64::from(index) + 1), index, height, cells)
+}
+
+/// What a backend holds of a table whose rows were all measured, and
+/// released again.
+fn measured_table(rows: u32) -> TableState {
+    let mut table = TableState::new(TablePolicy::GTK);
+    let columns = vec![TableColumnSpec::new(ColumnId(1), "Key", 80.0)];
+    table.set_model(TABLE, TableModel::new(columns, 24.0));
+    let all = RowEdit::Splice {
+        at: 0,
+        removed: 0,
+        inserted: rows,
+    };
+    table.edit(TABLE, 1, all, AnchorRule::KeepTop);
+    for first in (0..rows).step_by(1_000) {
+        let page = first..rows.min(first + 1_000);
+        table.put(TABLE, page.clone().map(|i| bare_row(i, 18.0)).collect());
+        let ids: Vec<RowId> = page.map(|i| RowId(u64::from(i) + 1)).collect();
+        table.release(&ids);
+    }
+    table
+}
+
 fn rows(c: &mut Criterion) {
     let n = slowdown();
     eprintln!(
@@ -154,6 +216,51 @@ fn rows(c: &mut Criterion) {
                 total
             })
         });
+    }
+
+    // The same step, at the end of the rows measured: every view of the
+    // rows on the screen is placed by the heights of all rows before it.
+    for measured in [100u32, 10_000] {
+        let (mut ui, table) = hosted_table(measured);
+        group.bench_function(format!("core_hosted_step_measured_{measured}"), |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    for _ in 0..n {
+                        ui.scroll_table_to(table, measured - 40);
+                        let start = Instant::now();
+                        ui.scroll_table_to(table, measured - 37);
+                        total += start.elapsed();
+                    }
+                }
+                total
+            })
+        });
+    }
+
+    // The sums of the heights alone: what follows the row that changed is
+    // added up again.
+    for measured in [10_000u32, 1_000_000] {
+        let mut table = measured_table(measured);
+        for (which, index) in [("first", 0), ("last", measured - 1)] {
+            let mut tall = false;
+            group.bench_function(format!("end_after_{which}_row_measured_{measured}"), |b| {
+                b.iter_custom(|iters| {
+                    let mut total = Duration::ZERO;
+                    for _ in 0..iters {
+                        for _ in 0..n {
+                            tall = !tall;
+                            let row = bare_row(index, if tall { 19.0 } else { 18.0 });
+                            let start = Instant::now();
+                            table.put(TABLE, vec![row]);
+                            black_box(table.top_of(measured));
+                            total += start.elapsed();
+                        }
+                    }
+                    total
+                })
+            });
+        }
     }
 
     {

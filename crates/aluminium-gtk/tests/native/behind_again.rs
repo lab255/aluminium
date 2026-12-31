@@ -8,7 +8,10 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Date, Event, PointerEvent, PointerMask, PointerPhase};
+use aluminium_core::protocol::{
+    Date, Event, Key, ModalToolbar, Modifiers, Mutation, PointerEvent, PointerMask, PointerPhase,
+    Prop, SplitPane,
+};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::{GtkTestDriver, TouchStep};
@@ -70,6 +73,34 @@ pub const CASES: &[Case] = &[
     (
         "behind_again_a_press_on_cells_that_takes_a_number_is_none",
         a_press_on_cells_that_takes_a_number_is_none,
+    ),
+    (
+        "behind_again_a_held_key_does_not_click_after",
+        a_held_key_does_not_click_after,
+    ),
+    (
+        "behind_again_a_press_on_a_live_toolbar_goes_on",
+        a_press_on_a_live_toolbar_goes_on,
+    ),
+    (
+        "behind_again_the_windows_own_buttons_go_on",
+        the_windows_own_buttons_go_on,
+    ),
+    (
+        "behind_again_a_divider_moved_elsewhere_stays",
+        a_divider_moved_elsewhere_stays,
+    ),
+    (
+        "behind_again_assistive_technology_is_not_the_users_finger",
+        assistive_technology_is_not_the_users_finger,
+    ),
+    (
+        "behind_again_a_held_step_leaves_what_the_app_sets",
+        a_held_step_leaves_what_the_app_sets,
+    ),
+    (
+        "behind_again_a_key_let_go_elsewhere_is_forgotten",
+        a_key_let_go_elsewhere_is_forgotten,
     ),
     ("behind_again_a_slider_stays", a_slider_stays),
     ("behind_again_a_divider_stays", a_divider_stays),
@@ -139,11 +170,14 @@ fn close(driver: &mut GtkTestDriver) {
 }
 
 fn boot(content: impl Fn() -> View + 'static) -> GtkTestDriver {
+    boot_app(App::new().window(Window::new("Behind", content).size(500.0, 400.0)))
+}
+
+fn boot_app(app: App) -> GtkTestDriver {
     NOTICE.take();
     QUIET.set(false);
     FLASHED.set(false);
-    let window = Window::new("Behind", content).size(500.0, 400.0);
-    let mut driver = GtkTestDriver::new(App::new().window(window)).expect("GTK test driver");
+    let mut driver = GtkTestDriver::new(app).expect("GTK test driver");
     driver.pump(SETTLE);
     driver
 }
@@ -215,7 +249,10 @@ fn a_step_after_the_number_it_took() {
                 hears.borrow_mut().push(v);
                 come(flashes);
             });
-            field.into()
+            // (Something disabled has the backend look at every value again as
+            // the dialog goes.)
+            let off = Checkbox::new("Off").enabled(|| false);
+            Column::new().child(field).child(off).into()
         });
         let id = nth(&driver, WidgetKind::NumberInput, 0);
         driver.perform(id, NativeAction::Focus);
@@ -603,39 +640,370 @@ fn a_dialog_after_the_release_ends_it_too() {
     }
 }
 
-/// A switch turns once it has moved there: not if a dialog came meanwhile.
+/// A switch turns once it has moved there: not if a dialog came meanwhile,
+/// whatever else is pressed by then.
 fn a_dialog_while_a_switch_moves_ends_it_too() {
     let settings = gtk4::Settings::default().expect("GTK settings");
     let was = settings.is_gtk_enable_animations();
     settings.set_gtk_enable_animations(true);
-    for flashes in [false, true] {
+    let flashing =
+        ["nothing", "a while", "a key", "a key elsewhere", "by a key"].map(|by| (by, true));
+    for (meanwhile, flashes) in [("nothing", false)].into_iter().chain(flashing) {
         let on = signal(false);
-        let mut driver = boot(move || {
+        let content = move || {
             let open = Button::new("Open").on_click(move || come(flashes));
+            let open = open.shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
             Column::new()
                 .child(open)
                 .child(Switch::new().bind(on))
+                .child(Checkbox::new("Off").enabled(|| false))
                 .into()
-        });
+        };
+        let other = Window::new("Other", || TextInput::new().into()).size(200.0, 100.0);
+        let app = App::new().window(Window::new("Behind", content).size(300.0, 200.0));
+        let app = match meanwhile {
+            "a key elsewhere" => app.window(other),
+            _ => app,
+        };
+        let mut driver = boot_app(app);
         let open = native(&driver, WidgetKind::Button);
         let open = open.downcast::<gtk4::Button>().expect("a button");
         let pad = native(&driver, WidgetKind::Switch);
         let pad = super::behind::find(&pad, &|w| w.is::<gtk4::Switch>()).expect("a switch");
         let pad = pad.downcast::<gtk4::Switch>().unwrap();
         let at = middle(pad.upcast_ref());
+        let case = format!("{meanwhile}, flashes: {flashes}");
         begin(&mut driver, pad.upcast_ref(), at);
         driver.pointer_button(1, false).unwrap();
-        assert!(!pad.is_active(), "it turned at once");
-        open.emit_clicked();
+        match meanwhile {
+            // (The handle is on its way.)
+            "a while" => driver.run_for(Duration::from_millis(50)),
+            "a key" => driver.key_press(MAIN, Key::F(7), Modifiers::NONE),
+            "a key elsewhere" => driver.key_press(WindowId(2), Key::F(7), Modifiers::NONE),
+            _ => {}
+        }
+        assert!(!pad.is_active(), "it turned at once, {case}");
+        match meanwhile {
+            "a while" | "a key" | "a key elsewhere" | "nothing" => open.emit_clicked(),
+            _ => driver.key_press(MAIN, Key::F(5), Modifiers::NONE),
+        }
         driver.run_for(SETTLE);
-        assert!(!on.get_untracked(), "flashes: {flashes}");
+        assert!(!on.get_untracked(), "{case}");
         came(&mut driver, flashes);
-        assert!(!pad.is_active(), "flashes: {flashes}");
+        assert!(!pad.is_active(), "{case}");
+        let handle = super::behind::find(pad.upcast_ref(), &|w| w.css_name() == "slider");
+        let handle = handle
+            .and_then(|h| h.compute_bounds(&pad))
+            .expect("a handle");
+        assert!(handle.x() < 2.0, "its handle is at {}, {case}", handle.x());
         drag(&mut driver, pad.upcast_ref(), at, &[]);
         driver.run_for(SETTLE);
-        assert!(on.get_untracked(), "flashes: {flashes}");
+        assert!(on.get_untracked(), "{case}");
     }
     settings.set_gtk_enable_animations(was);
+}
+
+/// Space holds a button that has the focus, which clicks as it is let go or a
+/// while later. A dialog comes and goes by itself before that: no click, not
+/// of the key's repeats either.
+fn a_held_key_does_not_click_after() {
+    for (what, let_go) in [
+        ("button", true),
+        ("button", false),
+        ("list", false),
+        ("toolbar", true),
+        ("toolbar", false),
+    ] {
+        let heard: Heard<&str> = Rc::default();
+        let hears = heard.clone();
+        let click = move || {
+            let hears = hears.clone();
+            move || hears.borrow_mut().push("clicked")
+        };
+        let (in_content, in_toolbar) = (click.clone(), click);
+        let content = move || {
+            Column::new()
+                .child(Button::new("Open").on_click(flash))
+                .child(Button::new("Press").on_click(in_content()))
+                .child(Select::new(["One", "Two"]))
+                .into()
+        };
+        let window = Window::new("Behind", content).size(400.0, 300.0);
+        let window = window.toolbar(move || {
+            let pin = ToolbarItem::button("Pin").checked(|| false);
+            Toolbar::new().item(pin.on_action(in_toolbar()))
+        });
+        let mut driver = boot_app(App::new().window(window));
+        let open = native(&driver, WidgetKind::Button);
+        let open = open.downcast::<gtk4::Button>().expect("a button");
+        let on = match what {
+            "button" => nth(&driver, WidgetKind::Button, 1),
+            _ => nth(&driver, WidgetKind::Select, 0),
+        };
+        let mut on = driver.native_widget(on).expect("its widget");
+        let list = on.last_child().and_downcast::<gtk4::Popover>();
+        if what == "toolbar" {
+            let items = driver.toolbar_widgets(MAIN).into_iter();
+            on = items.filter_map(|(_, w)| w).next().expect("the toolbar's");
+        }
+        let listed = || list.as_ref().is_some_and(|list| list.is_mapped());
+        let case = format!("{what}, let go: {let_go}");
+        on.child_focus(gtk4::DirectionType::TabForward);
+        driver.pump(STEP);
+        driver.hold_key(Key::Space, true).unwrap();
+        assert!(heard.borrow().is_empty() && !listed(), "at once: {case}");
+        open.emit_clicked();
+        driver.pump(STEP);
+        assert!(FLASHED.get(), "no dialog, {case}");
+        if !let_go {
+            // Long enough for the key to repeat.
+            driver.run_for(Duration::from_millis(1500));
+        }
+        driver.hold_key(Key::Space, false).unwrap();
+        driver.run_for(SETTLE);
+        assert!(heard.borrow().is_empty(), "{case}: {:?}", heard.borrow());
+        assert!(!listed(), "{case}: its list is open");
+        if let Some(pin) = on.downcast_ref::<gtk4::ToggleButton>() {
+            assert!(!pin.is_active(), "{case}: it shows as pressed");
+        }
+        on.child_focus(gtk4::DirectionType::TabForward);
+        driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+        driver.run_for(SETTLE);
+        assert!(heard.borrow().len() == 1 || listed(), "the next, {case}");
+    }
+}
+
+/// The key that steps a number is held, and its first step has a dialog come
+/// and go. The app sets another number then: the key's repeats leave that.
+fn a_held_step_leaves_what_the_app_sets() {
+    let heard: Heard<f64> = Rc::default();
+    let hears = heard.clone();
+    let number = signal(1.0f64);
+    let mut driver = boot(move || {
+        let hears = hears.clone();
+        let field = NumberInput::new(0.0, 100.0).step(1.0);
+        let field = field.value(move || number.get()).on_change(move |v| {
+            hears.borrow_mut().push(v);
+            number.set(v);
+            flash();
+        });
+        field.into()
+    });
+    let id = nth(&driver, WidgetKind::NumberInput, 0);
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let spin = native(&driver, WidgetKind::NumberInput);
+    let spin = spin.downcast::<gtk4::SpinButton>().expect("a spin button");
+    driver.hold_key(Key::ArrowUp, true).unwrap();
+    driver.pump(STEP);
+    assert_eq!(*heard.borrow(), [2.0]);
+    came(&mut driver, true);
+    number.set(50.0);
+    driver.flush();
+    // Long enough for the key to repeat.
+    driver.run_for(Duration::from_millis(1500));
+    driver.hold_key(Key::ArrowUp, false).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*heard.borrow(), [2.0]);
+    assert_eq!(spin.text(), "50");
+    driver.key_press(MAIN, Key::ArrowUp, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*heard.borrow(), [2.0, 51.0]);
+}
+
+/// A key is let go in another window, where the first hears nothing of it.
+/// Pressed there again, it is another press.
+fn a_key_let_go_elsewhere_is_forgotten() {
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = clicks.clone();
+    let content = move || {
+        let clicked = clicked.clone();
+        let press = Button::new("Press").on_click(move || clicked.set(clicked.get() + 1));
+        let open = Button::new("Open").on_click(flash);
+        Column::new().child(open).child(press).into()
+    };
+    let app = App::new().window(Window::new("Behind", content).size(300.0, 200.0));
+    let other = Window::new("Other", || Text::new("Other").into()).size(200.0, 100.0);
+    let mut driver = boot_app(app.window(other));
+    let open = native(&driver, WidgetKind::Button);
+    let open = open.downcast::<gtk4::Button>().expect("a button");
+    let press = driver.native_widget(nth(&driver, WidgetKind::Button, 1));
+    let press = press.expect("its widget");
+    let go_to = |driver: &mut GtkTestDriver, window| {
+        driver.apply_mutations(vec![Mutation::FocusWindow { window }]);
+        driver.run_for(SETTLE);
+    };
+    let window = press.root().and_downcast::<gtk4::Window>().unwrap();
+    go_to(&mut driver, MAIN);
+    press.child_focus(gtk4::DirectionType::TabForward);
+    driver.hold_key(Key::Space, true).unwrap();
+    open.emit_clicked();
+    driver.pump(STEP);
+    assert!(FLASHED.get(), "no dialog");
+    go_to(&mut driver, WindowId(2));
+    assert!(!window.is_active(), "it is active still");
+    driver.hold_key(Key::Space, false).unwrap();
+    go_to(&mut driver, MAIN);
+    assert!(window.is_active(), "it is not active");
+    assert_eq!(clicks.get(), 0);
+    press.child_focus(gtk4::DirectionType::TabForward);
+    driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+    driver.run_for(SETTLE);
+    assert_eq!(clicks.get(), 1);
+}
+
+/// A dialog that comes while a toolbar's button is held ends that, but not if
+/// it leaves the toolbar alive. Its search field takes nothing either way.
+fn a_press_on_a_live_toolbar_goes_on() {
+    for (toolbar, on) in [
+        (ModalToolbar::Active, "button"),
+        (ModalToolbar::Blocked, "button"),
+        (ModalToolbar::Active, "field"),
+        (ModalToolbar::Blocked, "field"),
+    ] {
+        let heard: Heard<()> = Rc::default();
+        let hears = heard.clone();
+        let content = move || {
+            let open = move || {
+                let notice = || Text::new("Notice").into();
+                let notice = ModalOverlay::new(OverlayPlacement::Center, notice);
+                NOTICE.set(Some(notice.toolbar(toolbar).show()));
+            };
+            Button::new("Open").on_click(open).into()
+        };
+        let window = Window::new("Behind", content).size(500.0, 300.0);
+        let window = window.toolbar(move || {
+            let hears = hears.clone();
+            let act = move || hears.borrow_mut().push(());
+            Toolbar::new()
+                .item(ToolbarItem::button("Delete").on_action(act))
+                .item(ToolbarItem::search("Find").on_change(|_| ()))
+        });
+        let mut driver = boot_app(App::new().window(window));
+        let open = native(&driver, WidgetKind::Button);
+        let open = open.downcast::<gtk4::Button>().expect("a button");
+        let items = driver.toolbar_widgets(MAIN).into_iter();
+        let items: Vec<_> = items.filter_map(|(_, w)| w).collect();
+        let field = items
+            .iter()
+            .find_map(|w| w.downcast_ref::<gtk4::SearchEntry>());
+        let field = field.expect("a search field").clone();
+        let button = items.iter().find(|w| w.is::<gtk4::Button>()).unwrap();
+        let case = format!("{toolbar:?}, {on}");
+        if on == "field" {
+            field.set_text("a few words");
+            driver.pump(SETTLE);
+            let text = field.delegate().and_dynamic_cast::<gtk4::Widget>().unwrap();
+            let y = text.height() as f32 / 2.0;
+            begin(&mut driver, &text, (1.0, y));
+            open.emit_clicked();
+            driver.pump(SETTLE);
+            assert!(shown(), "no dialog, {case}");
+            go_on(&mut driver, &text, (20.0, y));
+            go_on(&mut driver, &text, (40.0, y));
+            release(&mut driver);
+            assert_eq!(field.selection_bounds(), None, "{case}");
+        } else {
+            begin(&mut driver, button, middle(button));
+            open.emit_clicked();
+            driver.pump(SETTLE);
+            assert!(shown(), "no dialog, {case}");
+            release(&mut driver);
+            let acts = usize::from(toolbar == ModalToolbar::Active);
+            assert_eq!(heard.borrow().len(), acts, "{case}");
+        }
+    }
+}
+
+/// The window's own buttons work behind a dialog, also when it comes while one
+/// is held.
+fn the_windows_own_buttons_go_on() {
+    let mut driver = boot(|| Button::new("Open").on_click(notice).into());
+    let open = native(&driver, WidgetKind::Button);
+    let window = open.root().expect("a window").upcast::<gtk4::Widget>();
+    let close = |w: &gtk4::Widget| w.is::<gtk4::Button>() && w.has_css_class("close");
+    let Some(close) = super::behind::find(&window, &close) else {
+        // (Without libadwaita the window manager has them.)
+        return;
+    };
+    begin(&mut driver, &close, middle(&close));
+    open.downcast::<gtk4::Button>().unwrap().emit_clicked();
+    driver.pump(SETTLE);
+    assert!(shown(), "no dialog");
+    driver.clear_events();
+    release(&mut driver);
+    let asked = |e: &Event| matches!(e, Event::WindowCloseRequested { .. });
+    assert!(driver.events().iter().any(asked), "{:?}", driver.events());
+}
+
+/// A divider's drag is answered with another place for it, and a dialog. What
+/// is left of the drag does not move it from there.
+fn a_divider_moved_elsewhere_stays() {
+    type Answer = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+    for flashes in [false, true] {
+        let heard: Heard<f32> = Rc::default();
+        let answer: Answer = Rc::default();
+        let (hears, answers) = (heard.clone(), answer.clone());
+        let mut driver = boot(move || {
+            let (hears, answers) = (hears.clone(), answers.clone());
+            let pane = |name| Pane::new(Text::new(name)).limits(50.0, 450.0);
+            let split = SplitView::new()
+                .pane(pane("One").size(200.0))
+                .pane(pane("Two"));
+            let split = split.on_change(move |change| {
+                hears.borrow_mut().push(change.sizes[0]);
+                if let Some(answer) = answers.take() {
+                    // After the core's own answer, before the drag's end.
+                    gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                        answer();
+                        gtk4::glib::ControlFlow::Break
+                    });
+                }
+                come(flashes);
+            });
+            split.into()
+        });
+        let id = nth(&driver, WidgetKind::SplitView, 0);
+        let mutate = driver.mutator();
+        answer.replace(Some(Box::new(move || {
+            let panes = [250.0, 0.0].map(|size| SplitPane::new(size).limits(50.0, 450.0));
+            let prop = Prop::SplitPanes(panes.to_vec());
+            mutate(vec![Mutation::SetProp { id, prop }]);
+        })));
+        let view = native(&driver, WidgetKind::SplitView);
+        let (_, dividers) = driver.split_frames(id).expect("a split view");
+        let at = dividers[0].expect("a divider").x + 0.5;
+        drag(&mut driver, &view, (at, 100.0), &[(230.0, 100.0)]);
+        came(&mut driver, flashes);
+        assert!(answer.borrow().is_none(), "no answer");
+        assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
+    }
+}
+
+/// A click that a dialog ended is over once it was let go: what assistive
+/// technology does to the same surface then is another.
+fn assistive_technology_is_not_the_users_finger() {
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = clicks.clone();
+    let mut driver = boot(move || {
+        let clicked = clicked.clone();
+        let pad = Surface::new().width(200.0).height(40.0);
+        let pad = pad.on_click(move || clicked.set(clicked.get() + 1));
+        let pad = pad.on_pointer_events(PointerMask::PRESS, |e: PointerEvent| {
+            if e.phase == PointerPhase::Up {
+                flash();
+            }
+        });
+        pad.into()
+    });
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    let pad = native(&driver, WidgetKind::Surface);
+    drag(&mut driver, &pad, middle(&pad), &[]);
+    came(&mut driver, true);
+    assert_eq!(clicks.get(), 0);
+    assert_eq!(driver.a11y_do_action(id, 0), Ok(true));
+    driver.pump(SETTLE);
+    assert_eq!(clicks.get(), 1);
 }
 
 /// A dialog comes by itself and goes while a button is held on something

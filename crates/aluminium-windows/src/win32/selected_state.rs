@@ -7,8 +7,7 @@
 //! checked or has its list open. So the annotation is no value but a server:
 //! asked for the state, it reads the live one and adds the selected bits.
 
-use super::state::Shared;
-
+use super::Win32Content;
 use windows::core::{implement, Interface, Result, BOOL, GUID};
 use windows::Win32::Foundation::{E_POINTER, HWND};
 use windows::Win32::System::Variant::VARIANT;
@@ -26,7 +25,7 @@ const FOCUSABLE: i32 = 0x10_0000;
 
 /// Say that native control `hwnd` is selected (`on`), or let its state be
 /// the system's.
-pub(super) fn annotate(shared: &Shared, hwnd: HWND, on: bool) {
+pub(super) fn annotate(shared: &Win32Content, hwnd: HWND, on: bool) {
     if on {
         let server = SelectedState(hwnd.0 as isize).into();
         super::a11y::serve_property(shared, hwnd, PROPID_ACC_STATE, &server);

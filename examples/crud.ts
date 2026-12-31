@@ -7,7 +7,7 @@
 
 import {
   batch, computed, createHandle, Dyn, effect, run, showAlert, signal, Spacer, ui, untrack, useBreakpoint,
-} from 'aluminium';
+} from '@able.online/aluminium';
 
 interface Contact {
   id: number;

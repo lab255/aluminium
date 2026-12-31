@@ -2,9 +2,9 @@
 // Regenerate: ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated
 //
 // The design-system components for React. Their props are those of the
-// `aluminium` package, which documents them (`ui.d.ts` there).
+// `@able.online/aluminium` package, which documents them (`ui.d.ts` there).
 
-import type { ui } from 'aluminium';
+import type { ui } from '@able.online/aluminium';
 import type { Leaf, Parent, TextOf } from './types.js';
 
 /** A push button. Reports `Invoked` when pressed. */

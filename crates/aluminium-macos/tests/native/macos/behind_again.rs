@@ -17,8 +17,8 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSStepper,
-    NSTableHeaderView, NSTableView, NSView, NSWindow,
+    NSApplication, NSButton, NSColor, NSColorPanel, NSEvent, NSEventModifierFlags, NSEventType,
+    NSStepper, NSTableHeaderView, NSTableView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
 
@@ -286,7 +286,8 @@ fn a_step_after_the_number_it_took() {
 }
 
 /// A colour that is dragged in the panel has a dialog come: the rest of that
-/// drag is not heard of, nor a final colour.
+/// drag is not heard of, nor a final colour. Another press is another drag,
+/// also when neither it nor the release before it changed the colour.
 fn a_colour_stays() {
     use aluminium_core::protocol::{ColorUpdate, Rgba};
     for flashes in [false, true] {
@@ -300,9 +301,11 @@ fn a_colour_stays() {
                 hears.borrow_mut().push(c);
                 come(flashes);
             });
-            well.into()
+            let open = Button::new("Open").on_click(move || come(flashes));
+            Column::new().child(well).child(open).into()
         });
         let id = only(&driver, WidgetKind::ColorWell);
+        let open = only(&driver, WidgetKind::Button);
         let choose = |driver: &mut MacosTestDriver, red, committed| {
             let color = Rgba::rgb(red, 2, 3);
             driver.perform(id, NativeAction::SetColor { color, committed });
@@ -317,6 +320,41 @@ fn a_colour_stays() {
         choose(&mut driver, 40, true);
         let last = heard.borrow().last().copied();
         assert_eq!(last, Some(Rgba::rgb(40, 2, 3)), "flashes: {flashes}");
+        let again = || {
+            QUIET.set(false);
+            FLASHED.set(false);
+            heard.borrow_mut().clear();
+        };
+        let red = |red| Rgba::rgb(red, 2, 3);
+        // Let go where it is, and pressed there again.
+        again();
+        choose(&mut driver, 50, false);
+        choose(&mut driver, 60, false);
+        assert_eq!(*heard.borrow(), [red(50)], "flashes: {flashes}");
+        came(&mut driver, flashes);
+        driver.press_color_panel(id, false);
+        driver.press_color_panel(id, true);
+        choose(&mut driver, 70, false);
+        assert_eq!(heard.borrow().last(), Some(&red(70)), "flashes: {flashes}");
+        choose(&mut driver, 80, true);
+        assert_eq!(heard.borrow().last(), Some(&red(80)), "flashes: {flashes}");
+        // Pressed, but not moved yet as the dialog comes.
+        again();
+        driver.press_color_panel(id, true);
+        driver.perform(open, NativeAction::Click);
+        driver.run_for(SETTLE);
+        came(&mut driver, flashes);
+        choose(&mut driver, 90, false);
+        assert!(heard.borrow().is_empty(), "{flashes}: {:?}", heard.borrow());
+        driver.press_color_panel(id, false);
+        driver.run_for(SETTLE);
+        assert!(heard.borrow().is_empty(), "{flashes}: {:?}", heard.borrow());
+        // A colour by other means than the pointer is no part of that drag.
+        let panel = NSColorPanel::sharedColorPanel(MainThreadMarker::new().unwrap());
+        let (r, g, b) = (100.0 / 255.0, 2.0 / 255.0, 3.0 / 255.0);
+        panel.setColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+        driver.run_for(SETTLE);
+        assert_eq!(heard.borrow().last(), Some(&red(100)), "flashes: {flashes}");
     }
 }
 

@@ -278,7 +278,7 @@ user's own install of the variable font gives GDI.
 ## TypeScript
 
 ```ts
-import { Text, registerFont, run } from 'aluminium';
+import { Text, registerFont, run } from '@able.online/aluminium';
 
 registerFont('Typable Sans', './fonts/TypableSans-Regular.ttf');
 registerFont('Typable Sans', './fonts/TypableSans-Bold.ttf');
@@ -312,7 +312,8 @@ Added in protocol version 17:
 
 Bundling a font means redistributing it: the app must follow the font's
 licence. Typable Sans is under the SIL Open Font License 1.1, which allows
-bundling with any app (commercial included) provided that:
+bundling with any app (commercial included) provided that ([NOTICES.md](NOTICES.md)
+has what else an app passes on):
 
 * the licence text goes with the font (in the app's notices, or beside the
   files: `tests/fonts/typable-sans-0.301/OFL.txt` here);

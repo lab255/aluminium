@@ -45,7 +45,7 @@ fn field_hwnd(
     item: aluminium_core::protocol::ToolbarItemId,
 ) -> windows::Win32::Foundation::HWND {
     let st = driver.session().shared.state.borrow();
-    st.windows[&W.0]
+    st.shell.windows[&W.0]
         .bar
         .as_ref()
         .and_then(|b| b.field(item))
@@ -56,13 +56,13 @@ fn field_hwnd(
 /// The search the user opened over the bar.
 fn covering(driver: &Win32TestDriver) -> Option<ToolbarItemId> {
     let st = driver.session().shared.state.borrow();
-    st.windows[&W.0].bar.as_ref().unwrap().expanded
+    st.shell.windows[&W.0].bar.as_ref().unwrap().expanded
 }
 
 /// The slot item `item` is shown in.
 fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
     let st = driver.session().shared.state.borrow();
-    let bar = st.windows[&W.0].bar.as_ref().unwrap();
+    let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
     bar.layout.slot_of(bar.index_of(item).unwrap()).unwrap()
 }
 
@@ -303,7 +303,7 @@ fn a_dialog_may_leave_the_commands_alive() {
     let shared = driver.session().shared.clone();
     let dimmed = || {
         let st = shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
+        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
         (bar.dimmed, bar.fields_dimmed)
     };
     driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
@@ -322,7 +322,7 @@ fn a_dialog_may_leave_the_commands_alive() {
     let invoked = unsafe {
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
-        let bar = shared.state.borrow().windows[&W.0]
+        let bar = shared.state.borrow().shell.windows[&W.0]
             .bar
             .as_ref()
             .unwrap()
@@ -523,7 +523,7 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
     let (add, a, b) = (ids[0], ids[1], ids[2]);
     let focus = |driver: &mut Win32TestDriver, item| {
         let batch = vec![Mutation::FocusToolbarItem { window: W, item }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let activate = |driver: &mut Win32TestDriver, window| {
@@ -539,7 +539,7 @@ fn focusing_a_search_item_ends_the_opened_one_over_the_bar() {
             enabled,
             checked: None,
         }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     // SAFETY: a plain query.
@@ -629,7 +629,7 @@ fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
             toolbar
         });
         let batch = vec![Mutation::SetToolbar { window: W, toolbar }];
-        super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+        super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
         driver.pump(SETTLE);
     };
     let activate = |driver: &mut Win32TestDriver, window| {
@@ -678,7 +678,7 @@ fn an_opened_search_that_is_disabled_or_removed_gives_the_bar_back() {
                             checked: None,
                         }];
                         let shared = &driver.session().shared;
-                        super::dispatch::apply_batch(shared, batch).expect("apply");
+                        super::batch::apply_batch(&shared.shell.shared, batch).expect("apply");
                         driver.pump(SETTLE);
                     }
                     Change::Toolbar => set(&mut driver, Some(items)),
@@ -853,7 +853,7 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     driver.focus_search(W, search).unwrap();
     let opened = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
+        st.shell.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
     };
     assert!(opened, "the collapsed search opened over the bar");
     driver.take_events();
@@ -950,13 +950,13 @@ fn the_bar_takes_nothing_when_it_cannot_check_for_a_modal() {
             "an unreadable state counts as blocked"
         );
         // Re-entrant activation, as from a message sent during a change.
-        super::command_bar::activate(&shared, W, Slot::Item(0), false);
+        super::command_bar::activate(&shared.shell.shared, W, Slot::Item(0), false);
     }
     driver.pump(SETTLE);
     assert!(log.borrow().is_empty(), "ran: {:?}", log.borrow());
     assert!(actions(&mut driver).is_empty());
     assert!(!super::command_bar::blocked(&shared, W));
-    super::command_bar::activate(&shared, W, Slot::Item(0), false);
+    super::command_bar::activate(&shared.shell.shared, W, Slot::Item(0), false);
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"]);
 }
@@ -1049,7 +1049,7 @@ fn a_search_the_app_focuses_during_a_layout_is_not_hidden_by_it() {
                 window: W,
                 item: ids[1],
             }];
-            super::dispatch::apply_batch(&driver.session().shared, batch).expect("apply");
+            super::batch::apply_batch(&driver.session().shared.shell.shared, batch).expect("apply");
             driver.pump(SETTLE);
         }
         assert_eq!(driver.toolbar_focus(W), b, "again: {again}");
@@ -1109,7 +1109,7 @@ fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
                 window: W,
                 item: ids[1],
             }];
-            super::dispatch::apply_batch(&shared, batch).expect("apply");
+            super::batch::apply_batch(&shared.shell.shared, batch).expect("apply");
         } else {
             driver.click_slot(W, b).unwrap();
         }
