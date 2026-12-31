@@ -341,6 +341,9 @@ impl ToastSpec {
 /// registered for it ([`NodeEventKind::CellsWanted`](super::NodeEventKind::CellsWanted)).
 /// The client answers with [`Op::AttachCell`](super::Op::AttachCell)
 /// echoing `cell`.
+///
+/// That is all the client is told: a factory names one view of one row, so a
+/// row edited to a record with the same key and factory keeps its view.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]

@@ -335,7 +335,7 @@ jobs:
       # This runner cannot notice, so the SDK's headers are asked. The
       # `macos-oldest` job then starts these programs on the oldest macOS that
       # GitHub has.
-      - name: Nothing newer than the oldest macOS is linked (macOS)
+      - name: Nothing newer than macOS 14 is linked (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' && needs.plan.outputs.captures != 'true' }}
         run: >-
           node .github/scripts/macos-oldest.mjs target/debug/alu target/debug/gallery-rs
@@ -371,6 +371,13 @@ jobs:
             echo "alu-bun run $example --headless"
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
+
+      # The packages as npm would have them, installed by name with npm and Bun
+      # into an empty project outside the repository, and used there.
+      - name: The packages, packed and installed (npm and Bun)
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: node packages/scripts/test/install.test.mjs
 
       # @able.online/aluminium-react on the same libraries: its own tests, and its examples
       # against those of the signals API. (The `typescript` job, which has no
