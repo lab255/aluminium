@@ -132,6 +132,20 @@ export function createDevMode(native, options = {}) {
     bind: (app, link) => JSON.parse(native.bind(handle, app, JSON.stringify(link))),
     failed: (error) => native.reply(handle, JSON.stringify({ type: 'failed', error })),
     stopped: () => native.stopped(handle),
+    /**
+     * Whether there is a first version, and it did not start: the session has
+     * told why, and another version of its files may. There is none if the app's
+     * file is not there, or is not one that dev mode takes.
+     */
+    async failedToStart() {
+      const client = openClient(native, handle, { rights: ['read'] });
+      try {
+        const { digest, failed } = await client.status();
+        return digest === null && !!failed;
+      } finally {
+        client.close();
+      }
+    },
     /** Free the session, when its app is over. */
     close: () => native.free(handle),
   };
