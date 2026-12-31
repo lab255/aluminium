@@ -6,7 +6,8 @@ engine and drives the exact same core as a Rust app: same node tree, same
 flexbox layout, same [backend protocol](BACKEND_CONTRACT.md), same native
 widgets. Signals, views and the reconciler are JavaScript; the UI they
 build lives in the core (see [Architecture](#architecture-tree-ops)). The
-same app, unchanged, also runs on [Node and Bun](#node-and-bun). This
+same app, unchanged, also runs on [Node and Bun](#node-and-bun), where an app may also be
+written [with React](REACT.md). This
 document covers the TS runtime, the `alu` CLI and the Node and Bun hosts;
 for signals
 and dynamic views see [REACTIVITY.md](REACTIVITY.md), for layout and styling
@@ -14,7 +15,7 @@ see [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md), and for the per-widget
 reference see [WIDGETS.md](WIDGETS.md).
 
 ```ts
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
@@ -98,9 +99,14 @@ instead of being reported.
 
 ## The `aluminium` module
 
-The one import every app uses. The module is **embedded in the `alu`
-binary** — there is no npm package to install and nothing resolves from disk
-at runtime. Its complete typed surface lives in
+The one import every app uses: `@able.online/aluminium`. Install and import it
+by that name only: `aluminium` on npm is a package of somebody else. The hosts
+also read `aluminium` as this module, as a convenience for existing sources
+and for `alu`, so an app under one name may use a library that imports the
+other.
+
+Under `alu` the module is **embedded in the binary** — there is no npm package
+to install and nothing resolves from disk at runtime. Its complete typed surface lives in
 [`packages/aluminium-ts/index.d.ts`](../packages/aluminium-ts/index.d.ts);
 that file is the reference. A summary:
 
@@ -256,7 +262,7 @@ and types ([`ui.js`](../packages/aluminium-ts/ui.js),
 core's schema, so their names, defaults and documentation are the core's.
 
 ```ts
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'Profile', autosave: 'profile' }, () => {
   const name = signal('');
@@ -307,7 +313,7 @@ a prop holding a view: `ui.Banner({ …, action: ui.Button(…) })`. `null`,
 `key`:
 
 ```ts
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'Names' }, () => {
   const names = signal(['Ada', 'Grace']);
@@ -339,6 +345,9 @@ fields) only a key tells which one left. Three things to know:
   the labels to change.
 * On an only child, another `key` makes another view. Use it where one `Dyn`
   shows different pages or records: `ui.Page({ key: page.get() }, …)`.
+  Always give the view of one record that record's key. Without it, a title
+  typed just before the app goes on to the next note is saved in that one: see
+  [Late events](REACTIVITY.md#late-events-which-record-they-are-for).
 
 **Handles** act on a component from outside its props:
 `handle: createHandle()` for any, with `focus()`; `ui.LogView.handle()`
@@ -362,7 +371,7 @@ the button from its visible text, or from `a11yLabel` where that is given.
 ### Lists and tables
 
 ```ts
-import { RowStore, run, signal, ui } from 'aluminium';
+import { RowStore, run, signal, ui } from '@able.online/aluminium';
 
 interface Song { id: number; title: string; artist: string }
 
@@ -398,6 +407,11 @@ does nothing: neither the signal nor `onSelect` hears of it, and what the app
 has selected stays. If the app changes the rows or the selection of that list again
 before the UI has answered, it may hear instead what the UI has left selected.
 
+A pane that shows the selected row takes the row's key as its own:
+`Dyn(() => ui.Page({ key: selected.get() ?? 'none' }, …))`. What the user did in it
+[before the selection changed](REACTIVITY.md#late-events-which-record-they-are-for)
+is then never taken for the next row's.
+
 **Change a row by replacing its object.** `row` and `cell` are called again
 only for an object that is new, or when a signal they read changes. A
 `RowStore` also knows which rows an edit touched (`update`, `splice`,
@@ -418,8 +432,8 @@ list, or `'visible'`, the default of a table. A list that builds more than
 selecting and type-to-select reach the rows that are not built.
 
 ```ts
-import { run, signal, ui } from 'aluminium';
-import type { TableSort } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
+import type { TableSort } from '@able.online/aluminium';
 
 interface Machine { name: string; cpu: number; running: boolean }
 
@@ -530,7 +544,7 @@ them, a cursor, selection and copying. The app writes frames through a
 handle, and gets what the user typed as `onInput`.
 
 ```ts
-import { capabilities, cellStyle, run, ui } from 'aluminium';
+import { capabilities, cellStyle, run, ui } from '@able.online/aluminium';
 
 const grid = ui.CellGrid.handle();
 const prompt = cellStyle({ foreground: 'green', bold: true });
@@ -602,7 +616,7 @@ record's own. Without either, what the user settled for one record while the app
 was busy goes to `onChange` of the next.
 
 ```ts
-import { run, Shape, signal, Surface, Text, ui } from 'aluminium';
+import { run, Shape, signal, Surface, Text, ui } from '@able.online/aluminium';
 
 run({ title: 'Pick' }, () => {
   const day = signal<string | null>('2026-12-24');
@@ -631,7 +645,7 @@ and takes its changes with `accessibilityRange` and `onAdjust`.
 ### Commands, menus and dialogs
 
 ```ts
-import { invokeCommand, run, saveFileDialog, showDialog, showToast, signal, TextArea, ui } from 'aluminium';
+import { invokeCommand, run, saveFileDialog, showDialog, showToast, signal, TextArea, ui } from '@able.online/aluminium';
 
 const text = signal('');
 const query = signal('');
@@ -711,7 +725,7 @@ A screen reader reads what has the focus. What changes elsewhere, such as a
 finished task or the number of results, it reads when the app says so:
 
 ```ts
-import { announce, run, signal, Surface, Text, ui } from 'aluminium';
+import { announce, run, signal, Surface, Text, ui } from '@able.online/aluminium';
 
 const status = signal('');
 
@@ -760,8 +774,8 @@ look, the default), a preset (`'macos'`, `'fluent'`, `'adwaita'`,
 derives from its few choices.
 
 ```ts
-import { designKit, run, signal, ui } from 'aluminium';
-import type { Theme } from 'aluminium';
+import { designKit, run, signal, ui } from '@able.online/aluminium';
+import type { Theme } from '@able.online/aluminium';
 
 const calm = designKit({ accent: '#0F766E', radius: 10 });
 const theme = signal<Theme>(calm);
@@ -780,7 +794,7 @@ tokens by name (`color: 'secondaryLabel'`, `gap: 'group'`), or
 ### Alerts
 
 ```ts
-import { run, showAlert, signal, ui } from 'aluminium';
+import { run, showAlert, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'List' }, () => {
   const items = signal(['One', 'Two']);
@@ -812,7 +826,7 @@ is open, and with several open it is the app's own, tied to no window. Pass
 `window` to choose one, or `window: null` for the app's own on purpose:
 
 ```ts
-import { run, showAlert, ui, useWindow } from 'aluminium';
+import { run, showAlert, ui, useWindow } from '@able.online/aluminium';
 
 run({ title: 'Export' }, () => {
   const window = useWindow();
@@ -867,7 +881,7 @@ these specifics:
   `async`:
 
   ```ts
-  import { signal, Column, Text, Button, run } from 'aluminium';
+  import { signal, Column, Text, Button, run } from '@able.online/aluminium';
 
   const status = signal('idle');
 
@@ -908,9 +922,10 @@ between the module and the QuickJS host — not public API.
 ## Module resolution
 
 Three kinds of specifier resolve; everything else fails with `only
-'aluminium' and relative './…' or '../…' imports are supported`:
+'@able.online/aluminium' and relative './…' or '../…' imports are supported`:
 
-* `'aluminium'` — the embedded built-in module. The only bare specifier.
+* `'@able.online/aluminium'` — the embedded built-in module. The only bare
+  specifier, with its short name `'aluminium'`.
   (Its own relative imports, `./ui.js`, `./reactive.js` and `./schema.js`,
   resolve to embedded modules too.)
 * `./x`, `../x` — resolved against the **importing module's** directory.
@@ -945,7 +960,7 @@ CI type-checks every example with it:
     "lib": ["ES2022"],
     "types": [],
     "paths": {
-      "aluminium": ["../packages/aluminium-ts/index.d.ts"]
+      "@able.online/aluminium": ["../packages/aluminium-ts/index.d.ts"]
     }
   },
   "include": ["*.ts", "../packages/aluminium-ts/globals.d.ts"]
@@ -954,7 +969,7 @@ CI type-checks every example with it:
 
 The load-bearing entries:
 
-* `paths` maps the `aluminium` import to the type definitions in
+* `paths` maps the `@able.online/aluminium` import to the type definitions in
   `packages/aluminium-ts/index.d.ts` (adjust the relative path for your
   project's location).
 * `types: []` — no Node globals, matching the actual runtime.
@@ -1096,7 +1111,7 @@ time is given up on every host; `dev` then waits for the next save.
 What has to live longer than the code goes into `keep`:
 
 ```ts
-import { type CellFrame, type CellInput, keep, run, ui } from 'aluminium';
+import { type CellFrame, type CellInput, keep, run, ui } from '@able.online/aluminium';
 
 /** Of './terminal/session', which is pinned: --pin 'terminal/**'. */
 declare class Session {
@@ -1141,8 +1156,8 @@ Watching is one client of the app's **dev session**; there is nothing in
 `alu dev` that a program could not do. On Node and Bun:
 
 ```js
-import { run } from '@aluminium/node'; // or '@aluminium/bun'
-import { devMode } from '@aluminium/node/dev';
+import { run } from '@able.online/aluminium-node'; // or '@able.online/aluminium-bun'
+import { devMode } from '@able.online/aluminium-node/dev';
 import { Worker } from 'node:worker_threads';
 
 const dev = devMode({ pinned: ['src/terminal/**'] });
@@ -1153,7 +1168,7 @@ process.exitCode = await run('app.ts', { dev });
 
 ```js
 // driver.js
-import { devClient } from '@aluminium/node/dev';
+import { devClient } from '@able.online/aluminium-node/dev';
 import { workerData } from 'node:worker_threads';
 
 const client = devClient(workerData);
@@ -1242,16 +1257,16 @@ look and web views.
 
 ## Node and Bun
 
-The same app file runs on Node.js and Bun, through the same `aluminium`
-package and the same core:
+The same app file runs on Node.js and Bun, through the same
+`@able.online/aluminium` package and the same core:
 
 ```sh
 node packages/aluminium-node/bin/alu-node.js run app.ts [--headless]
 bun  packages/aluminium-bun/bin/alu-bun.js  run app.ts [--headless]
 ```
 
-or from code, `import { run } from '@aluminium/node'` (or
-`'@aluminium/bun'`) and `process.exitCode = await run('app.ts')`. Exit
+or from code, `import { run } from '@able.online/aluminium-node'` (or
+`'@able.online/aluminium-bun'`) and `process.exitCode = await run('app.ts')`. Exit
 codes are those of `alu run`. Node strips the types itself (Node 22.18 or
 later; CI runs the current LTS); Bun runs TypeScript natively (1.2 or
 later). Under these hosts the app has the runtime's whole standard library
@@ -1260,8 +1275,8 @@ later). Under these hosts the app has the runtime's whole standard library
 | Host | Engine | Reaches the core through |
 |---|---|---|
 | `alu run` | QuickJS, embedded | `aluminium-js`, in-process |
-| `@aluminium/node` | Node | `aluminium-node`, a Node-API addon (napi-rs) |
-| `@aluminium/bun` | Bun | `aluminium-capi`'s C ABI over `bun:ffi` |
+| `@able.online/aluminium-node` | Node | `aluminium-node`, a Node-API addon (napi-rs) |
+| `@able.online/aluminium-bun` | Bun | `aluminium-capi`'s C ABI over `bun:ffi` |
 
 ### The worker model
 
@@ -1321,10 +1336,10 @@ node packages/aluminium-node/test/native-macos.test.mjs   # macOS, needs a displ
 
 ### Packaging
 
-`@aluminium/node` and `@aluminium/bun` are pure JavaScript. Each depends
-on `aluminium` and, optionally, on one package per platform holding its
-prebuilt library: `@aluminium/node-<key>` ships `aluminium.node`,
-`@aluminium/bun-<key>` ships the `aluminium_capi` shared library, for the
+`@able.online/aluminium-node` and `@able.online/aluminium-bun` are pure JavaScript. Each depends
+on `@able.online/aluminium` and, optionally, on one package per platform holding its
+prebuilt library: `@able.online/aluminium-node-<key>` ships `aluminium.node`,
+`@able.online/aluminium-bun-<key>` ships the `aluminium_capi` shared library, for the
 keys `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`,
 `win32-x64-msvc` and `win32-arm64-msvc`. npm installs only the package
 whose `os`, `cpu` and `libc` match. The table lives in
@@ -1381,7 +1396,7 @@ Rust-only surface with no TS equivalent: `width_percent`, and what the tree-ops 
   networking — the environment is the UI runtime, the ES standard library,
   `console` and timers. On [Node and Bun](#node-and-bun) the app has the
   runtime's own APIs.
-* **No npm under `alu run`.** Only the built-in `aluminium` module and relative file imports
+* **No npm under `alu run`.** Only the built-in `@able.online/aluminium` module and relative file imports
   resolve. Vendored single-file libraries imported relatively work; packages
   do not.
 * **No JSX.** Builder calls only.

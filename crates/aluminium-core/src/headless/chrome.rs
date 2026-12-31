@@ -67,6 +67,8 @@ pub struct WidgetChrome {
     pub backdrop: bool,
     /// A modal surface (`Prop::Modal`).
     pub modal: bool,
+    /// What the toolbar does behind it (`Prop::ModalToolbar`).
+    pub modal_toolbar: crate::protocol::ModalToolbar,
     /// A themed text field's chrome (`Prop::FieldChrome`).
     pub field_chrome: bool,
     /// A plain editor with no field box (`Prop::Borderless`).
@@ -254,6 +256,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Modal(modal) => {
             expect_kind(w, "Modal", &[WidgetKind::Surface]);
             w.chrome.modal = modal;
+        }
+        Prop::ModalToolbar(toolbar) => {
+            expect_kind(w, "ModalToolbar", &[WidgetKind::Surface]);
+            w.chrome.modal_toolbar = toolbar;
         }
         Prop::FieldChrome(chrome) => {
             expect_kind(w, "FieldChrome", &[WidgetKind::Surface]);
@@ -715,7 +721,9 @@ impl HeadlessUi {
     }
 
     /// Click a toolbar button as the user would: nothing happens for a
-    /// disabled or unknown item (the platform greys it out).
+    /// disabled or unknown item (the platform greys it out), or behind a
+    /// modal surface, where every item is unless that says otherwise
+    /// ([`Prop::ModalToolbar`]).
     pub fn click_toolbar(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
         let found = self
             .windows
@@ -723,7 +731,8 @@ impl HeadlessUi {
             .and_then(|w| w.toolbar.as_ref())
             .and_then(|t| t.items.iter().find(|i| i.id == item))
             .ok_or_else(|| format!("no toolbar item {item:?} in {window:?}"))?;
-        if !found.enabled {
+        let search = matches!(found.kind, ToolbarItemKind::Search { .. });
+        if !found.enabled || !ModalToolbar::lets_through(self.over_toolbar(window), search) {
             return Err(format!("toolbar item {item:?} is disabled"));
         }
         if found.kind != ToolbarItemKind::Button {
@@ -773,7 +782,9 @@ impl HeadlessUi {
             .and_then(|t| t.items.iter().find(|i| i.id == item))
             .expect("unknown toolbar item");
         assert!(
-            matches!(found.kind, ToolbarItemKind::Search { .. }) && found.enabled,
+            matches!(found.kind, ToolbarItemKind::Search { .. })
+                && found.enabled
+                && self.topmost_modal(window).is_none(),
             "toolbar item {item:?} is not an enabled search field"
         );
         self.windows

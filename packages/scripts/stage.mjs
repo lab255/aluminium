@@ -2,7 +2,7 @@
 // Lay out the per-platform npm packages that carry Aluminium's prebuilt
 // native libraries.
 //
-// Each host package (`@aluminium/node`, `@aluminium/bun`) depends optionally
+// Each host package (`@able.online/aluminium-node`, `@able.online/aluminium-bun`) depends optionally
 // on one package per platform in host/platform.js's PLATFORMS table, kept
 // under `packages/<host>/npm/<key>/`. Its package.json is committed (npm
 // installs only the package whose `os`, `cpu` and `libc` match); the
@@ -123,6 +123,12 @@ function option(args, name, fallback) {
   return at >= 0 ? args[at + 1] : fallback;
 }
 
+/** What a library built with the `native-driver` feature holds: it is for our own tests. */
+const TEST_DRIVER = '__driveNative';
+
+/** Whether the library `bytes` has the native test driver in it. */
+export const hasTestDriver = (bytes) => bytes.includes(TEST_DRIVER);
+
 function binaries(args) {
   const profile = option(args, '--profile', 'debug');
   const triple = option(args, '--target');
@@ -134,6 +140,7 @@ function binaries(args) {
   for (const host of HOSTS) {
     const source = join(built, cdylibName(host.stem, platform.os));
     if (!existsSync(source)) throw new Error(`${source} is missing; build it with cargo build -p ${host.stem.replace('_', '-')}`);
+    if (hasTestDriver(readFileSync(source))) throw new Error(`${source} has the native test driver in it; build it without the native-driver feature`);
     const dir = join(packagesDir, host.dir, 'npm', platform.key);
     const file = host.file(platform.os);
     copyFileSync(source, join(dir, file));

@@ -51,16 +51,16 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{
     EM_CHARFROMPOS, EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX,
-    EM_LINESCROLL, EM_POSFROMCHAR, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL, WC_EDIT,
+    EM_LINESCROLL, EM_POSFROMCHAR, EM_REPLACESEL, EM_SCROLL, EM_SETLIMITTEXT, EM_SETSEL, WC_EDIT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetParent, GetScrollInfo, GetWindowLongW, GetWindowRect,
     SendMessageW, SetWindowPos, ES_AUTOHSCROLL, GWL_STYLE, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
     SIF_RANGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
-    WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETFONT,
-    WM_SETREDRAW, WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED, WS_TABSTOP,
-    WS_VISIBLE,
+    WM_GETDLGCODE, WM_HSCROLL, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_SETFONT, WM_SETREDRAW, WM_SETTEXT, WM_VSCROLL, WS_BORDER, WS_CLIPSIBLINGS, WS_DISABLED,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 /// Every log view of one session, by widget id.
@@ -748,6 +748,19 @@ unsafe extern "system" fn log_proc(
         Rc::from_raw(ptr)
     };
     guarded(Some(&shared), || {
+        // Behind a dialog the user scrolls nothing (`set_aside.rs`).
+        if matches!(msg, WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | EM_SCROLL)
+            && !super::set_aside::in_reach(&shared, hwnd)
+        {
+            return LRESULT(0);
+        }
+        // What the backend scrolls itself it does with the logs borrowed.
+        if msg == EM_LINESCROLL
+            && shared.appliance.logs.try_borrow().is_ok()
+            && !super::set_aside::in_reach(&shared, hwnd)
+        {
+            return LRESULT(0);
+        }
         // SAFETY: standard forwarding along the subclass chain.
         let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         if panicked(&shared) {

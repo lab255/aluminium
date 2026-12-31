@@ -57,10 +57,27 @@ class View {
 }
 
 /** A session's driver, with a fresh view after every action. */
-function wrap(session) {
+export function wrap(session) {
   return {
     view: () => new View(session.command({ cmd: 'dump' })),
     act: (c) => session.act(c),
+    /** Press the row that shows `text`, and at once type `typed`, if given, in the field `id`.
+     *  The app may be quick, and that field gone: then nothing is typed. */
+    pressAndType: async (text, id, typed) => {
+      const row = new View(session.command({ cmd: 'dump' })).all('Label').find((w) => w.text === text);
+      for (const phase of ['down', 'up']) session.command({ cmd: 'pointer', id: row.id, phase, dx: 0, dy: 0 });
+      try {
+        if (typed !== undefined) session.command({ cmd: 'type', id, text: typed });
+      } catch (e) {
+        assert.match(e.message, new RegExp(`no widget #${id}$`));
+      }
+      await session.act({ cmd: 'flush' });
+    },
+    /** The accessible name of what has the focus. */
+    focused: () => {
+      const id = session.command({ cmd: 'focused' });
+      return session.command({ cmd: 'dump' }).widgets.find((w) => w.id === id)?.a11yLabel;
+    },
     click: (label) => session.act({ cmd: 'click', label }),
     clickId: (id) => session.act({ cmd: 'clickId', id }),
     type: (id, text) => session.act({ cmd: 'type', id, text }),
@@ -148,6 +165,11 @@ export const SESSIONS = {
     assert.ok(listed('Max Mustermann') && listed('Erika Mustermann') && !listed('John Doe'), ui.view().texts().join(' | '));
     await ui.press('Erika Mustermann');
     assert.equal(ui.view().labelled('First name').text, 'Erika');
+    // What is typed for one contact is never in the draft of the next.
+    await ui.pressAndType('Max Mustermann', ui.view().labelled('First name').id, 'Erik');
+    assert.equal(ui.view().labelled('First name').text, 'Max');
+    await ui.press('Erika Mustermann');
+    assert.equal(ui.view().labelled('First name').text, 'Erika');
     // The layout switches at the compact breakpoint; the state survives.
     await ui.resize(1, 400, 500);
     assert.equal(ui.view().labelled('First name').text, 'Erika');
@@ -167,6 +189,12 @@ export const SESSIONS = {
     await ui.click('Create');
     assert.equal(ui.view().byId(filter()).text, '');
     assert.ok(listed('Ada Lovelace'), ui.view().texts().join(' | '));
+    // From one contact to a new one: its fields are others, and the first has the focus.
+    await ui.press('Max Mustermann');
+    await ui.act({ cmd: 'focus', id: ui.view().labelled('Surname').id });
+    await ui.menu('File', 'New Contact');
+    assert.equal(ui.view().labelled('First name').text, '');
+    assert.equal(ui.focused(), 'First name');
   },
 
   async 'tictactoe.ts'(ui) {
@@ -218,6 +246,13 @@ export const SESSIONS = {
     const listed = (name) => ui.view().has(name);
     assert.equal(title(), 'Notes — Work', 'the title set while the window is built');
     assert.equal(selected(), 'Design review');
+    // A title typed for one note is never the next one's.
+    await ui.pressAndType('Release notes', ui.view().labelled('Title').id, 'Late');
+    assert.equal(selected(), 'Release notes');
+    assert.ok(listed('Design review') && !listed('Late'), ui.view().texts().join(' | '));
+    await ui.pressAndType('Design review');
+    assert.equal(selected(), 'Design review');
+    assert.notEqual(ui.focused(), 'Title', 'the user is in the list');
     // An edit reaches the list.
     await ui.type(ui.view().labelled('Title').id, 'Design notes');
     assert.ok(listed('Design notes') && ui.view().has('Edited just now'), ui.view().texts().join(' | '));
@@ -230,11 +265,18 @@ export const SESSIONS = {
     await ui.answer('Delete “Design notes”?', 'Delete');
     assert.ok(!listed('Design notes') && ui.view().has('Note moved to Trash'), ui.view().texts().join(' | '));
     assert.equal(selected(), 'Release notes');
+    // Who types goes on typing in the note that is there next. React's twin
+    // cannot do that yet: it has no text area, and its fields tell of no focus.
+    const twin = ui.view().all('TextArea').length === 0;
+    await ui.act({ cmd: 'focus', id: ui.view().labelled(twin ? 'New line' : 'Note').id });
     await ui.click('Undo');
     assert.equal(selected(), 'Design notes');
+    if (!twin) assert.equal(ui.focused(), 'Note');
+    await ui.act({ cmd: 'focus', id: ui.view().labelled('Title').id });
     // Not again: the user said so.
     await ui.menu('Note', 'Delete');
     assert.ok(!listed('Design notes'));
+    if (!twin) assert.equal(ui.focused(), 'Title');
     // The dialogs.
     await ui.menu('Note', 'Move to Folder…');
     await ui.click('Move');

@@ -53,6 +53,12 @@ fn a_text_from_outside_is_an_edit() {
         let mut on = covered(kind);
         let hwnd = on.hwnd();
         changes(&mut on.driver);
+        // Windows keeps no password to go back to, nor does it when one is
+        // typed over by hand.
+        let undone = match kind {
+            WidgetKind::SecureInput => "",
+            _ => "a kept text",
+        };
         for by_message in [false, true] {
             let what = format!("{kind:?}, by a message: {by_message}");
             match by_message {
@@ -63,10 +69,12 @@ fn a_text_from_outside_is_an_edit() {
             assert_eq!(on.value.get_untracked(), "spoken", "{what}");
             assert_eq!(on.text(), "spoken", "{what}");
             send(hwnd, EM_UNDO, 0, 0);
-            assert_eq!(texts(&mut on.driver), ["a kept text"], "{what}: undone");
-            assert_eq!(on.value.get_untracked(), "a kept text", "{what}");
+            assert_eq!(texts(&mut on.driver), [undone], "{what}: undone");
+            assert_eq!(on.value.get_untracked(), undone, "{what}");
         }
         // The same text is no edit, an empty one is.
+        on.order(Order::Write("a kept text"));
+        changes(&mut on.driver);
         send_text(hwnd, WM_SETTEXT, 0, "a kept text");
         assert!(texts(&mut on.driver).is_empty(), "{kind:?}: the same");
         send_text(hwnd, WM_SETTEXT, 0, "");

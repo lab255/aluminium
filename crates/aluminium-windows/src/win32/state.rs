@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{
     AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue,
-    CursorKind, Event, Figures, FontFamily, ImageFit, NativeParent, PointerButton, PointerMask,
-    Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation,
-    WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    CursorKind, Event, Figures, FontFamily, ImageFit, ModalToolbar, NativeParent, PointerButton,
+    PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind,
+    WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -212,6 +212,8 @@ pub(super) struct WidgetData {
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,
+    /// What the command bar does behind it (`Prop::ModalToolbar`).
+    pub(super) modal_toolbar: ModalToolbar,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,
@@ -475,7 +477,8 @@ pub(super) struct Shared {
     /// Above zero while a field handles `WM_KILLFOCUS`
     /// ([`Leaving`](super::dispatch::Leaving)): events only go to `pending`.
     pub(super) leaving: Cell<u32>,
-    pub(super) pending: RefCell<VecDeque<Event>>,
+    /// The events to deliver, each with when it was queued.
+    pub(super) pending: RefCell<VecDeque<(super::set_aside::Began, Event)>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -517,6 +520,11 @@ pub(super) struct Shared {
     pub(super) reported_focus: Cell<Option<WidgetId>>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// The modal surfaces that came (`set_aside.rs`).
+    pub(super) came: super::set_aside::Came,
+    /// The widget whose press the app did not hear of, as a dialog came over
+    /// it first: nor does it hear that the press is taken away.
+    pub(super) unheard_press: Cell<Option<WidgetId>>,
     /// The window with the focus that `set_aside::keep_in_reach` found in
     /// order, until the next batch.
     pub(super) focus_seen: Cell<Option<isize>>,

@@ -1,5 +1,5 @@
 // Commands, menus, toolbars, dialogs, toasts and announcements (docs/TYPESCRIPT.md,
-// "Commands, menus and dialogs"). Import them from 'aluminium'.
+// "Commands, menus and dialogs"). Import them from '@able.online/aluminium'.
 
 import type { AlertButton, AlertOptions, Child, Dynamic, Signal, WindowHandle } from './index.js';
 import type { IconName } from './ui.js';
@@ -175,6 +175,12 @@ export interface DialogOptions {
    * the user a way out. Default: `'outsideOrEscape'`.
    */
   dismissal?: 'outsideOrEscape' | 'escapeOnly' | 'explicit';
+  /**
+   * What the window's toolbar does meanwhile. With `'active'` its buttons and
+   * menus work; its search fields do not, as the keyboard stays in the
+   * dialog. Default: `'blocked'`, nothing in it reacts.
+   */
+  toolbar?: 'blocked' | 'active';
   window?: WindowHandle;
 }
 

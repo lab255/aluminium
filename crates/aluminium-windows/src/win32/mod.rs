@@ -119,6 +119,8 @@ mod tests_alert_suppression;
 #[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
+mod tests_annotations;
+#[cfg(test)]
 mod tests_announcements;
 #[cfg(test)]
 mod tests_appearance;
@@ -171,6 +173,10 @@ mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
 #[cfg(test)]
+mod tests_midway;
+#[cfg(test)]
+mod tests_midway_more;
+#[cfg(test)]
 mod tests_outside;
 #[cfg(test)]
 mod tests_pointer_cover;
@@ -194,8 +200,6 @@ mod tests_text_service;
 mod tests_tray;
 #[cfg(test)]
 mod tests_type;
-#[cfg(test)]
-mod tests_uia_client;
 #[cfg(test)]
 mod tests_web_view;
 #[cfg(test)]
@@ -426,6 +430,8 @@ impl Session {
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
             set_aside: Default::default(),
+            came: Default::default(),
+            unheard_press: Cell::new(None),
             focus_seen: Cell::new(None),
             ring_window: RefCell::new(None),
             list_focus: Cell::new(None),
@@ -757,10 +763,10 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
                 DispatchMessageW(msg);
             }
         }
-        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, modal)) =
+        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, before)) =
             (dialog, route)
         {
-            keyboard::after_dispatch(shared, root, key, modifiers, modal);
+            keyboard::after_dispatch(shared, root, key, modifiers, before);
         }
     }
     // The core is idle again: report what the message changed (focus).

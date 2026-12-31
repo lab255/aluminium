@@ -17,11 +17,22 @@
 //! the app moves it there. What the user types then goes to the dialog's
 //! first text field ([`Shared::type_into_modal`]), and Tab to its first
 //! control; without one, the key does nothing.
+//!
+//! What changes a control without its having the focus (assistive technology;
+//! the pointer in the toolbar, which no scrim is over) is refused where it
+//! arrives, as under an alert ([`Shared::refuse_change`]), and the control
+//! put back as it was. The toolbar's items are disabled as well: so AppKit
+//! shows them in a window under a sheet. A page is WebKit's, in another
+//! process, and is not refused.
 
-use aluminium_core::protocol::{Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use std::collections::HashSet;
+
+use aluminium_core::protocol::{
+    Event, Key, ModalToolbar, Modifiers, WidgetId, WidgetKind, WindowId,
+};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel};
+use objc2::{msg_send, sel, Message};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSTextField, NSTextView, NSView, NSWindow,
 };
@@ -70,6 +81,150 @@ impl Shared {
         let mut modals = self.modals.borrow_mut();
         if !modals.contains(&id) {
             modals.push(id);
+        }
+    }
+
+    /// The one rule for what the user may change now: whether a change to
+    /// `view`, or anything else done to it, is refused. It is where an alert
+    /// blocks its window, or behind a modal surface. The app's own changes,
+    /// and what was typed before the surface came, are not refused.
+    pub(super) fn refuse_change(&self, view: &NSView) -> bool {
+        let window = view.window();
+        self.refuse_input(window.clone())
+            || window.is_some_and(|window| {
+                let id = self.widget_for_responder(view);
+                self.by_the_user()
+                    && self.has_modal(&window)
+                    && id.is_none_or(|id| self.is_behind(&window, id))
+            })
+    }
+
+    /// [`refuse_change`](Self::refuse_change) for the view `sender`.
+    pub(super) fn refuse_action(&self, sender: &AnyObject) -> bool {
+        match sender.downcast_ref::<NSView>() {
+            Some(view) => self.refuse_change(view),
+            None => self.refuse_input(None),
+        }
+    }
+
+    /// [`refuse_change`](Self::refuse_change) for an item of `window`'s
+    /// toolbar (`search`: a search field).
+    pub(super) fn refuse_toolbar(&self, window: WindowId, search: bool) -> bool {
+        let window = self.native_window(window);
+        let through = |over| ModalToolbar::lets_through(over, search);
+        self.refuse_input(window.clone())
+            || window.is_some_and(|w| self.by_the_user() && !through(self.over_toolbar(&w)))
+    }
+
+    /// Whether what changes now is the user's doing: not the app's, nor what
+    /// was typed before a modal surface came.
+    fn by_the_user(&self) -> bool {
+        !self.setting_aside.get() && !self.state.borrow().applying
+    }
+
+    /// What the modal surfaces shown in `window` leave of its toolbar;
+    /// `None` when none is shown.
+    fn over_toolbar(&self, window: &NSWindow) -> Option<ModalToolbar> {
+        if !self.may_have_modal() {
+            return None;
+        }
+        let ids = self.widgets_in_order(window);
+        let st = self.state.borrow();
+        let surfaces = ids
+            .iter()
+            .filter_map(|id| match &st.widgets.get(id)?.widget {
+                NativeWidget::Surface(surface) => Some(surface),
+                _ => None,
+            });
+        let shown = surfaces.filter(|s| s.is_modal() && !s.isHiddenOrHasHiddenAncestor());
+        ModalToolbar::together(shown.map(|s| s.modal_toolbar()))
+    }
+
+    /// Whether `event` is something done to a widget that is refused, and has
+    /// changed nothing yet that would have to be put back.
+    pub(super) fn refuses(&self, event: &Event) -> bool {
+        let id = match event {
+            Event::ContextMenuRequested { id, .. }
+            | Event::RowSelectionChanged { id, .. }
+            | Event::RowSelectIntent { id, .. }
+            | Event::RowsActivated { id, .. }
+            | Event::RowMenuRequested { id, .. }
+            | Event::SortRequested { id, .. } => *id,
+            _ => return false,
+        };
+        let view = {
+            let st = self.state.borrow();
+            st.widgets.get(&id).map(|entry| entry.view().retain())
+        };
+        view.is_some_and(|view| self.refuse_change(&view))
+    }
+
+    /// Whether `window` shows a modal surface.
+    fn has_modal(&self, window: &NSWindow) -> bool {
+        self.may_have_modal() && self.topmost_modal(window).is_some()
+    }
+
+    /// Whether widget `id` of `window` is behind a modal surface.
+    fn is_behind(&self, window: &NSWindow, id: WidgetId) -> bool {
+        self.before_modal(window).contains(&self.outermost(id))
+    }
+
+    /// The widgets of `window` before its topmost modal surface in document
+    /// order, hidden ones too, but not those in a table's cells.
+    fn before_modal(&self, window: &NSWindow) -> HashSet<WidgetId> {
+        let Some(modal) = self.topmost_modal(window) else {
+            return HashSet::new();
+        };
+        let mut order = self.widgets_in_order(window);
+        order.truncate(self.position_of(&modal, &order));
+        order.into_iter().collect()
+    }
+
+    /// Widget `id`, or the table around it.
+    fn outermost(&self, id: WidgetId) -> WidgetId {
+        let mut outer = id;
+        while let Some(cell) = self.cell_around(outer) {
+            outer = cell.table;
+        }
+        outer
+    }
+
+    /// Whether a window may show a modal surface.
+    pub(super) fn may_have_modal(&self) -> bool {
+        !self.modals.borrow().is_empty()
+    }
+
+    /// Those of the widgets `ids` that no modal surface is over.
+    pub(super) fn not_covered(&self, mut ids: Vec<WidgetId>) -> Vec<WidgetId> {
+        if ids.is_empty() || !self.may_have_modal() {
+            return ids;
+        }
+        let windows: Vec<_> = {
+            let st = self.state.borrow();
+            st.windows.values().map(|w| w.window.clone()).collect()
+        };
+        let behind = windows.iter().flat_map(|w| self.before_modal(w));
+        let behind: HashSet<_> = behind.collect();
+        ids.retain(|id| !behind.contains(&self.outermost(*id)));
+        ids
+    }
+
+    /// Enable the toolbars nothing is over any more, or (`covered`) disable
+    /// what a modal surface covers of those it has come over.
+    pub(super) fn sync_toolbars_behind(&self, covered: bool) {
+        let toolbars: Vec<_> = {
+            let st = self.state.borrow();
+            let with = st.windows.values().filter_map(|w| {
+                let toolbar = w.toolbar.as_ref()?;
+                Some((w.window.clone(), toolbar.delegate.clone()))
+            });
+            with.collect()
+        };
+        for (window, delegate) in toolbars {
+            let over = self.over_toolbar(&window);
+            if over.is_some() == covered {
+                delegate.set_covered(over);
+            }
         }
     }
 
@@ -144,7 +299,9 @@ impl Shared {
                 selected: editor.map(|editor| editor.selectedRange()),
             });
         }
+        self.setting_aside.set(true);
         window.makeFirstResponder(None);
+        self.setting_aside.set(false);
     }
 
     fn give_back(&self, window: &NSWindow, aside: &SetAside) {

@@ -111,6 +111,12 @@ impl Win32TestDriver {
         Self::start(UiCore::new(app), true)
     }
 
+    /// Like [`Win32TestDriver::new`], with a core that has what an ops client
+    /// made before the start, as the bindings do.
+    pub fn from_core(core: UiCore) -> Result<Self, AluError> {
+        Self::start(core, true)
+    }
+
     /// Like [`Win32TestDriver::new`], but measure text with `measurer`. With
     /// the headless backend's `HeuristicMeasurer` the core computes the
     /// same frames as `HeadlessUi`, so native and headless snapshots can be

@@ -2232,11 +2232,20 @@ impl HeadlessUi {
 
     /// The topmost (last in document order) visible modal surface in
     /// `window`, if one is shown.
-    fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
+    pub fn topmost_modal(&self, window: WindowId) -> Option<WidgetId> {
         self.widgets_in_order(window)
             .into_iter()
             .rev()
             .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id))
+    }
+
+    /// What the modal surfaces shown in `window` leave of its toolbar;
+    /// `None` when none is shown.
+    pub fn over_toolbar(&self, window: WindowId) -> Option<crate::protocol::ModalToolbar> {
+        let shown = self.widgets_in_order(window).into_iter();
+        let modal = shown.filter(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id));
+        let choices = modal.map(|id| self.widgets[&id].chrome.modal_toolbar);
+        crate::protocol::ModalToolbar::together(choices)
     }
 
     /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]

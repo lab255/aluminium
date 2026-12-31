@@ -348,6 +348,8 @@ pub(crate) struct WidgetState {
     tab_key: aluminium_core::protocol::TextTabKey,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
+    /// What the toolbar does behind it (`Prop::ModalToolbar`).
+    modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// Images: the semantic icon shown (`Prop::Icon`) and its tint.
     icon: Option<aluminium_core::protocol::Icon>,
     icon_tint: Option<aluminium_core::protocol::Rgba>,
@@ -933,7 +935,11 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     for id in after.focus {
         focus::request(shared, id);
     }
+    // The toolbar can take the focus again before it is given back, and is
+    // insensitive once it is set aside.
+    chrome::sync_covered(shared, false);
     focus::sync(shared);
+    chrome::sync_covered(shared, true);
     for id in after.scroll {
         scroll::scroll_to_visible(shared, id);
     }

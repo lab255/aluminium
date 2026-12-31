@@ -7,8 +7,10 @@ use aluminium_core::components::content::{Cell as TableCell, Table, TableColumn}
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::Mutation;
-use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
-use aluminium_core::{Rgba, WidgetId, WidgetKind, WindowId};
+use aluminium_core::view::{
+    show_modal_overlay, ModalOverlay, ModalToolbar, OverlayHandle, OverlayPlacement,
+};
+use aluminium_core::{AlertOptions, Rgba, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -84,6 +86,14 @@ pub const CASES: &[Case] = &[
     (
         "behind_a_colour_well_opens_nothing",
         a_colour_well_opens_nothing,
+    ),
+    (
+        "behind_the_toolbar_follows_the_app",
+        the_toolbar_follows_the_app_behind_a_dialog,
+    ),
+    (
+        "behind_a_toolbar_a_dialog_leaves_alive",
+        a_toolbar_a_dialog_leaves_alive,
     ),
     (
         "behind_a_table_keeps_its_selection",
@@ -476,7 +486,7 @@ fn what_can_be_undone_stays() {
     }
 }
 
-/// The toolbar is under no scrim. Its search field takes a click, and
+/// The toolbar is under no scrim. A click on its search field gives that
 /// neither the focus nor the place of what had it.
 fn a_click_does_not_choose_what_has_the_focus_after() {
     for kind in KINDS {
@@ -536,8 +546,8 @@ fn the_app_may_choose_what_has_the_focus_after() {
     }
 }
 
-/// It has no focus behind a dialog, and no key presses it. A click does, and
-/// so does what assistive technology does in its place.
+/// It has no focus behind a dialog, and nothing presses it: no key, no click,
+/// no assistive technology. The window's own buttons stay.
 fn a_toolbar_button_is_set_aside() {
     let mut on = covered(WidgetKind::TextInput);
     let tool: gtk4::Button = on.tool();
@@ -551,18 +561,240 @@ fn a_toolbar_button_is_set_aside() {
     }
     assert_eq!(on.pressed.get(), 0, "a key");
     on.click(tool.upcast_ref());
-    assert_eq!(on.pressed.get(), 1, "a click");
+    assert_eq!(on.pressed.get(), 0, "a click");
     assert_eq!(on.focus(), None);
-    if harness::accessibility_bus_available() {
-        on.driver.a11y_press_named("Tool").expect("AT-SPI");
+    // GTK reports a press by assistive technology a while after it.
+    let press = |on: &mut Covered| {
+        let _ = on.driver.a11y_press_named("Tool");
         for _ in 0..25 {
             on.driver.pump(Duration::from_millis(20));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(on.pressed.get(), 2, "assistive technology");
-    }
+    };
+    press(&mut on);
+    // What reaches it all the same, as before it was insensitive.
+    tool.emit_clicked();
+    assert_eq!(on.pressed.get(), 0, "assistive technology");
+    assert!(!tool.is_sensitive());
+    let header = on.driver.header_bar(MAIN).expect("the header bar");
+    let close = find(&header, &|w| w.has_css_class("close")).expect("a close button");
+    assert!(close.is_sensitive());
     on.choose("Close");
-    assert_eq!(on.focus(), Some(tool.upcast()));
+    assert!(tool.is_sensitive());
+    assert_eq!(on.focus(), Some(tool.clone().upcast()));
+    on.click(tool.upcast_ref());
+    assert_eq!(on.pressed.get(), 1);
+    if harness::accessibility_bus_available() {
+        press(&mut on);
+        assert_eq!(on.pressed.get(), 2);
+    }
+}
+
+/// What the app changes in the toolbar behind a dialog shows once that is
+/// gone; the primary menu closes, and its toolbar items run nothing.
+fn the_toolbar_follows_the_app_behind_a_dialog() {
+    let (on, more, menu_too) = (signal(false), signal(false), signal(true));
+    let ran: Rc<Cell<u32>> = Rc::default();
+    let runs = ran.clone();
+    let content = || {
+        let open = Button::new("Open").on_click(|| {
+            let notice = || Text::new("Notice").into();
+            NOTICE.set(Some(show_modal_overlay(OverlayPlacement::Center, notice)));
+        });
+        Column::new().child(open).into()
+    };
+    let window = Window::new("Toolbar", content).size(400.0, 300.0);
+    let window = window.toolbar(move || {
+        let runs = runs.clone();
+        let export = ToolbarItem::button("Export").placement(ToolbarPlacement::Secondary);
+        let bar = Toolbar::new()
+            .item(ToolbarItem::button("One").enabled(on))
+            .item(ToolbarItem::button("Two").enabled(move || !on.get()));
+        let bar = match menu_too.get() {
+            true => bar.item(export.on_action(move || runs.set(runs.get() + 1))),
+            false => bar,
+        };
+        match more.get() {
+            true => bar.item(ToolbarItem::button("Three")),
+            false => bar,
+        }
+    });
+    let mut driver = GtkTestDriver::new(App::new().window(window)).expect("GTK test driver");
+    driver.pump(SETTLE);
+    let sensitive = |driver: &GtkTestDriver| {
+        let widgets = driver.toolbar_widgets(MAIN).into_iter();
+        let buttons = widgets.filter_map(|(_, w)| w?.downcast::<gtk4::Button>().ok());
+        buttons.map(|b| b.is_sensitive()).collect::<Vec<_>>()
+    };
+    assert_eq!(sensitive(&driver), [false, true]);
+    let primary = driver.primary_menu(MAIN).expect("a primary menu");
+    let export = |primary: &gtk4::MenuButton| {
+        let action = |id: u32| format!("tb.item-{id}");
+        let run = |id| WidgetExt::activate_action(primary, &action(id), None).is_ok();
+        assert!((0..50).any(run), "no action");
+    };
+    export(&primary);
+    assert_eq!(ran.get(), 1);
+    primary.popup();
+    driver.pump(SETTLE);
+    let menu = primary.popover().expect("its menu");
+    assert!(menu.is_visible());
+
+    // As by the app itself: a click would close the menu first.
+    let mut all = driver.widgets().into_iter();
+    let open = all.find(|(_, k)| *k == WidgetKind::Button).unwrap().0;
+    let open = driver.native_widget(open).unwrap();
+    let open = find(&open, &|w| w.is::<gtk4::Button>()).expect("a button");
+    let open = open.downcast::<gtk4::Button>().unwrap();
+    open.emit_clicked();
+    driver.pump(SETTLE);
+    assert!(!menu.is_visible());
+    assert!(!primary.is_sensitive());
+    export(&primary);
+    assert_eq!(ran.get(), 1);
+    on.set(true);
+    more.set(true);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(sensitive(&driver), [false; 3]);
+    for there in [false, true] {
+        menu_too.set(there);
+        driver.flush();
+        driver.pump(SETTLE);
+        assert_eq!(driver.primary_menu(MAIN).is_some(), there);
+    }
+    let primary = driver.primary_menu(MAIN).expect("a new one");
+    assert!(!primary.is_sensitive());
+    NOTICE.take().expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(sensitive(&driver), [true, false, true]);
+    assert!(primary.is_sensitive());
+    export(&primary);
+    assert_eq!(ran.get(), 2);
+
+    // The focus does not come back to what the app has disabled.
+    let widgets = driver.toolbar_widgets(MAIN).into_iter();
+    let mut buttons = widgets.filter_map(|(_, w)| w?.downcast::<gtk4::Button>().ok());
+    let one = buttons.next().expect("a button");
+    assert!(one.grab_focus());
+    driver.pump(SETTLE);
+    open.emit_clicked();
+    driver.pump(SETTLE);
+    on.set(false);
+    driver.flush();
+    NOTICE.take().expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    let focus = driver
+        .window(MAIN)
+        .and_then(|w| gtk4::prelude::RootExt::focus(&w));
+    assert_eq!(focus, None);
+}
+
+/// Behind a dialog that says so, the toolbar's buttons and the primary menu
+/// work. The search field stays as behind any other, and a second dialog that
+/// says nothing covers it all.
+fn a_toolbar_a_dialog_leaves_alive() {
+    let ran: Rc<RefCell<Vec<&str>>> = Rc::default();
+    let logs = ran.clone();
+    let content = || {
+        let open = Button::new("Open").on_click(|| {
+            let inside = || {
+                let another = Button::new("Another").on_click(|| {
+                    let notice = || Text::new("Notice").into();
+                    NOTICE.set(Some(show_modal_overlay(OverlayPlacement::Center, notice)));
+                });
+                let ask =
+                    Button::new("Ask").on_click(|| show_alert(AlertOptions::new("Sure?"), |_| ()));
+                Column::new().child(another).child(ask).into()
+            };
+            ModalOverlay::new(OverlayPlacement::Center, inside)
+                .toolbar(ModalToolbar::Active)
+                .show();
+        });
+        Column::new().child(open).into()
+    };
+    let window = Window::new("Toolbar", content).size(400.0, 300.0);
+    let window = window.toolbar(move || {
+        let run = |name: &'static str| {
+            let logs = logs.clone();
+            move || logs.borrow_mut().push(name)
+        };
+        let export = ToolbarItem::button("Export").placement(ToolbarPlacement::Secondary);
+        let pin = ToolbarItem::button("Pin").checked(|| false);
+        Toolbar::new()
+            .item(ToolbarItem::button("Delete").on_action(run("delete")))
+            .item(pin.on_action(run("pin")))
+            .item(ToolbarItem::button("Off").enabled(|| false))
+            .item(ToolbarItem::search("Find").on_change(|_| ()))
+            .item(export.on_action(run("export")))
+    });
+    let mut driver = GtkTestDriver::new(App::new().window(window)).expect("GTK test driver");
+    driver.pump(SETTLE);
+    let widgets: Vec<_> = driver.toolbar_widgets(MAIN).into_iter().collect();
+    let shown: Vec<_> = widgets.into_iter().filter_map(|(_, w)| w).collect();
+    let primary = driver.primary_menu(MAIN).expect("a primary menu");
+    let sensitive = || {
+        let all = shown.iter().map(|w| w.is_sensitive());
+        all.chain([primary.is_sensitive()]).collect::<Vec<_>>()
+    };
+    let find_field = shown
+        .iter()
+        .find_map(|w| w.downcast_ref::<gtk4::SearchEntry>());
+    let find_field = find_field.expect("a search field").clone();
+    let press = |driver: &mut GtkTestDriver, name: &str| {
+        let mut all = driver.widgets().into_iter();
+        let is = |(id, kind): &(WidgetId, WidgetKind)| {
+            let text = driver.snapshot(*id).and_then(|s| s.text);
+            *kind == WidgetKind::Button && text.as_deref() == Some(name)
+        };
+        let id = all.find(is).expect("the button").0;
+        let button = driver.native_widget(id).unwrap();
+        let button = find(&button, &|w| w.is::<gtk4::Button>()).expect("a button");
+        button.downcast::<gtk4::Button>().unwrap().emit_clicked();
+        driver.pump(SETTLE);
+    };
+    let act = |driver: &mut GtkTestDriver| {
+        for widget in &shown[..2] {
+            widget
+                .downcast_ref::<gtk4::Button>()
+                .unwrap()
+                .emit_clicked();
+            driver.pump(SETTLE);
+        }
+        let action = |id: u32| format!("tb.item-{id}");
+        let run = |id| WidgetExt::activate_action(&primary, &action(id), None).is_ok();
+        assert!((0..50).any(run), "no action");
+        driver.pump(SETTLE);
+        ran.take()
+    };
+    let all = ["delete", "pin", "export"];
+    press(&mut driver, "Open");
+    assert_eq!(sensitive(), [true, true, false, false, true]);
+    assert_eq!(act(&mut driver), all);
+    find_field.grab_focus();
+    driver.pump(SETTLE);
+    let focus = driver
+        .window(MAIN)
+        .and_then(|w| gtk4::prelude::RootExt::focus(&w));
+    assert!(focus.is_none_or(|w| !w.is_ancestor(&find_field)));
+    press(&mut driver, "Another");
+    assert_eq!(sensitive(), [false; 5]);
+    assert_eq!(act(&mut driver), [""; 0]);
+    NOTICE.take().expect("the notice").close();
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(sensitive(), [true, true, false, false, true]);
+    assert_eq!(act(&mut driver), all);
+    // The dialog's choice is not the alert's.
+    press(&mut driver, "Ask");
+    let asked = driver.alerts();
+    assert_eq!(asked.len(), 1, "the alert is up");
+    assert_eq!(act(&mut driver), [""; 0]);
+    driver.respond_to_alert(asked[0].0, Some(0)).expect("OK");
+    driver.pump(SETTLE);
+    assert_eq!(act(&mut driver), all);
 }
 
 /// Neither needs the focus.

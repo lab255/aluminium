@@ -6,8 +6,8 @@ use std::rc::Rc;
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
-    NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId,
-    WidgetKind,
+    ModalToolbar, NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign,
+    Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -18,6 +18,7 @@ use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
 use super::order::place;
 use super::pointer::hover_prop_changed;
+use super::set_aside::Began;
 use super::state::{
     A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
 };
@@ -375,6 +376,7 @@ pub(super) fn create_widget(
                 button_role: ButtonRole::Normal,
                 button_style: ButtonStyle::Bordered,
                 modal: false,
+                modal_toolbar: ModalToolbar::default(),
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -1230,6 +1232,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
+        Prop::ModalToolbar(toolbar) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.modal_toolbar = toolbar;
+            }
+        }
         // A clickable surface (a themed button) takes one too
         // (`surface_key_equivalents`).
         Prop::KeyEquivalent(shortcut) => {
@@ -1391,15 +1398,19 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
     // SAFETY: plain query on a live control.
     let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as u32;
     let (start, end) = clamp_selection(start, end, len);
-    // SAFETY: EM_SETSEL raises no EN_CHANGE.
+    select_text(shared, hwnd, start as usize, end as usize);
+}
+
+/// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
+pub(super) fn select_text(shared: &Shared, hwnd: HWND, start: usize, end: usize) {
+    shared.suppress.set(shared.suppress.get() + 1);
+    // SAFETY: a plain message to a live control. EM_SETSEL raises no
+    // EN_CHANGE.
     unsafe {
-        SendMessageW(
-            hwnd,
-            EM_SETSEL,
-            Some(WPARAM(start as usize)),
-            Some(LPARAM(end as isize)),
-        );
+        let (start, end) = (WPARAM(start), LPARAM(end as isize));
+        SendMessageW(hwnd, EM_SETSEL, Some(start), Some(end));
     }
+    shared.suppress.set(shared.suppress.get() - 1);
 }
 
 /// `top` composited over an opaque `under`.
@@ -2103,7 +2114,13 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
 /// value already is (at a bound) emits nothing, matching the reference
 /// backend's `spin`.
 pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+    let began = Began::now(shared);
     commit_number_edit(shared, id);
+    // The app may have opened a dialog at that: what was typed is all.
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
+    if !hwnd.is_some_and(|hwnd| super::procs::usable(hwnd) && began.goes_on(shared, hwnd)) {
+        return;
+    }
     let stepped = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {

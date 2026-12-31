@@ -19,7 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use aluminium_core::protocol::{
-    AccessibilityRange, AccessibilityRole, CornerRadii, Event, PointerMask, Prop, Shadow, WidgetId,
+    AccessibilityRange, AccessibilityRole, CornerRadii, Event, ModalToolbar, PointerMask, Prop,
+    Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -237,6 +238,8 @@ pub(super) struct SurfaceViewIvars {
     /// `Modal`: while this is the window's topmost visible modal surface,
     /// keys stay inside it (`keyboard.rs`).
     modal: Cell<bool>,
+    /// What the toolbar does behind it (`ModalToolbar`).
+    modal_toolbar: Cell<ModalToolbar>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -635,6 +638,7 @@ impl SurfaceView {
             role_border_width: Cell::new(false),
             role_border_color: Cell::new(false),
             modal: Cell::new(false),
+            modal_toolbar: Cell::default(),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -828,7 +832,7 @@ impl SurfaceView {
         let (Some(value), Some(shared)) = (value, self.ivars().shared.upgrade()) else {
             return false;
         };
-        if shared.refuse_input(self.window()) {
+        if shared.refuse_change(self) {
             return false;
         }
         shared.dispatch(Event::AccessibilityAdjusted {
@@ -1249,6 +1253,15 @@ impl SurfaceView {
         self.ivars().modal.get()
     }
 
+    /// `ModalToolbar`.
+    pub(super) fn set_modal_toolbar(&self, toolbar: ModalToolbar) {
+        self.ivars().modal_toolbar.set(toolbar);
+    }
+
+    pub(super) fn modal_toolbar(&self) -> ModalToolbar {
+        self.ivars().modal_toolbar.get()
+    }
+
     /// The label set on the surface (`AccessibilityLabel`), without the
     /// name `accessibilityLabel` makes up for an unlabelled clickable
     /// surface from the text inside it.
@@ -1304,7 +1317,7 @@ impl SurfaceView {
             return;
         }
         if let Some(shared) = self.ivars().shared.upgrade() {
-            if shared.refuse_input(self.window()) {
+            if shared.refuse_change(self) {
                 return;
             }
             shared.dispatch(Event::Clicked {

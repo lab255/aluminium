@@ -1,0 +1,351 @@
+# React
+
+`@able.online/aluminium-react` lets you write an Aluminium app with React: function
+components, hooks, context, Suspense, and the npm libraries built on them.
+It is React itself (19.3), with a renderer that shows Aluminium's components
+where `react-dom` shows HTML elements. There is no DOM and no CSS.
+
+```tsx
+import { useState } from 'react';
+import { Button, Page, run, Text } from '@able.online/aluminium-react';
+
+function Counter() {
+  const [count, setCount] = useState(0);
+  return (
+    <Page>
+      <Text role="largeTitle">{count}</Text>
+      <Button label="Add" onInvoke={() => setCount((c) => c + 1)} />
+    </Page>
+  );
+}
+
+run({ title: 'Counter', width: 320, height: 220 }, <Counter />);
+```
+
+The [signals API](TYPESCRIPT.md) stays as it is, and needs less time and
+memory. Take React if you know it, or want the libraries that come with it.
+An app uses one of the two for its views.
+
+## Getting started
+
+The package is not on npm yet: use it from this repository.
+
+```sh
+npm ci --prefix packages/aluminium-react
+cargo build -p aluminium-node -p aluminium-capi   # the core, for Node and Bun
+```
+
+The versions of `react`, `react-reconciler` and `scheduler` are pinned
+exactly, because a renderer uses parts of React that change between minor
+releases. An app depends on the `react` version that is this package's peer.
+
+**On Bun** a `.tsx` file runs as it is:
+
+```sh
+cd packages/aluminium-react
+bun ../aluminium-bun/bin/alu-bun.js run examples/counter.tsx
+```
+
+**On Node** it has to be compiled first. Node strips types but does not read
+JSX, so running a `.tsx` file ends with `Unknown file extension ".tsx"`. Any
+compiler will do; the examples use `tsc`:
+
+```sh
+npm run build:examples      # examples/*.tsx to dist/*.js
+node ../aluminium-node/bin/alu-node.js run dist/counter.js
+```
+
+The compiler options that matter, for the editor too:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
+    "strict": true
+  }
+}
+```
+
+`--headless` builds the window and checks it without showing it, as
+[elsewhere](TYPESCRIPT.md#headless-mode). `alu run`, which has no npm packages,
+does not run React yet.
+
+The examples are in `packages/aluminium-react/examples`, each the twin of one
+in `examples/`: `counter.tsx`, `temperature.tsx` (a form) and
+`showcase-notes.tsx` (a whole app: commands, toolbar, dialogs, alerts, toasts).
+
+## Windows
+
+`run(options, element)` declares a window, at the top level of the entry file.
+Call it once for each window the app starts with. The options are those of
+[the signals API](TYPESCRIPT.md#the-aluminium-module): size, commands,
+toolbar, theme. It gives the window's root: `root.render(<Other />)` shows
+something else, and throws once the window is closed.
+
+The options are outside of any component. What changes in them is a closure
+over a signal, or a signal; a component reads the same signal with `useSignal`:
+
+```tsx
+import { Button, run, signal, useSignal } from '@able.online/aluminium-react';
+
+const count = signal(0);
+const add = () => count.update((c) => c + 1);
+
+function Add() {
+  return <Button label={`Add to ${useSignal(count)}`} onInvoke={add} />;
+}
+
+run({
+  title: 'Counter',
+  commands: {
+    groups: [{ group: { title: 'Count' }, items: [{ id: 'count.add', title: 'Add', shortcut: 'primary+=', onInvoke: add }] }],
+  },
+}, <Add />);
+```
+
+One option is React's own. `updates` says when a state change that no handler
+made (a timer, an answer from a server) is rendered:
+
+* `'sync'`, the default: in the turn it is made in, as with signals;
+* `'react'`: when React's scheduler has time, as in `react-dom`.
+
+A change made in a handler is rendered before the next event in both, and
+`startTransition` always gives way to the user. The choice is the app's: once
+one window asks for `'react'`, it holds for all.
+
+`<StrictMode>` works as in `react-dom`, which means that effects are set up
+twice at first. Put it outermost, around the element that `run` gets.
+
+## Components
+
+Every component of [`ui`](TYPESCRIPT.md#components-ui) is here under its name,
+with the same props, but for those listed under
+[What comes later](#what-comes-later). Import them; there are no string
+elements such as `<button>`.
+
+* **Children** are what a container shows: `<VStack>`, `<Page>`, `<Form>`. A
+  string or number among them is a `Text`. In a `<Text>`, children are its
+  text: `<Text>Count: {n}</Text>`. It has one style, so it takes strings and
+  numbers only, not elements: put two `Text`s in an `HStack`.
+* **Slots** of a component with several are props:
+  `<StatusBar leading={<Text>Ready</Text>} />`. One that shows a single view
+  refuses two; put them in a `VStack`. `<Suspense>` and `<Activity>` work there
+  too: the one that is not hidden shows. (If several are not, one shows and the
+  error is reported.) What is hidden keeps its state and
+  values, but in such a slot its native controls are made anew when it comes
+  back, so a caret, a scroll position and the undo history are lost. Put the
+  `<Suspense>` in a `VStack` in the slot to keep those.
+* **A prop takes a value, not a closure.** React renders again when something
+  changes. A signal is taken for any prop but a slot, and then updates that prop
+  without a render.
+* **A wrong prop, child or slot throws while React renders**, before the window
+  changes. An error boundary catches it; without one the window is left empty and
+  the error is reported.
+* **A ref** gives the component's handle: `focus()`, and for some kinds more
+  (`append` of a `LogView`, `reload` of a `WebView`). `autoFocus` gives the
+  component the keyboard when it is first shown.
+  Once the component is gone, a call on a handle that the app still has does
+  nothing.
+
+### Inputs
+
+As in `react-dom`, an input is controlled or left alone.
+
+```tsx
+import { useState } from 'react';
+import { Checkbox, Field, Form, Section, TextInput } from '@able.online/aluminium-react';
+
+export function Profile() {
+  const [name, setName] = useState('');
+  return (
+    <Form>
+      <Section>
+        {/* Controlled: it shows what the state says. */}
+        <Field label="Name"><TextInput text={name} onInput={(t) => setName(t.toUpperCase())} /></Field>
+        {/* Left alone: only its first value is given. */}
+        <Field label="Notes"><TextInput defaultText="None" onInput={(t) => console.log(t)} /></Field>
+        <Checkbox label="Remember me" defaultChecked />
+      </Section>
+    </Form>
+  );
+}
+```
+
+* With the value given (`text`, `checked`, `on`, `selected`, `value`, …) the
+  control shows that value after every event. If the handler does not take what
+  the user did, or there is none, the control goes back.
+* With `default…` instead, it keeps what the user did. That is a first value: it
+  counts when the component is made. To give one later, change it or take it
+  away does nothing.
+* When the value given is taken away, the control keeps what it shows, and from
+  then on that is the user's.
+* With a signal given, it writes into that signal.
+
+The app runs beside the window, not in it, so the user can type while a handler
+still runs. Nothing typed is lost by that: a text written in answer to an older
+edit does not replace a newer one, and the handler then hears of the newer
+one. While an input method composes, the answer waits for its end.
+
+What the app sets later is its newest state, and is shown: where work that began
+with an older edit ends after a newer one, compare or cancel it in the app
+before you set its result.
+
+### Keys and records
+
+A key tells React which child is which, and so which native control stays, with
+its focus and text. Two rules matter more here than in a browser.
+
+**Give a component that shows one record that record's key.** This holds for
+a component by itself too, not only for one in a list:
+
+```tsx
+<Editor key={note.id} note={note} />
+```
+
+Without the key, React uses the same component for the next record. Its
+`useState` still holds the draft of the one before. And as the app hears of
+events a little after they happen, **a late event of the old record can reach
+the new one**: the user types into note A, the app switches to note B before it
+hears of that, and B's handler is called with A's text. Aluminium does not
+guard against it yet, here or in the signals API. A rule for that is
+planned; the key is right with it too. With the key, the old
+component's late events find nothing and are dropped.
+
+After an `await`, act on the record that was asked about (`note.id` from
+before it), not on what is selected by then.
+
+**React compares keys as text**: `key={42}` and `key="42"` are the same. In the
+signals API they are two. If records of two kinds share a list, put the kind in
+the key: ``key={`folder-${id}`}``.
+
+### Themes
+
+`<ThemeScope theme={…}>` gives what is directly in it, and all that holds, a
+theme of its own. It adds no view. A string directly in it is themed too; the
+bare string that a component of yours returns is not: return a `<Text>`.
+
+### Dialogs and portals
+
+A `<Dialog>` is open for as long as it is rendered:
+
+```tsx
+import { useState } from 'react';
+import { Button, Dialog, showToast, TextInput, VStack } from '@able.online/aluminium-react';
+
+export function NewFolder() {
+  const [asking, setAsking] = useState(false);
+  const [name, setName] = useState('');
+  const close = (action: number | null) => {
+    setAsking(false);
+    if (action === 0) showToast(`Created ${name}`);
+  };
+  return (
+    <VStack>
+      <Button label="New Folder…" onInvoke={() => setAsking(true)} />
+      {asking && (
+        <Dialog
+          title="New Folder"
+          actions={[{ title: 'Create', role: 'default' }, { title: 'Cancel', role: 'cancel' }]}
+          onClose={close}
+        >
+          <TextInput autoFocus a11yLabel="Name" text={name} onInput={setName} />
+        </Dialog>
+      )}
+    </VStack>
+  );
+}
+```
+
+`onClose` gets the index of the button, or `null` where the user closed it
+another way. The title and the buttons are those it opens with.
+
+`createPortal(children, handle)` shows children in another component, given
+that component's handle, and `createPortal(children, { in: handle, slot: 'leading' })`
+in one of its slots. Hooks and context come from where the portal is rendered.
+
+`showAlert`, `showToast` and `announce` are functions, as in the
+[signals API](TYPESCRIPT.md#alerts). Call them in handlers and effects, not
+while rendering.
+
+## Hooks
+
+| Hook | Gives |
+|---|---|
+| `useSignal(signal)` | the value of a signal or `computed`, as it changes |
+| `useWindow()` | the window: `setTitle`, `setAppearance`, `focus`, and what `showAlert` takes as `window` |
+| `useWindowSize()` | `{ width, height }` of its content |
+| `useBreakpoint()` | `'compact'`, `'medium'` or `'expanded'`; renders again only when that changes |
+| `useAppearance()` | `'light'` or `'dark'` |
+
+React's own come from `react`. `flushSync(f)` is this package's: it runs `f`
+and renders what that changes before it returns.
+
+## What of npm works
+
+What needs only React works. The tests run Jotai, Zustand and TanStack Query
+as they are on npm.
+
+What needs `react-dom` or a browser does not: component libraries that render
+HTML (MUI, Radix), CSS-in-JS, routers that use the address bar, drag-and-drop
+and animation libraries that measure elements, form libraries that read inputs
+through refs. Most form and router libraries have a part without DOM (controlled
+fields, a memory router), and that part has what it needs here; we have not
+tested any.
+
+The app runs in a worker, with the APIs of Node or Bun: `fetch`, `fs`, timers.
+There is no `window` and no `document`.
+
+## What comes later
+
+* **Lists, tables, the sidebar's list and the cell grid** (`List`, `Table`,
+  `Sidebar`, `CellGrid`). Until then map records to components with keys. That
+  does for tens of rows; every one of them is a component and a view.
+* **A text area, images and shapes.** In the signals API these are builders
+  (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
+  component here yet.
+* **`alu run`**, and with it apps in one file without Node or Bun.
+* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API.
+* **Speed.** A change costs more time and memory than with signals. It has been
+  measured, and will be worked on. One thing to avoid until then, in both APIs:
+  many children that come or go one by one in a component that is shown. Each
+  of them renders that component again in the core. Where records are loaded,
+  put them in a container that comes with them:
+  `{notes && <VStack>{notes.map(…)}</VStack>}`.
+
+## How it works
+
+React renders in the app's worker. At the end of a turn the renderer sends what
+changed to the core as one batch of the ops that the signals API sends too
+([BINDINGS.md](BINDINGS.md)). Each component's props are checked by the
+`@able.online/aluminium` package while React renders, so a render that throws, or that React
+drops, changes nothing on screen.
+
+If the core refuses an op of a batch, only that op is missing. That is a fault
+of ours or of the host, not of a component, so no error boundary sees it. The
+package reports the error, and the renderer makes it good, once:
+
+* Mostly the core can say which component the op was for. That one gets all its
+  values and its place again, and keeps what the user typed, its caret and its
+  scroll position. If it is not there it is made again, with all that is in it.
+* If nobody can say it, or a component that is gone is still there, all that is in
+  that window or dialog is made anew from what React has. State, effects and refs
+  stay. Carets, scroll positions and what the user did in controls that are left
+  alone go. This is reported as an error of its own.
+
+If that is refused as well, the error that is reported says so, for a component
+with its name and the op's. The renderer tries again when that component, or
+something in that window, next changes: a child that comes or goes counts. Until
+then it may show something old.
+
+If the op was a part of the record that a widget shows (the items of a `Select`,
+say), the widget does nothing for the user until its whole record has arrived;
+the package sends that again
+([When an op is refused](BINDINGS.md#when-an-op-is-refused)).
+
+In `packages/aluminium-react`, `ui.js` and `ui.d.ts` are generated from the
+core's list of components (`cargo test -p aluminium-capi --test generated`).
+`npm run typecheck`, `npm run test:node` and `npm run test:bun` run its tests;
+they need the core built as above.

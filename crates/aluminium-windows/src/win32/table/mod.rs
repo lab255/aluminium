@@ -758,6 +758,6 @@ fn drag_ended(shared: &Shared, id: WidgetId) -> Option<aluminium_core::protocol:
 /// would come when the backend knows the slider no more, or not at all.
 pub(super) fn slider_goes(shared: &Shared, id: WidgetId) {
     if let Some(event) = drag_ended(shared, id) {
-        shared.pending.borrow_mut().push_back(event);
+        super::dispatch::push(shared, event);
     }
 }

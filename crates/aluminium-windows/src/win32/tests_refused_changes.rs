@@ -25,11 +25,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Controls::EM_REPLACESEL;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, TBM_SETPOS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, SendMessageW, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_ERR, CB_GETCURSEL,
-    CB_GETDROPPEDSTATE, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN, OBJID_CLIENT, WM_CHAR,
-    WM_COMMAND, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PASTE, WM_SETTEXT,
+    GetParent, GetWindowRect, SendMessageW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, CBN_SELCHANGE,
+    CB_ERR, CB_GETCURSEL, CB_GETDROPPEDSTATE, CB_SELECTSTRING, CB_SETCURSEL, CB_SHOWDROPDOWN,
+    OBJID_CLIENT, WM_CHAR, WM_COMMAND, WM_DEADCHAR, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEWHEEL, WM_PASTE, WM_SETTEXT, WM_VSCROLL,
 };
 
 pub(super) fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -209,10 +210,7 @@ fn a_field_takes_no_text() {
         write();
         changes(&mut on.driver);
         assert!(!on.text().contains("app"), "{kind:?}: {}", on.text());
-        if kind != WidgetKind::TextArea {
-            // A multi-line `EDIT` tells nobody of a `WM_SETTEXT`.
-            assert_eq!(on.value.get_untracked(), on.text(), "{kind:?}");
-        }
+        assert_eq!(on.value.get_untracked(), on.text(), "{kind:?}");
     }
 }
 
@@ -310,7 +308,7 @@ fn a_typed_number_is_taken_and_no_other() {
 }
 
 /// The up-down `up` asks its parent for one step.
-fn spin(up: HWND) {
+pub(super) fn spin(up: HWND) {
     use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
     use windows::Win32::UI::WindowsAndMessaging::WM_NOTIFY;
     let asked = NMUPDOWN {
@@ -366,6 +364,11 @@ fn native_controls_take_no_message() {
             let _ = unsafe { accessible(hwnd).accDoDefaultAction(&VARIANT::from(0i32)) };
         };
         under.refused(&format!("{kind:?}: MSAA"), toggle, shown);
+        let check = move |_: &mut Win32TestDriver| {
+            let other = 1 - send(hwnd, BM_GETCHECK, 0, 0);
+            send(hwnd, BM_SETCHECK, other as usize, 0);
+        };
+        under.refused(&format!("{kind:?}: BM_SETCHECK"), check, shown);
     }
     let group = nth(&under.driver, WidgetKind::RadioGroup, 0);
     let rows = {
@@ -374,6 +377,12 @@ fn native_controls_take_no_message() {
     };
     let (left, right) = (rows[0], rows[1]);
     under.refused("a radio button", click(right), move |_| {
+        send(left, BM_GETCHECK, 0, 0).to_string()
+    });
+    let check = move |_: &mut Win32TestDriver| {
+        send(left, BM_SETCHECK, 1, 0);
+    };
+    under.refused("a radio button: BM_SETCHECK", check, move |_| {
         send(left, BM_GETCHECK, 0, 0).to_string()
     });
     let combo = under.hwnd(WidgetKind::Select, 0);
@@ -410,16 +419,19 @@ fn native_controls_take_no_message() {
     assert_eq!(chosen(&mut under.driver), "1 0");
     under.close();
     let slider = under.hwnd(WidgetKind::Slider, 0);
+    let at = move |_: &mut Win32TestDriver| send(slider, super::TBM_GETPOS, 0, 0).to_string();
     let slide = move |_: &mut Win32TestDriver| {
-        use windows::Win32::UI::Controls::TBM_SETPOS;
         send(slider, TBM_SETPOS, 1, super::SLIDER_TICKS as isize);
         // SAFETY: a plain query of a live window.
         let parent = unsafe { GetParent(slider) }.unwrap();
         send(parent, WM_HSCROLL, 4, slider.0 as isize);
     };
-    under.refused("a slider", slide, move |_| {
-        send(slider, super::TBM_GETPOS, 0, 0).to_string()
-    });
+    under.refused("a slider", slide, at);
+    // With nobody told.
+    let slide = move |_: &mut Win32TestDriver| {
+        send(slider, TBM_SETPOS, 1, 0);
+    };
+    under.refused("TBM_SETPOS", slide, at);
 }
 
 /// The drawn controls, whose accessible objects are the backend's: a press, a
@@ -565,10 +577,12 @@ fn a_cell_grid_takes_nothing() {
         format!("{:?}", said.borrow())
     });
     assert_eq!(heard.take(), ["x"]);
-    let select = move |_: &mut Win32TestDriver| {
+    let select = move |driver: &mut Win32TestDriver| {
+        let covered = !driver.session().shared.state.borrow().modals.is_empty();
         let text: IUIAutomationTextPattern = pattern(&element(hwnd, None), UIA_TextPatternId);
         // SAFETY: plain calls on live objects.
-        let _ = unsafe { text.DocumentRange().unwrap().Select() };
+        let done = unsafe { text.DocumentRange().unwrap().Select() };
+        assert_eq!(done.is_err(), covered, "the client is told: {done:?}");
     };
     under.refused("a selection", select, move |driver| {
         format!("{:?}", driver.cells(grid).unwrap().selection)
@@ -587,6 +601,236 @@ fn a_cell_grid_takes_nothing() {
             under.close();
         }
     }
+    let accent = move |_: &mut Win32TestDriver| {
+        send(hwnd, WM_DEADCHAR, '^' as usize, 1);
+    };
+    under.refused("a dead key", accent, move |driver| {
+        format!("{:?}", driver.cells_marked_text(grid).unwrap())
+    });
+}
+
+/// Nothing scrolls behind the dialog, by the wheel over it or by UI Automation.
+#[test]
+fn nothing_scrolls_behind_a_dialog() {
+    let _serial = serial();
+    let kinds = [
+        WidgetKind::Table,
+        WidgetKind::Scroll,
+        WidgetKind::TextArea,
+        WidgetKind::CellGrid,
+    ];
+    for kind in kinds {
+        let handle = CellGridHandle::new();
+        let grid = handle.clone();
+        let mut under = under(move || match kind {
+            WidgetKind::Table => Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                .label("Rows")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    TableCell::text(format!("Row {i}"))
+                }))
+                .into(),
+            WidgetKind::Scroll => {
+                let row = |c: Column, i| c.child(Text::new(format!("Row {i}")));
+                Scroll::new((0..60).fold(Column::new(), row))
+                    .height(200.0)
+                    .into()
+            }
+            WidgetKind::TextArea => TextArea::new()
+                .bind(signal("a line\n".repeat(80)))
+                .height(200.0)
+                .into(),
+            _ => {
+                let size = GridSize::Fixed {
+                    columns: 20,
+                    rows: 10,
+                };
+                CellGrid::new(&grid).size(size).into()
+            }
+        });
+        super::driver_front::bring_to_front(under.driver.window_hwnd(W).unwrap());
+        if kind == WidgetKind::CellGrid {
+            let mut line = 0;
+            handle.update(|f| super::cell_grid::tests::write_lines(f, &mut line, 300));
+        }
+        under.driver.pump(SETTLE);
+        let id = nth(&under.driver, kind, 0);
+        let hwnd = under.driver.hwnd(id).unwrap();
+        let root = under.driver.window_hwnd(W).unwrap();
+        // A text area has no scroll bar of Windows', and so no Scroll pattern.
+        let text = kind == WidgetKind::TextArea;
+        let percent = move |_: &mut Win32TestDriver| {
+            if text {
+                let first = windows::Win32::UI::Controls::EM_GETFIRSTVISIBLELINE;
+                return send(hwnd, first, 0, 0).to_string();
+            }
+            let scroll: IUIAutomationScrollPattern =
+                pattern(&element(hwnd, None), UIA_ScrollPatternId);
+            // SAFETY: a plain property of a live object.
+            let at = unsafe { scroll.CurrentVerticalScrollPercent() }.unwrap();
+            format!("{at:.2}")
+        };
+        let client = move |_: &mut Win32TestDriver| {
+            if text {
+                send(hwnd, windows::Win32::UI::Controls::EM_LINESCROLL, 0, 9);
+                return;
+            }
+            let scroll: IUIAutomationScrollPattern =
+                pattern(&element(hwnd, None), UIA_ScrollPatternId);
+            // SAFETY: plain calls on a live object.
+            unsafe {
+                let _ = scroll.SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0);
+                let _ = scroll.Scroll(ScrollAmount_NoAmount, ScrollAmount_SmallDecrement);
+            }
+        };
+        under.refused(&format!("{kind:?}: UI Automation"), client, percent);
+        let wheel = move |_: &mut Win32TestDriver| {
+            let mut r = windows::Win32::Foundation::RECT::default();
+            // SAFETY: a plain query of a live window.
+            unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+            let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            // By the window, and focused, or under the pointer, itself.
+            for to in [root, hwnd] {
+                let lparam = (y << 16 | x & 0xffff) as isize;
+                send(to, WM_MOUSEWHEEL, 240 << 16, lparam);
+            }
+        };
+        under.refused(&format!("{kind:?}: the wheel"), wheel, percent);
+        if matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea) {
+            let page = move |_: &mut Win32TestDriver| {
+                send(hwnd, WM_VSCROLL, 2, 0); // SB_PAGEUP
+            };
+            client(&mut under.driver);
+            under.refused(&format!("{kind:?}: WM_VSCROLL"), page, percent);
+        }
+    }
+}
+
+/// The wheel over a dialog scrolls what is in the dialog, not what it is over.
+#[test]
+fn the_wheel_scrolls_in_the_dialog() {
+    let _serial = serial();
+    let rows = |n: u32| {
+        let row = |c: Column, i| c.child(Text::new(format!("A row {i}")));
+        (0..n).fold(Column::new(), row)
+    };
+    for kind in [WidgetKind::Table, WidgetKind::CellGrid, WidgetKind::Scroll] {
+        let handle = CellGridHandle::new();
+        let grid = handle.clone();
+        let mut driver = start(window(move || {
+            let shown = Cell::new(false);
+            interval(10, move || {
+                if !shown.replace(true) {
+                    let content = move || Scroll::new(rows(60)).height(200.0).width(200.0).into();
+                    std::mem::forget(show_modal_overlay(OverlayPlacement::Center, content));
+                }
+            })
+            .detach();
+            match kind {
+                WidgetKind::Table => Table::new(|| (0..200u32).collect(), |i: &u32| *i)
+                    .label("Rows")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        TableCell::text(format!("Row {i}"))
+                    }))
+                    .into(),
+                WidgetKind::Scroll => Scroll::new(rows(60)).into(),
+                _ => {
+                    let size = GridSize::Fixed {
+                        columns: 40,
+                        rows: 20,
+                    };
+                    CellGrid::new(&grid).size(size).into()
+                }
+            }
+        }));
+        let root = driver.window_hwnd(W).unwrap();
+        super::driver_front::bring_to_front(root);
+        super::tests_drawn_menus::until(&mut driver, "a dialog", |driver| {
+            !driver.session().shared.state.borrow().modals.is_empty()
+        });
+        if kind == WidgetKind::CellGrid {
+            let mut line = 0;
+            handle.update(|f| super::cell_grid::tests::write_lines(f, &mut line, 300));
+        }
+        driver.run_for(Duration::from_millis(100));
+        let shared = driver.session().shared.clone();
+        let inner = {
+            let st = shared.state.borrow();
+            let scrolls = (st.widgets.iter()).filter(|(_, w)| w.kind == WidgetKind::Scroll);
+            let mut inner = scrolls
+                .map(|(id, _)| WidgetId(*id))
+                .filter(|id| !super::keyboard::behind_modal(&st, *id));
+            inner.next().expect("the dialog's")
+        };
+        let hwnd = driver.hwnd(inner).unwrap();
+        let mut r = windows::Win32::Foundation::RECT::default();
+        // SAFETY: a plain query of a live window.
+        unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+        let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let down = (-240i16 as u16 as usize) << 16;
+        send(root, WM_MOUSEWHEEL, down, (y << 16 | x & 0xffff) as isize);
+        let (offset, ..) = super::frames::snapshot_scroll(&shared, inner).unwrap();
+        assert!(offset > 0, "over {kind:?}");
+    }
+}
+
+/// A log view behind a dialog stays where the reader left it.
+#[test]
+fn a_log_view_behind_a_dialog_stays() {
+    let _serial = serial();
+    let handle = LogHandle::new();
+    let log = handle.clone();
+    let mut under = under(move || LogView::new(&log).height(200.0).into());
+    let lines: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    handle.append(lines);
+    under.driver.run_for(Duration::from_millis(300));
+    let id = nth(&under.driver, WidgetKind::LogView, 0);
+    let shared = under.driver.session().shared.clone();
+    let hwnd = super::log_view::hwnd(&shared, id).unwrap();
+    let line = windows::Win32::UI::Controls::EM_LINESCROLL;
+    for (msg, how, by) in [
+        (WM_VSCROLL, 2, 0),
+        (WM_MOUSEWHEEL, 240 << 16, 0),
+        (line, 0, -5),
+    ] {
+        let shared = shared.clone();
+        let top =
+            move |_: &mut Win32TestDriver| format!("{:?}", super::log_view::top_line(&shared, id));
+        let scroll = move |_: &mut Win32TestDriver| {
+            send(hwnd, msg, how, by);
+        };
+        under.refused(&format!("{msg:#x}"), scroll, top);
+    }
+    // What the backend scrolls itself it does.
+    send(hwnd, WM_VSCROLL, 7, 0); // SB_BOTTOM
+    under.driver.run_for(Duration::from_millis(50));
+    assert_eq!(super::log_view::shows_end(&shared, id), Some(true));
+    under.show();
+    handle.append("more\n".repeat(20));
+    under.driver.run_for(Duration::from_millis(300));
+    assert_eq!(super::log_view::shows_end(&shared, id), Some(true));
+}
+
+/// A combo box that is disabled takes no choice from outside, with no dialog;
+/// the app's it does.
+#[test]
+fn a_disabled_select_takes_no_message() {
+    let _serial = serial();
+    let (size, enabled) = (signal(0usize), signal(false));
+    let mut under = under(move || {
+        Select::new(["Small", "Medium", "Large"])
+            .bind(size)
+            .enabled(enabled)
+            .into()
+    });
+    let combo = under.hwnd(WidgetKind::Select, 0);
+    assert_eq!(send(combo, CB_SETCURSEL, 2, 0), CB_ERR as isize);
+    assert_eq!(send(combo, CB_GETCURSEL, 0, 0), 0);
+    under.driver.core().handle().setter(&size).set(1);
+    under.driver.pump(SETTLE);
+    assert_eq!(send(combo, CB_GETCURSEL, 0, 0), 1);
+    under.driver.core().handle().setter(&enabled).set(true);
+    under.driver.pump(SETTLE);
+    assert_eq!(send(combo, CB_SETCURSEL, 2, 0), 2);
 }
 
 /// With the state borrowed it cannot be told what a dialog is over: then
@@ -598,12 +842,16 @@ fn what_cannot_be_told_is_refused() {
         let rows = (0..40).fold(Column::new(), |c, i| c.child(Text::new(format!("Row {i}"))));
         Column::new()
             .child(TextInput::new())
+            .child(Checkbox::new("Check"))
+            .child(Select::new(["Small", "Medium"]))
             .child(Scroll::new(rows).height(120.0))
             .into()
     });
     let shared = under.driver.session().shared.clone();
     let scroll = nth(&under.driver, WidgetKind::Scroll, 0);
     let field = under.hwnd(WidgetKind::TextInput, 0);
+    let check = under.hwnd(WidgetKind::Checkbox, 0);
+    let combo = under.hwnd(WidgetKind::Select, 0);
     let all = || {
         let thumb = !super::overlay_scroll::covered(&shared, scroll);
         let change = super::set_aside::may_change(&shared, field);
@@ -614,6 +862,10 @@ fn what_cannot_be_told_is_refused() {
     {
         let _held = shared.state.borrow_mut();
         assert_eq!(all(), [false; 3]);
+        send(check, BM_SETCHECK, 1, 0);
+        assert_eq!(send(check, BM_GETCHECK, 0, 0), 0);
+        assert_eq!(send(combo, CB_SETCURSEL, 1, 0), CB_ERR as isize);
+        assert_eq!(send(combo, CB_GETCURSEL, 0, 0), 0);
     }
     under.show();
     assert_eq!(all(), [false; 3]);

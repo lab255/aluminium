@@ -10,7 +10,7 @@
 // Run natively:            cargo run -p alu -- run examples/counter.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/counter.ts --headless
 
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 // The count is the app's: the window and the menu bar both use it. A signal
 // is a reactive value: reading it inside a closure subscribes that closure,

@@ -3,6 +3,7 @@
 //! session and checks what the user would see. CI also starts each one
 //! with `alu run --headless`; this goes past the first frame.
 
+use aluminium_capi::driver::command;
 use aluminium_core::headless::FakeWidget;
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptUi};
@@ -75,6 +76,37 @@ fn point_at(ui: &mut ScriptUi, label: &str) {
 
 fn menu(ui: &mut ScriptUi, path: &[&str]) {
     drive(ui, json!({ "cmd": "menu", "path": path }));
+}
+
+/// Press the row that shows `text`, which another widget may show too.
+fn press_row(ui: &mut ScriptUi, text: &str) {
+    let labels = all(ui, WidgetKind::Label);
+    let row = labels
+        .iter()
+        .find(|(_, w)| w.text == text)
+        .expect("a row")
+        .0;
+    for phase in ["down", "up"] {
+        let press = json!({ "cmd": "pointer", "id": row.0, "phase": phase, "dx": 0, "dy": 0 });
+        command(ui.driver(), &press).expect("a press");
+    }
+}
+
+/// Press the row that shows `row`, and at once type `text` in `field`. This
+/// app is told of the press at once, so that field may be gone.
+fn press_then_type(ui: &mut ScriptUi, row: &str, field: WidgetId, text: &str) {
+    press_row(ui, row);
+    let typed = json!({ "cmd": "type", "id": field.0, "text": text });
+    if let Err(e) = command(ui.driver(), &typed) {
+        assert_eq!(e.to_string(), format!("no widget #{}", field.0));
+    }
+    ui.settle();
+}
+
+/// The accessible name of what has the focus.
+fn focused(ui: &mut ScriptUi) -> Option<String> {
+    let id = ui.driver().focused()?;
+    ui.widget(id).a11y_label.clone()
 }
 
 fn answer(ui: &mut ScriptUi, title: &str, button: &str) {
@@ -172,6 +204,12 @@ fn crud() {
     assert!(!ui.has_text("John Doe"), "{:?}", ui.texts());
     point_at(&mut ui, "Erika Mustermann");
     assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Erika");
+    // What is typed for one contact is never in the draft of the next.
+    let field = labelled(&ui, "First name");
+    press_then_type(&mut ui, "Max Mustermann", field, "Erik");
+    assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Max");
+    point_at(&mut ui, "Erika Mustermann");
+    assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Erika");
     // The layout switches at the compact breakpoint; the state survives.
     ui.resize(WindowId(1), 400.0, 500.0);
     assert_eq!(ui.widget(labelled(&ui, "First name")).text, "Erika");
@@ -191,6 +229,12 @@ fn crud() {
     press(&mut ui, "Create");
     assert_eq!(ui.widget(filter(&ui)).text, "");
     assert!(ui.has_text("Ada Lovelace"), "{:?}", ui.texts());
+    // From one contact to a new one: its fields are others, and the first has the focus.
+    point_at(&mut ui, "Max Mustermann");
+    drive(&mut ui, json!({ "cmd": "focus", "label": "Surname" }));
+    menu(&mut ui, &["File", "New Contact"]);
+    assert_eq!(ui.widget(labelled(&ui, "First name")).text, "");
+    assert_eq!(focused(&mut ui).as_deref(), Some("First name"));
     no_errors(&errors);
 }
 
@@ -261,6 +305,16 @@ fn notes() {
     // Set while the window is built.
     assert_eq!(title(&ui), "Notes — Work");
     assert_eq!(selected(&ui), "Design review");
+    // A title typed for one note is never the next one's.
+    let field = labelled(&ui, "Title");
+    press_then_type(&mut ui, "Release notes", field, "Late");
+    assert_eq!(selected(&ui), "Release notes");
+    assert!(ui.has_text("Design review") && !ui.has_text("Late"));
+    press_row(&mut ui, "Design review");
+    ui.settle();
+    assert_eq!(selected(&ui), "Design review");
+    let at = focused(&mut ui);
+    assert_ne!(at.as_deref(), Some("Title"), "the user is in the list");
     // An edit reaches the list.
     let field = labelled(&ui, "Title");
     ui.type_text(field, "Design notes");
@@ -277,11 +331,16 @@ fn notes() {
     answer(&mut ui, "Delete “Design notes”?", "Delete");
     assert!(!ui.has_text("Design notes") && ui.has_text("Note moved to Trash"));
     assert_eq!(selected(&ui), "Release notes");
+    // Who types goes on typing in the note that is there next.
+    drive(&mut ui, json!({ "cmd": "focus", "label": "Note" }));
     press(&mut ui, "Undo");
     assert_eq!(selected(&ui), "Design notes");
+    assert_eq!(focused(&mut ui).as_deref(), Some("Note"));
+    drive(&mut ui, json!({ "cmd": "focus", "label": "Title" }));
     // Not again: the user said so.
     menu(&mut ui, &["Note", "Delete"]);
     assert!(!ui.has_text("Design notes"), "{:?}", ui.texts());
+    assert_eq!(focused(&mut ui).as_deref(), Some("Title"));
     // The dialogs.
     menu(&mut ui, &["Note", "Move to Folder…"]);
     press(&mut ui, "Move");
