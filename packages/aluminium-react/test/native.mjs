@@ -1,7 +1,8 @@
 // An app in a real window, on AppKit, GTK or Win32: a text is typed in it and a
 // button pressed, through the backend's test driver. First the example of the
 // signals API, then its React twin: what fails in both is no fault of React.
-// Then a React list, whose rows change while the views in them are used. Then each
+// Then a React list, whose rows change while the views in them are used, and a text
+// area whose text the app answers, beside an image and a shape. Then each
 // example runs once as `alu-node run` runs it, in the backend's own loop.
 //
 //   cargo build -p aluminium-node --features native-driver --target-dir <dir>
@@ -139,6 +140,25 @@ async function rows(entry) {
   }
 }
 
+/** A text area shows what the app makes of an edit, and stays the same control. */
+async function views(entry) {
+  const s = await openEntry(inWindow, entry);
+  try {
+    const area = (text) => wait(s, `the text area shows "${text}"`, ({ widgets }) => widgets.find((w) => w.kind === 'TextArea' && w.text === text));
+    const { id: window } = await wait(s, 'the window opens', ({ windows }) => windows.find((w) => w.open && w.title === 'Views'));
+    const { id } = await area('first');
+    for (const [typed, answer] of [['one', 'ONE'], ['two words', 'TWO WORDS']]) {
+      s.command({ cmd: 'type', id, text: typed });
+      assert.equal((await area(answer)).id, id);
+    }
+    s.command({ cmd: 'close', window });
+    await wait(s, 'the window closes', ({ windows }) => windows.length === 0);
+    assert.equal(s.errors, 0, 'errors of the app');
+  } finally {
+    await s.close();
+  }
+}
+
 /** As a user starts it, in the library of the package. */
 function start(entry) {
   const env = { ...plain, ALUMINIUM_SMOKE_MS: '1500' };
@@ -150,7 +170,8 @@ function start(entry) {
 let failed = 0;
 let ran = 0;
 const list = { 'React list': new URL('./apps/native-rows.mjs', import.meta.url) };
-for (const [how, run, entries] of [['is typed in and pressed', drive, examples], ['keeps what is in its rows', rows, list], ['runs until it is told to quit', start, examples]]) {
+const area = { 'React text area': new URL('./apps/native-views.mjs', import.meta.url) };
+for (const [how, run, entries] of [['is typed in and pressed', drive, examples], ['keeps what is in its rows', rows, list], ['is typed in and answered', views, area], ['runs until it is told to quit', start, examples]]) {
   for (const [api, entry] of Object.entries(entries)) {
     ran++;
     const began = performance.now();

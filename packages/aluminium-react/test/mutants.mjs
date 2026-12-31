@@ -42,6 +42,14 @@ const mutants = {
   'a refused selection stays': [LISTS, '      } finally {\n        this.settle();\n', '      } finally {\n', 'rows', 'a selection that the app says'],
   'the selection of the last render is not written': [LISTS, '      this.now = selected;\n    }\n    this.settle();', '      this.now = selected;\n    }', 'rows', 'a selection that the app says'],
   'the handler of the first render hears of a selection': [LISTS, '    latest.current = props;\n', '', 'rows', 'a selection that the app says'],
+  'an unset prop of a plain view stays': [SEAM, "const prop = value === 'Null' ? m.view.spec.props.get(name).unset : value;", "const prop = value === 'Null' ? null : value;", 'parity', 'each prop of each kind'],
+  'one that cannot be unset is not made anew': [SEAM, 'return [...old.values.keys()].every((name) => view.values.has(name) || old.spec.props.get(name).unset !== null);', 'return true;', 'parity', 'each prop of each kind'],
+  'a shape with a handler asks for nothing': [SEAM, "    given: (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } }),\n", '', 'views', 'a shape tells of presses'],
+  'a press comes as it is on the wire': [SEAM, '    value = pointerEvent(payload);\n', '', 'views', 'a shape tells of presses'],
+  'an image without a picture is taken': [SEAM, "if ((props.src === undefined) === (props.symbol === undefined)) throw", 'if (false) throw', 'views', 'what they do not take'],
+  'a prop that is null is given to the builder': [SEAM, 'if (value === null && unset[0] !== null) throw', 'if (false) throw', 'views', 'what they do not take'],
+  'an edit of a text area is not numbered': [SEAM, "    editor: name === 'TextArea',", '    editor: false,', 'traces', 'is shown, in a text area'],
+  'a text area is no two-way control': [SEAM, "const reportedBy = prop === 'text' ? 'TextChanged' : null;", 'const reportedBy = null;', 'inputs', 'in a text area'],
   'a first value that comes later counts': [LISTS, 'signal(valueOf(kind, this.kept(kind)))', 'signal(props[defaultOf(kind)] ?? valueOf(kind, this.kept(kind)))', 'rows', 'from any way to say'],
   'a first value is given on': [LISTS, '    delete given[defaultOf(name)];\n', '', 'rows', 'from any way to say'],
   'a key without a row is handed on': [LISTS, 'now.says?.filter(isRow)', 'now.says?.filter(() => true)', 'selection', 'one of an array'],
@@ -156,6 +164,7 @@ const run = (at, file, words) =>
 
 const words = process.argv.slice(2).join(' ');
 const queue = Object.entries(mutants).filter(([name]) => name.includes(words));
+if (queue.length === 0) throw new Error(`no fault here has "${words}" in its name`);
 let bad = 0;
 async function worker(_, n) {
   const at = copy(`copy${n}`);

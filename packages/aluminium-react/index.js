@@ -2,12 +2,16 @@
 import { Children, createContext, createElement, Fragment, StrictMode, use, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as aluminium from '@able.online/aluminium';
 import { createScope, effect, untrack } from '@able.online/aluminium/reactive.js';
-import { ThemeContext } from './host.js';
+import { host, ThemeContext } from './host.js';
 import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Root, slotOf } from './renderer.js';
 import { Text } from './ui.js';
 
 export * from './ui.js';
 export { List, Sidebar } from './rows.js';
+/** Builders in the `@able.online/aluminium` package, and components here (views.d.ts). */
+export const TextArea = host('TextArea');
+export const Image = host('Image');
+export const Shape = host('Shape');
 export { flushSync } from './renderer.js';
 export {
   announce,

@@ -265,18 +265,18 @@ export const SESSIONS = {
     await ui.answer('Delete “Design notes”?', 'Delete');
     assert.ok(!listed('Design notes') && ui.view().has('Note moved to Trash'), ui.view().texts().join(' | '));
     assert.equal(selected(), 'Release notes');
-    // Who types goes on typing in the note that is there next. React's twin
-    // cannot do that yet: it has no text area, and its fields tell of no focus.
-    const twin = ui.view().all('TextArea').length === 0;
-    await ui.act({ cmd: 'focus', id: ui.view().labelled(twin ? 'New line' : 'Note').id });
+    // Who types goes on typing in the note that is there next. The title of
+    // React's twin is a `ui` component, which tells of no focus.
+    const tells = ui.view().labelled('Title').fontSize === 17;
+    await ui.act({ cmd: 'focus', id: ui.view().labelled('Note').id });
     await ui.click('Undo');
     assert.equal(selected(), 'Design notes');
-    if (!twin) assert.equal(ui.focused(), 'Note');
+    assert.equal(ui.focused(), 'Note');
     await ui.act({ cmd: 'focus', id: ui.view().labelled('Title').id });
     // Not again: the user said so.
     await ui.menu('Note', 'Delete');
     assert.ok(!listed('Design notes'));
-    if (!twin) assert.equal(ui.focused(), 'Title');
+    if (tells) assert.equal(ui.focused(), 'Title');
     // The dialogs.
     await ui.menu('Note', 'Move to Folder…');
     await ui.click('Move');
