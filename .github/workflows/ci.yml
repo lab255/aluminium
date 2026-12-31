@@ -166,7 +166,10 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.oses) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # About 16 minutes, and 27 without any cache, with the tests' dependencies
+    # built too (then up to 4 to save it all). Main has more room: a job that
+    # runs out of time saves no cache, so the next would be as slow.
+    timeout-minutes: ${{ github.ref == 'refs/heads/main' && 75 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
