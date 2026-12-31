@@ -633,6 +633,8 @@ pub(super) struct Held {
     down: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, Rc<Input>)>>,
     /// What the event GTK is delivering is of.
     current: RefCell<Option<Rc<Input>>>,
+    /// That event, if there is one, is the press of a key.
+    pressing: Cell<bool>,
     /// The buttons whose click by a key is still to come, and is over: each
     /// with the control it belongs to.
     clicking: RefCell<Vec<(gtk4::Widget, gtk4::Button)>>,
@@ -691,7 +693,21 @@ fn begin_event(shared: &Rc<Shared>, window: &gtk4::Widget, event: &gdk::Event) {
                 input
             })
         }
-        T::ButtonRelease | T::TouchEnd | T::TouchCancel | T::TouchUpdate | T::KeyRelease => {
+        T::KeyRelease => {
+            // All that its presses began, wherever the focus was, is let go,
+            // in the app's other windows too.
+            let focus = window.root().and_then(|root| root.focus());
+            let mut down = held.down.borrow_mut();
+            let (of_it, others): (Vec<_>, Vec<_>) =
+                down.drain(..).partition(|(_, input)| input.is_of(event));
+            *down = others;
+            let mut its: Vec<_> = of_it.into_iter().filter(|(of, _)| here(of)).collect();
+            let focused = its
+                .iter()
+                .position(|(_, input)| input.around().next() == focus);
+            (!its.is_empty()).then(|| its.swap_remove(focused.unwrap_or(0)).1)
+        }
+        T::ButtonRelease | T::TouchEnd | T::TouchCancel | T::TouchUpdate => {
             let mut down = held.down.borrow_mut();
             let at = down
                 .iter()
@@ -736,6 +752,7 @@ fn begin_event(shared: &Rc<Shared>, window: &gtk4::Widget, event: &gdk::Event) {
     };
     let clear = current.is_some();
     held.current.replace(current);
+    held.pressing.set(kind == T::KeyPress);
     if clear {
         // Before anything else has its turn: assistive technology is not the
         // user's finger.
@@ -779,10 +796,13 @@ impl Held {
     /// over.
     pub(super) fn is_over(&self, widget: &gtk4::Widget) -> bool {
         let current = self.current.borrow();
-        let current = current.as_ref().filter(|input| input.is_over());
+        let current = current.as_ref().filter(|input| input.is_on(widget));
+        // A click that is still to come is not the one another key causes at
+        // once. (As that key is let go, GTK may give the first its click.)
+        let anew = self.pressing.get() && current.is_some_and(|input| !input.is_over());
         self.ending.get()
-            || current.is_some_and(|input| input.around().any(|on| on == *widget))
-            || self.clicking.borrow().iter().any(|(of, _)| of == widget)
+            || current.is_some_and(|input| input.is_over())
+            || !anew && self.clicking.borrow().iter().any(|(of, _)| of == widget)
     }
 
     /// What is over and may still change its control, which `refuse.rs` then

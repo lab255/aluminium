@@ -941,11 +941,16 @@ impl AluColorWell {
         }
     }
 
+    /// Whether the last press is one that a modal surface has ended.
+    fn has_ended(&self) -> bool {
+        self.ivars().over.get() == Some(PRESSES.get())
+    }
+
     /// Whether the colour the panel has now is of a drag that is over: until
     /// another press, or once the button is up and the drag's last event done.
     fn is_over(&self) -> bool {
         use NSEventType as T;
-        if self.ivars().over.get() != Some(PRESSES.get()) {
+        if !self.has_ended() {
             return false;
         }
         let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
@@ -1030,7 +1035,9 @@ impl AluColorWell {
                 return timer.invalidate();
             };
             let goes_on = well.in_drag() && !well.release_was_lost();
-            if well.ivars().over.get().is_some() {
+            // (Of an earlier press, it is nothing to wait for: what is queued
+            // may be of the next one.)
+            if well.has_ended() {
                 // The app may have its last events still to come.
                 if goes_on || well.has_to_come(DRAG) {
                     return;
@@ -1165,7 +1172,7 @@ impl AluColorWell {
             self.press_panel(true);
         }
         // (The last colour of a drag that is over comes before its release.)
-        let over = self.ivars().over.get().is_some();
+        let over = self.has_ended();
         self.ivars().held.set(!committed || over);
         NSColorPanel::sharedColorPanel(self.mtm()).setColor(&super::color::srgb(color));
         self.ivars().held.set(!committed);

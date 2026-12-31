@@ -22,6 +22,18 @@ use std::time::Duration;
 
 pub const CASES: &[Case] = &[
     (
+        "behind_again_a_key_let_go_elsewhere_is_so_at_once",
+        a_key_let_go_elsewhere_is_so_at_once,
+    ),
+    (
+        "behind_again_another_key_clicks_meanwhile",
+        another_key_clicks_meanwhile,
+    ),
+    (
+        "behind_again_a_key_let_go_is_let_go_everywhere",
+        a_key_let_go_is_let_go_everywhere,
+    ),
+    (
         "behind_again_a_step_after_the_number_it_took",
         a_step_after_the_number_it_took,
     ),
@@ -773,6 +785,97 @@ fn a_held_key_does_not_click_after() {
     }
 }
 
+/// Space holds a button as a dialog comes and goes, and Return presses the
+/// button before Space would have: that is one click, and Space's none, also
+/// where GTK gives Space its click because a third key is let go.
+fn another_key_clicks_meanwhile() {
+    // (Space clicks after a quarter of a second, which a slow machine needs.)
+    let came = (0..10).any(|_| return_clicks_before_space());
+    assert!(came, "Space's click was always due first");
+}
+
+/// Whether Return, and the third key, came in time.
+fn return_clicks_before_space() -> bool {
+    let clicks = Rc::new(Cell::new(0));
+    let clicked = clicks.clone();
+    let mut driver = boot(move || {
+        let clicked = clicked.clone();
+        let press = Button::new("Press").on_click(move || clicked.set(clicked.get() + 1));
+        let open = Button::new("Open").on_click(flash);
+        Column::new().child(open).child(press).into()
+    });
+    let open = native(&driver, WidgetKind::Button);
+    let open = open.downcast::<gtk4::Button>().expect("a button");
+    let press = driver.native_widget(nth(&driver, WidgetKind::Button, 1));
+    let press = press.expect("its widget");
+    press.child_focus(gtk4::DirectionType::TabForward);
+    driver.pump(STEP);
+    driver.hold_key(Key::Space, true).unwrap();
+    open.emit_clicked();
+    press.child_focus(gtk4::DirectionType::TabForward);
+    assert!(FLASHED.get(), "no dialog");
+    let waits = || press.has_css_class("keyboard-activating");
+    let let_go = |driver: &mut GtkTestDriver| {
+        driver.hold_key(Key::Space, false).unwrap();
+        false
+    };
+    driver.hold_key(Key::Enter, true).unwrap();
+    if !waits() {
+        driver.hold_key(Key::Enter, false).unwrap();
+        return let_go(&mut driver);
+    }
+    assert_eq!(clicks.get(), 1, "Return's");
+    driver.hold_key(Key::Enter, false).unwrap();
+    driver.hold_key(Key::F(7), true).unwrap();
+    let in_time = waits();
+    driver.hold_key(Key::F(7), false).unwrap();
+    if !in_time {
+        return let_go(&mut driver);
+    }
+    assert!(!waits(), "GTK's click is still to come");
+    assert_eq!(clicks.get(), 1, "as another key is let go");
+    // Long enough for Space to repeat.
+    driver.run_for(Duration::from_millis(1500));
+    driver.hold_key(Key::Space, false).unwrap();
+    driver.run_for(SETTLE);
+    assert_eq!(clicks.get(), 1, "Space's");
+    true
+}
+
+/// A key that steps a number is held as the focus goes to another field, and
+/// a repeat has a dialog come and go there. Let go, it is let go for both.
+fn a_key_let_go_is_let_go_everywhere() {
+    let heard: Heard<f64> = Rc::default();
+    let hears = heard.clone();
+    let mut driver = boot(move || {
+        let (hears, number) = (hears.clone(), signal(1.0f64));
+        let first = NumberInput::new(0.0, 100.0).step(1.0);
+        let field = NumberInput::new(0.0, 100.0).step(1.0);
+        let field = field.value(move || number.get()).on_change(move |v| {
+            hears.borrow_mut().push(v);
+            number.set(v);
+            flash();
+        });
+        Column::new().child(first).child(field).into()
+    });
+    let fields = [0, 1].map(|n| nth(&driver, WidgetKind::NumberInput, n));
+    driver.perform(fields[0], NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.hold_key(Key::ArrowUp, true).unwrap();
+    driver.pump(STEP);
+    driver.perform(fields[1], NativeAction::Focus);
+    assert!(heard.borrow().is_empty());
+    // Long enough for the key to repeat.
+    driver.run_for(Duration::from_millis(1500));
+    assert_eq!(*heard.borrow(), [2.0]);
+    came(&mut driver, true);
+    driver.hold_key(Key::ArrowUp, false).unwrap();
+    driver.pump(SETTLE);
+    driver.key_press(MAIN, Key::ArrowUp, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*heard.borrow(), [2.0, 3.0]);
+}
+
 /// The key that steps a number is held, and its first step has a dialog come
 /// and go. The app sets another number then: the key's repeats leave that.
 fn a_held_step_leaves_what_the_app_sets() {
@@ -811,9 +914,16 @@ fn a_held_step_leaves_what_the_app_sets() {
     assert_eq!(*heard.borrow(), [2.0, 51.0]);
 }
 
-/// A key is let go in another window, where the first hears nothing of it.
-/// Pressed there again, it is another press.
+/// A key is let go in another window, also one the backend knows nothing of,
+/// where the first hears nothing of it. Pressed there again, it is another
+/// press.
 fn a_key_let_go_elsewhere_is_forgotten() {
+    for of_the_app in [true, false] {
+        let_go_elsewhere(of_the_app);
+    }
+}
+
+fn let_go_elsewhere(of_the_app: bool) {
     let clicks = Rc::new(Cell::new(0));
     let clicked = clicks.clone();
     let content = move || {
@@ -840,9 +950,18 @@ fn a_key_let_go_elsewhere_is_forgotten() {
     open.emit_clicked();
     driver.pump(STEP);
     assert!(FLASHED.get(), "no dialog");
-    go_to(&mut driver, WindowId(2));
+    let stranger = gtk4::Window::new();
+    stranger.set_default_size(200, 100);
+    match of_the_app {
+        true => go_to(&mut driver, WindowId(2)),
+        false => {
+            stranger.present();
+            driver.run_for(SETTLE);
+        }
+    }
     assert!(!window.is_active(), "it is active still");
     driver.hold_key(Key::Space, false).unwrap();
+    stranger.destroy();
     go_to(&mut driver, MAIN);
     assert!(window.is_active(), "it is not active");
     assert_eq!(clicks.get(), 0);
@@ -850,6 +969,51 @@ fn a_key_let_go_elsewhere_is_forgotten() {
     driver.key_press(MAIN, Key::Space, Modifiers::NONE);
     driver.run_for(SETTLE);
     assert_eq!(clicks.get(), 1);
+}
+
+/// The key that steps a number, and is over since, is let go in the app's
+/// other window, and the first is active again at once: the key is not down.
+fn a_key_let_go_elsewhere_is_so_at_once() {
+    let heard: Heard<f64> = Rc::default();
+    let hears = heard.clone();
+    let content = move || {
+        let (hears, number) = (hears.clone(), signal(1.0f64));
+        let field = NumberInput::new(0.0, 100.0).step(1.0);
+        let field = field.value(move || number.get()).on_change(move |v| {
+            hears.borrow_mut().push(v);
+            number.set(v);
+            flash();
+        });
+        field.into()
+    };
+    let app = App::new().window(Window::new("Behind", content).size(300.0, 200.0));
+    let other = Window::new("Other", || Text::new("Other").into()).size(200.0, 100.0);
+    let mut driver = boot_app(app.window(other));
+    let field = native(&driver, WidgetKind::NumberInput);
+    let window = field.root().and_downcast::<gtk4::Window>().unwrap();
+    let go_to = |driver: &mut GtkTestDriver, to: WindowId| {
+        driver.apply_mutations(vec![Mutation::FocusWindow { window: to }]);
+        let since = std::time::Instant::now();
+        while window.is_active() != (to == MAIN) {
+            assert!(since.elapsed() < Duration::from_secs(5), "{to:?}");
+            driver.run_for(Duration::from_millis(2));
+        }
+    };
+    go_to(&mut driver, MAIN);
+    let id = nth(&driver, WidgetKind::NumberInput, 0);
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.hold_key(Key::ArrowUp, true).unwrap();
+    driver.pump(STEP);
+    assert_eq!(*heard.borrow(), [2.0]);
+    came(&mut driver, true);
+    go_to(&mut driver, WindowId(2));
+    driver.hold_key(Key::ArrowUp, false).unwrap();
+    go_to(&mut driver, MAIN);
+    driver.hold_key(Key::ArrowUp, true).unwrap();
+    driver.hold_key(Key::ArrowUp, false).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*heard.borrow(), [2.0, 3.0]);
 }
 
 /// A dialog that comes while a toolbar's button is held ends that, but not if
