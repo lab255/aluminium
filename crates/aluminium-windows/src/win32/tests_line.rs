@@ -1641,7 +1641,7 @@ impl Run {
     /// Queue what the user did, all of it before the core hears any.
     fn queue(&self, events: impl IntoIterator<Item = Event>) {
         for event in events {
-            super::dispatch::push(&self.session.shared, event);
+            self.content.shell.emit(event);
         }
     }
 
