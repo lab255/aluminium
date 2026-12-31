@@ -97,7 +97,7 @@ test('a component in a row keeps its state while the row is on screen: sorted, e
     assert.deepEqual(cells(s), ['n1: 0', 'n2: 2', 'n3: 0', 'n4: 0']);
     await did(s);
     await s.app('set', { items: renamed(FOUR, 2, 'X') });
-    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else: the core asks for the view again');
+    assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0'], 'the row says something else');
     await s.app('set', { row: 'other' });
     assert.deepEqual(cells(s), ['X: 2', 'n1: 0', 'n3: 0', 'n4: 0']);
     await timer(s);
@@ -120,6 +120,23 @@ test('a field in a row keeps the keyboard and what is typed while its row change
   assert.deepEqual(s.command({ cmd: 'editing' }), before);
   assert.equal(before.text, 'typed');
   await sound(s);
+});
+
+test('a row that changes keeps its native controls, and what is typed there without the keyboard', async () => {
+  for (const buildRows of ['all', 'visible']) {
+    const s = await rows({ accessory: 'field', buildRows });
+    await s.act({ cmd: 'type', label: 'field 2', text: 'typed' });
+    await s.act({ cmd: 'focus', label: 'field 4' });
+    const fields = () => widgets(s).filter((w) => w.kind === 'TextInput').map((w) => `${w.id} ${w.text}`).sort();
+    const before = fields();
+    assert.ok(before.some((f) => f.endsWith(' typed')), before.join());
+    await s.app('set', { items: renamed(FOUR, 2, 'X') });
+    assert.ok(texts(s).includes('X') || JSON.stringify(table(s)).includes('X'), 'the row says something else');
+    assert.deepEqual(fields(), before, buildRows);
+    await s.app('set', { items: renamed(FOUR, 2, 'Y').toReversed() });
+    assert.deepEqual(fields(), before, `${buildRows}, sorted`);
+    await sound(s);
+  }
 });
 
 test('what a component in a row keeps goes when the row scrolls away, and its effects end', async () => {
@@ -761,7 +778,7 @@ for (const [name, turn] of Object.entries(TURNS)) {
         }
       }
     }
-    assert.ok(good.sizes.length > 1 || name !== 'an item changes, with its text', String(good.sizes));
+    assert.ok(good.sizes.length > 1 || name !== 'rows come, go and move', String(good.sizes));
     assert.deepEqual(wrong, []);
   });
 }

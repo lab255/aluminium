@@ -36,8 +36,8 @@ class Cells {
     this.now = () => this.version;
   }
   /** The view for the row `entry`, which came on screen. The core also asks when
-   *  the row's text changed, and before it releases what the row had: that is made
-   *  anew then, of the same components. */
+   *  it gives the row another cell, as when all rows are sent again, and before it
+   *  releases what the row had: that is made anew then, of the same components. */
   show(entry, id) {
     let cell = this.shown.get(id);
     if (cell === undefined) {
@@ -48,6 +48,8 @@ class Cells {
       this.changed();
     } else cell.container.close();
     const view = containerView(cell.container, () => {
+      // The first: the row has another view by now. The core no longer asks for that
+      // before it releases the one before (since #186), but it would be no fault.
       if (cell.view !== view || this.shown.get(id) !== cell) return;
       cell.view = null;
       if (this.visible) cell.goes = this.ask();

@@ -14,8 +14,7 @@ const INDEX = 'aluminium-react/index.js';
 const LISTS = 'aluminium-react/rows.js';
 const ROWS = 'aluminium-ts/rows.js';
 const mutants = {
-  'a cell is made of new components when its row changes': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'a component in a row keeps its state'],
-  'a cell that is taken over goes with the old one': [LISTS, 'cell.view !== view || ', '', 'rows', 'what is in the rows keeps its state'],
+  'a row that gets another cell has new components': [LISTS, '    let cell = this.shown.get(id);', '    let cell = undefined;', 'rows', 'what is in the rows keeps its state'],
   'a cell that is released stays': [LISTS, 'if (this.visible) cell.goes = this.ask();', '', 'rows', '4: nothing is held after 10,000 rows'],
   'it goes before the core may ask again': [LISTS, 'cell.goes = this.ask();\n    });', 'cell.goes = this.ask() - 1;\n      this.answered(cell.goes);\n    });', 'hidden', 'core holds: VStack'],
   'nothing goes while more is released': [ROWS, '    this.how.cells?.host.answered(this.answers);\n    this.waiting = this.asked;', '    this.waiting = this.asked;\n    if (!this.asked) this.how.cells?.host.answered(this.answers);', 'rows', '4: nothing is held after 10,000 rows'],

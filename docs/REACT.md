@@ -337,10 +337,9 @@ export function Files({ files }: { files: readonly { path: string }[] }) {
 }
 ```
 
-Sorting and editing keep the state of the rows on screen. But when the text of a
-row changes, the native controls in it are made anew, except one with the
-keyboard in a list with `buildRows="visible"`. So give a field in a row its
-`text`, not a `defaultText`.
+Sorting and editing keep the state of the rows on screen, and the native controls
+in them with what is typed there. Both go when the row scrolls away, so give a
+field in a row its `text`, not a `defaultText`.
 
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
 `defaultSelected` and `onSelect` are as with other inputs. A key without a row
