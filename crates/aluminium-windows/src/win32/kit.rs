@@ -1,0 +1,88 @@
+//! What the windows (the shell) and the widgets (the content) of a session
+//! both use, and neither owns: the text's font, the window colours' brushes,
+//! Direct2D, COM. It knows no widget, no event and not the core.
+//!
+//! Plain values, and cells that are borrowed only for the moment of their
+//! use, never while Windows is called with a message.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use windows::Win32::Foundation::HINSTANCE;
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH};
+
+use super::palette;
+use super::util::colorref;
+
+pub(super) struct Kit {
+    pub(super) hinstance: HINSTANCE,
+    /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
+    pub(super) face: [u16; 32],
+    /// The size of the font the core measures text with when a widget sets
+    /// none: the installed metrics' body font. Widgets start with it.
+    pub(super) body_size: f32,
+    /// The DPI the text measurer measures at, shared with it: the DPI of the
+    /// most recently created or rescaled window.
+    pub(super) measure_dpi: Rc<Cell<u32>>,
+    /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
+    /// synchronous `EN_CHANGE` echo is not reported back to the core.
+    pub(super) suppress: Cell<u32>,
+    /// Owned brushes of the light and dark window colours and the dark
+    /// control colour (`appearance.rs`).
+    pub(super) light_face_brush: HBRUSH,
+    pub(super) dark_face_brush: HBRUSH,
+    pub(super) dark_control_brush: HBRUSH,
+    /// The controls' fonts, deleted when the kit drops: any control that used
+    /// them is destroyed by then. Borrowed for one lookup or one sweep.
+    pub(super) fonts: RefCell<super::fonts::FontCache>,
+    /// Direct2D, created on first use (`draw.rs`).
+    pub(super) d2d: RefCell<Option<super::draw::D2d>>,
+    /// COM, initialized for the session's long-lived interfaces (`wic`,
+    /// `acc_props`) on first use and uninitialized after they are released
+    /// when the session ends.
+    pub(super) com: RefCell<Option<super::util::ComGuard>>,
+}
+
+impl Kit {
+    /// `face`, `body_size`, `measure_dpi`: what the measurer was made with.
+    pub(super) fn new(
+        hinstance: HINSTANCE,
+        face: [u16; 32],
+        body_size: f32,
+        measure_dpi: Rc<Cell<u32>>,
+    ) -> Self {
+        // SAFETY: plain GDI object creation; owned by the kit.
+        let brush = |color| unsafe { CreateSolidBrush(colorref(color)) };
+        Kit {
+            hinstance,
+            face,
+            body_size,
+            measure_dpi,
+            suppress: Cell::new(0),
+            light_face_brush: brush(palette::LIGHT_FACE),
+            dark_face_brush: brush(palette::DARK_FACE),
+            dark_control_brush: brush(palette::DARK_CONTROL),
+            fonts: Default::default(),
+            d2d: RefCell::new(None),
+            com: RefCell::new(None),
+        }
+    }
+}
+
+impl Drop for Kit {
+    fn drop(&mut self) {
+        for brush in [
+            self.light_face_brush,
+            self.dark_face_brush,
+            self.dark_control_brush,
+        ] {
+            if !brush.0.is_null() {
+                // SAFETY: owned brushes; every window that painted with
+                // them is gone.
+                unsafe {
+                    let _ = DeleteObject(brush.into());
+                }
+            }
+        }
+    }
+}

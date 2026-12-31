@@ -394,7 +394,7 @@ fn replacement(shared: &Shared, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Opt
             corners[1].y - corners[0].y,
             Some(parent),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             None,
         );
         let new = match created {

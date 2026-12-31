@@ -147,7 +147,7 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
     // Handles are not Send; the thread only passes them on.
     let owner = owner.map_or(0, |h| h.0 as isize);
     let wake = shared.state.borrow().shell.timer_hwnd.0 as isize;
-    let hinstance = shared.hinstance.0 as isize;
+    let hinstance = shared.kit.hinstance.0 as isize;
     let of_thread = link.clone();
     let run = move || {
         let (button, suppressed) = run(

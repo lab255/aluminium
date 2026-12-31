@@ -19,6 +19,7 @@ use super::appearance::on_setting_change;
 use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
+use super::kit::Kit;
 use super::palette::{dark_control_colorref, default_text, Palette, DARK_TEXT};
 use super::pointer;
 use super::set_aside::may_change;
@@ -416,14 +417,14 @@ pub(super) unsafe extern "system" fn surface_proc(
 
 /// The brush behind child `control`: of the colour under it
 /// (`behind.rs`), or its window's.
-fn brush_behind(st: &State, control: HWND) -> HBRUSH {
+fn brush_behind(kit: &Kit, st: &State, control: HWND) -> HBRUSH {
     let id = st.content.widget_ids.get(&key(control)).copied();
     if let Some(brush) = id.and_then(|id| super::behind::brush_behind(st, id)) {
         return brush;
     }
     match palette_at(st, control) {
-        Palette::Dark => st.dark_face_brush,
-        Palette::Light => st.light_face_brush,
+        Palette::Dark => kit.dark_face_brush,
+        Palette::Light => kit.light_face_brush,
         // SAFETY: system brushes are owned by the OS and never deleted.
         Palette::HighContrast => unsafe { GetSysColorBrush(COLOR_BTNFACE) },
     }
@@ -478,7 +479,7 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
             shadows,
             underline: None,
         });
-        (job, brush_behind(&st, hwnd))
+        (job, brush_behind(&shared.kit, &st, hwnd))
     };
     let paint = |hdc| match &job {
         Some(job) => super::draw::paint_surface(shared, hdc, &rect, job),
@@ -922,7 +923,10 @@ pub(super) fn handle_group_message(
             let hdc = HDC(wparam.0 as *mut c_void);
             let (brush, text) = {
                 let st = shared.state.borrow();
-                (brush_behind(&st, hwnd), default_text(palette_at(&st, hwnd)))
+                (
+                    brush_behind(&shared.kit, &st, hwnd),
+                    default_text(palette_at(&st, hwnd)),
+                )
             };
             // SAFETY: hdc is the row's paint DC for this message.
             unsafe {
@@ -1387,7 +1391,7 @@ pub(super) fn control_message(
                 // (SetWindowTextW during batch application fires EN_CHANGE
                 // synchronously).
                 WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
-                    if code == EN_CHANGE && shared.suppress.get() == 0 =>
+                    if code == EN_CHANGE && shared.kit.suppress.get() == 0 =>
                 {
                     let mut text = get_window_text(control);
                     if kind == WidgetKind::TextArea {
@@ -1526,7 +1530,7 @@ pub(super) fn control_message(
                     let st = shared.state.borrow();
                     palette_at(&st, parent).is_dark().then(|| {
                         (
-                            st.dark_control_brush,
+                            shared.kit.dark_control_brush,
                             colorref(DARK_TEXT).0,
                             dark_control_colorref().0,
                         )
@@ -1539,7 +1543,7 @@ pub(super) fn control_message(
                 let id = st.content.widget_ids.get(&key(control)).copied()?;
                 let w = st.content.widgets.get(&id.0)?;
                 let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
-                (color, brush_behind(&st, control))
+                (color, brush_behind(&shared.kit, &st, control))
             };
             // SAFETY: hdc is the control's paint DC for this message; the
             // returned brush stays alive while the control paints (system
@@ -1563,7 +1567,7 @@ pub(super) fn control_message(
                 // takes its colour, not a patch of its own.
                 let st = shared.state.borrow();
                 let palette = palette_at(&st, parent);
-                let brush = brush_behind(&st, control);
+                let brush = brush_behind(&shared.kit, &st, control);
                 // SAFETY: hdc is the control's paint DC for this message.
                 unsafe {
                     if let Some(text) = default_text(palette) {
@@ -1578,7 +1582,7 @@ pub(super) fn control_message(
                 if !palette_at(&st, parent).is_dark() {
                     return None;
                 }
-                st.dark_control_brush
+                shared.kit.dark_control_brush
             };
             // SAFETY: hdc is the control's paint DC for this message; the
             // brush lives as long as the session's state.
@@ -1703,7 +1707,7 @@ pub(super) fn on_dpi_changed(
     // Publish the new measurement DPI before anything can lay out: the
     // SetWindowPos below synchronously delivers WM_SIZE, whose
     // WindowResized runs the core's layout, which measures text.
-    shared.measure_dpi.set(new_dpi);
+    shared.kit.measure_dpi.set(new_dpi);
     // Tell the core the new backing scale before the resize lays the window
     // out: it forgets the window's text measurements (stale at the old DPI
     // even where the logical layout does not change), lays it out again and

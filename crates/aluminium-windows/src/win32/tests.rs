@@ -797,7 +797,7 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
     });
     let mut driver = Win32TestDriver::with_measurer(native(app), spy).expect("start the backend");
     driver.pump(SETTLE);
-    *session_dpi.borrow_mut() = Some(driver.session().shared.measure_dpi.clone());
+    *session_dpi.borrow_mut() = Some(driver.session().shared.kit.measure_dpi.clone());
     let top = {
         let st = driver.session().shared.state.borrow();
         st.shell
@@ -807,7 +807,7 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
             .expect("a top-level window")
             .hwnd
     };
-    let old_dpi = driver.session().shared.measure_dpi.get();
+    let old_dpi = driver.session().shared.kit.measure_dpi.get();
     let new_dpi = old_dpi * 3 / 2;
     // The suggested rectangle doubles the pixel size, so the logical size
     // changes too (x2 pixels at x1.5 scale) and the nested WM_SIZE lays out.

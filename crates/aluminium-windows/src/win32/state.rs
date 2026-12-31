@@ -15,7 +15,7 @@ use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
@@ -349,16 +349,6 @@ impl Default for ThemedState {
 pub(super) struct State {
     pub(super) shell: ShellState,
     pub(super) content: ContentState,
-    /// The controls' fonts, deleted when the state drops: any control that
-    /// used them is destroyed by then.
-    pub(super) fonts: super::fonts::FontCache,
-    /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
-    pub(super) face: [u16; 32],
-    /// Owned brushes of the light and dark window colours and the dark
-    /// control colour (`appearance.rs`).
-    pub(super) light_face_brush: HBRUSH,
-    pub(super) dark_face_brush: HBRUSH,
-    pub(super) dark_control_brush: HBRUSH,
 }
 
 /// The windows and what is around their content: the shell's half.
@@ -440,22 +430,10 @@ pub(super) struct CellFills {
 impl Drop for State {
     fn drop(&mut self) {
         for (_, brush) in self.content.brushes.borrow_mut().drain() {
-            // SAFETY: as below.
+            // SAFETY: owned brushes; every window that painted with them is
+            // gone.
             unsafe {
                 let _ = DeleteObject(brush.into());
-            }
-        }
-        for brush in [
-            self.light_face_brush,
-            self.dark_face_brush,
-            self.dark_control_brush,
-        ] {
-            if !brush.0.is_null() {
-                // SAFETY: owned brushes; every window that painted with
-                // them is gone.
-                unsafe {
-                    let _ = DeleteObject(brush.into());
-                }
             }
         }
     }
@@ -469,11 +447,7 @@ impl Drop for State {
 /// runs on the one UI thread.
 pub(super) struct Shared {
     pub(super) core: UiCore,
-    pub(super) hinstance: HINSTANCE,
     pub(super) state: RefCell<State>,
-    /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
-    /// synchronous `EN_CHANGE` echo is not reported back to the core.
-    pub(super) suppress: Cell<u32>,
     /// The widgets, and the windows of theirs, that a curve cut when they last
     /// painted (`clipping.rs`).
     pub(super) cut: RefCell<std::collections::HashSet<(u64, isize)>>,
@@ -509,11 +483,6 @@ pub(super) struct Shared {
     pub(super) images: RefCell<HashMap<String, CachedImage>>,
     /// The batch's transaction and the running animations.
     pub(super) transactions: RefCell<super::transactions::Transactions>,
-    /// Direct2D, created on first use (`draw.rs`).
-    pub(super) d2d: RefCell<Option<super::draw::D2d>>,
-    /// The DPI the text measurer measures at, shared with it: the DPI of the
-    /// most recently created or rescaled window.
-    pub(super) measure_dpi: Rc<Cell<u32>>,
     /// When `Some`, every event delivered to the core is recorded here (the
     /// test driver reads it).
     pub(super) event_log: RefCell<Option<Vec<Event>>>,
@@ -549,16 +518,9 @@ pub(super) struct Shared {
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,
-    /// The size of the font the core measures text with when a widget sets
-    /// none: the installed metrics' body font. Widgets start with it.
-    pub(super) body_size: f32,
     /// The accessibility annotation service, created on first use
     /// (`a11y.rs`).
     pub(super) acc_props: RefCell<Option<IAccPropServices>>,
-    /// COM, initialized for the session's long-lived interfaces (`wic`,
-    /// `acc_props`) on first use and uninitialized after they are released
-    /// when the session ends.
-    pub(super) com: RefCell<Option<super::util::ComGuard>>,
     /// The system appearance the test driver stands in for the setting
     /// (`appearance.rs`); `None` reads the system's.
     pub(super) system_override: Cell<Option<Appearance>>,
@@ -601,6 +563,8 @@ pub(super) struct Shared {
     pub(super) tables: RefCell<super::table::Tables>,
     /// The cell grids (`cell_grid/`).
     pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
+    /// What the windows and the widgets both use. Dropped last.
+    pub(super) kit: Rc<super::kit::Kit>,
 }
 
 impl WidgetData {

@@ -1500,7 +1500,7 @@ fn decoded_images_are_released_before_com_when_a_session_ends() {
         "a decoded image outlived COM"
     );
     assert!(shared.wic.borrow().is_none());
-    assert!(shared.com.borrow().is_none());
+    assert!(shared.kit.com.borrow().is_none());
     drop(shared);
     let _ = std::fs::remove_dir_all(&dir);
 }

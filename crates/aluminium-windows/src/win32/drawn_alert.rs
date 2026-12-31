@@ -640,7 +640,7 @@ fn create_dialog(shared: &Rc<Shared>, owner: HWND) -> Option<HWND> {
     // WM_INITDIALOG and released by WM_NCDESTROY, or below.
     let popup = unsafe {
         CreateDialogIndirectParamW(
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             template.as_ptr() as *const DLGTEMPLATE,
             Some(owner),
             Some(dialog_proc),
@@ -685,7 +685,7 @@ fn create_controls(
                 0,
                 Some(popup),
                 Some(HMENU(id as isize as *mut c_void)),
-                Some(shared.hinstance),
+                Some(shared.kit.hinstance),
                 None,
             )
         }
@@ -760,8 +760,8 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
     let palette = Palette::of(&shared.state.borrow(), window);
     // Fonts for the DPI.
     if dpi != dpi_was {
-        let face = shared.state.borrow().face;
-        let body_size = shared.body_size;
+        let face = shared.kit.face;
+        let body_size = shared.kit.body_size;
         let title_face = display_face(&face);
         let fonts = (
             super::text::create_font(&title_face, 20.0, 600, dpi),

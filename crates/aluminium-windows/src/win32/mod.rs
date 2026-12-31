@@ -87,6 +87,7 @@ mod frames;
 mod images;
 mod input_method;
 mod keyboard;
+mod kit;
 mod label_paint;
 mod lifecycle;
 mod list_focus;
@@ -233,15 +234,12 @@ use dispatch::{apply_batch, pump, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
 use text::{ui_font_face, Win32Measurer};
-use util::colorref;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ,
-};
+use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -372,7 +370,6 @@ impl Session {
 
         let shared = Rc::new(Shared {
             core: core.clone(),
-            hinstance,
             state: RefCell::new(State {
                 shell: state::ShellState {
                     windows: HashMap::new(),
@@ -401,15 +398,7 @@ impl Session {
                     snapshots: Default::default(),
                     cell_fills: HashMap::new(),
                 },
-                fonts: fonts::FontCache::default(),
-                face,
-                // SAFETY: plain GDI object creation; owned by the state.
-                light_face_brush: unsafe { CreateSolidBrush(colorref(palette::LIGHT_FACE)) },
-                // SAFETY: as above.
-                dark_face_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_FACE)) },
-                dark_control_brush: unsafe { CreateSolidBrush(colorref(palette::DARK_CONTROL)) },
             }),
-            suppress: Cell::new(0),
             cut: Default::default(),
             printing: Cell::new(false),
             dispatching: Cell::new(false),
@@ -422,9 +411,7 @@ impl Session {
             error: RefCell::new(None),
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
-            d2d: RefCell::new(None),
             transactions: RefCell::new(Default::default()),
-            measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
@@ -438,9 +425,7 @@ impl Session {
             curves: Default::default(),
             last_ring: Cell::new(None),
             pointer_press: Cell::new(false),
-            body_size,
             acc_props: RefCell::new(None),
-            com: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
@@ -456,6 +441,7 @@ impl Session {
             appliance: Default::default(),
             tables: Default::default(),
             cell_grids: Default::default(),
+            kit: Rc::new(kit::Kit::new(hinstance, face, body_size, measure_dpi)),
         });
         // Where a scroll view shows its content, for the core's popover
         // and scroll-to-visible placement (`frames::Win32Geometry`).
@@ -631,7 +617,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
     shared.images.borrow_mut().clear();
     shared.acc_props.borrow_mut().take();
     shared.wic.borrow_mut().take();
-    shared.com.borrow_mut().take();
+    shared.kit.com.borrow_mut().take();
     let (owned, hwnds) = {
         let mut st = shared.state.borrow_mut();
         let owned: Vec<HGDIOBJ> = st

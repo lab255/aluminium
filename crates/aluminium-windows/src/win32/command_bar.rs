@@ -589,7 +589,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             0,
             Some(hwnd),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const c_void),
         )
     };
@@ -771,7 +771,7 @@ fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
             0,
             Some(root),
             Some(HMENU(SEARCH_ID as *mut c_void)),
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             None,
         )
     }
@@ -1283,10 +1283,7 @@ fn leave_hidden_field(shared: &Rc<Shared>, window: WindowId) {
 
 /// The bar font at `dpi`, made when the DPI changes.
 fn ensure_font(shared: &Rc<Shared>, window: WindowId, dpi: u32) {
-    let (face, size) = {
-        let st = shared.state.borrow();
-        (st.face, shared.body_size)
-    };
+    let (face, size) = (shared.kit.face, shared.kit.body_size);
     let (old, font, edits) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
@@ -1607,7 +1604,7 @@ fn create_tooltip(shared: &Shared, root: HWND) -> HWND {
             CW_USEDEFAULT,
             Some(root),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             None,
         )
     }
@@ -2603,7 +2600,7 @@ fn search_changed(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
 /// What [`search_changed`] reports. A disabled item takes no new input; what
 /// the field had `taken` before is reported all the same.
 fn search_report(shared: &Shared, window: WindowId, edit: HWND, taken: bool) -> Option<Event> {
-    if shared.suppress.get() > 0 {
+    if shared.kit.suppress.get() > 0 {
         return None;
     }
     let item = {

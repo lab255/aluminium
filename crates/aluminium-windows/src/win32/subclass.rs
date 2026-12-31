@@ -92,7 +92,7 @@ pub(super) fn refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
 /// Whether the text control `hwnd` keeps its selection and what it shows: a
 /// dialog is over it, and the message is not the backend's own.
 fn refuses_view(shared: &Shared, hwnd: HWND) -> bool {
-    shared.suppress.get() == 0 && !in_reach(shared, hwnd)
+    shared.kit.suppress.get() == 0 && !in_reach(shared, hwnd)
 }
 
 /// Whether text field `hwnd` takes no edit now that is not the backend's own
@@ -100,7 +100,7 @@ fn refuses_view(shared: &Shared, hwnd: HWND) -> bool {
 /// method commits in a window an alert disabled is from before the alert; a
 /// dialog has cancelled that (`set_aside.rs`).
 pub(super) fn refuses_edit(shared: &Shared, hwnd: HWND) -> bool {
-    shared.suppress.get() == 0
+    shared.kit.suppress.get() == 0
         && (!in_reach(shared, hwnd) || !usable(hwnd) && !composes(shared, hwnd))
 }
 

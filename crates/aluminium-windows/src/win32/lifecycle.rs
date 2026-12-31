@@ -107,7 +107,7 @@ pub(super) fn create_broadcast_window(shared: &Rc<Shared>) -> Option<HWND> {
             0,
             None,
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(Rc::into_raw(shared.clone()) as *const c_void),
         )
     }

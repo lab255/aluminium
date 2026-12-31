@@ -665,7 +665,7 @@ pub(super) fn make_font(shared: &Shared, style: &TypeStyle, dpi: u32) -> Font {
             _face: Some(app.installed),
         },
         None => Font {
-            font: super::text::create_font(&shared.state.borrow().face, size, weight, dpi),
+            font: super::text::create_font(&shared.kit.face, size, weight, dpi),
             _face: None,
         },
     }
@@ -819,7 +819,7 @@ fn create_popup(shared: &Rc<Shared>, owner: HWND, title: &str) -> Option<Popup> 
             0,
             Some(owner),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const std::ffi::c_void),
         )
     };

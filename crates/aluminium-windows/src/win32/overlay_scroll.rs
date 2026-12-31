@@ -272,7 +272,7 @@ fn create(shared: &Rc<Shared>, id: WidgetId, target: HWND) -> Option<HWND> {
             0,
             Some(parent),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const c_void),
         )
     };

@@ -696,9 +696,9 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         // SAFETY: a plain query of a live window.
         let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();
         // The combo box has its choice made before it reports it.
-        shared.suppress.set(shared.suppress.get() + 1);
+        shared.kit.suppress.set(shared.kit.suppress.get() + 1);
         send(combo, CB_SETCURSEL, 2, 0);
-        shared.suppress.set(shared.suppress.get() - 1);
+        shared.kit.suppress.set(shared.kit.suppress.get() - 1);
         send(
             parent(combo),
             WM_COMMAND,

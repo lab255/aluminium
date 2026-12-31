@@ -135,7 +135,7 @@ fn owner(shared: &Rc<Shared>) -> Option<HWND> {
     let registered = *REGISTERED.get_or_init(|| {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(tray_proc),
-            hInstance: shared.hinstance,
+            hInstance: shared.kit.hinstance,
             lpszClassName: TRAY_CLASS,
             ..Default::default()
         };
@@ -160,7 +160,7 @@ fn owner(shared: &Rc<Shared>) -> Option<HWND> {
             0,
             None,
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw),
         )
     };

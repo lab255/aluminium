@@ -121,9 +121,9 @@ impl ComGuard {
 }
 
 /// Initialize COM for `shared`'s long-lived interfaces, once per session
-/// (see `Shared::com`).
+/// (see `Kit::com`).
 pub(super) fn session_com(shared: &super::state::Shared) {
-    let mut com = shared.com.borrow_mut();
+    let mut com = shared.kit.com.borrow_mut();
     if com.is_none() {
         *com = ComGuard::init();
     }

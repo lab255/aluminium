@@ -206,7 +206,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
             0,
             Some(hwnd),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(params),
         )
     };

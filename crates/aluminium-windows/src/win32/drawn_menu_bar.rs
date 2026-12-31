@@ -402,7 +402,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             0,
             Some(hwnd),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const c_void),
         )
     };
@@ -532,12 +532,7 @@ fn ensure_font(shared: &Shared, window: WindowId, dpi: u32) -> HFONT {
         let font = match style {
             Some(style) => drawn_menu::make_font(shared, &style, dpi),
             None => drawn_menu::Font {
-                font: super::text::create_font(
-                    &shared.state.borrow().face,
-                    shared.body_size,
-                    400,
-                    dpi,
-                ),
+                font: super::text::create_font(&shared.kit.face, shared.kit.body_size, 400, dpi),
                 _face: None,
             },
         };

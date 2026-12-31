@@ -612,10 +612,10 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     // A strip follows its window theme's menu text.
     super::drawn_menu_bar::refresh_fonts(shared);
     // Every control has its new font by now: those of replaced faces go.
-    if shared.state.borrow().fonts.needs_sweep() {
+    if shared.kit.fonts.borrow().needs_sweep() {
         let used = super::fonts::fonts_in_use();
-        let mut st = shared.state.borrow_mut();
-        st.fonts.sweep(&|font| used.contains(&font));
+        let mut fonts = shared.kit.fonts.borrow_mut();
+        fonts.sweep(&|font| used.contains(&font));
     }
     // Before anything takes the focus.
     super::set_aside::dialog_came(shared);
@@ -866,7 +866,7 @@ pub(super) fn create_window(
             rect.bottom - rect.top,
             None,
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw),
         )
     };
@@ -1012,7 +1012,7 @@ pub(super) fn create_window(
         .get(&id.0)
         .map_or(dpi, |w| w.dpi);
     let (measure, report) = crate::logic::creation_scale(dpi, placed_dpi);
-    shared.measure_dpi.set(measure);
+    shared.kit.measure_dpi.set(measure);
     if let Some(scale) = report {
         // Contract: report a backing scale other than 1.0 after creation
         // (queued; the batch creating the window is still applying).

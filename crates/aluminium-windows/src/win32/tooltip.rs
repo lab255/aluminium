@@ -65,7 +65,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
             CW_USEDEFAULT,
             Some(top),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             None,
         )
     }

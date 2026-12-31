@@ -153,7 +153,7 @@ pub(super) fn with_target(
         }
         DRAWS_LEFT.with(|d| d.set(left - 1));
     }
-    let mut slot = shared.d2d.borrow_mut();
+    let mut slot = shared.kit.d2d.borrow_mut();
     if slot.is_none() {
         // SAFETY: creates a single-threaded factory used on this thread.
         let factory =
@@ -193,7 +193,7 @@ pub(super) fn with_target(
         let ended = target.EndDraw(None, None);
         if let Err(e) = &ended {
             if e.code().0 == RECREATE_TARGET {
-                if let Some(d2d) = shared.d2d.borrow_mut().as_mut() {
+                if let Some(d2d) = shared.kit.d2d.borrow_mut().as_mut() {
                     d2d.target = None;
                 }
             }

@@ -196,7 +196,7 @@ pub(super) fn create_widget(
         WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
         // WS-5E: a host for the WebView2 controller (`web_view.rs`), and a
         // read-only EDIT (`log_view.rs`).
-        WidgetKind::WebView if super::web_view::register_class(shared.hinstance) => {
+        WidgetKind::WebView if super::web_view::register_class(shared.kit.hinstance) => {
             (super::web_view::HOST_CLASS, super::web_view::style())
         }
         WidgetKind::LogView => (
@@ -291,7 +291,7 @@ pub(super) fn create_widget(
             0,
             Some(parent_hwnd),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             create_params,
         )
     };
@@ -329,7 +329,7 @@ pub(super) fn create_widget(
                 window,
                 frame: Rect::default(),
                 selection: -1,
-                font_size: shared.body_size,
+                font_size: shared.kit.body_size,
                 weight: 400,
                 family: FontFamily::System,
                 figures: Figures::Proportional,
@@ -512,7 +512,7 @@ pub(super) fn create_widget(
                     0,
                     Some(parent_hwnd),
                     None,
-                    Some(shared.hinstance),
+                    Some(shared.kit.hinstance),
                     None,
                 )
             };
@@ -1383,23 +1383,23 @@ pub(super) fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
     let text_w = wide(text);
     // EDIT controls send EN_CHANGE synchronously from inside SetWindowTextW;
     // the suppress counter keeps that echo away from the core.
-    shared.suppress.set(shared.suppress.get() + 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() + 1);
     // SAFETY: text_w is NUL-terminated and outlives the call.
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
     }
-    shared.suppress.set(shared.suppress.get() - 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() - 1);
 }
 
 /// Choose item `index` of combo box `hwnd` for the app, which may while the
 /// user may not (`clipping.rs`).
 pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
-    shared.suppress.set(shared.suppress.get() + 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() + 1);
     // SAFETY: a plain message to a live combobox.
     unsafe {
         SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(index)), None);
     }
-    shared.suppress.set(shared.suppress.get() - 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() - 1);
 }
 
 /// Programmatic text set on an EDIT that keeps the caret and selection
@@ -1428,14 +1428,14 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
 
 /// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
 pub(super) fn select_text(shared: &Shared, hwnd: HWND, start: usize, end: usize) {
-    shared.suppress.set(shared.suppress.get() + 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() + 1);
     // SAFETY: a plain message to a live control. EM_SETSEL raises no
     // EN_CHANGE.
     unsafe {
         let (start, end) = (WPARAM(start), LPARAM(end as isize));
         SendMessageW(hwnd, EM_SETSEL, Some(start), Some(end));
     }
-    shared.suppress.set(shared.suppress.get() - 1);
+    shared.kit.suppress.set(shared.kit.suppress.get() - 1);
 }
 
 /// Recompute a Surface's colour over its parents' and a brush of it, then
@@ -1652,13 +1652,13 @@ pub(super) fn get_font_in(
     weight: u16,
     dpi: u32,
 ) -> Option<(HFONT, i32)> {
-    let mut st = shared.state.borrow_mut();
+    let mut fonts = shared.kit.fonts.borrow_mut();
     let resolved = super::fonts::resolve(family, weight, figures);
     let (face, weight) = resolved
         .as_ref()
-        .map_or((st.face, weight), |r| (r.face, r.weight));
+        .map_or((shared.kit.face, weight), |r| (r.face, r.weight));
     let cache_key = (size.to_bits(), weight, dpi, face);
-    if let Some(entry) = st.fonts.get(&cache_key) {
+    if let Some(entry) = fonts.get(&cache_key) {
         return Some(entry);
     }
     let font = create_font(&face, size, weight, dpi);
@@ -1674,8 +1674,7 @@ pub(super) fn get_font_in(
     unsafe {
         let _ = DeleteDC(hdc);
     }
-    st.fonts
-        .insert(cache_key, font, line_px, resolved.map(|r| r.installed));
+    fonts.insert(cache_key, font, line_px, resolved.map(|r| r.installed));
     Some((font, line_px))
 }
 
@@ -1891,7 +1890,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
                 0,
                 Some(group_hwnd),
                 None,
-                Some(shared.hinstance),
+                Some(shared.kit.hinstance),
                 None,
             )
         };

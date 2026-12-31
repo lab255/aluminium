@@ -169,7 +169,7 @@ pub(super) fn text_metrics(hdc: HDC, font: HFONT) -> Option<TEXTMETRICW> {
 /// at 144 DPI; measuring at the drawing DPI keeps layout and rendering in
 /// step off 100%.
 ///
-/// The DPI comes from the backend (`Shared::measure_dpi`): the DPI of the
+/// The DPI comes from the backend (`Kit::measure_dpi`): the DPI of the
 /// most recently created or rescaled window. Measurement has no window
 /// argument, so with several windows on monitors of different DPIs the
 /// others measure at that DPI too.

@@ -878,7 +878,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
         let _keys = DialogKeys::install(Some(shared), content.no_default(), content.destructive());
         content.run(
             owner.unwrap_or_default(),
-            shared.hinstance.0 as isize,
+            shared.kit.hinstance.0 as isize,
             flags,
             callback,
             &data as *const CallbackData as isize,

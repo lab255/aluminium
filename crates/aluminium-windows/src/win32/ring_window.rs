@@ -241,7 +241,7 @@ fn create(shared: &Rc<Shared>, host: HWND) -> Option<HWND> {
             0,
             Some(host),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw as *const c_void),
         )
     };

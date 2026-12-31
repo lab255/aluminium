@@ -144,7 +144,7 @@ unsafe extern "system" fn clip_proc(
             Rc::from_raw(ptr)
         };
         return guarded(Some(&shared), || {
-            let app = shared.suppress.get() > 0;
+            let app = shared.kit.suppress.get() > 0;
             match app || super::set_aside::may_change(&shared, hwnd) {
                 true => forward(),
                 false => LRESULT(CB_ERR as isize),
