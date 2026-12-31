@@ -294,17 +294,13 @@ impl Finger {
             let all = (0..controllers.n_items()).filter_map(|n| controllers.item(n));
             for gesture in all.filter_map(|c| c.downcast::<gtk4::Gesture>().ok()) {
                 let weak = Rc::downgrade(self);
-                let id = gesture.connect_sequence_state_changed(move |gesture, sequence, state| {
+                let id = gesture.connect_sequence_state_changed(move |_, sequence, state| {
                     let its = |finger: &Rc<Finger>| {
                         sequence.is_some_and(|s| finger.input.is_by(By::finger(s)))
                     };
                     let claimed = state == gtk4::EventSequenceState::Claimed;
                     if let Some(finger) = weak.upgrade().filter(|f| claimed && its(f)) {
-                        // As it lifts, one around what it is on has it after.
-                        let after = gesture.propagation_phase() != gtk4::PropagationPhase::Capture;
-                        if !(after && finger.lifts()) {
-                            finger.taken();
-                        }
+                        finger.taken();
                     }
                 });
                 signals.push((gesture.upcast(), id));
@@ -326,13 +322,6 @@ impl Finger {
         for id in [hidden, disabled] {
             signals.push((root.clone().upcast(), id));
         }
-    }
-
-    /// Whether GTK is handling the event it lifts with.
-    fn lifts(&self) -> bool {
-        let last = self.last.borrow();
-        last.as_ref()
-            .is_some_and(|e| e.event_type() == gdk::EventType::TouchEnd)
     }
 
     /// It is down no more.

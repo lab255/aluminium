@@ -377,13 +377,6 @@ impl PointerState {
                 self.release(widget, Self::position(widget, event), mods);
                 glib::Propagation::Stop
             }
-            // (The mouse's. A finger's comes to `touch.rs`.)
-            gdk::EventType::GrabBroken => {
-                if self.capture.get().is_some_and(|capture| !capture.touch) {
-                    self.cancel_now();
-                }
-                glib::Propagation::Proceed
-            }
             _ => glib::Propagation::Proceed,
         }
     }
@@ -399,7 +392,7 @@ impl PointerState {
         input: Rc<Input>,
     ) {
         let free = |shared: Rc<Shared>| shared.held.take(&input);
-        if self.gone.get() || !self.shared.upgrade().is_some_and(free) {
+        if !self.shared.upgrade().is_some_and(free) {
             return;
         }
         let clicks = self.count_click(time, x, y, button);

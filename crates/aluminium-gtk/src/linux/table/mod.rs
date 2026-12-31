@@ -1639,8 +1639,6 @@ impl Table {
             };
             match event.event_type() {
                 gtk4::gdk::EventType::ButtonPress | gtk4::gdk::EventType::TouchBegin => {
-                    // (Let go unseen, it is not down any more.)
-                    table.host_released(event);
                     if let (Some((x, y)), Some(widget)) = (event.position(), controller.widget()) {
                         table.host_pressed(&widget, x, y);
                     }
