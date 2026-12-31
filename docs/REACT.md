@@ -85,13 +85,66 @@ The compiler options that matter, for the editor and for `tsc`:
 ```
 
 `--headless` builds the window and checks it without showing it, as
-[elsewhere](TYPESCRIPT.md#headless-mode). `alu run`, which has no npm packages,
-does not run React yet.
+[elsewhere](TYPESCRIPT.md#headless-mode).
 
 The examples are in `packages/aluminium-react/examples`, each the twin of one
 in `examples/`: `counter.tsx`, `temperature.tsx` (a form) and
 `showcase-notes.tsx` (a whole app: lists, an editor, commands, toolbar,
 dialogs, alerts, toasts).
+
+## With `alu`, without Node or Bun
+
+`alu` has React in it, and `@able.online/aluminium-react` too. There is nothing to
+install, and it compiles JSX itself:
+
+```sh
+alu run app.tsx
+alu dev app.tsx     # with Fast Refresh, see "Dev mode"
+```
+
+`alu run` has React's production build, `alu dev` the development build. An app
+that imports no React does not load any of it.
+
+**The React in `alu` is always the one that runs.** `alu` reads no
+`node_modules`, so an app that has a `react` there, for its editor or for Node,
+gets one React and not two. It is the version that this package is tested with.
+
+The engine is QuickJS and not that of Node or Bun. What is different for a React
+app, as our tests for React have found it by running there too:
+
+* **No packages.** Only `react`, `react/jsx-runtime`, `@able.online/aluminium-react`,
+  `@able.online/aluminium` and files of your own can be imported. A library has to be a
+  file: bundle it once, without React.
+
+  ```sh
+  echo "export * from 'zustand'" > zustand.src.js
+  npx esbuild zustand.src.js --bundle --format=esm --outfile=lib/zustand.js \
+    --external:react '--external:react/*' '--define:process.env.NODE_ENV="production"'
+  ```
+
+  Then `import { create } from './lib/zustand.js'`. Jotai and Zustand run so as they
+  are. TanStack Query needs an `AbortController`, which the app has to define before.
+  In dev mode pin the directory (`--pin 'lib/**'`): it is then loaded once, as a
+  package is.
+* **No APIs of Node or of browsers**: no `fetch`, `node:fs`, `AbortController`, `URL`,
+  `TextEncoder`, `structuredClone`, `setImmediate` or `Intl`. There are `console`,
+  `setTimeout`, `setInterval`, `queueMicrotask` and `performance.now()`, and what is of
+  the language itself.
+* **The app runs in the window's own thread**, and not in a worker. While a
+  component renders or a handler works, the window does not answer, so what takes
+  long is noticed sooner. `Atomics.wait` throws.
+* **In dev mode a file cannot wait at its top level** for a timer or for something that
+  React does later: such a version is refused. `await import('./x.js')` works.
+* **What waits in `keep` for a `setTimeout`** of a version that was replaced never
+  settles, and there is no `node:timers/promises` to wait with instead.
+* **`react/compiler-runtime` is not there**, so code that React Compiler has
+  compiled does not run.
+
+A small app (`counter.tsx`) starts in 48 ms and takes 9.8 MB; its twin with signals
+takes 35 ms and 7.7 MB. A click costs 0.65 ms with React and 0.11 ms with signals.
+(Release build, headless, on an M-series Mac that did other work too: read them
+against each other.) `alu` is 0.5 MB larger for React. If that matters, build it
+without: `--no-default-features --features dev`, or with neither.
 
 ## Windows
 
@@ -573,6 +626,8 @@ npm install --save-dev oxc-transform@~0.165.1   # on Node and on Bun
 npx alu-node dev app.tsx                        # or: bunx alu-bun dev app.tsx
 ```
 
+`alu dev app.tsx` needs no compiler, as it has one.
+
 Save a file, and the open windows show it. [Dev mode](TYPESCRIPT.md#dev-mode)
 is that of the signals API, with the same options, results and errors, and React's
 Fast Refresh in it: a component goes on with the new code and keeps its state.
@@ -668,11 +723,10 @@ fields, a memory router), and that part has what it needs here; we have not
 tested any.
 
 The app runs in a worker, with the APIs of Node or Bun: `fetch`, `fs`, timers.
-There is no `window` and no `document`.
+There is no `window` and no `document`. `alu` has [less](#with-alu-without-node-or-bun).
 
 ## What comes later
 
-* **`alu run` and `alu dev`**, and with them apps in one file without Node or Bun.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each

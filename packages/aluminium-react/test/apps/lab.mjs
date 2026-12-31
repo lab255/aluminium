@@ -186,7 +186,7 @@ const scenes = {
     return h(ui.Page, null, order.map((name) => name === 'Field'
       ? h(Editor, { key: name, ref, a11yLabel: name, text, onInput(t) {
         log.push(t);
-        if (blocks) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, blocks);
+        for (const end = Date.now() + blocks; Date.now() < end; );
         if (way === 'transition') startTransition(() => setText(t));
         else setText(change(t));
       } })

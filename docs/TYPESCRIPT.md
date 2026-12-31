@@ -991,25 +991,28 @@ between the module and the QuickJS host — not public API.
 ## Module resolution
 
 Three kinds of specifier resolve; everything else fails with `only
-'@able.online/aluminium' and relative './…' or '../…' imports are supported`:
+'@able.online/aluminium', 'react' and '@able.online/aluminium-react' and
+relative './…' or '../…' imports are supported`:
 
-* `'@able.online/aluminium'` — the embedded built-in module. The only bare
-  specifier, with its short name `'aluminium'`.
+* `'@able.online/aluminium'` — the embedded built-in module, with its short name
+  `'aluminium'`. `'react'`, its JSX runtimes and `'@able.online/aluminium-react'` are
+  built in as well ([REACT.md](REACT.md#with-alu-without-node-or-bun)). There are no
+  other bare specifiers.
   (Its own relative imports, `./ui.js`, `./reactive.js` and `./schema.js`,
   resolve to embedded modules too.)
 * `./x`, `../x` — resolved against the **importing module's** directory.
 * Absolute paths.
 
 Extension handling: the path is tried as written; only when it has *no
-extension at all* are `.ts` then `.js` appended. So `import './math'` and
+extension at all* are `.ts`, `.js`, `.tsx` and `.jsx` appended, in this order. So `import './math'` and
 `import './math.ts'` both work, but `./math.txt` will not try `.ts`. There is
 no `node_modules`, no `package.json`, and no `index.*` directory resolution.
 Imported `.ts`/`.tsx`/`.mts`/`.cts` files are type-stripped on load; `.js`
 files load raw.
 
-**JSX is unsupported.** `.tsx` files parse and `alu build` succeeds, but JSX
-compiles to `import { jsx } from "react/jsx-runtime"`, which fails at runtime
-under the bare-specifier rule.
+**JSX is React's.** `.tsx` and `.jsx` files are compiled with React's automatic
+runtime, so an element in them is one for [`@able.online/aluminium-react`](REACT.md).
+The signals API has builder calls only.
 
 ## Editor setup
 
@@ -1281,9 +1284,11 @@ Cargo feature, `dev`, on by default.
 
 ### Shipping without dev mode
 
-A build without the feature `dev` has none of the code. That makes `alu` 0.9 MB
-smaller, and the C library 0.5 MB (release builds on macOS). Nothing runs faster:
-dev mode costs nothing where it is not turned on.
+A build without the feature `dev` has none of the code. That makes `alu` 1.3 MB
+smaller (0.3 MB of it is React's development build), and the C library 0.5 MB (release builds on macOS). Nothing runs faster:
+dev mode costs nothing where it is not turned on. React is a feature of its own,
+`react`, also on by default: without `dev` it is 0.2 MB of `alu`, and an app that does
+not import it pays nothing. `--features react` keeps it in the build below.
 
 ```sh
 cargo build --release -p alu --no-default-features              # or aluminium-capi, aluminium-node
@@ -1477,10 +1482,11 @@ Rust-only surface with no TS equivalent: `width_percent`, and what the tree-ops 
   networking — the environment is the UI runtime, the ES standard library,
   `console` and timers. On [Node and Bun](#node-and-bun) the app has the
   runtime's own APIs.
-* **No npm under `alu run`.** Only the built-in `@able.online/aluminium` module and relative file imports
+* **No npm under `alu run`.** Only the built-in modules (`@able.online/aluminium`, and
+  [React](REACT.md#with-alu-without-node-or-bun)) and relative file imports
   resolve. Vendored single-file libraries imported relatively work; packages
   do not.
-* **No JSX.** Builder calls only.
+* **No JSX without React.** Builder calls only.
 * **Rebuilds patch, keys move.** A `Dyn` re-run patches the existing
   widgets where the new view has the same kind and props (so focus and
   typed text survive) and mounts the rest. `List(items, render)` matches
