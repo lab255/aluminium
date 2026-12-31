@@ -1,8 +1,9 @@
 # WinUI's runtime beside your app
 
 > **State.** This is the packaging of an optional WinUI 3 backend for
-> Windows. The backend itself is not released: no Aluminium app draws with
-> WinUI yet, and staging the runtime changes nothing in how an app looks.
+> Windows. The backend itself is not released. There is a
+> [preview](#the-backend-a-preview) in the repository; no published crate has
+> it, and staging the runtime changes nothing in how an app looks.
 > Windows apps draw Fluent over Win32, with nothing to ship.
 
 WinUI 3 is not a part of Windows. Its files, the Windows App SDK's runtime,
@@ -107,6 +108,50 @@ right size with wrong bytes, or a manifest that is wrong about another class,
 it does not look at the licences, and it is no promise that WinUI starts.
 The bytes are checked when they are staged: every file, `resources.pri` too,
 against its SHA-256 in Aluminium.
+
+## The backend: a preview
+
+`crates/aluminium-winui` puts WinUI's controls into Aluminium's own windows.
+The windows, their menus, toolbars and dialogs stay the ones of the Win32
+backend. It is not published and no other crate uses it, so no app gets it
+without asking for it by name in a checkout of the repository:
+
+```rust
+App::new().window(window).run_with(WinUiBackend::new().in_shell())
+```
+
+**What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
+`Select`, `ProgressBar` and `Image`, with rows and columns around them, native
+only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
+Automation, and do nothing for any of them while a dialog blocks their window.
+
+**What it has not got yet.** An app that uses any of this ends with an error
+that names it ("not supported yet: …"), it does not run without:
+
+- containers with a look: a background, a border, round corners, a shadow or a
+  click of their own (`Surface`), and shapes. So also every control that
+  Aluminium draws itself (`ControlStyle::Themed`);
+- scroll views;
+- text fields: `TextInput`, `TextArea`, `SecureInput`, `NumberInput`;
+- `Divider`, split views, web views, log views, tables, cell grids, and native
+  date pickers and colour wells;
+- context menus on widgets;
+- fonts of the app's own and fixed-width figures in a `Text`.
+
+**What is different, and stays so for now:**
+
+- `ControlSize` has no effect: controls have WinUI's own size.
+- Enter on a closed `Select` opens it and does not reach the window's default
+  button. That is WinUI's way.
+- End your app with a quit, not with `std::process::exit`: WinUI has to end
+  before the program does, or the program's exit code may be another.
+- An image file that is written again shows when its source is set again, if
+  its date or its size is another.
+- A label that is cut in the middle has its whole text as its name for screen
+  readers. One that reads by the text pattern gets the shortened text.
+- Nothing here has run on Windows 10, on an arm64 computer or under a screen
+  reader. The tests use UI Automation, as screen readers do, on GitHub's x64
+  runners.
 
 ## What it adds to your app
 

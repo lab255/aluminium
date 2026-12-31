@@ -428,6 +428,10 @@ impl Content for Win32Content {
         set_aside::holds(&self.me(), window)
     }
 
+    fn give_back(&self, _window: WindowId) -> bool {
+        false
+    }
+
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
         let st = self.state.try_borrow().map_err(|_| InUse)?;
         // SAFETY: a plain query.

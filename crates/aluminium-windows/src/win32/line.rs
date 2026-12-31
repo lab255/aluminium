@@ -33,6 +33,9 @@ pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;
 use super::util::key;
+/// The contract's table of who takes a key, and the buttons one clicks: the
+/// same for every content.
+pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, KeyButton};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
@@ -160,6 +163,11 @@ pub trait Content {
     /// the window has the focus itself when it is activated.
     fn holds(&self, window: WindowId) -> bool;
 
+    /// `window` is active again, and [`holds`](Content::holds) says no:
+    /// whether the content gave the focus back to what had it. Otherwise the
+    /// shell gives it to the child window that had it, if that still shows.
+    fn give_back(&self, window: WindowId) -> bool;
+
     /// The widget with the focus in `window`, which has the keyboard, for the
     /// core. `InUse`: nothing is reported in this turn.
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse>;
@@ -254,7 +262,7 @@ impl Offered {
     /// A key that nothing in the content has a use for. Return is dropped then
     /// where no step takes it: the dialog manager would click the focused push
     /// button with it, which the contract forbids.
-    pub(super) fn left(key: Key, modifiers: Modifiers) -> Self {
+    pub fn left(key: Key, modifiers: Modifiers) -> Self {
         Offered::NotTaken(match key == Key::Enter && modifiers.is_empty() {
             true => Deliver::Never,
             false => Deliver::After,
