@@ -19097,6 +19097,14 @@ impl IUIElement {
             .ok()
         }
     }
+    pub fn ReleasePointerCaptures(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ReleasePointerCaptures)(
+                windows_core::Interface::as_raw(self),
+            )
+            .ok()
+        }
+    }
     pub fn TransformToVisual<P0>(&self, visual: P0) -> windows_core::Result<GeneralTransform>
     where
         P0: windows_core::Param<UIElement>,
@@ -19461,7 +19469,8 @@ pub struct IUIElement_Vtbl {
     pub Arrange: unsafe extern "system" fn(*mut core::ffi::c_void, Rect) -> windows_core::HRESULT,
     CapturePointer: usize,
     ReleasePointerCapture: usize,
-    ReleasePointerCaptures: usize,
+    pub ReleasePointerCaptures:
+        unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
     AddHandler: usize,
     RemoveHandler: usize,
     pub TransformToVisual: unsafe extern "system" fn(

@@ -58,7 +58,7 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
         wait(300);
         let said = told.take();
         good &= check("XAML's own word for it is dropped", said.is_empty(), said);
-        let turn = control.telling(edit);
+        let turn = control.telling(edit, false).expect("it is told");
         good &= check("its turn says so", turn.discarded_text, turn);
     }
     write("next")?;

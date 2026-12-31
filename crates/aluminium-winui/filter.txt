@@ -264,5 +264,7 @@ Microsoft.UI.Xaml.Documents.TextElement::{ContentStart}
 Microsoft.UI.Xaml.Documents.TextPointer::{Offset}
 Windows.ApplicationModel.DataTransfer.DataPackage::{CreateInstance,SetText}
 Windows.ApplicationModel.DataTransfer.Clipboard::{SetContent,Flush}
+Microsoft.UI.Xaml.UIElement::{ReleasePointerCaptures}
+Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetChild,GetChildrenCount}
 // For the probes: what is open.
 Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetOpenPopupsForXamlRoot}

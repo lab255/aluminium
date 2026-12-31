@@ -146,9 +146,18 @@ mod windows_only {
         }
         /// The turn that it asked for.
         fn settle(&self) {}
-        /// An edit of its is told now: with what is known only then.
-        fn telling(&self, edit: TextEdit) -> TextEdit {
-            edit
+        /// The turn of an edit of its: as it is told, with what is known only
+        /// now. `late`: a dialog came after it. `None`: it is not told, and
+        /// once the last one had its turn the field shows what the core knows.
+        fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
+            (!late).then_some(edit)
+        }
+        /// The core hears `event`, one of its own.
+        fn told(&self, _event: &Event) {}
+        /// The core does not hear of what the user changed, for a dialog came:
+        /// show what it knows.
+        fn put_back(&self) -> Result<()> {
+            Ok(())
         }
         /// Whether an input method has marked text in it, or just had: the
         /// focus is not told before that has ended for the core too.

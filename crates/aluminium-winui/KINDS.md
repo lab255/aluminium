@@ -285,6 +285,17 @@ input: `kinds_probe first`, `second` and `third`.
 - A synthetic drag needs `SendInput` with the place in it: XAML does not follow
   `SetCursorPos` while a button is down.
 
+**Behind a dialog** (`content_probe late`, `behind`):
+
+- **What waits in the queue is asked again in its turn.** One input can do two
+  things, and the app's answer to the first can be a dialog: the second is not told
+  then, and the control shows what the core knows. The dialog counts from when
+  the app asks for it, as it comes on the screen only when the queue is empty.
+  A draft of an input method and its end are told all the same.
+- **A press or a drag ends.** XAML goes on with both when the window is disabled, so
+  the content takes the pointer from whatever holds it when another window is
+  active.
+
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
 

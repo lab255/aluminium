@@ -80,6 +80,8 @@ pub(super) fn request(
     kind: FileDialogKind,
     options: FileDialogOptions,
 ) {
+    let modal = options.presentation == DialogPresentation::Modal;
+    super::modals::dialog_asked(shared, (!modal).then_some(window));
     shared
         .pending_dialogs
         .borrow_mut()

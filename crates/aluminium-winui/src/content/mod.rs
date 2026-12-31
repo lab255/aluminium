@@ -145,6 +145,7 @@ impl WinUiContent {
             measurer,
             _runtime: runtime,
         });
+        content.shell.count_dialogs();
         let geometry = Geometry(content.me.clone());
         content.shell.core().set_native_geometry(geometry);
         Ok(content)
@@ -171,6 +172,13 @@ impl WinUiContent {
             Inside::Else => self.open_in(window.id).map_or(inside, Inside::Open),
             inside => inside,
         }
+    }
+
+    /// Whether what the user began to do with widget `id` at `began` is from
+    /// before a dialog over it, though that may be gone again.
+    fn is_late(&self, began: Began, id: WidgetId) -> bool {
+        let window = self.widget(id).map(|widget| widget.window);
+        window.is_some_and(|window| self.shell.came_since(began, window))
     }
 
     /// The widgets of `window`, to call them with nothing borrowed.
@@ -297,6 +305,7 @@ impl Content for WinUiContent {
             (unsafe { GetFocus() }, widget)
         });
         window.left.set(had);
+        window.let_go();
     }
 
     fn moved(&self, _window: WindowId) {}
@@ -376,12 +385,25 @@ impl Content for WinUiContent {
 
     fn batch_told(&self) {}
 
-    fn telling(&self, _began: Began, event: Event) -> Option<Event> {
-        let Event::TextEdited(edit) = event else {
+    /// The app's answer to an event before this one may have been a dialog:
+    /// then what the user did is not done any more, and what shows it is put
+    /// back.
+    fn telling(&self, began: Began, event: Event) -> Option<Event> {
+        let Some(id) = widgets::used(&event) else {
             return Some(event);
         };
-        let widget = self.widget(edit.id)?;
-        Some(Event::TextEdited(widget.control.telling(edit)))
+        let widget = self.widget(id)?;
+        let late = self.is_late(began, id);
+        if let Event::TextEdited(edit) = event {
+            let edit = widget.control.telling(edit, late)?;
+            return Some(Event::TextEdited(edit));
+        }
+        if !late {
+            widget.control.told(&event);
+            return Some(event);
+        }
+        self.report(widget.control.put_back());
+        None
     }
 
     fn idle(&self, _turn: &Turn) -> Vec<Event> {

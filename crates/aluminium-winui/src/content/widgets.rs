@@ -238,6 +238,19 @@ fn tongue(content: &WinUiContent, id: WidgetId, window: WindowId) -> (Tell, Late
     (tell, later)
 }
 
+/// The widget that `event` says the user did something with.
+pub(super) fn used(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::TextEdited(edit) => Some(edit.id),
+        Event::Clicked { id }
+        | Event::Submitted { id }
+        | Event::Toggled { id, .. }
+        | Event::SelectionChanged { id, .. }
+        | Event::ValueChanged { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
 /// Whether the user can type into a `kind`.
 fn takes_text(kind: WidgetKind) -> bool {
     kind == WidgetKind::TextInput

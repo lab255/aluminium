@@ -18,6 +18,8 @@ pub struct Select {
     /// The choice both sides know. With no items it is 0, and the control
     /// shows none.
     known: Cell<usize>,
+    /// The one the core has heard of, or has set.
+    told: Cell<usize>,
     /// We close the list: a choice made by that is nobody's.
     closing: Cell<bool>,
 }
@@ -29,6 +31,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Select>> {
         list,
         items: RefCell::default(),
         known: Cell::new(0),
+        told: Cell::new(0),
         closing: Cell::new(false),
     });
     let me = Rc::downgrade(&kind);
@@ -58,8 +61,9 @@ impl Control for Select {
                     return Ok(None);
                 }
                 self.close()?;
-                self.known
-                    .set(super::in_range(self.known.get(), items.len()));
+                for choice in [&self.known, &self.told] {
+                    choice.set(super::in_range(choice.get(), items.len()));
+                }
                 self.items.replace(items.clone());
                 let list = self.list.cast::<IItemsControl>()?.Items()?;
                 // XAML has no choice in between, which is nobody's choice.
@@ -70,8 +74,9 @@ impl Control for Select {
                 self.show()?;
             }
             Prop::Selected(index) => {
-                self.known
-                    .set(super::in_range(index, self.items.borrow().len()));
+                let index = super::in_range(index, self.items.borrow().len());
+                self.known.set(index);
+                self.told.set(index);
                 self.show()?;
             }
             // WinUI has one size, and the docs say so.
@@ -95,6 +100,17 @@ impl Control for Select {
     fn is_open(&self) -> bool {
         let list = self.list.cast::<IComboBox>();
         list.is_ok_and(|list| list.IsDropDownOpen().unwrap_or(false))
+    }
+
+    fn told(&self, event: &Event) {
+        if let Event::SelectionChanged { index, .. } = event {
+            self.told.set(*index);
+        }
+    }
+
+    fn put_back(&self) -> Result<()> {
+        self.known.set(self.told.get());
+        self.show()
     }
 }
 

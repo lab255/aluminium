@@ -24,6 +24,7 @@ fn main() {
 mod probe {
     mod ends_cases;
     mod kinds_cases;
+    mod late_cases;
     mod review_cases;
     mod scroll_cases;
     mod text_cases;
@@ -88,6 +89,7 @@ mod probe {
             "behind" => ends_cases::behind_a_dialog(),
             "handles" => ends_cases::two_handles(),
             "kept" => ends_cases::kept_core(),
+            "late" => late_cases::late(),
             "kinds" => kinds_cases::kinds(),
             "drop" => kinds_cases::drop_down(),
             "open" => kinds_cases::open_list(),
@@ -111,7 +113,7 @@ mod probe {
             "label-copy" => review_cases::label_copy(),
             "label-middle" => review_cases::label_middle(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);

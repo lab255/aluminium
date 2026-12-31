@@ -16,6 +16,8 @@ pub struct Switch {
     switch: ToggleSwitch,
     /// The value both sides know.
     known: Cell<bool>,
+    /// The one the core has heard of, or has set.
+    told: Cell<bool>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Switch>> {
@@ -29,6 +31,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Switch>> {
         id,
         switch,
         known: Cell::new(false),
+        told: Cell::new(false),
     });
     let me = Rc::downgrade(&kind);
     let toggled = own.Toggled(handler!(move || {
@@ -50,10 +53,8 @@ impl Control for Switch {
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
         match prop {
             Prop::Checked(on) => {
-                // Known before XAML says it back, from inside the setter.
-                if self.known.replace(on) != on {
-                    self.switch.cast::<IToggleSwitch>()?.SetIsOn(on)?;
-                }
+                self.told.set(on);
+                self.show(on)?;
             }
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
@@ -68,9 +69,27 @@ impl Control for Switch {
             ..Read::default()
         })
     }
+
+    fn told(&self, event: &Event) {
+        if let Event::Toggled { value, .. } = event {
+            self.told.set(*value);
+        }
+    }
+
+    fn put_back(&self) -> Result<()> {
+        self.show(self.told.get())
+    }
 }
 
 impl Switch {
+    fn show(&self, on: bool) -> Result<()> {
+        // Known before XAML says it back, from inside the setter.
+        if self.known.replace(on) != on {
+            self.switch.cast::<IToggleSwitch>()?.SetIsOn(on)?;
+        }
+        Ok(())
+    }
+
     /// The control says that it changed.
     fn report(&self) -> Option<Event> {
         let value = self.switch.cast::<IToggleSwitch>().ok()?.IsOn().ok()?;

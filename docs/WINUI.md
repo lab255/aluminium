@@ -123,7 +123,9 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput` and `Scroll`, with rows and columns
 around them, native only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
-Automation, and do nothing for any of them while a dialog blocks their window.
+Automation, and do nothing for any of them while a dialog blocks their window. An
+input that still waits for its turn when the app asks for the dialog is not told
+either.
 
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:

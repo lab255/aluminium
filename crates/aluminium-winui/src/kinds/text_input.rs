@@ -30,6 +30,10 @@ pub struct TextInput {
     later: Later,
     /// The text of the last edit told, or written by the core.
     known: RefCell<String>,
+    /// The text the core has: of the last edit that it heard of, or its own.
+    told: RefCell<String>,
+    /// The core has heard of a draft, and not of its end.
+    drafted: Cell<bool>,
     /// The edits told whose turn has not come.
     queued: Cell<u32>,
     /// The core wrote in the meantime.
@@ -67,6 +71,8 @@ pub fn make(id: WidgetId, tell: Tell, later: Later) -> Result<Made<TextInput>> {
         tell,
         later,
         known: RefCell::default(),
+        told: RefCell::default(),
+        drafted: Cell::new(false),
         queued: Cell::new(0),
         held: Cell::new(false),
         stage: Cell::new(Stage::None),
@@ -135,13 +141,36 @@ impl Control for TextInput {
         self.edited(TextEdit::new(self.id, text).cancelled(cancelled));
     }
 
-    fn telling(&self, edit: TextEdit) -> TextEdit {
+    /// What an input method composes, and its end if the core has heard of a
+    /// draft, are told also behind a dialog: nobody can put a draft back, and
+    /// the core waits for the end.
+    fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
         self.queued.set(self.queued.get().saturating_sub(1));
-        if self.queued.get() > 0 || edit.composing || self.is_composing() {
-            return edit;
+        let last = self.queued.get() == 0 && !edit.composing && !self.is_composing();
+        if last {
+            self.stage.set(Stage::None);
         }
-        self.stage.set(Stage::None);
-        edit.discarded_text(self.held.take())
+        if late && !edit.composing && !self.drafted.get() {
+            if last {
+                self.held.set(false);
+                // It stays as it is if XAML refuses.
+                let _ = self.put_back();
+            }
+            return None;
+        }
+        self.drafted.set(edit.composing);
+        self.told.replace(edit.text.clone());
+        let held = last && self.held.take();
+        Some(edit.discarded_text(held))
+    }
+
+    fn put_back(&self) -> Result<()> {
+        // What the user has typed since is told, with all that is in the field.
+        if self.catch_up() {
+            return Ok(());
+        }
+        let told = self.told.borrow().clone();
+        self.put(&told)
     }
 
     fn is_composing(&self) -> bool {
@@ -253,11 +282,17 @@ impl TextInput {
 
     /// The core writes `text`.
     fn write(&self, text: &str) -> Result<()> {
+        self.told.replace(text.into());
         self.catch_up();
         if self.queued.get() > 0 || self.is_composing() {
             self.held.set(true);
             return Ok(());
         }
+        self.put(text)
+    }
+
+    /// Show `text`, which the core knows.
+    fn put(&self, text: &str) -> Result<()> {
         if *self.known.borrow() == text {
             return Ok(());
         }
