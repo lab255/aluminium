@@ -9,19 +9,19 @@
 //! last edit says so when its turn has come (`discarded_text`): the core then
 //! says what the field is to show.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
-use super::{Control, Made, Read, Tell};
+use super::{middle, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
-use crate::xaml::Result;
+use crate::xaml::{usable, Result};
 
 pub struct TextInput {
     id: WidgetId,
@@ -33,6 +33,8 @@ pub struct TextInput {
     told: RefCell<String>,
     /// The core has heard of a draft, and not of its end.
     drafted: Cell<bool>,
+    /// A draft was not told, as a dialog came: nor is the end then.
+    untold: Cell<bool>,
     /// The edits whose turn has not come, as they are in the queue.
     turns: RefCell<VecDeque<Turn>>,
     /// The core wrote in the meantime.
@@ -82,7 +84,13 @@ impl End {
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
-    let field = tell.control::<TextBox>()?;
+    let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
+    let its = me.clone();
+    let field = usable::text_box(tell.usable(), move || {
+        if let Some(kind) = its.get().and_then(Weak::upgrade) {
+            kind.close_end();
+        }
+    })?;
     let kind = Rc::new(TextInput {
         id,
         field,
@@ -90,12 +98,14 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
         known: RefCell::default(),
         told: RefCell::default(),
         drafted: Cell::new(false),
+        untold: Cell::new(false),
         turns: RefCell::default(),
         held: Cell::new(false),
         composing: Cell::new(None),
         before: RefCell::default(),
         writing: Cell::new(false),
     });
+    let _ = me.set(Rc::downgrade(&kind));
     let events = kind.listen()?;
     Ok(Made { events, kind })
 }
@@ -127,15 +137,17 @@ impl Control for TextInput {
         })
     }
 
-    /// What an input method composes, and its end if the core has heard of a
-    /// draft, are told also behind a dialog: nobody can put a draft back, and
-    /// the core waits for the end.
+    /// Of a composition that the core has heard of it is told also behind a
+    /// dialog, as it waits for the end. Of another it hears nothing. Nobody can
+    /// put a draft back, so that is for the end's turn.
     fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
         let is_end = matches!(self.turns.borrow().front(), Some(Turn::End(_)));
         if is_end {
             self.close_end();
         }
         let turn = self.turns.borrow_mut().pop_front();
+        // The end may come of the dialog, and so after it.
+        let late = late || is_end && self.untold.get();
         let edit = match turn {
             Some(Turn::End(End {
                 text: Some((text, cancelled)),
@@ -144,7 +156,8 @@ impl Control for TextInput {
             _ => edit,
         };
         let last = !self.is_busy();
-        if late && !edit.composing && !self.drafted.get() {
+        self.untold.set(late && edit.composing);
+        if late && !self.drafted.get() {
             if last {
                 self.held.set(false);
                 // It stays as it is if XAML refuses.
@@ -169,6 +182,7 @@ impl Control for TextInput {
     }
 
     fn edit(&self, command: Edit) -> Result<()> {
+        self.close_end();
         edit(&self.field.cast()?, command)
     }
 }
@@ -214,9 +228,7 @@ impl TextInput {
             let field = self.field.cast::<ITextBox>().ok()?;
             let from = usize::try_from(field.SelectionStart().ok()?).ok()?;
             let to = from + usize::try_from(field.SelectionLength().ok()?).ok()?;
-            let mut units: Vec<u16> = text.encode_utf16().collect();
-            units.drain(from..to.min(units.len()).max(from));
-            String::from_utf16(&units).ok()
+            middle::without(&text, from, to)
         };
         let cut = cut().unwrap_or_else(|| text.clone());
         [text, cut]
@@ -277,7 +289,9 @@ impl TextInput {
         }
     }
 
-    /// Nothing more comes of an end that is open.
+    /// Nothing more comes of an end that is open. Before all that changes the
+    /// text and is not the input method's: what is the text from before then is
+    /// an edit, and no cancellation. (The core's own write waits for the end.)
     fn close_end(&self) {
         if let Some(text) = self.open_end(End::close) {
             self.known.replace(text);

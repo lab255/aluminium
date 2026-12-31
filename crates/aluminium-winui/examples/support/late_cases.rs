@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_HOME;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
 use super::*;
@@ -37,6 +38,7 @@ fn view() -> View {
     let (row, item) = (signal(0), signal(0));
     let value = signal(5.0);
     let text = signal(String::from("old"));
+    let other = signal(String::new());
     let native = ControlStyle::Native;
     Column::new()
         .padding(20.0)
@@ -106,6 +108,17 @@ fn view() -> View {
                 .on_submit(|| hear("submitted".into()))
                 .test_id("field"),
         )
+        // What another program writes into it leaves the focus where it is.
+        .child(
+            TextInput::new()
+                .control_style(native)
+                .text(move || other.get())
+                .on_input(move |to| {
+                    other.set(to.clone());
+                    hear(format!("other {to}"));
+                })
+                .test_id("other"),
+        )
         .child(plain("OK").role(ButtonRole::Default))
         .into()
 }
@@ -113,6 +126,9 @@ fn view() -> View {
 /// One thing that another program does.
 fn act(what: &str) -> windows::core::Result<()> {
     let (id, with) = what.split_once(' ').unwrap_or((what, ""));
+    if ["draft", "commit"].contains(&id) {
+        return text_cases::compose(what);
+    }
     let automation = desk::automation()?;
     // SAFETY: a UI Automation client of a window of this thread.
     unsafe {
@@ -145,7 +161,7 @@ fn act(what: &str) -> windows::core::Result<()> {
                 .GetCurrentPattern(UIA_RangeValuePatternId)?
                 .cast::<IUIAutomationRangeValuePattern>()?
                 .SetValue(with.parse().unwrap()),
-            "field" => it
+            "field" | "other" => it
                 .GetCurrentPattern(UIA_ValuePatternId)?
                 .cast::<IUIAutomationValuePattern>()?
                 .SetValue(&with.into()),
@@ -236,7 +252,7 @@ pub fn late() {
         unsafe { SetTimer(None, 0, 10, Some(turn)) };
         view()
     };
-    let window_of = Window::new("Content", app).size(320.0, 560.0);
+    let window_of = Window::new("Content", app).size(320.0, 610.0);
     let done = run(App::new().window(window_of), WinUiBackend::new(), |d| {
         // The list has made its rows once it was open.
         let list: IUIAutomationExpandCollapsePattern =
@@ -298,6 +314,51 @@ pub fn late() {
         d.until("the alert is there", || window("Sure?").is_some());
         d.told("Return, answered with an alert", at, &["submitted"]);
         d.answer();
+
+        // An input method composes in the field meanwhile. Its draft waits in
+        // the queue, and so does the end: the app hears of neither.
+        let start = || {
+            d.click("field");
+            d.until("the field has it", || d.focused() == "field");
+            d.turn("field old");
+            d.key(VK_HOME);
+            d.settle();
+        };
+        start();
+        let all = "other 1, draft か, commit";
+        d.late(all, &["other 1"], ("field", "old"));
+        // It goes on when the dialog comes: the end is not told either.
+        start();
+        let at = d.mark();
+        ALERT.store(1, Ordering::SeqCst);
+        d.turn("other 2, draft か");
+        d.until("the alert is there", || window("Sure?").is_some());
+        d.settle();
+        println!("UNDER THE ALERT {:?}", d.text("field"));
+        d.answer();
+        d.turn("commit");
+        d.settle();
+        let said = heard(d, at);
+        let lines = ["other 2", "answered Some(0)"];
+        check("a draft that goes on: told", said == lines, said);
+        let now = d.text("field");
+        check("a draft that goes on: shown", now == "old", now);
+        // The next one is told as always.
+        start();
+        let at = d.mark();
+        d.turn("draft か");
+        d.settle();
+        d.turn("commit");
+        d.settle();
+        let said = heard(d, at);
+        check("the next one", said == ["field かold", "field かold"], said);
+        // The app has heard of the draft: it hears of the end, once.
+        start();
+        let at = d.mark();
+        d.turn("draft か");
+        d.told("a draft before it", at, &["field かold"]);
+        let lines = ["other 3", "field かold"];
+        d.late("other 3, commit", &lines, ("field", "かold"));
 
         // The pointer still holds a button when the alert comes, and a thumb.
         let r = d.rect("save");

@@ -37,6 +37,21 @@ use crate::bindings::*;
 /// its window goes.
 pub(crate) type Usable = Rc<dyn Fn() -> bool>;
 
+/// What a control's peers ask, and tell, of its widget.
+#[derive(Clone)]
+struct Asked {
+    usable: Usable,
+    /// Another program is about to set the value.
+    before: Rc<dyn Fn()>,
+}
+
+impl From<Usable> for Asked {
+    fn from(usable: Usable) -> Self {
+        let before = Rc::new(|| ());
+        Self { usable, before }
+    }
+}
+
 /// A control that assistive technology can work.
 pub(crate) trait Class: Interface {
     fn make(usable: Usable) -> Result<Self>;
@@ -63,7 +78,7 @@ macro_rules! own {
 
         impl Class for $class {
             fn make(usable: Usable) -> Result<Self> {
-                stood_in(usable)
+                stood_in(usable.into())
             }
         }
     )*};
@@ -83,7 +98,7 @@ impl Class for ComboBox {
     fn make(usable: Usable) -> Result<Self> {
         let peer = move |list: &UIElement| {
             let list = list.cast::<ComboBox>()?;
-            ours(Weak::new(), usable.clone(), |ours| {
+            ours(Weak::new(), usable.clone().into(), |ours| {
                 ComboBoxAutomationPeer::CreateInstanceWithOwner_compose(&list, ours)?.cast()
             })
         };
@@ -96,7 +111,8 @@ impl Class for ComboBox {
 pub(crate) fn root(inside: &UIElement) -> Result<Grid> {
     let peer = |panel: &UIElement| {
         let panel = panel.cast::<FrameworkElement>()?;
-        ours(Weak::new(), Rc::new(|| true), |ours| {
+        let usable: Usable = Rc::new(|| true);
+        ours(Weak::new(), usable.into(), |ours| {
             FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&panel, ours)?.cast()
         })
     };
@@ -106,16 +122,23 @@ pub(crate) fn root(inside: &UIElement) -> Result<Grid> {
     Ok(panel)
 }
 
-fn stood_in<C: Own>(usable: Usable) -> Result<C> {
+/// A text field; `before` is called before another program sets its value, in
+/// the same call.
+pub(crate) fn text_box(usable: Usable, before: impl Fn() + 'static) -> Result<TextBox> {
+    let before = Rc::new(before);
+    stood_in(Asked { usable, before })
+}
+
+fn stood_in<C: Own>(asked: Asked) -> Result<C> {
     let control = C::new()?;
     let element = control.cast::<UIElement>()?;
-    stand_in::<C>(&element, &usable)?;
+    stand_in::<C>(&element, &asked)?;
     // XAML forgets the peer of an element that is hidden and makes another.
     let again = on_thread(move |element: &DependencyObject| {
         let shown = || -> Result<()> {
             let element = element.cast::<UIElement>()?;
             match element.cast::<IUIElement>()?.Visibility()? {
-                Visibility::Visible => stand_in::<C>(&element, &usable),
+                Visibility::Visible => stand_in::<C>(&element, &asked),
                 _ => Ok(()),
             }
         };
@@ -135,9 +158,9 @@ fn stood_in<C: Own>(usable: Usable) -> Result<C> {
 }
 
 /// Put a peer of ours in the place of that of `element`, which shows.
-fn stand_in<C: Own>(element: &UIElement, usable: &Usable) -> Result<()> {
+fn stand_in<C: Own>(element: &UIElement, asked: &Asked) -> Result<()> {
     let own = FrameworkElementAutomationPeer::CreatePeerForElement(element)?;
-    let ours = ours(own.downgrade()?, usable.clone(), |ours| {
+    let ours = ours(own.downgrade()?, asked.clone(), |ours| {
         C::peer(element, ours)
     })?;
     own.cast::<IAutomationPeer>()?.SetEventsSource(&ours)
@@ -146,14 +169,14 @@ fn stand_in<C: Own>(element: &UIElement, usable: &Usable) -> Result<()> {
 /// A peer of ours, derived from the one that `make` makes.
 fn ours(
     own: Weak<AutomationPeer>,
-    usable: Usable,
+    asked: Asked,
     make: impl FnOnce(WithBase<OurPeer>) -> Result<AutomationPeer>,
 ) -> Result<AutomationPeer> {
     let base = Base::new();
     let peer = OurPeer {
         base: base.clone(),
         own: OneThread::new(own),
-        usable: OneThread::new(usable),
+        asked: OneThread::new(asked),
     };
     composed(peer, &base, make)
 }
@@ -255,7 +278,7 @@ struct OurPeer {
     base: Base,
     /// The one that it stands in for, if any, which holds it.
     own: OneThread<Weak<AutomationPeer>>,
-    usable: OneThread<Usable>,
+    asked: OneThread<Asked>,
 }
 
 impl OurPeer {
@@ -270,7 +293,7 @@ impl IItemsControlAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn OnCreateItemAutomationPeer(&self, item: Ref<IInspectable>) -> Result<ItemAutomationPeer> {
         // SAFETY: called from the object's own methods only.
         let list = unsafe { self.base.get::<ComboBoxAutomationPeer>() }?;
-        let row = ours(Weak::new(), self.usable.get().clone(), |ours| {
+        let row = ours(Weak::new(), self.asked.get().clone(), |ours| {
             ComboBoxItemDataAutomationPeer::CreateInstanceWithParentAndItem_compose(
                 item.ok()?,
                 &list,
@@ -291,7 +314,7 @@ implement_decl! {
 struct Asking {
     /// Another program may keep this for longer than the field lives.
     field: OneThread<Weak<ITextBox>>,
-    usable: OneThread<Usable>,
+    asked: OneThread<Asked>,
 }
 
 impl Asking {
@@ -315,9 +338,11 @@ impl IValueProvider_Impl for Asking_Impl {
         /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
         const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
         let field = self.field()?;
-        if !(self.usable.get())() || !field.cast::<IControl>()?.IsEnabled()? {
+        let asked = self.asked.get();
+        if !(asked.usable)() || !field.cast::<IControl>()?.IsEnabled()? {
             return Err(NOT_ENABLED.into());
         }
+        (asked.before)();
         field.SetText(&value.to_string_lossy())
     }
 }
@@ -335,7 +360,7 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
         let owner = field.cast::<IFrameworkElementAutomationPeer>()?.Owner()?;
         let asking = IValueProvider::from(Asking {
             field: OneThread::new(owner.cast::<ITextBox>()?.downgrade()?),
-            usable: OneThread::new(self.usable.get().clone()),
+            asked: OneThread::new(self.asked.get().clone()),
         });
         asking.cast()
     }
@@ -432,7 +457,7 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
 
     /// XAML's actions ask this before they do anything.
     fn IsEnabledCore(&self) -> Result<bool> {
-        Ok((self.usable.get())() && self.base()?.IsEnabledCore()?)
+        Ok((self.asked.get().usable)() && self.base()?.IsEnabledCore()?)
     }
 
     fn IsKeyboardFocusableCore(&self) -> Result<bool> {

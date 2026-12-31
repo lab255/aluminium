@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{Interface, BOOL, HSTRING};
@@ -37,28 +38,35 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 fn send(inputs: &[INPUT]) {
     // SAFETY: whole INPUT structures.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    if sent as usize != inputs.len() {
-        println!("SendInput sent {sent} of {}", inputs.len());
-    }
+    assert_eq!(sent as usize, inputs.len(), "not all input was sent");
+}
+
+/// The window that the keys are for.
+static KEYS_TO: AtomicIsize = AtomicIsize::new(0);
+
+/// From now on keys are for `hwnd`, and what it has over it: a dialog, a menu.
+pub fn keys_to(hwnd: HWND) {
+    KEYS_TO.store(hwnd.0 as isize, Ordering::SeqCst);
 }
 
 /// Keys go to the window in front, whose ever it is: then a check that nothing
-/// happens would pass. So it has to be one of this program's.
+/// happens would pass. So it has to be the one they are for.
 fn assert_in_front() {
+    let to = HWND(KEYS_TO.load(Ordering::SeqCst) as *mut c_void);
+    assert!(!to.is_invalid(), "no window said that the keys are for it");
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         // SAFETY: plain queries.
-        let (front, pid) = unsafe {
-            let (front, mut pid) = (GetForegroundWindow(), 0);
-            GetWindowThreadProcessId(front, Some(&mut pid));
-            (front, pid)
+        let (front, owner) = unsafe {
+            let front = GetForegroundWindow();
+            (front, GetAncestor(front, GA_ROOTOWNER))
         };
-        if pid == std::process::id() {
+        if front == to || owner == to {
             return;
         }
         assert!(
             Instant::now() < end,
-            "no key is sent: the window in front is not this program's, but {}",
+            "no key is sent: the window in front is not the one it is for, but {}",
             describe(front)
         );
         std::thread::sleep(Duration::from_millis(10));

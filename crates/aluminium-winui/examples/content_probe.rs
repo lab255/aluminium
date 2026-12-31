@@ -129,6 +129,7 @@ mod probe {
     fn run_by(app: App, backend: impl Backend, drive: fn(&Driver)) -> Result<(), String> {
         let driver = std::thread::spawn(move || {
             let window = Driver::find("Content");
+            desk::keys_to(window.hwnd);
             // A driver that gives up must not leave the app standing.
             struct Close(isize);
             impl Drop for Close {

@@ -54,9 +54,18 @@ pub fn behind(whole: &str, shown: &str, kept: usize, chosen: Range<usize>) -> St
     String::from_utf16_lossy(units.get(start..end).unwrap_or_default())
 }
 
+/// `text` without the units `from..to` of UTF-16, as far as it has them: XAML's
+/// selection may be of a text that is newer. None: half a character is left.
+pub fn without(text: &str, from: usize, to: usize) -> Option<String> {
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let from = from.min(units.len());
+    units.drain(from..to.clamp(from, units.len()));
+    String::from_utf16(&units).ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{behind, cut};
+    use super::{behind, cut, without};
     use unicode_segmentation::UnicodeSegmentation;
 
     /// Every character is one wide.
@@ -112,5 +121,19 @@ mod tests {
     fn a_character_of_several_stays_whole() {
         let text = "e\u{301}e\u{301}e\u{301}👩‍👩‍👧👩‍👩‍👧👩‍👩‍👧";
         assert_eq!(to(text, 3).unwrap(), "e\u{301}…👩‍👩‍👧");
+    }
+
+    #[test]
+    fn a_selection_goes_as_far_as_the_text_does() {
+        let is = |text, from, to, left: &str| {
+            assert_eq!(without(text, from, to).as_deref(), Some(left));
+        };
+        is("abc", 1, 2, "ac");
+        is("a😀c", 1, 3, "ac");
+        // The caret of a letter that is not known yet.
+        is("", 1, 1, "");
+        is("ab", 1, 5, "a");
+        is("ab", 3, 5, "ab");
+        assert_eq!(without("😀", 0, 1), None);
     }
 }

@@ -12,7 +12,7 @@ use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, ITfRange, TF_
 use windows::Win32::UI::TextServices::{
     ITfContextComposition, ITfInsertAtSelection, INSERT_TEXT_AT_SELECTION_FLAGS,
 };
-use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, SetTimer, WM_COMMAND};
 
 use super::*;
 use crate::compose_text::{self, Service};
@@ -149,7 +149,7 @@ impl Driver {
 }
 
 pub fn text() {
-    drive(|d| {
+    drive(false, |d| {
         let _ = desk::capture_screen("text.bmp");
         d.click("name");
         d.until("a click gives it the focus", || d.focused() == "name");
@@ -378,6 +378,11 @@ fn turn(all: &str) -> windows::core::Result<()> {
             };
             match what.split_once(':') {
                 Some((id, text)) => value(id)?.SetValue(&text.into())?,
+                None if what == "undo" => {
+                    // The first item of the only menu.
+                    let content = window("Content").expect("the window");
+                    SendMessageW(content, WM_COMMAND, Some(WPARAM(0x100)), None);
+                }
                 None if what == "keep" => KEPT.set(Some(value("name")?)),
                 None if what == "kept" => {
                     let kept = KEPT.take().expect("it was kept");
@@ -421,7 +426,7 @@ fn both(text: &str) -> windows::core::Result<()> {
     }
 }
 
-fn compose(order: &str) -> windows::core::Result<()> {
+pub(super) fn compose(order: &str) -> windows::core::Result<()> {
     let (what, with) = order.split_once(' ').unwrap_or((order, ""));
     let text: Vec<u16> = match what {
         "cancel" | "commit" => Vec::new(),
@@ -527,7 +532,7 @@ fn compose(order: &str) -> windows::core::Result<()> {
 }
 
 pub fn composed() {
-    drive(|d| {
+    drive(true, |d| {
         d.click("name");
         d.until("it has the focus", || d.focused() == "name");
         d.settle();
@@ -590,6 +595,27 @@ pub fn composed() {
         let at = d.mark();
         d.order("commit name:z");
         d.does("an edit after a commit", at, &["name かab", "name z"]);
+        // Also one back to the text from before, which is no cancellation.
+        for write in [false, true] {
+            start("ab");
+            d.order("draft か");
+            if write {
+                d.order("write from the app");
+            }
+            let at = d.mark();
+            d.order("commit name:ab");
+            let what = format!("back after a commit, a write held: {write}");
+            d.does(&what, at, &["name かab", "name ab"]);
+            d.shows("and the edit stays", "name", "ab");
+        }
+        // By the Edit menu.
+        start("ab");
+        d.order("draft か");
+        let at = d.mark();
+        d.order("commit undo");
+        println!("UNDONE {:?} {:?}", d.text("name"), d.since(at));
+        d.shows("undo after a commit", "name", "ab");
+        d.does("and the commit is told", at, &["name かab", "name ab"]);
         start("ab");
         d.order("draft か");
         let at = d.mark();
@@ -724,7 +750,7 @@ pub fn composed() {
     });
 }
 
-fn drive(cases: fn(&Driver)) {
+fn drive(menu: bool, cases: fn(&Driver)) {
     let window = Window::new("Content", || {
         // SAFETY: a timer of this thread's.
         unsafe { SetTimer(None, 0, 10, Some(method)) };
@@ -732,6 +758,14 @@ fn drive(cases: fn(&Driver)) {
     })
     .toolbar(|| Toolbar::new().item(ToolbarItem::button("Bar").on_action(|| say("bar"))))
     .size(320.0, 420.0);
-    let done = run(App::new().window(window), WinUiBackend::new(), cases);
+    let app = App::new().window(window);
+    let app = match menu {
+        true => app.menu_bar(|| {
+            let undo = MenuItem::role(MenuRole::Undo);
+            MenuBar::new().menu(Menu::new("Edit").item(undo))
+        }),
+        false => app,
+    };
+    let done = run(app, WinUiBackend::new(), cases);
     check("the app ends well", done.is_ok(), done);
 }

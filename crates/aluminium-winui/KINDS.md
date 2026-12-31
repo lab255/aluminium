@@ -291,7 +291,10 @@ input: `kinds_probe first`, `second` and `third`.
   things, and the app's answer to the first can be a dialog: the second is not told
   then, and the control shows what the core knows. The dialog counts from when
   the app asks for it, as it comes on the screen only when the queue is empty.
-  A draft of an input method and its end are told all the same.
+  So it is with an input method's draft, and with its end if the core has heard
+  of no draft: that may come of the dialog, and so after it. While it composes,
+  nothing is written into the field. A draft that the core has heard of always
+  gets its end.
 - **A press or a drag ends.** XAML goes on with both when the window is disabled, so
   the content takes the pointer from whatever holds it when another window is
   active.
@@ -329,7 +332,12 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   `TextCompositionEnded` comes with the last draft in the field, also when it
   was cancelled. The next change, or the end's own turn, settles it: it was
   cancelled if its last draft is empty, or if the text changes after it to the
-  one from before, with or without what was selected then.
+  one from before, with or without what was selected then. A write by UI
+  Automation and a command of the Edit menu settle it before they change
+  anything: they are edits of their own, also back to the text from before. A key
+  or a paste into the field is not told apart so. It comes in a turn after the
+  end's; were it in the same one and brought back exactly that text, it would
+  count as the cancellation.
 - **A field that loses the focus ends its composition**, whichever comes first,
   that or XAML's event. An end without a start does nothing.
 - **`composing` answers for the field with the focus** only.
