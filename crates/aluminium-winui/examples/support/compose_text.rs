@@ -181,6 +181,12 @@ pub fn passed<T: Interface>(object: impl windows_core::Interface) -> T {
     unsafe { T::from_raw(windows_core::Interface::into_raw(object)) }
 }
 
+/// A composition that is not over.
+pub struct Draft {
+    context: ITfContext,
+    live: Rc<RefCell<Option<(ITfComposition, ITfRange)>>>,
+}
+
 pub struct Service {
     pub manager: ITfThreadMgr,
     pub client: u32,
@@ -239,36 +245,53 @@ impl Service {
         commit: bool,
         between: &dyn Fn(usize) -> bool,
     ) -> windows::core::Result<()> {
-        let live: Rc<RefCell<Option<(ITfComposition, ITfRange)>>> = Rc::default();
-        let context = self.context()?;
+        let draft = self.begin()?;
         for (i, step) in steps.iter().enumerate() {
-            let text: Vec<u16> = step.encode_utf16().collect();
-            let (slot, inside) = (live.clone(), context.clone());
-            self.edit_in(
-                &context,
-                true,
-                Box::new(move |cookie| {
-                    if let Some((_, range)) = slot.borrow().as_ref() {
-                        // SAFETY: inside an edit session with leave to write.
-                        return unsafe { range.SetText(cookie, 0, &text) };
-                    }
-                    // SAFETY: as above.
-                    unsafe {
-                        let insert: ITfInsertAtSelection = inside.cast()?;
-                        let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
-                        let compositions: ITfContextComposition = inside.cast()?;
-                        let sink: ITfCompositionSink = passed(IEnded::from(Sink));
-                        let composition = compositions.StartComposition(cookie, &range, &sink)?;
-                        range.SetText(cookie, 0, &text)?;
-                        *slot.borrow_mut() = Some((composition, range));
-                    }
-                    Ok(())
-                }),
-            )?;
+            self.draft(&draft, step)?;
             if !between(i) {
                 break;
             }
         }
+        self.end(draft, commit)
+    }
+
+    /// A composition in the field that has the focus now, with nothing in it.
+    pub fn begin(&self) -> windows::core::Result<Draft> {
+        let live = Rc::default();
+        let context = self.context()?;
+        Ok(Draft { context, live })
+    }
+
+    /// `text` in the place of what `draft` has.
+    pub fn draft(&self, draft: &Draft, text: &str) -> windows::core::Result<()> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let (slot, inside) = (draft.live.clone(), draft.context.clone());
+        self.edit_in(
+            &draft.context,
+            true,
+            Box::new(move |cookie| {
+                if let Some((_, range)) = slot.borrow().as_ref() {
+                    // SAFETY: inside an edit session with leave to write.
+                    return unsafe { range.SetText(cookie, 0, &text) };
+                }
+                // SAFETY: as above.
+                unsafe {
+                    let insert: ITfInsertAtSelection = inside.cast()?;
+                    let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
+                    let compositions: ITfContextComposition = inside.cast()?;
+                    let sink: ITfCompositionSink = passed(IEnded::from(Sink));
+                    let composition = compositions.StartComposition(cookie, &range, &sink)?;
+                    range.SetText(cookie, 0, &text)?;
+                    *slot.borrow_mut() = Some((composition, range));
+                }
+                Ok(())
+            }),
+        )
+    }
+
+    /// It is over: committed, or all taken back as on Escape.
+    pub fn end(&self, draft: Draft, commit: bool) -> windows::core::Result<()> {
+        let Draft { context, live } = draft;
         self.edit_in(
             &context,
             true,

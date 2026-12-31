@@ -1,5 +1,6 @@
 //! `SecureInput` and `NumberInput` in the real content, for `content_probe`:
-//! `secure`, `secure-refused`, `number`, `number-steps` and `fields-asked`.
+//! `secure`, `secure-refused`, `number`, `number-steps`, `fields-asked`,
+//! `fields-kept` and `fields-windows`.
 //! Assistive technology does not read a password, so what the field has shows in
 //! what the next letter tells: WinUI has the caret at the start after a write.
 
@@ -9,10 +10,12 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_A, VK_BACK, VK_DOWN, VK_END, VK_NEXT, VK_PRIOR, VK_UP,
 };
-use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetTimer, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+};
 
 use super::*;
-use crate::compose_text::Service;
+use crate::compose_text::{Draft, Service};
 
 /// What the driver wants of the app, one at a time.
 static ORDER: Mutex<Option<String>> = Mutex::new(None);
@@ -26,13 +29,47 @@ const CLAMPS: u32 = 1;
 const REFUSES: u32 = 2;
 /// The first is answered with an alert.
 const ASKS: u32 = 3;
+/// The field is disabled then, or hidden.
+const STOPS: u32 = 4;
+const HIDES: u32 = 5;
+/// 20 for what is more than 30.
+const FAR: u32 = 6;
 
 thread_local! {
     static WATCHED: RefCell<Option<Signal<f64>>> = const { RefCell::new(None) };
     static SECRET: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
     static NUMBER: RefCell<Option<Signal<f64>>> = const { RefCell::new(None) };
     /// What looks at the text focus, as long as the app runs.
-    static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
+    pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
+    /// A composition that goes on over several turns of the app.
+    static DRAFT: RefCell<Option<Draft>> = const { RefCell::new(None) };
+    /// The action patterns that another program has kept, by what they are of.
+    static KEPT: RefCell<Vec<(String, windows::core::IUnknown)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `text` for the log: nothing of what a password field has or gets.
+pub(super) fn masked(text: &str) -> String {
+    let one = |text: &str| {
+        if text.starts_with("focus ") {
+            return text.into();
+        }
+        let at = ["secret", "loud"].iter().find_map(|field| {
+            let at = text.find(field)? + field.len();
+            text[at..].starts_with([' ', ':']).then_some(at + 1)
+        });
+        match at {
+            Some(at) => format!("{}<{}>", &text[..at], text[at..].encode_utf16().count()),
+            None => text.into(),
+        }
+    };
+    text.split('|').map(one).collect::<Vec<_>>().join("|")
+}
+
+/// What an app hears of a password: for the driver to compare, and not for the
+/// log.
+pub(super) fn say_secret(what: String) {
+    println!("APP {}", masked(&what));
+    SAID.lock().unwrap().push(what);
 }
 
 fn ask() {
@@ -45,12 +82,13 @@ fn view() -> View {
     let (secret, loud) = (signal(String::new()), signal(String::new()));
     let (plain_text, number, small) = (signal(String::new()), signal(5.0), signal(0.0));
     let (off, gone) = (signal(false), signal(false));
+    let (stopped, away) = (signal(false), signal(false));
     SECRET.set(Some(secret));
     NUMBER.set(Some(number));
     let watched = signal(5.0);
     WATCHED.set(Some(watched));
     // What the app does itself: in a turn of the core's.
-    interval(10, || {
+    interval(10, move || {
         let ours = |o: &mut String| o.starts_with("app ") || o.starts_with("cross ");
         let Some(order) = ORDER.lock().unwrap().take_if(ours) else {
             return;
@@ -61,12 +99,16 @@ fn view() -> View {
             _ => ("", with),
         };
         if !other.is_empty() {
-            println!("DID {other}: {:?}", act(other));
+            println!("DID {}: {:?}", masked(other), act(other));
         }
         let (id, to) = own.split_once(':').expect("a value");
         match id {
             "number" => NUMBER.with_borrow(|n| n.unwrap().set(to.parse().unwrap())),
             "watched" => WATCHED.with_borrow(|n| n.unwrap().set(to.parse().unwrap())),
+            "back" => {
+                stopped.set(false);
+                away.set(false);
+            }
             _ => SECRET.with_borrow(|s| s.unwrap().set(to.into())),
         }
     })
@@ -81,7 +123,7 @@ fn view() -> View {
                 .placeholder("Password")
                 .text(move || secret.get())
                 .on_input(move |text| {
-                    say(format!("secret {text}"));
+                    say_secret(format!("secret {text}"));
                     secret.set(text);
                 })
                 .on_submit(|| say("submitted"))
@@ -95,7 +137,7 @@ fn view() -> View {
                 .control_style(native)
                 .text(move || loud.get())
                 .on_input(move |text| {
-                    say(format!("loud {text}"));
+                    say_secret(format!("loud {text}"));
                     loud.set(text.to_uppercase());
                 })
                 .test_id("loud"),
@@ -140,17 +182,27 @@ fn view() -> View {
                     let was = watched.get();
                     match ANSWER.load(Ordering::SeqCst) {
                         CLAMPS => watched.set(to.min(20.0)),
+                        FAR if to > 30.0 => watched.set(20.0),
                         REFUSES if to > 20.0 => watched.set(was),
                         ASKS => {
                             watched.set(to);
                             ANSWER.store(TAKES, Ordering::SeqCst);
                             ask();
                         }
+                        answer @ (STOPS | HIDES) => {
+                            watched.set(to);
+                            ANSWER.store(TAKES, Ordering::SeqCst);
+                            match answer {
+                                STOPS => stopped.set(true),
+                                _ => away.set(true),
+                            }
+                        }
                         _ => watched.set(to),
                     }
                 })
                 .width(240.0)
-                .hidden(move || gone.get())
+                .enabled(move || !stopped.get())
+                .hidden(move || gone.get() || away.get())
                 .test_id("watched"),
         )
         .child(plain("Save"))
@@ -172,10 +224,46 @@ fn act(what: &str) -> windows::core::Result<()> {
             return Ok(());
         }
         Some(("open", _)) => {
-            return SERVICE.with_borrow(|service| service.as_ref().unwrap().push_now());
+            SERVICE.with_borrow(|service| service.as_ref().unwrap().push_now())?;
+            say("opened");
+            return Ok(());
         }
         Some(("push", _)) => {
             return SERVICE.with_borrow(|service| service.as_ref().unwrap().push_again());
+        }
+        // `begin 7`, and in a later turn `end now` or `cancel now`.
+        Some(("begin", text)) => {
+            let draft = SERVICE.with_borrow(|service| {
+                let service = service.as_ref().unwrap();
+                let draft = service.begin()?;
+                service.draft(&draft, text).map(|()| draft)
+            })?;
+            DRAFT.set(Some(draft));
+            return Ok(());
+        }
+        Some((how @ ("end" | "cancel"), _)) => {
+            let draft = DRAFT.take().expect("a composition");
+            let end = |service: &Service| service.end(draft, how == "end");
+            return SERVICE.with_borrow(|service| end(service.as_ref().unwrap()));
+        }
+        // `keep secret`, and later `kept secret:text`: the action that another
+        // program had from before.
+        Some(("keep", id)) => {
+            let pattern = pattern_of(id)?;
+            KEPT.with_borrow_mut(|kept| kept.push((id.into(), pattern)));
+            return Ok(());
+        }
+        Some(("forget", _)) => {
+            KEPT.take();
+            return Ok(());
+        }
+        Some(("kept", what)) => {
+            let (id, to) = what.split_once(':').expect("a value");
+            let pattern = KEPT.with_borrow(|kept| {
+                let kept = kept.iter().find(|kept| kept.0 == id);
+                kept.expect("it was kept").1.clone()
+            });
+            return change(&pattern, to);
         }
         // `draft 7>number:4`: the second while an input method has the first in
         // the field with the focus; with `>>`, after it has committed that.
@@ -189,7 +277,7 @@ fn act(what: &str) -> windows::core::Result<()> {
             let service = Service::start()?;
             let done = service.compose_steps(&text, true, &|_| {
                 if let Some(then) = during {
-                    println!("DURING {then}: {:?}", act(then));
+                    println!("DURING {}: {:?}", masked(then), act(then));
                 }
                 true
             });
@@ -199,44 +287,52 @@ fn act(what: &str) -> windows::core::Result<()> {
         }
         _ => {}
     }
-    let automation = desk::automation()?;
     let (id, to) = what.split_once(':').unwrap_or((what, ""));
+    change(&pattern_of(id)?, to)
+}
+
+/// What another program works `id` with. `id-up` and `id-down` are the arrows
+/// of a number field, `id-text` its text part.
+fn pattern_of(id: &str) -> windows::core::Result<windows::core::IUnknown> {
+    let automation = desk::automation()?;
     // SAFETY: a UI Automation client of a window of this thread.
     unsafe {
         let root = automation.ElementFromHandle(window("Content").expect("the window"))?;
-        // The arrow up of a number field.
-        if let Some(id) = id.strip_suffix("-up") {
-            return desk::find(&automation, &root, id)?
-                .FindFirst(TreeScope_Descendants, &buttons(&automation)?)?
-                .GetCurrentPattern(UIA_InvokePatternId)?
-                .cast::<IUIAutomationInvokePattern>()?
-                .Invoke();
+        for (arrow, n) in [("-up", 0), ("-down", 1)] {
+            if let Some(id) = id.strip_suffix(arrow) {
+                return desk::find(&automation, &root, id)?
+                    .FindAll(TreeScope_Descendants, &buttons(&automation)?)?
+                    .GetElement(n)?
+                    .GetCurrentPattern(UIA_InvokePatternId);
+            }
         }
-        // The text part of a number field, which takes a text.
         if let Some(id) = id.strip_suffix("-text") {
             let kind = windows::Win32::System::Variant::VARIANT::from(UIA_EditControlTypeId.0);
             let edits = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
             return desk::find(&automation, &root, id)?
                 .FindFirst(TreeScope_Descendants, &edits)?
-                .GetCurrentPattern(UIA_ValuePatternId)?
-                .cast::<IUIAutomationValuePattern>()?
-                .SetValue(&to.into());
+                .GetCurrentPattern(UIA_ValuePatternId);
         }
-        let it = desk::find(&automation, &root, id)?;
-        match id {
-            "secret" | "loud" => it
-                .GetCurrentPattern(UIA_ValuePatternId)?
-                .cast::<IUIAutomationValuePattern>()?
-                .SetValue(&to.into()),
-            "number" | "small" | "watched" => it
-                .GetCurrentPattern(UIA_RangeValuePatternId)?
-                .cast::<IUIAutomationRangeValuePattern>()?
-                .SetValue(to.parse().unwrap()),
-            _ => it
-                .GetCurrentPattern(UIA_InvokePatternId)?
-                .cast::<IUIAutomationInvokePattern>()?
-                .Invoke(),
+        let pattern = match id {
+            "secret" | "loud" => UIA_ValuePatternId,
+            "number" | "small" | "watched" => UIA_RangeValuePatternId,
+            _ => UIA_InvokePatternId,
+        };
+        desk::find(&automation, &root, id)?.GetCurrentPattern(pattern)
+    }
+}
+
+/// Another program sets `to`, or presses.
+fn change(pattern: &windows::core::IUnknown, to: &str) -> windows::core::Result<()> {
+    // SAFETY: a UI Automation client.
+    unsafe {
+        if let Ok(value) = pattern.cast::<IUIAutomationValuePattern>() {
+            return value.SetValue(&to.into());
         }
+        if let Ok(range) = pattern.cast::<IUIAutomationRangeValuePattern>() {
+            return range.SetValue(to.parse().unwrap());
+        }
+        pattern.cast::<IUIAutomationInvokePattern>()?.Invoke()
     }
 }
 
@@ -254,7 +350,7 @@ unsafe extern "system" fn turn(_: HWND, _: u32, _: usize, _: u32) {
     };
     for what in all.split('|') {
         let done = act(what);
-        println!("DID {what}: {done:?}");
+        println!("DID {}: {done:?}", masked(what));
     }
 }
 
@@ -262,7 +358,7 @@ impl Driver {
     fn acts(&self, all: &str) {
         *ORDER.lock().unwrap() = Some(all.into());
         let taken = wait(|| ORDER.lock().unwrap().is_none());
-        assert!(taken, "{all} was not taken");
+        assert!(taken, "{} was not taken", masked(all));
         self.settle();
     }
 
@@ -271,14 +367,16 @@ impl Driver {
         self.settle();
         let mut said = self.since(at);
         said.retain(|line| !line.starts_with("focus"));
-        check(what, said == lines, said);
+        let saw: Vec<_> = said.iter().map(|line| masked(line)).collect();
+        check(&masked(what), said == lines, saw);
     }
 
     /// The same with the focus's own lines, in their order.
     fn hears_all(&self, what: &str, at: usize, lines: &[&str]) {
         self.settle();
         let said = self.since(at);
-        check(what, said == lines, said);
+        let saw: Vec<_> = said.iter().map(|line| masked(line)).collect();
+        check(&masked(what), said == lines, saw);
     }
 
     fn types(&self, text: &str) {
@@ -318,7 +416,11 @@ impl Driver {
 }
 
 fn fields(drive: fn(&Driver)) {
-    let app = || {
+    shown(view, drive);
+}
+
+fn shown(view: fn() -> View, drive: fn(&Driver)) {
+    let app = move || {
         SERVICE.set(Some(Service::start().expect("the thread's text services")));
         // SAFETY: a timer of this thread's.
         unsafe { SetTimer(None, 0, 10, Some(turn)) };
@@ -397,7 +499,8 @@ pub fn secure() {
             unsafe { value.CurrentValue() }.map(|text| text.to_string())
         };
         let hidden = !read.as_ref().is_ok_and(|text| !text.is_empty());
-        check("nobody reads the password", hidden, read);
+        let length = read.map(|text| text.encode_utf16().count());
+        check("nobody reads the password", hidden, length);
 
         // Half an emoji is there when the app writes.
         let [high, low] = [0xd83d, 0xde00];
@@ -411,19 +514,55 @@ pub fn secure() {
         desk::type_unit(low);
         d.hears("the whole one is", at, &["secret 😀"]);
 
-        // A context that comes later: what is typed then may be an input
-        // method's. It is not taken, and the context goes again.
+        // The other half does not come: the app's text shows with Return, or
+        // as the focus goes.
+        for (way, lines) in [
+            ("Return", &["submitted", "clicked OK"] as &[&str]),
+            ("the focus goes", &[]),
+        ] {
+            d.go_to("secret");
+            d.acts("app secret:old");
+            d.key_with(VK_A, VK_CONTROL);
+            d.settle();
+            desk::type_unit(high);
+            d.acts("app secret:app");
+            let at = d.mark();
+            match way {
+                "Return" => d.key(VK_RETURN),
+                _ => d.go_to("plain"),
+            }
+            d.hears(&format!("half a character, and {way}"), at, lines);
+            d.go_to("secret");
+            d.key(VK_END);
+            let at = d.mark();
+            d.types("!");
+            let what = format!("the app's text shows after it, {way}");
+            d.hears(&what, at, &["secret app!"]);
+        }
+
+        // A context that comes later goes at once, before anything is typed.
         let at = d.mark();
-        d.acts("open now|context now");
-        d.hears("there is a context", at, &["context there"]);
+        d.acts("open now");
+        d.acts("context now");
+        d.hears("a context more", at, &["opened", "context none"]);
+        d.key_with(VK_A, VK_CONTROL);
         let at = d.mark();
         d.types("n");
         d.acts("context now");
-        d.hears("what is typed into it", at, &["context none"]);
+        let lines = ["secret n", "context none"];
+        d.hears("what is typed after it", at, &lines);
+        // Its document has the text focus again only with the field's.
+        d.go_to("plain");
+        d.go_to("secret");
         d.key_with(VK_A, VK_CONTROL);
         let at = d.mark();
-        d.types("p");
-        d.hears("and after it", at, &["secret p"]);
+        d.acts("open now");
+        desk::type_unit(high);
+        d.acts("context now");
+        d.hears("half a character after it", at, &["opened", "context none"]);
+        let at = d.mark();
+        desk::type_unit(low);
+        d.hears("and the other half", at, &["secret 😀"]);
 
         // An app that changes each letter.
         d.go_to("loud");
@@ -558,6 +697,33 @@ pub fn number() {
             d.hears(&format!("{order}: nothing is left"), at, &[]);
             d.shows_number(&format!("{order}: it stays"), want);
         }
+        // The app writes while an input method composes. If that changes
+        // nothing, what the app wrote shows, and the user has given nothing.
+        for (keys, how, lines, want) in [
+            (VK_END, "cancel now", &[] as &[&str], 9.0),
+            (VK_A, "cancel now", &[], 9.0),
+            (VK_A, "end now", &["number 7"], 7.0),
+        ] {
+            let what = match keys {
+                VK_A => format!("over all of it, {how}"),
+                _ => format!("beside it, {how}"),
+            };
+            d.acts("app number:5");
+            d.go_to("number");
+            match keys {
+                VK_A => d.key_with(VK_A, VK_CONTROL),
+                keys => d.key(keys),
+            }
+            d.settle();
+            let at = d.mark();
+            d.acts("begin 7");
+            d.acts("app number:9");
+            d.hears(&format!("{what}: the app writes"), at, &[]);
+            d.acts(how);
+            d.key(VK_TAB);
+            d.hears(&what, at, lines);
+            d.shows_number(&what, want);
+        }
         d.acts("app number:6");
 
         d.invoke("Off");
@@ -600,6 +766,8 @@ pub fn steps() {
                 ("clamps it", CLAMPS, &["watched 50", "watched 21"], 20.0),
                 ("refuses it", REFUSES, &["watched 50", "watched 6"], 6.0),
                 ("asks", ASKS, &["watched 50"], 50.0),
+                ("disables it", STOPS, &["watched 50"], 50.0),
+                ("hides it", HIDES, &["watched 50"], 50.0),
             ] {
                 let what = format!("{way}, the app {name}");
                 ANSWER.store(TAKES, Ordering::SeqCst);
@@ -614,6 +782,9 @@ pub fn steps() {
                     d.until("the alert is there", || window("Sure?").is_some());
                 }
                 d.hears(&what, at, lines);
+                if matches!(answer, STOPS | HIDES) {
+                    d.acts("app back:0");
+                }
                 let now = d.value("watched");
                 check(&format!("{what}: shown"), now == want, now);
                 if answer == ASKS {
@@ -649,6 +820,26 @@ pub fn steps() {
         d.hears("a value after the step", at, &lines);
         let now = d.value("watched");
         check("a value after the step: shown", now == 8.0, now);
+        // The app's answer to it was held back for the later value.
+        ANSWER.store(CLAMPS, Ordering::SeqCst);
+        let at = d.mark();
+        d.acts("watched:40|watched-up:|watched:7");
+        let lines = ["watched 40", "watched 21", "watched 7"];
+        d.hears("a clamp, a step and a value", at, &lines);
+        let now = d.value("watched");
+        check("a clamp, a step and a value: shown", now == 7.0, now);
+        // And that of the app's which took the first step.
+        ANSWER.store(FAR, Ordering::SeqCst);
+        let at = d.mark();
+        d.acts("watched:40|watched-up:|watched-up:|watched:7");
+        let lines = ["watched 40", "watched 21", "watched 22", "watched 7"];
+        d.hears("two steps after a clamp", at, &lines);
+        ANSWER.store(TAKES, Ordering::SeqCst);
+        // The app writes a value that is out of the range.
+        d.acts("app watched:150");
+        let at = d.mark();
+        d.acts("watched-down:");
+        d.hears("a step after too much", at, &["watched 99"]);
         d.acts("app watched:100");
         d.go_to("watched");
         let at = d.mark();
@@ -717,4 +908,202 @@ pub fn asked() {
         d.hears("without a dialog", at, &lines);
         d.print();
     });
+}
+
+/// Two fields that can be hidden, disabled and taken away, and hidden with what
+/// they are in: `app way:hide` and so on.
+fn kept_view() -> View {
+    let (secret, number) = (signal("mine".to_owned()), signal(5.0));
+    let way = signal(String::new());
+    interval(10, move || {
+        let ours = |o: &mut String| o.starts_with("app ");
+        if let Some(order) = ORDER.lock().unwrap().take_if(ours) {
+            way.set(order["app ".len()..].into());
+        }
+    })
+    .detach();
+    let is = move |what: &str| way.with(|way| way == what);
+    let both = move || {
+        Column::new()
+            .spacing(10.0)
+            .child(
+                SecureInput::new()
+                    .control_style(ControlStyle::Native)
+                    .text(move || secret.get())
+                    .on_input(move |text| {
+                        say_secret(format!("secret {text}"));
+                        secret.set(text);
+                    })
+                    .hidden(move || is("hidden"))
+                    .enabled(move || !is("disabled"))
+                    .test_id("secret"),
+            )
+            .child(
+                NumberInput::new(0.0, 100.0)
+                    .control_style(ControlStyle::Native)
+                    .value(move || number.get())
+                    .on_change(move |to| {
+                        say(format!("watched {to}"));
+                        number.set(to);
+                    })
+                    .hidden(move || is("hidden"))
+                    .enabled(move || !is("disabled"))
+                    .width(240.0)
+                    .test_id("watched"),
+            )
+            .into()
+    };
+    Column::new()
+        .padding(20.0)
+        .spacing(10.0)
+        .child(
+            Surface::new()
+                .hidden(move || is("hidden around"))
+                .child(show(move || !is("gone"), both)),
+        )
+        .child(plain("Save"))
+        .into()
+}
+
+/// Another program has the actions from before the fields were hidden, disabled
+/// or gone, and does them now.
+pub fn kept() {
+    shown(kept_view, |d| {
+        let all = [
+            ("secret", "x"),
+            ("watched", "7"),
+            ("watched-text", "8"),
+            ("watched-up", ""),
+        ];
+        let tries = |what: &str, lines: [&[&str]; 4]| {
+            for ((id, to), lines) in all.iter().zip(lines) {
+                let at = d.mark();
+                d.acts(&format!("kept {id}:{to}"));
+                d.hears(&format!("{id}, {what}"), at, lines);
+            }
+        };
+        for way in ["hidden", "disabled", "hidden around", "gone"] {
+            for (id, _) in all {
+                d.acts(&format!("keep {id}"));
+            }
+            d.acts(&format!("app {way}"));
+            tries(way, [&[]; 4]);
+            d.acts("app back");
+            let now = d.value("watched");
+            check(&format!("{way}: the number stays"), now == 5.0, now);
+            d.go_to("secret");
+            d.key(VK_END);
+            let at = d.mark();
+            d.types("!");
+            d.hears(&format!("{way}: the password stays"), at, &["secret mine!"]);
+            d.key(VK_BACK);
+            d.acts("forget all");
+        }
+        for (id, _) in all {
+            d.acts(&format!("keep {id}"));
+        }
+        let lines: [&[&str]; 4] = [
+            &["secret x"],
+            &["watched 7"],
+            &["watched 8"],
+            &["watched 9"],
+        ];
+        tries("as nothing is in the way", lines);
+        // They are of the app's thread, and end before it.
+        d.acts("forget all");
+        d.print();
+    });
+}
+
+/// `name-plain` and `name-secret`.
+fn pair(name: &'static str) -> View {
+    let (text, secret) = (signal(String::new()), signal(String::new()));
+    Column::new()
+        .padding(20.0)
+        .spacing(10.0)
+        .child(
+            TextInput::new()
+                .control_style(ControlStyle::Native)
+                .bind(text)
+                .test_id(format!("{name}-plain")),
+        )
+        .child(
+            SecureInput::new()
+                .control_style(ControlStyle::Native)
+                .text(move || secret.get())
+                .on_input(move |text| {
+                    say_secret(format!("{name}-secret {text}"));
+                    secret.set(text);
+                })
+                .test_id(format!("{name}-secret")),
+        )
+        .into()
+}
+
+/// Two windows of one thread: a password field has no input method, and one
+/// that has the focus in its window leaves the other window's text alone.
+pub fn windows() {
+    let first = || {
+        SERVICE.set(Some(Service::start().expect("the thread's text services")));
+        // SAFETY: a timer of this thread's.
+        unsafe { SetTimer(None, 0, 10, Some(turn)) };
+        pair("a")
+    };
+    let app = App::new()
+        .window(Window::new("Content", first).size(320.0, 240.0))
+        .window(Window::new("Other", || pair("b")).size(320.0, 240.0));
+    let done = run(app, WinUiBackend::new(), |a| {
+        let b = Driver::find("Other");
+        for (driver, x) in [(a, 40), (&b, 500)] {
+            // SAFETY: a plain call about a window of this process.
+            let _ = unsafe {
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                SetWindowPos(driver.hwnd, None, x, 60, 0, 0, flags)
+            };
+        }
+        let go = |id: &str| {
+            let driver = if id.starts_with('a') { a } else { &b };
+            desk::keys_to(driver.hwnd);
+            driver.go_to(id);
+            driver.key(VK_END);
+        };
+        let context = |id: &str, want: &str| {
+            let at = a.mark();
+            a.acts("context now");
+            a.hears(&format!("the input context of {id}"), at, &[want]);
+        };
+        let types = |id: &str, letter: &str, want: &str| {
+            go(id);
+            context(id, "context none");
+            let at = a.mark();
+            a.types(letter);
+            a.hears(&format!("{id} {letter}"), at, &[&format!("{id} {want}")]);
+        };
+        types("a-secret", "1", "1");
+        // The first window goes on having its focus in the password field.
+        go("b-plain");
+        context("b-plain", "context there");
+        a.acts("begin x");
+        a.acts("context now");
+        a.acts("end now");
+        a.types("y");
+        let now = b.text("b-plain");
+        check("the other window composes", now == "xy", now);
+        types("a-secret", "2", "12");
+        types("b-secret", "3", "3");
+        types("a-secret", "4", "124");
+        types("b-secret", "5", "35");
+        go("a-plain");
+        context("a-plain", "context there");
+        // A context more in the one window, while the focus is in the other.
+        go("b-plain");
+        a.acts("open now");
+        context("b-plain, with one more", "context there");
+        // SAFETY: a plain message.
+        let _ = unsafe { PostMessageW(Some(b.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        desk::keys_to(a.hwnd);
+        a.until("the other window goes", || window("Other").is_none());
+        types("a-secret", "6", "1246");
+    });
+    check("the app ends well", done.is_ok(), done);
 }

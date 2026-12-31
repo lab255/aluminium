@@ -115,6 +115,8 @@ mod probe {
             "number" => field_cases::number(),
             "number-steps" => field_cases::steps(),
             "fields-asked" => field_cases::asked(),
+            "fields-kept" => field_cases::kept(),
+            "fields-windows" => field_cases::windows(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),

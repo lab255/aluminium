@@ -67,6 +67,8 @@ mod windows_only {
 
     use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId, WidgetKind};
     use aluminium_windows::line::Edit;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     use windows_core::EventRevoker;
 
     use super::pointer::Pointer;
@@ -89,6 +91,8 @@ mod windows_only {
     pub struct Tell {
         event: Rc<dyn Fn(Event)>,
         usable: Usable,
+        there: Usable,
+        inside: Inside,
         in_front: InFront,
         on_screen: OnScreen,
         press_held: Usable,
@@ -125,6 +129,9 @@ mod windows_only {
         pub is_enabled: bool,
     }
 
+    /// Whether a window is the one of the widget, or in it.
+    type Inside = Rc<dyn Fn(HWND) -> bool>;
+
     /// Whether the widget is what a press of this pointer would go to.
     type InFront = Rc<dyn Fn(&PointerRoutedEventArgs) -> bool>;
 
@@ -145,6 +152,8 @@ mod windows_only {
             Self {
                 event: Rc::new(event),
                 usable: Rc::new(usable),
+                there: Rc::new(|| true),
+                inside: Rc::new(|_| true),
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
                 press_held: Rc::new(|| false),
@@ -157,6 +166,38 @@ mod windows_only {
         /// Whether nothing blocks the widget now.
         pub(crate) fn is_usable(&self) -> bool {
             (self.usable)()
+        }
+
+        /// `there`: whether the widget is there still and shows, what it is in
+        /// too.
+        pub fn when_there(mut self, there: impl Fn() -> bool + 'static) -> Self {
+            self.there = Rc::new(there);
+            self
+        }
+
+        /// Whether another program may change the widget: nothing blocks it,
+        /// and it is there and shows. That it is enabled is XAML's to say.
+        pub(crate) fn changeable(&self) -> Usable {
+            let (usable, there) = (self.usable.clone(), self.there.clone());
+            Rc::new(move || usable() && there())
+        }
+
+        /// `inside`: whether a window is in that of the widget, and not in a
+        /// strip of the shell's there.
+        pub fn when_inside(mut self, inside: impl Fn(HWND) -> bool + 'static) -> Self {
+            self.inside = Rc::new(inside);
+            self
+        }
+
+        pub(super) fn is_inside(&self, hwnd: HWND) -> bool {
+            (self.inside)(hwnd)
+        }
+
+        /// Whether the widget's window has the keyboard: XAML keeps a focus for
+        /// each window, also while another one has it.
+        pub(super) fn has_keyboard(&self) -> bool {
+            // SAFETY: a plain query.
+            self.is_inside(unsafe { GetFocus() })
         }
 
         /// `in_front`: whether an event of the pointer over the widget is the
@@ -289,8 +330,8 @@ mod windows_only {
         }
         /// The turn of a step up or down that it asked for with
         /// `AccessibilityAdjusted`: what the core is told, from the value that
-        /// it has by now.
-        fn stepped(&self, _by: f64) -> Option<Event> {
+        /// it has by now. That is `held`, if a write of it was held back.
+        fn stepped(&self, _by: f64, _held: Option<Prop>) -> Option<Event> {
             None
         }
         /// The core hears `event`, one of its own.

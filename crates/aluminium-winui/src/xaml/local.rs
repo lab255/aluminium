@@ -12,6 +12,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use windows_core::Interface;
+
+use crate::bindings::{DispatcherQueue, DispatcherQueueHandler, IDispatcherQueue};
+
 /// The thread that asks: a number that no other thread of the process has or
 /// gets later. Windows gives the number it has for a thread that ended to the
 /// next one. `None` when the thread is so far in its end that it has none any
@@ -152,6 +156,16 @@ impl<F> Handler<F> {
     {
         inside(|| self.0.get()(args));
     }
+}
+
+/// Call `f` in a later turn of this thread, not inside what runs now. `false`:
+/// that will not be.
+pub(crate) fn later(f: impl Fn() + 'static) -> bool {
+    let f = on_thread(f);
+    let f = DispatcherQueueHandler::new(move || f.run());
+    let queued = DispatcherQueue::GetForCurrentThread()
+        .and_then(|queue| queue.cast::<IDispatcherQueue>()?.TryEnqueue(&f));
+    queued == Ok(true)
 }
 
 /// An event's handler: `handler!(move || ..)`, or with the event's arguments

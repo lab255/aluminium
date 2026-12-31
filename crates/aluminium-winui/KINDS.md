@@ -6,17 +6,26 @@ Windows App SDK 2.7.2.
 ## 1. `PasswordBox` and input methods
 
 The field has no input method, as on the other platforms, and the backend sees to
-that itself (`xaml/keep_out.rs`): when the thread's text focus moves
-(`ITfThreadMgrEventSink`) and XAML's focus is on a password field, and once more at
-the field's `GotFocus`, it takes the contexts off the field's document
-(`ITfDocumentMgr::Pop`). If one stays or comes back, the field takes no typed text
-from then on and says so by name on stderr; what another program sets counts still.
-And whatever brought it: what is typed while the document has a context is not
-taken, and the context goes. Accents, dead keys, AltGr, characters outside the basic
-plane and Ctrl+V work without a context.
+that itself (`xaml/keep_out.rs`). It looks at the field's document, and takes its
+contexts off it (`ITfDocumentMgr::Pop`), at these moments:
+
+- the thread's text focus moves (`ITfThreadMgrEventSink::OnSetFocus`),
+- a context is pushed (`OnPushContext`, inside that call),
+- the field's `GotFocus`,
+- the field's `PreviewKeyDown`, before the control has the key,
+- the field's `PasswordChanging`, also for half a character: what came while there
+  was a context is not taken.
+
+An input method may have seen a key before the last two. Only the field with the
+keyboard is looked after, and only a document of its window (or one that names no
+window): another window of the thread keeps its contexts. If a context is there after
+`Pop`, or Windows does not answer, the field takes no typed text from then on and says
+so by name on stderr; what another program sets counts still. Accents, dead keys,
+AltGr, characters outside the basic plane and Ctrl+V work without a context.
 
 UI Automation gets the password's value pattern from our own peer, as a text field's:
-it can be set while nothing blocks the field, and never read.
+it can be set while nothing blocks the field and it is enabled and shows, and never
+read.
 
 **Not tried:** no real input method has run against the finished field. The cases use
 text contexts of their own (`content_probe secure`, `secure-refused`): the field has
@@ -457,13 +466,15 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   arrow, a key or the wheel tells what was typed, and queues an
   `AccessibilityAdjusted` with the number of steps, which nobody else hears of: as
   its turn comes `Control::stepped` makes a value of it, from the one the core has
-  then. If a dialog came in between there is no step. While a later value of the
-  user's is queued an app's write is held back, so a step before that value goes on
-  from what was typed, also if the app clamped it; the later value wins. UI
-  Automation is told the app's step and ten times that.
+  then. If the app's answer was held back for a later value of the user's, it goes
+  on from that answer (`UntoldValues::owed`). If a dialog came in between, or the
+  field is hidden or disabled by then, there is no step. UI Automation is told the
+  app's step and ten times that.
 - **What was typed is told before the focus** (`Control::leaving`): the control's own
   look at its text comes later than ours, and finds nothing to do.
 - **A value of another program's** counts at once, also in the text part and while an
   input method composes there; the draft does not then.
+- **What the app writes during a composition** shows after it, if the composition
+  changed nothing; otherwise what it left counts as typed.
 - Numbers are read and written by a formatter of ours, as plain decimals in every
   country.

@@ -20,7 +20,7 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation, Rgba, WidgetId,
+    Capabilities, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, Rgba, WidgetId,
     WindowId,
 };
 use aluminium_core::{AluError, UiCore};
@@ -561,6 +561,17 @@ impl Shell {
     /// toolbar. What the user did before it is not done after it.
     pub fn modal_came(&self, window: WindowId, toolbar: ModalToolbar) {
         self.shared().came.note(window, toolbar);
+    }
+
+    /// What the core takes `id` to show, where a write of its was held back
+    /// for a value of the user's that is still in the queue.
+    pub fn held_back(&self, id: WidgetId) -> Option<Prop> {
+        self.shared.untold.borrow().owed(id).cloned()
+    }
+
+    /// The core hears `event` now, a value that was not in the queue as one.
+    pub fn told_now(&self, event: &Event) {
+        self.shared.untold.borrow_mut().told(event);
     }
 
     /// Whether a modal surface came to `window` since `began`, gone again or

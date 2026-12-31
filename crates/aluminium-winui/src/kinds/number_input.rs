@@ -19,11 +19,11 @@ use aluminium_windows::line::{clamp_range, format_number, step_number, Edit};
 use windows_core::{implement_decl, EventRevoker, Interface, HSTRING};
 use windows_reference::IReference;
 
-use super::text_input::{edit, is_enter};
+use super::text_input::{edit, is_enter, without_draft};
 use super::{bounds, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
-use crate::xaml::local::OneThread;
+use crate::xaml::local::{later, OneThread};
 use crate::xaml::usable::{number_box, stand_in_parts};
 use crate::xaml::Result;
 
@@ -46,6 +46,10 @@ pub struct NumberInput {
     events: RefCell<Vec<EventRevoker>>,
     /// An input method composes: what it has is no number yet.
     composing: Cell<bool>,
+    /// The text before the composition, and without what was selected then.
+    before: RefCell<[String; 2]>,
+    /// The core wrote during it, and that does not show yet.
+    held: Cell<bool>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
@@ -67,7 +71,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         let kind = steps.get().and_then(Weak::upgrade);
         kind.map_or(0.0, |kind| kind.finite_step())
     };
-    let control = number_box(tell.usable(), before, after, step)?;
+    let control = number_box(tell.changeable(), before, after, step)?;
     let kind = Rc::new(NumberInput {
         id,
         control,
@@ -80,6 +84,8 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         field: OnceCell::new(),
         events: RefCell::default(),
         composing: Cell::new(false),
+        before: RefCell::default(),
+        held: Cell::new(false),
         queued: Cell::new(0),
     });
     let _ = me.set(Rc::downgrade(&kind));
@@ -147,7 +153,11 @@ impl Control for NumberInput {
         }
     }
 
-    fn stepped(&self, by: f64) -> Option<Event> {
+    fn stepped(&self, by: f64, held: Option<Prop>) -> Option<Event> {
+        if let Some(Prop::Value(value)) = held {
+            self.core.set(value);
+            self.keep_in_range();
+        }
         let (was, (min, max)) = (self.core.get(), bounds(self.range.get()));
         let value = step_number(was, self.finite_step(), by as i32, min, max);
         if value == was {
@@ -281,7 +291,7 @@ impl NumberInput {
             &self.control.cast()?,
             fields,
             buttons,
-            self.tell.usable(),
+            self.tell.changeable(),
             // What another program writes counts, and not the draft it is
             // written over. It is the value at once: nobody confirms it.
             move || {
@@ -300,19 +310,19 @@ impl NumberInput {
         let left = field.cast::<IUIElement>()?.LostFocus(handler!(move || {
             if let Some(me) = me.upgrade() {
                 // An input method may tell the end to what has the focus next.
-                me.composing.set(false);
+                me.ended();
             }
         }))?;
         let me = Rc::downgrade(self);
         let started = text.TextCompositionStarted(handler!(move || {
             if let Some(me) = me.upgrade() {
-                me.composing.set(true);
+                me.started();
             }
         }))?;
         let me = Rc::downgrade(self);
         let ended = text.TextCompositionEnded(handler!(move || {
             if let Some(me) = me.upgrade() {
-                me.composing.set(false);
+                me.ended();
             }
         }))?;
         let me = Rc::downgrade(self);
@@ -332,14 +342,71 @@ impl NumberInput {
 
     /// Range and value, whichever changed: the value comes last.
     fn show(&self) -> Result<()> {
+        self.keep_in_range();
         let (min, max) = bounds(self.range.get());
-        self.known.set(clamp_range(self.known.get(), min, max));
         self.writes(|| {
             let number = self.control.cast::<INumberBox>()?;
             number.SetMinimum(min)?;
             number.SetMaximum(max)
         })?;
         self.show_value()
+    }
+
+    /// Silently: the core does the same with what it has.
+    fn keep_in_range(&self) {
+        let (min, max) = bounds(self.range.get());
+        for value in [&*self.known, &self.core] {
+            value.set(clamp_range(value.get(), min, max));
+        }
+    }
+
+    fn started(&self) {
+        let Some(field) = self.field.get() else {
+            return;
+        };
+        self.before.replace(without_draft(field, self.typed()));
+        self.held.set(false);
+        self.composing.set(true);
+    }
+
+    /// The composition is over, if there is one. What it leaves counts as
+    /// typed; if it changed nothing, what the core wrote meanwhile shows. XAML
+    /// may say so before it takes a cancelled draft away.
+    fn ended(self: &Rc<Self>) {
+        if !self.composing.replace(false) || !self.held.get() {
+            return;
+        }
+        let me = Rc::downgrade(self);
+        let then = move || {
+            if let Some(me) = me.upgrade() {
+                me.settle();
+            }
+        };
+        if !self.is_as_before() && later(then) {
+            return;
+        }
+        self.settle();
+    }
+
+    fn is_as_before(&self) -> bool {
+        let text = self.typed();
+        self.before.borrow().contains(&text)
+    }
+
+    /// The text is what the composition has left.
+    fn settle(&self) {
+        if !self.is_composing() && self.held.get() {
+            match self.is_as_before() {
+                true => _ = self.show_value(),
+                false => self.held.set(false),
+            }
+        }
+    }
+
+    /// The text in the field.
+    fn typed(&self) -> String {
+        let text = (self.field.get()).and_then(|field| field.cast::<ITextBox>().ok()?.Text().ok());
+        text.unwrap_or_default()
     }
 
     fn finite_step(&self) -> f64 {
@@ -367,8 +434,10 @@ impl NumberInput {
     /// being composed: that number counts, or this one if it is none.
     fn show_value(&self) -> Result<()> {
         if self.is_composing() {
+            self.held.set(true);
             return Ok(());
         }
+        self.held.set(false);
         self.writes(|| {
             let number = self.control.cast::<INumberBox>()?;
             number.SetValue(self.known.get())?;
@@ -396,11 +465,11 @@ impl NumberInput {
         if self.writing.get() || self.is_composing() {
             return false;
         }
-        let text = (self.field.get()).and_then(|field| field.cast::<ITextBox>().ok()?.Text().ok());
-        let typed = text.filter(|text| *text != format_number(self.known.get()));
-        let Some(text) = typed else {
+        self.settle();
+        let text = self.typed();
+        if self.field.get().is_none() || text == format_number(self.known.get()) {
             return false;
-        };
+        }
         let number = number(&text);
         if let Some(number) = number {
             let (min, max) = bounds(self.range.get());

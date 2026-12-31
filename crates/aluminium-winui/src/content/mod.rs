@@ -450,11 +450,17 @@ impl Content for WinUiContent {
         ring::answered(self);
         let late = |id| self.is_late(began, id);
         // A number field's step is a value only now: the app may have answered
-        // to what was typed before it.
+        // to what was typed before it, also so that there is no step any more.
         if let Event::AccessibilityAdjusted { id, value } = event {
             let widget = self.widget(id)?;
             if widget.kind == WidgetKind::NumberInput {
-                return (!late(id)).then(|| widget.control.stepped(value))?;
+                if late(id) || !widgets::is_usable(self, &widget) {
+                    return None;
+                }
+                let held = self.shell.held_back(id);
+                let step = widget.control.stepped(value, held)?;
+                self.shell.told_now(&step);
+                return Some(step);
             }
         }
         let event = pointer::telling(self, late, event)?;

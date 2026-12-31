@@ -2,8 +2,8 @@
 //! place, whether it shows and is enabled, its names, its keys). What only one
 //! kind has is in its own file (`crate::kinds`).
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, Modifiers, Mutation, NativeParent, Prop,
@@ -189,6 +189,10 @@ fn create(
     let covered = content.me.clone();
     let placed = content.me.clone();
     let pressing = content.me.clone();
+    let (there, inside) = (content.me.clone(), content.me.clone());
+    // Another one may have its number later.
+    let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
+    let own = made.clone();
     let tell = tell
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
@@ -208,6 +212,23 @@ fn create(
         .when_press_held(move || {
             let content = pressing.upgrade();
             content.is_some_and(|content| super::pointer::is_held(&content, window))
+        })
+        .when_there(move || {
+            let (Some(content), Some(own)) = (there.upgrade(), own.get()) else {
+                return false;
+            };
+            let widget = content.widget(id);
+            widget.is_some_and(|widget| {
+                std::ptr::eq(Rc::as_ptr(&widget), own.as_ptr()) && is_shown(&content, &widget)
+            })
+        })
+        .when_inside(move |hwnd| {
+            let content = inside.upgrade();
+            content.is_some_and(|content| {
+                let window = content.window(window);
+                window.is_some_and(|window| window.has(hwnd))
+                    && content.shell.strip_window(hwnd).is_none()
+            })
         })
         .when_let_go(move |args| {
             if let Some(content) = held.upgrade() {
@@ -242,6 +263,7 @@ fn create(
         role: Cell::new(ButtonRole::Normal),
         equivalent: Cell::new(None),
     });
+    let _ = made.set(Rc::downgrade(&widget));
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().insert(key, id);
     content.widgets.borrow_mut().insert(id.0, widget.clone());
@@ -487,6 +509,15 @@ pub(super) fn around<'c>(
 /// Whether nothing hides `widget`, not what it is in either.
 pub(super) fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
     !widget.hidden.get() && !around(content, widget).any(|around| around.hidden.get())
+}
+
+/// Whether the user can do something with `widget`: it shows, is enabled, and
+/// no dialog blocks its window.
+pub(super) fn is_usable(content: &WinUiContent, widget: &Widget) -> bool {
+    let window = content.window(widget.window);
+    widget.enabled.get()
+        && is_shown(content, widget)
+        && window.is_some_and(|window| window.is_usable())
 }
 
 /// The app asks to see a widget.

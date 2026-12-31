@@ -1,6 +1,8 @@
 //! No input method in a password field, as on the other platforms: its text
 //! contexts are taken away when the thread's text focus moves while XAML's
-//! focus is on such a field, and when the field says that it has the focus.
+//! focus is on such a field, when the field says that it has the focus, when
+//! one is added, and before each key. Only the field's own: another window of
+//! the same thread keeps its.
 //!
 //! A field whose context cannot be taken away takes no typed text
 //! ([`Secret::refuse`]). It is never left as it is without a word.
@@ -11,6 +13,7 @@ use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
 use windows::core::{IUnknown as Unknown, Interface};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfSource, ITfThreadMgr,
@@ -22,7 +25,10 @@ use super::local::{contain, OneThread};
 
 /// A field that is to have no input method.
 pub(crate) trait Secret {
+    /// Whether it has the keyboard, and not only its window's focus.
     fn has_focus(&self) -> bool;
+    /// Whether `hwnd` is in the window it is in.
+    fn is_inside(&self, hwnd: HWND) -> bool;
     /// One could not be kept out of it: take no typed text from now on.
     fn refuse(&self, why: &str);
 }
@@ -67,12 +73,17 @@ impl Kept {
         self.0.look();
     }
 
+    /// A key comes, and the field does not have it yet.
+    pub(crate) fn before_key(&self) {
+        self.0.look();
+    }
+
     /// Whether an input method could have made a change of the field with the
-    /// focus: there is a context again. It is taken away then, or refused.
+    /// focus: there is a context again, or nobody knows. It is taken away then,
+    /// or refused.
     pub(crate) fn let_in(&self) -> bool {
-        // SAFETY: a plain call on a live object.
-        let document = unsafe { self.0.manager.GetFocus() };
-        let open = document.is_ok_and(|document| is_open(&document));
+        let field = self.0.focused();
+        let open = field.is_some_and(|field| !matches!(self.0.open(&*field), Ok(None)));
         if open {
             self.0.look();
         }
@@ -108,34 +119,47 @@ impl Watch {
         Ok(watch)
     }
 
+    /// The field of ours that has the keyboard.
+    fn focused(&self) -> Option<Rc<dyn Secret>> {
+        let fields: Vec<_> = {
+            let fields = self.fields.borrow();
+            fields.iter().filter_map(Weak::upgrade).collect()
+        };
+        fields.into_iter().find(|field| field.has_focus())
+    }
+
     /// The text focus may be on a field of ours: see to it.
     fn look(&self) {
         if self.inside.replace(true) {
             return;
         }
-        let fields: Vec<_> = {
-            let fields = self.fields.borrow();
-            fields.iter().filter_map(Weak::upgrade).collect()
-        };
-        if let Some(field) = fields.iter().find(|field| field.has_focus()) {
-            if let Err(why) = self.empty() {
+        if let Some(field) = self.focused() {
+            if let Err(why) = self.empty(&*field) {
                 field.refuse(&why);
             }
         }
         self.inside.set(false);
     }
 
-    /// Take from the document with the text focus what an input method would
-    /// write into.
-    fn empty(&self) -> Result<(), String> {
-        // SAFETY: plain calls on live objects, here and in `is_open`.
-        let document = unsafe { self.manager.GetFocus() };
-        let Some(document) = document.ok().filter(is_open) else {
+    /// The document with the text focus, if it is `field`'s and has a context.
+    fn open(&self, field: &dyn Secret) -> Result<Option<ITfDocumentMgr>, String> {
+        // SAFETY: plain calls on live objects.
+        let Some(document) = there(unsafe { self.manager.GetFocus() })? else {
+            return Ok(None);
+        };
+        let ours = is_of(field, window_of(&document));
+        Ok((ours && is_open(&document)?).then_some(document))
+    }
+
+    /// Take from `field`'s document what an input method would write into.
+    fn empty(&self, field: &dyn Secret) -> Result<(), String> {
+        let Some(document) = self.open(field)? else {
             return Ok(());
         };
-        // SAFETY: as above.
+        // SAFETY: a plain call on a live object.
         let popped = unsafe { document.Pop(TF_POPF_ALL) };
-        match (is_open(&document), popped) {
+        // Asked itself: without a context it may not have the text focus.
+        match (is_open(&document)?, popped) {
             (false, _) => Ok(()),
             (true, Ok(())) => Err("it has another text context".into()),
             (true, Err(why)) => Err(format!("its text context stays: {why}")),
@@ -155,11 +179,43 @@ impl Drop for Watch {
     }
 }
 
-/// Whether an input method finds a context to write into: one that is there,
-/// and not the one Windows puts in the place of none.
-fn is_open(document: &ITfDocumentMgr) -> bool {
-    // SAFETY: plain calls on a live object.
-    unsafe { document.GetTop() }.is_ok_and(|context| !is_none(&context))
+/// What Windows answers with, or that there is none. A question that fails says
+/// neither.
+fn there<T>(answer: windows::core::Result<T>) -> Result<Option<T>, String> {
+    match answer {
+        Ok(it) => Ok(Some(it)),
+        Err(none) if none.code().is_ok() => Ok(None),
+        Err(why) => Err(format!("its text context is not known: {why}")),
+    }
+}
+
+/// Whether an input method finds a context in `document` to write into: one
+/// that is there, and not the one Windows puts in the place of none.
+fn is_open(document: &ITfDocumentMgr) -> Result<bool, String> {
+    // SAFETY: a plain call on a live object.
+    let context = there(unsafe { document.GetTop() })?;
+    Ok(context.is_some_and(|context| !is_none(&context)))
+}
+
+/// Whether a document whose text is in `hwnd` is `field`'s, which has the
+/// keyboard. One that names no window is.
+fn is_of(field: &dyn Secret, hwnd: Option<HWND>) -> bool {
+    hwnd.is_none_or(|hwnd| field.is_inside(hwnd))
+}
+
+/// The window that `document`'s text is in, if one of its contexts says so.
+fn window_of(document: &ITfDocumentMgr) -> Option<HWND> {
+    // SAFETY: plain calls on live objects.
+    unsafe {
+        let contexts = [document.GetTop(), document.GetBase()];
+        contexts.into_iter().flatten().find_map(|context| {
+            let hwnd = context
+                .GetActiveView()
+                .and_then(|view| view.GetWnd())
+                .ok()?;
+            (!hwnd.is_invalid()).then_some(hwnd)
+        })
+    }
 }
 
 fn is_none(context: &ITfContext) -> bool {
@@ -218,10 +274,50 @@ impl IThreadSink_Impl for Moved_Impl {
     }
 
     unsafe fn OnPushContext(&self, _: Raw) -> HRESULT {
+        contain(|| {
+            if let Some(watch) = self.0.get().upgrade() {
+                watch.look();
+            }
+        });
         HRESULT(0)
     }
 
     unsafe fn OnPopContext(&self, _: Raw) -> HRESULT {
         HRESULT(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::core::Error;
+    use windows::Win32::Foundation::{E_FAIL, HWND};
+
+    use super::{is_of, there, Secret};
+
+    struct In(HWND);
+
+    impl Secret for In {
+        fn has_focus(&self) -> bool {
+            true
+        }
+        fn is_inside(&self, hwnd: HWND) -> bool {
+            hwnd == self.0
+        }
+        fn refuse(&self, _: &str) {}
+    }
+
+    #[test]
+    fn another_windows_document_is_not_the_fields() {
+        let [own, other] = [1, 2].map(|n| HWND(n as *mut _));
+        assert!(is_of(&In(own), Some(own)));
+        assert!(!is_of(&In(own), Some(other)));
+        assert!(is_of(&In(own), None));
+    }
+
+    #[test]
+    fn a_question_that_fails_is_no_answer() {
+        assert_eq!(there(Ok(1)), Ok(Some(1)));
+        assert_eq!(there::<u32>(Err(Error::empty())), Ok(None));
+        assert!(there::<u32>(Err(E_FAIL.into())).is_err());
     }
 }

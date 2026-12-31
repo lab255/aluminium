@@ -10,6 +10,7 @@ use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
 use aluminium_windows::line::Edit;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 use windows_core::{EventRevoker, Interface};
@@ -19,7 +20,7 @@ use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::keep_out::{self, Kept, Secret};
-use crate::xaml::local::on_thread;
+use crate::xaml::local::later;
 use crate::xaml::usable::password_box;
 use crate::xaml::Result;
 
@@ -49,7 +50,11 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
     // XAML gives it the focus then, and it is not typed all the same.
     let by_program = Rc::new(Cell::new(false));
     let (on, off) = (by_program.clone(), by_program.clone());
-    let field = password_box(tell.usable(), move || on.set(true), move || off.set(false))?;
+    let field = password_box(
+        tell.changeable(),
+        move || on.set(true),
+        move || off.set(false),
+    )?;
     let kind = Rc::new(SecureInput {
         id,
         field,
@@ -135,7 +140,11 @@ impl Control for SecureInput {
 
 impl Secret for SecureInput {
     fn has_focus(&self) -> bool {
-        has_focus(&self.field)
+        has_focus(&self.field) && self.tell.has_keyboard()
+    }
+
+    fn is_inside(&self, hwnd: HWND) -> bool {
+        self.tell.is_inside(hwnd)
     }
 
     fn refuse(&self, why: &str) {
@@ -155,12 +164,11 @@ impl Secret for SecureInput {
              since no input method can be kept out of it: {why}"
         );
         // Not from inside the call that found it out.
-        let field = self.field.clone();
-        let go = on_thread(move |(): &()| give_up_focus(&field));
-        let go = DispatcherQueueHandler::new(move || go.with(&()));
-        let _ = DispatcherQueue::GetForCurrentThread().and_then(|queue| {
-            let queue = queue.cast::<IDispatcherQueue>()?;
-            queue.TryEnqueue(&go)
+        let (field, tell) = (self.field.clone(), self.tell.clone());
+        later(move || {
+            if tell.has_keyboard() {
+                give_up_focus(&field);
+            }
         });
     }
 }
@@ -171,8 +179,8 @@ fn has_focus(field: &PasswordBox) -> bool {
         .is_ok_and(|state| state != FocusState::Unfocused)
 }
 
-/// The focus from `field`, if it has it, to the window: XAML itself would give
-/// it to a neighbour.
+/// The focus from `field`, if it has it, to the window, which has the keyboard:
+/// XAML itself would give it to a neighbour.
 fn give_up_focus(field: &PasswordBox) {
     if has_focus(field) {
         // SAFETY: plain calls about windows of this thread.
@@ -200,39 +208,76 @@ impl SecureInput {
             }
         }))?;
         let me = Rc::downgrade(self);
+        let left = ui.LostFocus(handler!(move || {
+            if let Some(me) = me.upgrade() {
+                me.drop_half();
+            }
+        }))?;
+        let me = Rc::downgrade(self);
+        // Before the control has it.
+        let first = ui.PreviewKeyDown(handler!(move |args: KeyRoutedEventArgs| {
+            let Some(me) = me.upgrade().filter(|me| !me.refuses.get()) else {
+                return;
+            };
+            if let Some(kept) = me.kept.get() {
+                kept.before_key();
+            }
+            if me.refuses.get() {
+                let _ = args.SetHandled(true);
+            }
+        }))?;
+        let me = Rc::downgrade(self);
         let key = ui.KeyDown(handler!(move |args: KeyRoutedEventArgs| {
             if let Some(me) = me.upgrade().filter(|_| is_enter(args)) {
+                me.drop_half();
                 (me.tell)(Event::Submitted { id: me.id });
             }
         }))?;
-        Ok(vec![changing, focus, key])
+        Ok(vec![changing, focus, left, first, key])
     }
 
     /// The text changed, in this very call.
     fn changed(&self) {
-        // Half a character is no edit yet.
-        let Some(text) = self.text() else {
-            return;
-        };
-        if text == *self.known.borrow() {
+        let text = self.text();
+        if text.as_ref() == Some(&*self.known.borrow()) {
             // The half went again: the core's text was held for it.
-            if self.queued.get() == 0 && self.held.take() {
-                let _ = self.put_back();
-            }
+            self.settle();
             return;
         }
+        // Half a character is looked at too.
         let let_in = || self.kept.get().is_some_and(|kept| kept.let_in());
-        let typed = self.has_focus() && !self.by_program.get();
+        let typed = has_focus(&self.field) && !self.by_program.get();
         if typed && (self.refuses.get() || let_in()) {
             // It still had the focus as this was typed, or an input method may
             // have written it, whatever we did against that.
             let known = self.known.borrow().clone();
             let _ = self.put(&known);
+            self.settle();
             return;
         }
+        // It is no edit yet.
+        let Some(text) = text else {
+            return;
+        };
         self.known.replace(text.clone());
         self.queued.set(self.queued.get() + 1);
         (self.tell)(Event::TextEdited(TextEdit::new(self.id, text)));
+    }
+
+    /// The core's text was held, and nothing is left to wait for.
+    fn settle(&self) {
+        if self.queued.get() == 0 && self.held.take() {
+            let _ = self.put_back();
+        }
+    }
+
+    /// The other half of a character does not come any more.
+    fn drop_half(&self) {
+        if self.text().is_none() {
+            let known = self.known.borrow().clone();
+            let _ = self.put(&known);
+            self.settle();
+        }
     }
 
     /// The core writes `text`.

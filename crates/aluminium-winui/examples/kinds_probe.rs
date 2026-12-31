@@ -58,6 +58,7 @@ mod probe {
                 "second" => kinds_first::second(),
                 "third" => kinds_first::third(),
                 "text" => kinds_text::text(),
+                "number" => kinds_text::number(),
                 "sizes" => kinds_sizes::sizes(rest),
                 "colours" => kinds_sizes::colours(rest),
                 "images" => kinds_sizes::images(rest),
