@@ -713,7 +713,7 @@ define_class!(
         #[unsafe(method(activate:))]
         fn activate_well(&self, _exclusive: bool) {
             // An assistive app can press what is disabled or hidden.
-            if !self.isEnabled() || self.isHiddenOrHasHiddenAncestor() {
+            if !self.isEnabled() || self.isHiddenOrHasHiddenAncestor() || self.refused() {
                 return;
             }
             let mtm = self.mtm();
@@ -1023,10 +1023,16 @@ impl AluColorWell {
 
     /// Whether the user may choose a colour for it now.
     fn can_answer(&self) -> bool {
-        let shared = self.ivars().shared.upgrade();
         self.isEnabled()
             && !self.isHiddenOrHasHiddenAncestor()
-            && shared.is_some_and(|shared| !shared.is_blocked(self.window()))
+            && self.ivars().shared.upgrade().is_some()
+            && !self.refused()
+    }
+
+    /// Whether an alert blocks its window, or it is behind a modal surface.
+    fn refused(&self) -> bool {
+        let shared = self.ivars().shared.upgrade();
+        shared.is_some_and(|s| s.is_blocked(self.window()) || s.refuse_change(self))
     }
 
     /// The session is over: the panel closed, or is another's, or the well

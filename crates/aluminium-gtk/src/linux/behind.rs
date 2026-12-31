@@ -8,17 +8,16 @@
 //! ([`keep_in_reach`]), and has the focus back, with its selection and caret,
 //! when nothing is over it any more and nothing else took the focus.
 //!
-//! What had the focus as the dialog opened stays the one set aside. A click
-//! on another control behind it (the toolbar is under no scrim) moves
-//! nothing; the app's own request for one does ([`ask`]).
+//! What had the focus as the dialog opened stays the one set aside: only the
+//! app's own request for another control behind it changes that ([`ask`]).
 //!
 //! The core is told nothing of it: a control behind a dialog keeps the focus
 //! it had for the core, which gives it back itself where the dialog had it
 //! (`modal_focus.rs` there).
 //!
 //! What writes to a control without its having the focus (assistive
-//! technology, a late answer of the clipboard) is `refuse.rs`'s, which asks
-//! [`is_covered`].
+//! technology, a late answer of the clipboard, a click in the toolbar, which
+//! is under no scrim) is `refuse.rs`'s, which asks [`is_covered`].
 
 use super::chrome::ItemWidget;
 use super::{focus, ime, keys, number, Shared};
@@ -70,9 +69,8 @@ pub(super) fn covered(shared: &Shared) -> HashSet<WidgetId> {
     windows.into_iter().filter_map(behind).flatten().collect()
 }
 
-/// Whether `widget` is behind a modal surface so that the user can do
-/// nothing to it: it is in the content, or a search field of the toolbar.
-/// The toolbar's buttons take clicks.
+/// Whether `widget` is behind a modal surface, so that the user can do
+/// nothing to it: it is in the content, or in the header bar.
 pub(super) fn is_covered(shared: &Shared, widget: &gtk4::Widget) -> bool {
     if !has_modals(shared) || number::shows(widget) {
         return false;
@@ -83,11 +81,7 @@ pub(super) fn is_covered(shared: &Shared, widget: &gtk4::Widget) -> bool {
         let mut windows = state.windows.iter();
         root.and_then(|root| windows.find(|(_, w)| w.window == root).map(|(id, _)| *id))
     };
-    window.is_some_and(|window| {
-        let content = focus::widget_for(&shared.state.borrow(), widget).is_some();
-        (content || in_search_field(shared, window, widget))
-            && keys::is_behind_modal(shared, window, widget)
-    })
+    window.is_some_and(|window| keys::is_behind_modal(shared, window, widget))
 }
 
 /// Set aside the focus widget of each window when it is behind a modal
@@ -211,9 +205,10 @@ fn take(shared: &Shared, window: WindowId) -> Option<SetAside> {
 fn usable(shared: &Shared, window: &gtk4::Window, aside: &SetAside) -> Option<gtk4::Widget> {
     let view = aside.view.as_ref()?.upgrade()?;
     let usable = view.root().is_some_and(|root| root == *window)
-        && view.is_sensitive()
         && match aside.widget {
-            Some(id) => may_keep_focus(shared, id),
+            Some(id) => view.is_sensitive() && may_keep_focus(shared, id),
+            // In the toolbar, all insensitive under the modal surface: what
+            // the app disabled there does not take the focus as it is given.
             None => view.is_mapped(),
         };
     usable.then_some(view)

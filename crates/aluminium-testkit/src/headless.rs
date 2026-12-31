@@ -374,7 +374,7 @@ impl HeadlessTarget {
             .get(&window)
             .and_then(|w| w.toolbar.as_ref())
             .and_then(|t| t.items.iter().find(|i| is_search(i, placeholder)))
-            .filter(|i| i.enabled)
+            .filter(|i| i.enabled && self.ui.topmost_modal(window).is_none())
             .map(|i| i.id)
             .ok_or_else(|| {
                 format!(
