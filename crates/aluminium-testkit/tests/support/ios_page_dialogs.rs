@@ -377,47 +377,55 @@ impl Page {
 }
 
 pub fn run() {
-    answers();
-    a_changed_or_long_default();
-    early_input_does_not_count();
-    a_prompt_has_the_focus_and_gives_it_back();
-    touches_go_nowhere_while_a_prompt_goes();
-    what_covers_a_prompt_has_the_keyboard();
-    coming_back_to_the_app_starts_the_delay_again();
-    a_window_behind_leaves_the_keyboard();
-    the_buttons_are_where_uikit_has_them();
-    the_third_offers_to_stop();
-    going_away();
-    taken_down_by_uikit(End::Process);
-    taken_down_by_uikit(End::View);
-    a_long_wait_for_its_turn();
-    focus();
-    a_rebuild_moves_what_the_user_is_in();
+    run_each! {
+        answers();
+        a_changed_or_long_default();
+        early_input_does_not_count();
+        a_prompt_has_the_focus_and_gives_it_back();
+        touches_go_nowhere_while_a_prompt_goes();
+        what_covers_a_prompt_has_the_keyboard();
+        coming_back_to_the_app_starts_the_delay_again();
+        a_window_behind_leaves_the_keyboard();
+        the_buttons_are_where_uikit_has_them();
+        the_third_offers_to_stop();
+        going_away();
+        taken_down_by_uikit(End::Process);
+        taken_down_by_uikit(End::View);
+        a_long_wait_for_its_turn();
+        focus();
+        a_rebuild_moves_what_the_user_is_in();
+    }
 }
 
 /// Who has the focus: after another scenario, for the time it takes.
 pub fn run_focus() {
-    the_focus_is_where_it_belongs();
-    a_prompt_in_a_window_behind_keeps_no_focus();
-    fields_that_pass_the_focus_on_come_to_rest();
-    a_key_goes_only_to_what_has_the_keyboard();
-    the_focus_goes_back_after_two();
-    an_app_may_act_when_a_prompt_takes_the_focus();
+    run_each! {
+        the_focus_is_where_it_belongs();
+        a_prompt_in_a_window_behind_keeps_no_focus();
+        fields_that_pass_the_focus_on_come_to_rest();
+        a_key_goes_only_to_what_has_the_keyboard();
+        the_focus_goes_back_after_two();
+        an_app_may_act_when_a_prompt_takes_the_focus();
+    }
 }
 
 /// Which window has the keyboard: after a scenario with two of them.
 pub fn run_windows() {
-    a_key_for_a_window_behind_is_refused();
-    nothing_is_typed_behind_a_notice();
+    run_each! {
+        a_key_for_a_window_behind_is_refused();
+        nothing_is_typed_behind_a_notice();
+    }
 }
 
 /// How a dialog says who asks: after another scenario, for the time it takes.
 pub fn run_who_asks() {
-    who_asks_stays_in_sight();
-    the_window_changes_size();
-    hosts_are_shown_whole();
-    the_end_of_the_host_stays_in_sight();
-    marks_stay_off_who_asks();
+    run_each! {
+        who_asks_stays_in_sight();
+        the_window_changes_size();
+        hosts_are_shown_whole();
+        the_end_of_the_host_stays_in_sight();
+        marks_stay_off_who_asks();
+    }
 }
 
 /// The user sees who asks, the message or how it begins, and the field, which

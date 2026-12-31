@@ -8,9 +8,15 @@ use aluminium_core::{HeuristicMeasurer, WidgetId, WidgetKind};
 use aluminium_mobile::IosTestDriver;
 use std::time::Duration;
 
+pub fn run() {
+    run_each! {
+        the_users_queued_values_win_over_the_apps_write();
+    }
+}
+
 /// The control keeps the user's last value, which the app gets; a write with
 /// nothing queued shows.
-pub fn run() {
+fn the_users_queued_values_win_over_the_apps_write() {
     let (level, on, at) = (signal(0.0), signal(false), signal(0usize));
     let (text, capitals) = (signal(String::new()), signal(String::new()));
     let write = move || {
