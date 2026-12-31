@@ -1,0 +1,1144 @@
+//! The line between the shell and the content (`line.rs`), asked by a content
+//! that only writes down what it is told. It draws nothing: one plain child
+//! window in each window has the focus and the keys, as the island of another
+//! toolkit would.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, WidgetId,
+    WidgetKind, WindowAppearance, WindowId,
+};
+use aluminium_core::view::FocusHandle;
+use aluminium_core::{AluError, UiCore};
+
+use super::content::Win32Content;
+use super::driver::{pump_loop, Win32TestDriver};
+use super::kit::Kit;
+use super::line::*;
+use super::state::Shared;
+use super::tests::{native, nth, serial, start, SETTLE};
+use super::window::register_class;
+use super::{run_with, Session};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_F5, VK_F6, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsWindow,
+    PostMessageW, SendMessageW, SetWindowPos, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    WM_DPICHANGED, WM_KEYDOWN, WM_NULL, WS_CHILD, WS_POPUP, WS_VISIBLE,
+};
+
+const W: WindowId = WindowId(1);
+
+thread_local! {
+    /// What was asked and told, in order.
+    static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// What a key does in the content's window, once.
+    static ON_KEY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+fn note(call: impl Into<String>) {
+    CALLS.with_borrow_mut(|calls| calls.push(call.into()));
+}
+
+/// The name of an event or a mutation.
+fn name(value: &impl std::fmt::Debug) -> String {
+    let all = format!("{value:?}");
+    let end = all.find(|c: char| !c.is_alphanumeric());
+    all[..end.unwrap_or(all.len())].to_string()
+}
+
+/// The window of the content. It notes the keys it gets.
+unsafe extern "system" fn recorded_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_KEYDOWN {
+        note("got it");
+        if let Some(does) = ON_KEY.take() {
+            does();
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: standard forwarding.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+const RECORDED: PCWSTR = w!("AluminiumRecorded");
+
+/// What the recording content answers.
+struct Answers {
+    offer: Offered,
+    walk: bool,
+    equivalent: Result<Option<WidgetId>, InUse>,
+    role: Result<Option<WidgetId>, InUse>,
+    modal: Result<Modal, InUse>,
+    composing: bool,
+    /// Whether it cannot tell which widget has the focus.
+    focus_in_use: bool,
+    can_focus: bool,
+    /// A popup of its own, and the window it belongs to.
+    popup: Option<(HWND, WindowId)>,
+    /// Emitted at the next mutation it applies.
+    in_apply: Option<Event>,
+    /// Told in the next idle turn, and queued in it.
+    in_idle: Option<(Event, Event)>,
+    /// The events it lets nobody hear, by name.
+    drops: &'static str,
+}
+
+struct Recorder {
+    shell: Shell,
+    /// Its window in each window.
+    windows: RefCell<HashMap<u32, HWND>>,
+    widgets: RefCell<HashMap<u64, WindowId>>,
+    /// Its widget with the focus.
+    focused: Cell<Option<WidgetId>>,
+    answers: RefCell<Answers>,
+}
+
+impl Recorder {
+    fn make(shell: Shell) -> Result<Rc<Recorder>, AluError> {
+        let hinstance = shell.shared.kit.hinstance;
+        register_class(hinstance, RECORDED, recorded_proc, HBRUSH::default())?;
+        Ok(Rc::new(Recorder {
+            shell,
+            windows: Default::default(),
+            widgets: Default::default(),
+            focused: Cell::new(None),
+            answers: RefCell::new(Answers {
+                offer: Offered::Pass { walk: false },
+                walk: false,
+                equivalent: Ok(None),
+                role: Ok(None),
+                modal: Ok(Modal::default()),
+                composing: false,
+                focus_in_use: false,
+                can_focus: true,
+                popup: None,
+                in_apply: None,
+                in_idle: None,
+                drops: "none",
+            }),
+        }))
+    }
+
+    fn window(&self, window: WindowId) -> HWND {
+        self.windows.borrow()[&window.0]
+    }
+
+    /// The focus goes to `widget`, in its window.
+    fn take_focus(&self, window: WindowId, widget: WidgetId) {
+        self.focused.set(Some(widget));
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(self.window(window)));
+        }
+    }
+}
+
+impl Content for Recorder {
+    fn capabilities(&self, offered: Capabilities) -> Capabilities {
+        note("capabilities");
+        offered
+    }
+
+    fn open(&self, window: WindowId, parent: HWND) -> Result<(), AluError> {
+        note(format!("open {}", window.0));
+        // SAFETY: a plain window of a registered class, in one of this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                RECORDED,
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                0,
+                0,
+                Some(parent),
+                None::<HMENU>,
+                Some(self.shell.shared.kit.hinstance),
+                None,
+            )
+        }
+        .map_err(|e| AluError::Backend(e.to_string()))?;
+        self.windows.borrow_mut().insert(window.0, hwnd);
+        Ok(())
+    }
+
+    fn place(&self, window: WindowId, place: Place) {
+        let Place { rect, dpi } = place;
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        note(format!("place {} at {} {size:?} {dpi}", window.0, rect.top));
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = SetWindowPos(
+                self.window(window),
+                None,
+                rect.left,
+                rect.top,
+                size.0,
+                size.1,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    fn refit(&self, window: WindowId) {
+        note(format!("refit {}", window.0));
+    }
+
+    fn appearance(&self, window: WindowId) {
+        let dark = self.shell.view(window).is_some_and(|view| view.is_dark());
+        note(format!("appearance {} dark: {dark}", window.0));
+    }
+
+    fn active(&self, window: WindowId, active: bool) {
+        note(format!("active {} {active}", window.0));
+    }
+
+    fn moved(&self, window: WindowId) {
+        note(format!("moved {}", window.0));
+    }
+
+    fn close(&self, window: WindowId) {
+        // SAFETY: a plain query.
+        let there = unsafe { IsWindow(Some(self.window(window))) }.as_bool();
+        let widgets = self.widgets.borrow().len();
+        note(format!(
+            "close {} window: {there} widgets: {widgets}",
+            window.0
+        ));
+    }
+
+    fn stop(&self) {
+        note("stop");
+    }
+
+    fn end(&self) {
+        let windows = self.windows.borrow();
+        // SAFETY: plain queries.
+        let there = windows
+            .values()
+            .any(|hwnd| unsafe { IsWindow(Some(*hwnd)) }.as_bool());
+        note(format!("end windows: {there}"));
+    }
+
+    fn begin_batch(&self) {
+        note("begin");
+    }
+
+    fn apply(&self, mutation: Mutation) -> Result<(), AluError> {
+        note(format!("apply {}", name(&mutation)));
+        match mutation {
+            Mutation::Create { id, parent, .. } => {
+                let mut widgets = self.widgets.borrow_mut();
+                let window = match parent {
+                    NativeParent::Window(window) => window,
+                    NativeParent::ScrollContent(parent) | NativeParent::SurfaceContent(parent) => {
+                        widgets[&parent.0]
+                    }
+                    other => panic!("no app here has {other:?}"),
+                };
+                widgets.insert(id.0, window);
+            }
+            Mutation::Destroy { id } => {
+                self.widgets.borrow_mut().remove(&id.0);
+            }
+            _ => {}
+        }
+        let event = self.answers.borrow_mut().in_apply.take();
+        if let Some(event) = event {
+            self.shell.emit(event);
+        }
+        Ok(())
+    }
+
+    fn end_batch(&self) -> Result<Vec<WindowId>, AluError> {
+        note("end batch");
+        Ok(Vec::new())
+    }
+
+    fn before_focus(&self) {
+        note("before focus");
+    }
+
+    fn batch_told(&self) {
+        note("batch told");
+    }
+
+    fn telling(&self, _began: Began, event: Event) -> Option<Event> {
+        note(format!("telling {}", name(&event)));
+        (name(&event) != self.answers.borrow().drops).then_some(event)
+    }
+
+    fn idle(&self, turn: &Turn) -> Vec<Event> {
+        let events = self.answers.borrow_mut().in_idle.take();
+        let Some((now, queued)) = events else {
+            return Vec::new();
+        };
+        assert!(turn.tell(now));
+        vec![queued]
+    }
+
+    fn tick(&self) {
+        note("tick");
+    }
+
+    fn composing(&self, _window: WindowId, msg: &MSG) -> bool {
+        if msg.message == WM_KEYDOWN {
+            note("composing");
+        }
+        self.answers.borrow().composing
+    }
+
+    fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        if msg.message != WM_KEYDOWN {
+            return Offered::Pass { walk: false };
+        }
+        assert_eq!(key.is_some(), window.is_some(), "a key only for a window");
+        note(format!("offer {:?}", window.map(|window| window.0)));
+        self.answers.borrow().offer
+    }
+
+    fn key_target(
+        &self,
+        _window: WindowId,
+        _key: Key,
+        _modifiers: Modifiers,
+        step: KeyStep,
+    ) -> Result<Option<WidgetId>, InUse> {
+        note(name(&step));
+        let answers = self.answers.borrow();
+        match step {
+            KeyStep::Equivalent => answers.equivalent,
+            KeyStep::Role => answers.role,
+        }
+    }
+
+    fn walk(&self, _window: WindowId, _msg: &MSG, _menu_has_it: bool) -> bool {
+        note("walk");
+        self.answers.borrow().walk
+    }
+
+    fn keep_in_reach(&self) {}
+
+    fn holds(&self, _window: WindowId) -> bool {
+        false
+    }
+
+    fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
+        if self.answers.borrow().focus_in_use {
+            return Err(InUse);
+        }
+        // SAFETY: a plain query.
+        let here = unsafe { GetFocus() } == self.window(window);
+        Ok(self.focused.get().filter(|_| here))
+    }
+
+    fn can_focus(&self, _widget: WidgetId) -> Result<bool, InUse> {
+        Ok(self.answers.borrow().can_focus)
+    }
+
+    fn focus(&self, widget: WidgetId) -> Focused {
+        note(format!("focus {}", widget.0));
+        let window = self.widgets.borrow()[&widget.0];
+        self.take_focus(window, widget);
+        Focused::Moved
+    }
+
+    fn enter(&self, window: WindowId, at: Enter, from: HWND) -> bool {
+        let of = self.shell.strip_window(from).map(|window| window.0);
+        note(format!("enter {} {at:?} from {of:?}", window.0));
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(self.window(window)));
+        }
+        true
+    }
+
+    fn focus_told(&self, widget: WidgetId, gained: bool, _by_pointer: bool) {
+        let log = self.shell.shared.event_log.borrow();
+        let told = Event::FocusChanged {
+            id: widget,
+            focused: gained,
+        };
+        let known = log.as_ref().is_some_and(|log| log.contains(&told));
+        note(format!("focus told {} {gained} known: {known}", widget.0));
+    }
+
+    fn lend(&self) -> Option<Lent> {
+        None
+    }
+
+    fn still_lent(&self, _page: &Lent) -> bool {
+        false
+    }
+
+    fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {
+        Ok(self.widgets.borrow().get(&widget.0).copied())
+    }
+
+    fn owns(&self, hwnd: HWND) -> Option<WindowId> {
+        let popup = self.answers.borrow().popup;
+        popup
+            .filter(|(popup, _)| *popup == hwnd)
+            .map(|(_, window)| window)
+    }
+
+    fn modal(&self, _window: WindowId) -> Result<Modal, InUse> {
+        self.answers.borrow().modal
+    }
+
+    fn bounds(&self, _widget: WidgetId) -> Result<Option<Bounds>, InUse> {
+        Ok(None)
+    }
+
+    fn edit(&self, command: Edit) {
+        note(format!("edit {command:?}"));
+    }
+
+    fn window_message(
+        &self,
+        _window: HWND,
+        msg: u32,
+        _wparam: WPARAM,
+        _lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        (msg == WM_COMMAND).then_some(LRESULT(42))
+    }
+}
+
+/// A session with the recording content.
+struct Run {
+    content: Rc<Recorder>,
+    session: Session,
+}
+
+impl Run {
+    fn of(app: App) -> Run {
+        CALLS.take();
+        ON_KEY.take();
+        let mut content = None;
+        let make = |shell, _| -> Result<Rc<dyn Content>, AluError> {
+            let made = Recorder::make(shell)?;
+            content = Some(made.clone());
+            Ok(made)
+        };
+        let core = UiCore::new(app);
+        let session = Session::start(core, make, Measuring::Given, true, true).expect("a session");
+        let content = content.expect("its content");
+        let run = Run { content, session };
+        run.pump();
+        run
+    }
+
+    /// `of`, with what the start did forgotten.
+    fn quiet(app: App) -> Run {
+        let run = Run::of(app);
+        CALLS.take();
+        run.events();
+        run
+    }
+
+    fn pump(&self) {
+        pump_loop(&self.session.shared, false, Instant::now() + SETTLE);
+    }
+
+    fn root(&self) -> HWND {
+        self.content.shell.view(W).expect("the window").hwnd
+    }
+
+    /// The widget of the app's that is the `n`th in it.
+    fn widget(&self, n: usize) -> WidgetId {
+        let mut ids: Vec<u64> = self.content.widgets.borrow().keys().copied().collect();
+        ids.sort();
+        WidgetId(ids[n])
+    }
+
+    /// What the core heard since the last call.
+    fn events(&self) -> Vec<Event> {
+        let mut log = self.session.shared.event_log.borrow_mut();
+        std::mem::take(log.as_mut().expect("a log"))
+    }
+
+    fn clicks(&self) -> usize {
+        let events = self.events();
+        let clicks = events.iter().filter(|e| matches!(e, Event::Clicked { .. }));
+        clicks.count()
+    }
+
+    fn answer(&self, change: impl FnOnce(&mut Answers)) {
+        change(&mut self.content.answers.borrow_mut());
+    }
+
+    /// Press `vk` in window `to`; what is asked for it, in order.
+    fn press_in(&self, to: HWND, vk: u16) -> Vec<String> {
+        CALLS.take();
+        // SAFETY: a live window of this thread.
+        unsafe { PostMessageW(Some(to), WM_KEYDOWN, WPARAM(vk.into()), LPARAM(1)) }
+            .expect("PostMessageW");
+        self.pump();
+        only(&[
+            "composing",
+            "offer",
+            "Equivalent",
+            "Role",
+            "walk",
+            "got it",
+            "enter",
+        ])
+    }
+
+    /// Press `vk` in the content.
+    fn press(&self, vk: u16) -> Vec<String> {
+        self.press_in(self.content.window(W), vk)
+    }
+}
+
+/// The calls since the last look that begin with one of `these`.
+fn only(these: &[&str]) -> Vec<String> {
+    let mut calls = CALLS.take();
+    calls.retain(|call| these.iter().any(|this| call.starts_with(this)));
+    calls
+}
+
+fn at(calls: &[String], call: &str) -> usize {
+    let found = calls.iter().position(|c| c.starts_with(call));
+    found.unwrap_or_else(|| panic!("no {call:?} in {calls:#?}"))
+}
+
+/// `these` were called in this order, each for the first time.
+fn in_order(calls: &[String], these: &[&str]) {
+    let places: Vec<usize> = these.iter().map(|call| at(calls, call)).collect();
+    assert!(places.is_sorted(), "{these:?}: {places:?} in {calls:#?}");
+}
+
+/// A label that counts the clicks of the button under it, and another button.
+fn counter() -> App {
+    let clicks = signal(0);
+    native(
+        App::new().window(
+            Window::new("Line", move || {
+                Column::new()
+                    .child(Text::dynamic(move || format!("{} clicks", clicks.get())))
+                    .child(Button::new("Go").on_click(move || clicks.update(|n| *n += 1)))
+                    .child(Button::new("Other"))
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    )
+}
+
+/// [`counter`]'s button that counts.
+const GO: usize = 1;
+const OTHER: usize = 2;
+
+const KEY_A: u16 = 0x41;
+
+#[test]
+fn a_window_and_its_batches_come_in_order() {
+    let _serial = serial();
+    let run = Run::of(counter());
+    let calls = CALLS.take();
+    assert_eq!(calls[0], "capabilities");
+    in_order(
+        &calls,
+        &[
+            "capabilities",
+            "begin",
+            "open 1",
+            "place 1",
+            "apply Create",
+            "end batch",
+            "before focus",
+            "batch told",
+        ],
+    );
+    // Nothing is applied outside of a batch.
+    let mut within = false;
+    for call in &calls {
+        match &**call {
+            "begin" => within = true,
+            "end batch" => within = false,
+            apply if apply.starts_with("apply") => assert!(within, "{calls:#?}"),
+            _ => {}
+        }
+    }
+    // It has the client area.
+    let mut client = RECT::default();
+    // SAFETY: `client` is valid for writes; the window is live.
+    unsafe { GetClientRect(run.root(), &mut client) }.expect("GetClientRect");
+    let dpi = run.content.shell.view(W).expect("the window").dpi;
+    let place = format!("place 1 at 0 {:?} {dpi}", (client.right, client.bottom));
+    assert_eq!(
+        calls.iter().rfind(|call| call.starts_with("place")),
+        Some(&place)
+    );
+
+    // A click, and the batch that answers it.
+    run.events();
+    let id = run.widget(GO);
+    run.content.shell.deliver_now(Event::Clicked { id });
+    let calls = CALLS.take();
+    in_order(
+        &calls,
+        &[
+            "telling Clicked",
+            "begin",
+            "apply SetProp",
+            "end batch",
+            "before focus",
+            "batch told",
+        ],
+    );
+}
+
+#[test]
+fn the_content_has_its_place_before_the_core_hears_of_it() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let root = run.root();
+    let mut rect = RECT::default();
+    // SAFETY: plain calls on a live window of this thread.
+    unsafe {
+        GetWindowRect(root, &mut rect).expect("GetWindowRect");
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let keep = SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(root, None, 0, 0, width + 40, height, SWP_NOMOVE | keep).expect("wider");
+    }
+    in_order(&CALLS.take(), &["place 1", "telling WindowResized"]);
+    // SAFETY: as above.
+    unsafe {
+        let keep = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
+        SetWindowPos(root, None, rect.left + 10, rect.top, 0, 0, keep).expect("moved");
+    }
+    assert!(CALLS.take().contains(&"moved 1".to_string()));
+
+    // Another scale: the place with it, the core, then the fonts once more.
+    let dpi = run.content.shell.view(W).expect("the window").dpi * 3 / 2;
+    // SAFETY: WM_DPICHANGED's lParam points at the suggested rectangle, which
+    // outlives the synchronous send.
+    unsafe {
+        SendMessageW(
+            root,
+            WM_DPICHANGED,
+            Some(WPARAM((dpi as usize) << 16 | dpi as usize)),
+            Some(LPARAM(&rect as *const RECT as isize)),
+        );
+    }
+    let calls = CALLS.take();
+    in_order(
+        &calls,
+        &["place 1", "telling WindowScaleChanged", "refit 1"],
+    );
+    let first = &calls[at(&calls, "place 1")];
+    assert!(first.ends_with(&format!(" {dpi}")), "{first} is not {dpi}");
+}
+
+#[test]
+fn the_content_hears_of_the_window() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let root = run.root();
+    for (how, call) in [
+        (WA_INACTIVE, "active 1 false"),
+        (WA_ACTIVE, "active 1 true"),
+    ] {
+        CALLS.take();
+        // SAFETY: a plain message to a live window of this thread.
+        unsafe { SendMessageW(root, WM_ACTIVATE, Some(WPARAM(how as usize)), None) };
+        assert_eq!(only(&["active"]), [call]);
+    }
+    // What the shell has no use for: the content's answer is the answer.
+    let child = run.content.window(W);
+    let from = Some(LPARAM(child.0 as isize));
+    // SAFETY: as above.
+    let answer = unsafe { SendMessageW(root, WM_COMMAND, None, from) };
+    assert_eq!(answer.0, 42);
+    // Other colours, and only where they change.
+    let set = |appearance| {
+        CALLS.take();
+        let batch = vec![Mutation::SetWindowAppearance {
+            window: W,
+            appearance,
+        }];
+        super::batch::apply_batch(&run.session.shared, batch).expect("apply");
+        only(&["appearance"])
+    };
+    set(WindowAppearance::Light);
+    assert_eq!(set(WindowAppearance::Dark), ["appearance 1 dark: true"]);
+    assert_eq!(set(WindowAppearance::Dark), [""; 0]);
+    assert_eq!(set(WindowAppearance::Light), ["appearance 1 dark: false"]);
+}
+
+#[test]
+fn every_answer_to_a_key_is_followed() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let go = Some(run.widget(GO));
+    let press = |offer, equivalent, role| {
+        run.answer(|a| (a.offer, a.equivalent, a.role) = (offer, equivalent, role));
+        let calls = run.press(KEY_A);
+        assert_eq!(calls[..2], ["composing", "offer Some(1)"], "{offer:?}");
+        (calls[2..].join(", "), run.clicks())
+    };
+    let no = Ok(None);
+    let is = |calls: &str, clicks| (calls.to_string(), clicks);
+    use Deliver::{After, Before, Never};
+    use Offered::{NotTaken, Pass, Used};
+    assert_eq!(press(Used, no, no), is("", 0));
+    assert_eq!(press(Pass { walk: false }, no, no), is("got it", 0));
+    assert_eq!(press(Pass { walk: true }, no, no), is("walk, got it", 0));
+    run.answer(|a| a.walk = true);
+    assert_eq!(press(Pass { walk: true }, no, no), is("walk", 0));
+    run.answer(|a| a.walk = false);
+
+    let nobody = "Equivalent, Role, walk, got it";
+    assert_eq!(press(NotTaken(After), no, no), is(nobody, 0));
+    assert_eq!(press(NotTaken(After), Ok(go), no), is("Equivalent", 1));
+    assert_eq!(
+        press(NotTaken(After), no, Ok(go)),
+        is("Equivalent, Role", 1)
+    );
+    // It cannot tell: no step, and the key is delivered.
+    let unknown = "Equivalent, walk, got it";
+    assert_eq!(press(NotTaken(After), Err(InUse), Ok(go)), is(unknown, 0));
+
+    assert_eq!(press(NotTaken(Never), no, no), is("Equivalent, Role", 0));
+    assert_eq!(press(NotTaken(Never), Ok(go), no), is("Equivalent", 1));
+
+    let first = "walk, got it, Equivalent, Role";
+    assert_eq!(press(NotTaken(Before), no, Ok(go)), is(first, 1));
+    // The key opened a dialog in the content: it has done its work.
+    let topmost = Some(run.widget(OTHER));
+    for modal in [
+        Err(InUse),
+        Ok(Modal {
+            topmost,
+            toolbar: Some(ModalToolbar::default()),
+        }),
+    ] {
+        let content = run.content.clone();
+        let comes = move || content.answers.borrow_mut().modal = modal;
+        ON_KEY.set(Some(Box::new(comes)));
+        assert_eq!(press(NotTaken(Before), no, Ok(go)), is("walk, got it", 0));
+        run.answer(|a| a.modal = Ok(Modal::default()));
+    }
+    // One that came and is gone again.
+    let shell = run.content.shell.clone();
+    let comes = move || shell.modal_came(W, ModalToolbar::default());
+    ON_KEY.set(Some(Box::new(comes)));
+    assert_eq!(press(NotTaken(Before), no, Ok(go)), is("walk, got it", 0));
+
+    // The input method's: past everything.
+    run.answer(|a| a.composing = true);
+    assert_eq!(run.press(KEY_A), ["composing", "got it"]);
+}
+
+/// A menu's shortcut is between the two steps of the content.
+#[test]
+fn a_menus_shortcut_comes_after_an_equivalent_and_before_a_role() {
+    let _serial = serial();
+    let chosen = Rc::new(Cell::new(0));
+    let count = chosen.clone();
+    let run = Run::quiet(counter().menu_bar(move || {
+        let count = count.clone();
+        let item = MenuItem::new("Again", move || count.set(count.get() + 1));
+        let item = item.shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+        MenuBar::new().menu(Menu::new("Run").item(item))
+    }));
+    let go = Some(run.widget(GO));
+    let left = Offered::NotTaken(Deliver::After);
+    run.answer(|a| (a.offer, a.role) = (left, Ok(go)));
+    let calls = run.press(VK_F5.0);
+    assert_eq!(calls, ["composing", "offer Some(1)", "Equivalent"]);
+    assert_eq!((chosen.get(), run.clicks()), (1, 0));
+    run.answer(|a| a.equivalent = Ok(go));
+    let calls = run.press(VK_F5.0);
+    assert_eq!(calls, ["composing", "offer Some(1)", "Equivalent"]);
+    assert_eq!((chosen.get(), run.clicks()), (1, 1));
+}
+
+/// A window that is no child of the window it belongs to: only the content
+/// knows.
+#[test]
+fn a_popup_of_the_contents_has_the_keys_of_its_window() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    // SAFETY: a plain window of a registered class, never shown.
+    let popup = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            RECORDED,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None::<HMENU>,
+            Some(run.session.shared.kit.hinstance),
+            None,
+        )
+    }
+    .expect("a popup");
+    let go = Some(run.widget(GO));
+    let left = Offered::NotTaken(Deliver::After);
+    run.answer(|a| (a.offer, a.equivalent) = (left, Ok(go)));
+    // Nobody's: there are no steps for it.
+    assert_eq!(run.press_in(popup, KEY_A), ["offer None", "got it"]);
+    run.answer(|a| a.popup = Some((popup, W)));
+    let calls = run.press_in(popup, KEY_A);
+    assert_eq!(calls, ["composing", "offer Some(1)", "Equivalent"]);
+    assert_eq!(run.clicks(), 1);
+    run.answer(|a| (a.popup, a.offer) = (None, Offered::Used));
+    assert_eq!(run.press_in(popup, KEY_A), ["offer None"]);
+    // SAFETY: the window made above.
+    unsafe { DestroyWindow(popup) }.expect("DestroyWindow");
+}
+
+#[test]
+fn the_focus_is_reported_as_the_content_tells_it() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let (go, other) = (run.widget(GO), run.widget(OTHER));
+    let changed = |id, focused| Event::FocusChanged { id, focused };
+    let told = || only(&["focus told"]);
+
+    run.content.take_focus(W, go);
+    wake(&run);
+    assert_eq!(run.events(), [changed(go, true)]);
+    // The content is told first.
+    let call = format!("focus told {} true known: false", go.0);
+    assert_eq!(told(), [call]);
+
+    // One at a time, the loss first.
+    run.content.take_focus(W, other);
+    wake(&run);
+    assert_eq!(run.events(), [changed(go, false), changed(other, true)]);
+    let calls = [(go, false), (other, true)]
+        .map(|(id, gained)| format!("focus told {} {gained} known: false", id.0));
+    assert_eq!(told(), calls);
+
+    // It cannot tell: nothing now, and the change in a later turn.
+    run.answer(|a| a.focus_in_use = true);
+    run.content.take_focus(W, go);
+    wake(&run);
+    assert_eq!((run.events(), told()), (vec![], vec![]));
+    run.answer(|a| a.focus_in_use = false);
+    wake(&run);
+    assert_eq!(run.events(), [changed(other, false), changed(go, true)]);
+}
+
+/// A message that says nothing, for a turn of the loop.
+fn wake(run: &Run) {
+    // SAFETY: a live window of this thread.
+    unsafe { PostMessageW(Some(run.content.window(W)), WM_NULL, WPARAM(0), LPARAM(0)) }
+        .expect("PostMessageW");
+    run.pump();
+}
+
+#[test]
+fn the_app_moves_the_focus_after_its_batch() {
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let run = Run::quiet(native(App::new().window(Window::new("Focus", move || {
+        let to = handle.clone();
+        Column::new()
+            .child(Button::new("Go").on_click(move || to.focus()))
+            .child(TextInput::new().a11y_label("Name").focus_handle(&handle))
+            .into()
+    }))));
+    let (go, field) = (run.widget(0), run.widget(1));
+    run.answer(|a| a.can_focus = false);
+    run.content.shell.deliver_now(Event::Clicked { id: go });
+    assert_eq!(only(&["focus "]), [""; 0]);
+    run.answer(|a| a.can_focus = true);
+    run.events();
+    run.content.shell.deliver_now(Event::Clicked { id: go });
+    let focus = format!("focus {}", field.0);
+    in_order(&CALLS.take(), &["before focus", &focus, "focus told"]);
+    let gained = Event::FocusChanged {
+        id: field,
+        focused: true,
+    };
+    assert_eq!(run.events(), [Event::Clicked { id: go }, gained]);
+}
+
+/// The toolbar and the content, there and back.
+#[test]
+fn the_focus_goes_to_the_toolbar_and_comes_back() {
+    let _serial = serial();
+    let run = Run::quiet(native(
+        App::new().window(
+            Window::new("Bar", || Button::new("Go").into())
+                .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").on_action(|| {}))),
+        ),
+    ));
+    let shell = run.content.shell.clone();
+    // SAFETY: a plain query.
+    let focus = || unsafe { GetFocus() };
+    let in_bar = || shell.strip_window(focus()) == Some(W);
+    run.content.take_focus(W, run.widget(0));
+
+    // To the bar: the content is not asked.
+    assert_eq!(run.press(VK_F6.0), ["composing"]);
+    assert!(in_bar());
+    // And back to where it was, by its handle.
+    assert_eq!(run.press_in(focus(), VK_F6.0), ["composing"]);
+    assert_eq!(focus(), run.content.window(W));
+
+    // Out of the bar with Tab.
+    run.press(VK_F6.0);
+    assert!(in_bar());
+    let calls = run.press_in(focus(), VK_TAB.0);
+    assert_eq!(calls, ["composing", "enter 1 First from Some(1)"]);
+    assert_eq!(focus(), run.content.window(W));
+    run.press(VK_F6.0);
+    let calls = with_shift(|| run.press_in(focus(), VK_TAB.0));
+    assert_eq!(calls, ["composing", "enter 1 Last from Some(1)"]);
+    assert_eq!(focus(), run.content.window(W));
+}
+
+/// `press`, with Shift held as this thread sees it.
+fn with_shift<R>(press: impl FnOnce() -> R) -> R {
+    let mut keys = [0u8; 256];
+    // SAFETY: the buffer is the documented 256 bytes.
+    unsafe { GetKeyboardState(&mut keys) }.expect("GetKeyboardState");
+    let saved = keys;
+    keys[VK_SHIFT.0 as usize] = 0x80;
+    // SAFETY: as above.
+    unsafe { SetKeyboardState(&keys) }.expect("SetKeyboardState");
+    let pressed = press();
+    // SAFETY: as above.
+    unsafe { SetKeyboardState(&saved) }.expect("SetKeyboardState");
+    pressed
+}
+
+#[test]
+fn what_the_content_emits_is_told_in_its_turn() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let shell = run.content.shell.clone();
+    let clicked = Event::Clicked {
+        id: run.widget(OTHER),
+    };
+    let go = Event::Clicked { id: run.widget(GO) };
+    let told = || only(&["telling Clicked"]).len();
+
+    // From the middle of a batch: after it.
+    run.answer(|a| a.in_apply = Some(clicked.clone()));
+    shell.deliver_now(go.clone());
+    let calls = CALLS.take();
+    let second = calls.iter().rposition(|call| call == "telling Clicked");
+    assert!(at(&calls, "batch told") < second.unwrap(), "{calls:#?}");
+    assert_eq!(run.events(), [go.clone(), clicked.clone()]);
+
+    // Queued: in the next turn, for which the loop is woken.
+    shell.emit(clicked.clone());
+    assert_eq!(told(), 0);
+    run.pump();
+    assert_eq!(told(), 1);
+
+    // Held back, however it is told.
+    let (hold, more) = (shell.hold(), shell.hold());
+    shell.deliver_now(clicked.clone());
+    shell.emit(clicked.clone());
+    drop(more);
+    run.pump();
+    assert_eq!(told(), 0);
+    drop(hold);
+    assert_eq!(told(), 0);
+    run.pump();
+    assert_eq!(told(), 2);
+
+    // Nothing to tell any more.
+    run.events();
+    run.answer(|a| a.drops = "Clicked");
+    shell.deliver_now(clicked.clone());
+    assert_eq!((told(), run.events()), (1, vec![]));
+    run.answer(|a| a.drops = "none");
+
+    // With the queue empty: at once, and in a turn of its own.
+    run.answer(|a| a.in_idle = Some((go.clone(), clicked.clone())));
+    wake(&run);
+    assert_eq!(told(), 1);
+    assert_eq!(run.events(), [go, clicked]);
+}
+
+#[test]
+fn the_toolbar_takes_nothing_while_the_content_cannot_tell() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let shell = &run.content.shell;
+    assert!(!shell.blocked(W));
+    run.answer(|a| a.modal = Err(InUse));
+    assert!(shell.blocked(W));
+    let topmost = Some(run.widget(OTHER));
+    run.answer(|a| {
+        a.modal = Ok(Modal {
+            topmost,
+            ..Modal::default()
+        })
+    });
+    assert!(shell.blocked(W));
+    run.answer(|a| a.modal = Ok(Modal::default()));
+    assert!(!shell.blocked(W));
+}
+
+/// The first annotation comes before a web view of any content's.
+#[test]
+fn a_content_with_a_web_view_has_the_annotations_first() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let there = || run.session.shared.kit.acc_props.borrow().is_some();
+    assert!(!there(), "nothing here is annotated yet");
+    run.content.shell.before_a_web_view();
+    assert!(there());
+}
+
+#[test]
+fn the_clock_runs_while_the_content_wants_it() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let ticks = || only(&["tick"]).len();
+    run.pump();
+    assert_eq!(ticks(), 0);
+    run.content.shell.clock(true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = 0;
+    while seen < 2 {
+        assert!(Instant::now() < deadline, "no tick");
+        run.pump();
+        seen += ticks();
+    }
+    run.content.shell.clock(false);
+    run.pump();
+    ticks();
+    run.pump();
+    assert_eq!(ticks(), 0);
+}
+
+#[test]
+fn the_content_ends_after_its_windows() {
+    let _serial = serial();
+    // The user closes the window.
+    let run = Run::quiet(counter());
+    // SAFETY: a plain message to a live window of this thread.
+    unsafe { SendMessageW(run.root(), WM_CLOSE, None, None) };
+    let gone = "close 1 window: true widgets: 0";
+    in_order(&CALLS.take(), &["apply Destroy", gone]);
+    drop(run);
+    assert_eq!(
+        only(&["close", "stop", "end"]),
+        ["stop", "end windows: false"]
+    );
+    // The session ends with the window open.
+    drop(Run::quiet(counter()));
+    let calls = only(&["close", "stop", "end windows"]);
+    assert_eq!(calls, [gone, "stop", "end windows: false"]);
+    // The app quits, and nobody closes the window but the end of the session.
+    let run = Run::quiet(counter());
+    let handle = run.content.shell.core().handle();
+    let quits = handle.run_on_ui(aluminium_core::runtime::quit);
+    quits.expect("the core is open");
+    run.pump();
+    assert!(run.content.shell.is_ending());
+    drop(run);
+    let calls = only(&["stop", "end windows"]);
+    assert_eq!(calls, ["stop", "end windows: false"]);
+}
+
+/// The shell and the content hold each other: the end lets go.
+#[test]
+fn nothing_of_a_session_is_left_after_it() {
+    let _serial = serial();
+    type Left = (Weak<Shared>, Weak<Kit>, Weak<dyn Content>);
+    type Make = fn(Shell, Measuring) -> Result<Rc<dyn Content>, AluError>;
+    let recording: Make = |shell, _| Ok(Recorder::make(shell)?);
+    for (which, make) in [("recording", recording), ("Win32", Win32Content::start)] {
+        let mut left: Option<Left> = None;
+        let core = UiCore::new(counter());
+        let handle = core.handle();
+        let ran = run_with(core, |shell, measuring| {
+            let (shared, kit) = (
+                Rc::downgrade(&shell.shared),
+                Rc::downgrade(&shell.shared.kit),
+            );
+            let content = make(shell, measuring)?;
+            left = Some((shared, kit, Rc::downgrade(&content)));
+            handle
+                .run_on_ui(aluminium_core::runtime::quit)
+                .expect("open");
+            Ok(content)
+        });
+        ran.expect("the app ran");
+        let (shared, kit, content) = left.expect("it was started");
+        assert!(content.upgrade().is_none(), "{which}: the content");
+        assert!(shared.upgrade().is_none(), "{which}: the shell");
+        assert!(kit.upgrade().is_none(), "{which}: the kit");
+    }
+}
+
+/// A content that cannot start leaves the app to another.
+#[test]
+fn another_content_runs_the_app_when_one_cannot_start() {
+    let _serial = serial();
+    let core = UiCore::new(counter());
+    let refused = run_with(core.clone(), |_, _| {
+        Err(AluError::Backend("not on this system".into()))
+    });
+    let error = refused.expect_err("it cannot start").to_string();
+    assert!(error.contains("not on this system"), "{error}");
+    let driver = Win32TestDriver::from_core(core).expect("the app runs");
+    assert_eq!(driver.windows(), [W]);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let text = driver.snapshot(label).and_then(|s| s.text);
+    assert_eq!(text.as_deref(), Some("0 clicks"));
+}
+
+/// Text is measured at the scale of the window whose scale changed last. One
+/// that is only resized does not take the measuring back.
+#[test]
+fn a_resize_leaves_the_measuring_to_the_window_that_changed_scale() {
+    let _serial = serial();
+    let window = |title: &'static str| Window::new(title, || Text::new("text").into());
+    let app = App::new().window(window("One")).window(window("Two"));
+    let mut driver = start(app);
+    let (one, two) = (WindowId(1), WindowId(2));
+    driver.simulate_scale(one, 1.25).expect("one");
+    driver.simulate_scale(two, 1.5).expect("two");
+    let measured_at = |driver: &Win32TestDriver| driver.session().shared.kit.measure_dpi.get();
+    assert_eq!(measured_at(&driver), 144);
+    let hwnd = driver.window_hwnd(one).expect("the first window");
+    let mut rect = RECT::default();
+    driver.take_events();
+    // SAFETY: plain calls on a live window of this thread.
+    unsafe {
+        GetWindowRect(hwnd, &mut rect).expect("GetWindowRect");
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let keep = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE;
+        SetWindowPos(hwnd, None, 0, 0, width + 50, height, keep).expect("wider");
+    }
+    let events = driver.take_events();
+    let resized = |e: &Event| matches!(e, Event::WindowResized { window, .. } if *window == one);
+    assert!(events.iter().any(resized), "{events:?}");
+    assert_eq!(measured_at(&driver), 144);
+}

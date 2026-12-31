@@ -23,12 +23,11 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Rgba, WidgetId};
 
-use super::appearance::{sys_color, Palette};
 use super::comctl::comctl32;
+use super::palette::{composite, sys_color, Palette};
 use super::procs::{guarded, panicked};
-use super::state::Shared;
 use super::util::colorref;
-use super::widgets::composite;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -55,8 +54,8 @@ pub(super) fn color(palette: Palette, behind: Rgba) -> Rgba {
 }
 
 /// Install the divider subclass on a Divider's `STATIC`. `dwrefdata`
-/// holds a raw `Rc<Shared>`, released on `WM_NCDESTROY`.
-pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId) {
+/// holds a raw `Rc<Win32Content>`, released on `WM_NCDESTROY`.
+pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: WidgetId) {
     let raw = Rc::into_raw(shared.clone());
     // SAFETY: the procedure is 'static; `raw` stays valid until the
     // subclass releases it in WM_NCDESTROY.
@@ -100,7 +99,7 @@ unsafe extern "system" fn divider_proc(
             // install time, then let the chain see WM_NCDESTROY.
             unsafe {
                 comctl.remove_window_subclass(hwnd, Some(divider_proc), uidsubclass);
-                drop(Rc::from_raw(dwrefdata as *const Shared));
+                drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
             }
         });
@@ -113,7 +112,7 @@ unsafe extern "system" fn divider_proc(
         // SAFETY: standard forwarding along the subclass chain.
         _ => return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
     // released only on WM_NCDESTROY; bump the count so the Rc outlives
     // this message.
@@ -129,7 +128,7 @@ unsafe extern "system" fn divider_proc(
             .then(|| shared.state.try_borrow().ok())
             .flatten()
             .and_then(|st| {
-                let w = st.widgets.get(&id.0)?;
+                let w = st.content.widgets.get(&id.0)?;
                 let palette = Palette::of(&st, w.window);
                 Some(color(palette, super::behind::color_behind(&st, id)))
             });

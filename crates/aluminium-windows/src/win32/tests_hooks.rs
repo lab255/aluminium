@@ -160,7 +160,7 @@ fn simulate_scale_reports_the_new_scale() {
 #[test]
 fn simulate_system_appearance_reports_the_change() {
     let _serial = serial();
-    if super::appearance::high_contrast() {
+    if super::palette::high_contrast() {
         return; // high contrast pins the palette
     }
     let mut driver = start(window(|| Column::new().child(Text::new("x")).into()));

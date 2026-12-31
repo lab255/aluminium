@@ -271,7 +271,7 @@ fn a_window_opened_from_a_click_mounts_and_a_vetoed_close_keeps_it() {
 }
 
 fn broadcast_hwnd(driver: &super::driver::Win32TestDriver) -> HWND {
-    let hwnd = driver.session().shared.state.borrow().broadcast_hwnd;
+    let hwnd = driver.session().shared.state.borrow().shell.broadcast_hwnd;
     assert!(!hwnd.0.is_null(), "the session has its broadcast window");
     hwnd
 }
@@ -370,7 +370,7 @@ fn the_initial_environment_is_reported_when_it_is_not_the_default() {
         super::driver::Win32TestDriver::new(native(window(|| Text::new("Env").into()))).unwrap();
     driver.pump(SETTLE);
     let reported = environment_events(&driver.take_events());
-    match super::appearance::user_accent() {
+    match super::palette::user_accent() {
         Some(accent) => {
             assert_eq!(reported.len(), 1, "{reported:?}");
             assert_eq!(reported[0].accent, Some(accent));
@@ -865,6 +865,7 @@ fn a_list_and_editor_rebuild_leaves_the_backend_with_the_cores_widgets() {
     let find = |driver: &super::driver::Win32TestDriver, label: &str| -> WidgetId {
         let st = driver.session().shared.state.borrow();
         let found = st
+            .content
             .widgets
             .iter()
             .filter(|(_, w)| w.a11y.label == label)

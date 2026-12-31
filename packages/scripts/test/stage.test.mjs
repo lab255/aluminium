@@ -11,7 +11,7 @@ import { test, run } from '../../aluminium-ts/test/harness.mjs';
 import { OLDEST_MACOS, PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS as LINKED_FOR } from '../../../.github/scripts/macos-oldest.mjs';
 import { bundled, noticesFault, notices } from '../notices.mjs';
-import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, sameText } from '../stage.mjs';
+import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
@@ -138,6 +138,25 @@ test('a version reaches every package of ours that a manifest names, and no othe
   assert.equal(peerDependencies['@able.online/aluminium'], '9.8.7');
   assert.equal(peerDependencies.react, react.peerDependencies.react);
   assert.deepEqual(dependencies, react.dependencies);
+});
+
+test('a release has a version and a tag that go together', () => {
+  assert.equal(releaseFault('0.1.0-next.1', 'next'), null);
+  assert.equal(releaseFault('1.0.0', 'latest'), null);
+  assert.match(releaseFault('0.1.0-next.1', 'latest'), /pre-release/);
+  for (const version of [undefined, '', '1.0', 'v1.0.0', '01.0.0', '1.0.0-', '1.0.0-01', '1.0.0; x']) assert.match(releaseFault(version, 'next'), /is not a version/, version);
+  for (const tag of [undefined, '', '1.0.0', 'a b']) assert.match(releaseFault('1.0.0', tag), /is not a tag/, tag);
+});
+
+test('a package comes after those it depends on', () => {
+  const manifests = expectedManifests().map(({ text }) => JSON.parse(text));
+  const names = manifests.map((m) => m.name).sort(publishOrder);
+  assert.equal(names.length, 16);
+  for (const m of manifests) {
+    for (const needs of Object.keys({ ...m.dependencies, ...m.peerDependencies, ...m.optionalDependencies }).filter((n) => names.includes(n))) {
+      assert.ok(names.indexOf(needs) < names.indexOf(m.name), `${needs} before ${m.name}`);
+    }
+  }
 });
 
 test('an installed host without its library says why, and what to do', () => {

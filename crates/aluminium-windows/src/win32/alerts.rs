@@ -53,8 +53,8 @@ use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::notices;
 use super::state::Shared;
+use super::text::get_window_text;
 use super::util::{key, wide};
-use super::widgets::get_window_text;
 
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, S_FALSE, S_OK, WPARAM};
@@ -159,7 +159,7 @@ pub(super) fn request(shared: &Shared, alert: PendingAlert) {
 }
 
 fn post(shared: &Shared) {
-    let hwnd = shared.state.borrow().timer_hwnd;
+    let hwnd = shared.state.borrow().shell.timer_hwnd;
     // SAFETY: a private message to this session's live message-only
     // window.
     let posted = !hwnd.0.is_null()
@@ -299,7 +299,13 @@ fn show_notices(shared: &Rc<Shared>) {
 }
 
 fn owner_of(shared: &Shared, window: WindowId) -> Option<HWND> {
-    shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd)
+    shared
+        .state
+        .borrow()
+        .shell
+        .windows
+        .get(&window.0)
+        .map(|w| w.hwnd)
 }
 
 /// Drawn alert `id` of `window` closed (`drawn_alert.rs`): report `answer`
@@ -870,7 +876,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
         let _keys = DialogKeys::install(Some(shared), content.no_default(), content.destructive());
         content.run(
             owner.unwrap_or_default(),
-            shared.hinstance.0 as isize,
+            shared.kit.hinstance.0 as isize,
             flags,
             callback,
             &data as *const CallbackData as isize,
@@ -1086,7 +1092,7 @@ pub(super) fn filter_key(msg: &MSG) -> bool {
         let ours = shared
             .state
             .try_borrow()
-            .is_ok_and(|st| st.window_ids.contains_key(&key(root)));
+            .is_ok_and(|st| st.shell.window_ids.contains_key(&key(root)));
         if ours {
             ROUTING.set(true);
             super::procs::guarded(Some(&shared), || {
@@ -1232,6 +1238,7 @@ fn disable_other_windows(shared: &Shared, owner: Option<HWND>, exempt: Option<HW
     let mut others: Vec<HWND> = shared
         .state
         .borrow()
+        .shell
         .windows
         .values()
         .map(|w| w.hwnd)

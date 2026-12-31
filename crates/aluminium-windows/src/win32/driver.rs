@@ -18,54 +18,58 @@ use aluminium_core::inspect::{
     WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, ToolbarItemId, Truncation,
-    WidgetId, WidgetKind, WindowId,
+    Appearance, CursorKind, Environment, Event, Key, Modifiers, PointerButton, StatusItemId,
+    TextMeasurer, ToolbarItemId, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
 use super::alerts::ArmedAlert;
 use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
+use super::content::Win32Content;
 use super::driver_fiber::PumpFiber;
+use super::line::Measuring;
 use super::menus::ArmedMenu;
 use super::state::Shared;
-use super::util::{key, wide};
-use super::widgets::get_window_text;
-use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
+use super::text::get_window_text;
+use super::util::key;
+use super::{
+    absorb_panic, process_message, Content, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS,
+};
 use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, MapWindowPoints, ScreenToClient};
-use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
-    TB_THUMBPOSITION, WM_MOUSELEAVE,
+    BST_CHECKED, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION, WM_MOUSELEAVE,
 };
-use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetCapture, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow,
     SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LEFT,
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
+    GetAncestor, GetClientRect, GetParent, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE,
-    CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT, WM_CANCELMODE,
-    WM_COMMAND, WM_DPICHANGED, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_HSCROLL, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, WindowFromPoint, BM_GETCHECK, CBN_SELCHANGE,
+    CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, HWND_TOPMOST, MSG, PM_REMOVE, QS_ALLINPUT, SC_CLOSE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED,
+    WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WM_SYSCOMMAND,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
 /// consider the loop idle.
 const IDLE: Duration = Duration::from_millis(25);
+
+/// A session with the content that it was started with, and by way of that all
+/// of it.
+pub(super) struct Driven {
+    pub(super) shared: Rc<Win32Content>,
+    /// Ends the session when the driver goes.
+    _session: Session,
+}
 
 /// Drives the Win32 backend for tests.
 ///
@@ -79,10 +83,10 @@ const IDLE: Duration = Duration::from_millis(25);
 /// Like the backend itself it is single-threaded: create, use and drop it
 /// on one thread.
 pub struct Win32TestDriver {
-    session: Session,
+    pub(super) session: Driven,
     /// Each composing input's text before its composition began, for
     /// [`Win32TestDriver::cancel_composition`].
-    composition_base: HashMap<WidgetId, String>,
+    pub(super) composition_base: HashMap<WidgetId, String>,
     /// The `MK_*` button flags the pointer hooks hold down.
     pub(super) held_buttons: usize,
     /// Set once a pointer hook or a hover action has moved the pointer:
@@ -131,8 +135,22 @@ impl Win32TestDriver {
     }
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
+        let measuring = match platform_measurer {
+            true => Measuring::Platform,
+            false => Measuring::Given,
+        };
         // Stubs the clipboard and URLs before the initial batch (WS-5E).
-        let session = Session::start(core, platform_measurer, true, true)?;
+        let mut content = None;
+        let start = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
+            let made = Win32Content::make(shell, measuring)?;
+            content = Some(made.clone());
+            Ok(made)
+        };
+        let session = Session::start(core, start, measuring, true, true)?;
+        let session = Driven {
+            shared: content.expect("the session made its content"),
+            _session: session,
+        };
         // A file dialog nobody armed an answer for is cancelled (through
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
@@ -145,7 +163,7 @@ impl Win32TestDriver {
         // Pages report what they receive (`page_messages`). Web views get
         // their page API once WebView2's controller is ready, through the
         // message loop, which has not run yet.
-        session.shared.appliance.web.borrow_mut().log_received = true;
+        session.shared.web.borrow_mut().log_received = true;
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -174,6 +192,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .keys()
             .map(|id| WindowId(*id))
@@ -204,13 +223,13 @@ impl Win32TestDriver {
     pub fn take_error(&mut self) -> Option<AluError> {
         // A panic raised by an action sent straight to a control (outside
         // the pump) is still waiting in the panic slot.
-        absorb_panic(&self.session.shared);
+        absorb_panic(&self.session.shared.shell.shared);
         self.session.shared.error.borrow_mut().take()
     }
 
     /// Whether the backend has stopped (the core quit, or an error).
     pub fn is_stopped(&self) -> bool {
-        absorb_panic(&self.session.shared);
+        absorb_panic(&self.session.shared.shell.shared);
         self.session.shared.quit.get()
     }
 
@@ -221,6 +240,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .content
             .widgets
             .keys()
             .map(|id| WidgetId(*id))
@@ -238,10 +258,10 @@ impl Win32TestDriver {
         let mut hwnd = unsafe { GetFocus() };
         let st = self.session.shared.state.borrow();
         while !hwnd.0.is_null() {
-            if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+            if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
                 return Some(*id);
             }
-            if st.window_ids.contains_key(&key(hwnd)) {
+            if st.shell.window_ids.contains_key(&key(hwnd)) {
                 // The top-level window: none, or one behind a dialog.
                 return super::set_aside::focused(&self.session.shared, &st, hwnd);
             }
@@ -287,6 +307,7 @@ impl Win32TestDriver {
         let windows: Vec<HWND> = shared
             .state
             .borrow()
+            .shell
             .windows
             .values()
             .map(|w| w.hwnd)
@@ -400,194 +421,27 @@ impl Win32TestDriver {
         self.session.shared.alerts.borrow().dialog
     }
 
-    /// The tooltip text the widget's window has, read back from the
-    /// window's tooltip control (`TTM_GETTEXTW`); `None` without one.
-    pub fn tooltip(&self, id: WidgetId) -> Option<String> {
-        super::tooltip::tooltip_text(&self.session.shared, id)
-    }
-
     /// The window widget `id` is in.
     pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
         let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| w.window)
+        st.content.widgets.get(&id.0).map(|w| w.window)
     }
 
-    pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
-        self.session
-            .shared
-            .state
-            .borrow()
-            .widgets
-            .get(&id.0)
-            .map(|w| w.hwnd)
-    }
-
-    pub(super) fn session(&self) -> &Session {
+    pub(super) fn session(&self) -> &Driven {
         &self.session
     }
 
     fn first_window(&self) -> Option<HWND> {
         let st = self.session.shared.state.borrow();
-        let mut ids: Vec<&u32> = st.windows.keys().collect();
+        let mut ids: Vec<&u32> = st.shell.windows.keys().collect();
         ids.sort();
         ids.first()
-            .and_then(|id| st.windows.get(id))
+            .and_then(|id| st.shell.windows.get(id))
             .map(|w| w.hwnd)
-    }
-
-    /// A widget's native rectangle in logical points, relative to its
-    /// protocol parent's coordinate space (the space of `SetFrame`).
-    fn native_frame(&self, id: WidgetId) -> Option<Rect> {
-        self.placed_frame(id, false)
-    }
-
-    /// Where a widget shows in its window's client area, in logical points
-    /// (the space of top-level frames, where a pointer press lands):
-    /// mapped by `MapWindowPoints`, so a scroll view's offset and a split
-    /// pane's position are counted as Win32 placed them.
-    pub fn window_frame(&self, id: WidgetId) -> Option<Rect> {
-        self.placed_frame(id, true)
-    }
-
-    /// Whether any of the widget shows through every scroll view around
-    /// it: its window rectangle, cut to each enclosing scroll view's
-    /// viewport in turn (`GetWindowRect`, so the scroll offset Win32 moved
-    /// the content by is counted), is not empty. `None`: not a widget.
-    pub fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
-        let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let mut shown = screen_rect(w.hwnd)?;
-        let mut parent = w.parent;
-        loop {
-            let above = match parent {
-                NativeParent::ScrollContent(s) => {
-                    let scroll = st.widgets.get(&s.0)?;
-                    let view = screen_rect(scroll.hwnd)?;
-                    shown = RECT {
-                        left: shown.left.max(view.left),
-                        top: shown.top.max(view.top),
-                        right: shown.right.min(view.right),
-                        bottom: shown.bottom.min(view.bottom),
-                    };
-                    if shown.right <= shown.left || shown.bottom <= shown.top {
-                        return Some(false);
-                    }
-                    scroll
-                }
-                NativeParent::SurfaceContent(s) | NativeParent::SplitPane { split: s, .. } => {
-                    st.widgets.get(&s.0)?
-                }
-                // The window, which does not scroll.
-                _ => return Some(true),
-            };
-            parent = above.parent;
-        }
-    }
-
-    /// [`Self::native_frame`], or with `in_window` [`Self::window_frame`].
-    fn placed_frame(&self, id: WidgetId, in_window: bool) -> Option<Rect> {
-        let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-        let window = st.windows.get(&w.window.0)?;
-        // The parent's origin in its own client pixels: its content's
-        // origin is that far up (a scroll offset) or in (a table cell).
-        let mut cell_x_px = 0;
-        let (parent, scroll_offset_px) = match w.parent {
-            // The window's content starts below its command bar.
-            NativeParent::Window(win) => (
-                st.windows.get(&win.0)?.hwnd,
-                -super::command_bar::content_top_px(&st, win),
-            ),
-            NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
-            NativeParent::ScrollContent(s) => {
-                let p = st.widgets.get(&s.0)?;
-                (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
-            }
-            // A hosted cell's root is placed from its cell's content box
-            // in the table's body.
-            NativeParent::TableCell(cell) if !in_window => {
-                let (body, x, y) = super::table::host_origin(&self.session.shared, cell, dpi)?;
-                cell_x_px = x;
-                (body, -y)
-            }
-            // In the window's space the protocol parent is not needed.
-            _ if in_window => (window.hwnd, 0),
-            _ => return None,
-        };
-        let mut rect = screen_rect(w.hwnd)?;
-        if let Some(n) = w.number.as_ref() {
-            // A NumberInput is the EDIT plus the up-down tiled into its
-            // right edge.
-            if let Some(updown) = screen_rect(n.updown) {
-                rect.left = rect.left.min(updown.left);
-                rect.top = rect.top.min(updown.top);
-                rect.right = rect.right.max(updown.right);
-                rect.bottom = rect.bottom.max(updown.bottom);
-            }
-        }
-        let mut corners = [
-            POINT {
-                x: rect.left,
-                y: rect.top,
-            },
-            POINT {
-                x: rect.right,
-                y: rect.bottom,
-            },
-            // The protocol parent's origin.
-            POINT::default(),
-        ];
-        // SAFETY: corners is valid for reads and writes; the windows are
-        // live.
-        unsafe {
-            MapWindowPoints(None, Some(window.hwnd), &mut corners[..2]);
-            MapWindowPoints(Some(parent), Some(window.hwnd), &mut corners[2..]);
-        }
-        // Edges in window space, converted as the core snaps them (a device
-        // pixel over the scale, in f64), and the frame taken from them as
-        // the core takes it: the size is far edge minus near edge in f32,
-        // which a size converted on its own can miss by an ulp.
-        let scale = f64::from(dpi as f32 / 96.0);
-        let edge = |px: i32| (f64::from(px) / scale) as f32;
-        let (left, top) = (edge(corners[0].x), edge(corners[0].y));
-        let (origin_x, origin_y) = if in_window {
-            (0.0, edge(super::command_bar::content_top_px(&st, w.window)))
-        } else {
-            (
-                edge(corners[2].x + cell_x_px),
-                edge(corners[2].y - scroll_offset_px),
-            )
-        };
-        Some(Rect::new(
-            left - origin_x,
-            top - origin_y,
-            edge(corners[1].x) - left,
-            edge(corners[1].y) - top,
-        ))
-    }
-
-    /// Replace an EDIT's text as typing would: select everything, then
-    /// replace the selection (undoable, raises `EN_CHANGE` once).
-    pub(super) fn type_into(&self, hwnd: HWND, text: &str) {
-        let text_w = wide(text);
-        // SAFETY: hwnd is a live EDIT; the string outlives the call.
-        unsafe {
-            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            SendMessageW(
-                hwnd,
-                EM_REPLACESEL,
-                Some(WPARAM(1)),
-                Some(LPARAM(text_w.as_ptr() as isize)),
-            );
-            // Typing marks the control modified (NumberInput commits only
-            // modified text).
-            SendMessageW(hwnd, EM_SETMODIFY, Some(WPARAM(1)), None);
-        }
     }
 }
 
-fn screen_rect(hwnd: HWND) -> Option<RECT> {
+pub(super) fn screen_rect(hwnd: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     // SAFETY: rect is valid for writes.
     unsafe { GetWindowRect(hwnd, &mut rect) }
@@ -665,7 +519,7 @@ fn owns(shared: &Shared, hwnd: HWND) -> bool {
     shared
         .state
         .try_borrow()
-        .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
+        .is_ok_and(|st| st.shell.window_ids.contains_key(&super::util::key(root)))
         || super::drawn_menu::is_popup(shared, root)
 }
 
@@ -846,6 +700,7 @@ impl BackendTestDriver for Win32TestDriver {
                 .shared
                 .state
                 .borrow()
+                .shell
                 .closed_windows
                 .contains(&window.0)
             {
@@ -1082,7 +937,7 @@ impl BackendTestDriver for Win32TestDriver {
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let (kind, min, max, radio_buttons, value) = {
             let st = self.session.shared.state.borrow();
-            let w = st.widgets.get(&id.0)?;
+            let w = st.content.widgets.get(&id.0)?;
             (
                 w.kind,
                 w.min,
@@ -1165,7 +1020,7 @@ impl BackendTestDriver for Win32TestDriver {
         };
         let (kind, min, max, rows) = {
             let st = self.session.shared.state.borrow();
-            let Some(w) = st.widgets.get(&id.0) else {
+            let Some(w) = st.content.widgets.get(&id.0) else {
                 return;
             };
             (
@@ -1334,27 +1189,10 @@ impl BackendTestDriver for Win32TestDriver {
                 // SetFocus) arrives in a message, after which the loop
                 // reports it. Moved directly, with nothing queued, it would
                 // wait for whatever message came next: report it now.
-                super::dispatch::pump(&self.session.shared);
+                super::dispatch::pump(&self.session.shared.shell.shared);
             }
             (other, _) => aluminium_core::unhandled!("win32 driver", "NativeAction", &other),
         }
-    }
-}
-
-impl Win32TestDriver {
-    /// Press and release a live button with `BM_CLICK`, as a pointer click:
-    /// the focus the press gives it is reported as a press's, which does
-    /// not scroll it into view (R5-W1), as a real click delivered through
-    /// the message loop is.
-    fn press_button(&self, hwnd: HWND) {
-        let shared = &self.session.shared;
-        let _press = super::focus::PointerPress::enter(shared, true);
-        // SAFETY: BM_CLICK synthesizes a press and release on a live
-        // button, which notifies its parent with BN_CLICKED.
-        unsafe {
-            SendMessageW(hwnd, BM_CLICK, None, None);
-        }
-        super::dispatch::pump(shared);
     }
 }
 
@@ -1381,6 +1219,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .window_ids
             .get(&key(root))
             .copied()
@@ -1398,46 +1237,6 @@ impl Win32TestDriver {
         // Window space is the content's: below the command bar.
         point.y -= super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
         Ok((window, (point.x as f32 / scale, point.y as f32 / scale)))
-    }
-
-    /// A Surface's or Shape's opacity as the window presents it: the
-    /// layered window's alpha (`GetLayeredWindowAttributes`) for a surface,
-    /// 1 for a surface that is not layered, and the opacity the shape last
-    /// drew its layer with; `None` for other kinds. Two decimals, as the
-    /// conformance suite compares it.
-    pub fn opacity(&self, id: WidgetId) -> Option<f32> {
-        let hwnd = self.hwnd(id)?;
-        match self.kind(id)? {
-            WidgetKind::Surface => Some(super::draw::presented_opacity(hwnd)),
-            WidgetKind::Shape => {
-                let st = self.session.shared.state.borrow();
-                st.widgets.get(&id.0).map(|w| w.opacity)
-            }
-            _ => None,
-        }
-    }
-
-    /// The scroll bar presentation a scroll view or text area shows
-    /// (`Field::ScrollBars`): `Classic` when its window has `WS_VSCROLL`,
-    /// otherwise the overlay one it was given (`Auto` or `Overlay`, which
-    /// look the same on Windows); `None` for other kinds.
-    pub fn scroll_bars(&self, id: WidgetId) -> Option<aluminium_core::protocol::ScrollBars> {
-        use aluminium_core::protocol::ScrollBars;
-        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_VSCROLL};
-        let hwnd = self.hwnd(id)?;
-        if !matches!(self.kind(id)?, WidgetKind::Scroll | WidgetKind::TextArea) {
-            return None;
-        }
-        // SAFETY: a plain query on a live window.
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-        if style & WS_VSCROLL.0 != 0 {
-            return Some(ScrollBars::Classic);
-        }
-        let st = self.session.shared.state.borrow();
-        Some(match st.widgets.get(&id.0)?.scroll_bars {
-            ScrollBars::Classic => ScrollBars::Auto,
-            asked => asked,
-        })
     }
 
     /// The maximum tracking size as content points. Our WM_GETMINMAXINFO
@@ -1484,6 +1283,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .get(&window.0)
             .and_then(|w| w.insets)
@@ -1494,6 +1294,7 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
+            .shell
             .windows
             .get(&window.0)
             .map(|w| w.hwnd)
@@ -1517,7 +1318,10 @@ impl Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let mut vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
-        if super::keyboard::composing_focus(&self.session.shared) {
+        let shared = &self.session.shared;
+        // SAFETY: a plain query.
+        let focus = unsafe { GetFocus() };
+        if super::offer::composing(shared) || super::command_bar::composing_field(shared, focus) {
             // The input method has the key: Windows sends this in its place.
             vk = VK_PROCESSKEY;
         }
@@ -1577,54 +1381,13 @@ impl Win32TestDriver {
         Ok(())
     }
 
-    /// Set the input method's provisional text in `id`: the composition
-    /// starts (`WM_IME_STARTCOMPOSITION`) if it has not, then the edit's
-    /// text becomes `text` while composing.
-    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
-        if self.kind(id) == Some(WidgetKind::CellGrid) {
-            return self.compose_cells(id, text);
-        }
-        let hwnd = self.text_hwnd(id)?;
-        if !self.composing(id) {
-            self.composition_base.insert(id, get_window_text(hwnd));
-            // SAFETY: posting to a live control of this thread.
-            unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
-            }
-            self.pump(HOOK_SETTLE);
-        }
-        self.type_into(hwnd, &edit_text(self.kind(id), text));
-        self.pump(HOOK_SETTLE);
-        Ok(())
-    }
-
-    /// The input method commits `text`: the result string replaces the
-    /// provisional text, then the composition ends
-    /// (`WM_IME_ENDCOMPOSITION`).
-    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
-        if self.kind(id) == Some(WidgetKind::CellGrid) {
-            return self.commit_cells(id, text);
-        }
-        self.end_composition(id, Some(text))
-    }
-
-    /// The user cancels the composition: the provisional text goes and the
-    /// text from before the composition is back, then the composition
-    /// ends.
-    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
-        if self.kind(id) == Some(WidgetKind::CellGrid) {
-            return self.cancel_cells(id);
-        }
-        self.end_composition(id, None)
-    }
-
     /// Stand `environment` in for the system's settings (`None`: the
     /// system's again), then broadcast `WM_SETTINGCHANGE` as Windows does
     /// when one changes.
     pub fn simulate_environment(&mut self, environment: Option<Environment>) {
         let shared = self.session.shared.clone();
         shared.environment_override.set(environment);
-        let broadcast = shared.state.borrow().broadcast_hwnd;
+        let broadcast = shared.state.borrow().shell.broadcast_hwnd;
         // SAFETY: a message to the session's live broadcast window (sent:
         // Windows refuses to post WM_SETTINGCHANGE).
         unsafe {
@@ -1818,7 +1581,7 @@ impl Win32TestDriver {
         let dpi = (scale * 96.0).round() as usize;
         let old = {
             let st = self.session.shared.state.borrow();
-            st.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
+            st.shell.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
         };
         let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
         let mut client = RECT::default();
@@ -1869,90 +1632,9 @@ impl Win32TestDriver {
         Ok(())
     }
 
-    /// Whether a Label's text can be selected: never on Win32 (a STATIC);
-    /// `None` for other kinds.
-    pub fn selectable(&self, id: WidgetId) -> Option<bool> {
-        (self.kind(id)? == WidgetKind::Label).then_some(false)
-    }
-
-    /// A Label's line limit (0: none). Win32 has no native limit. A label
-    /// that paints itself (a multi-line limit with `End` truncation)
-    /// reports the limit its painted lines were laid out to; otherwise one
-    /// line is a single-line STATIC style, and more are clipped at the
-    /// frame the core sizes to the limit, so this reports the limit
-    /// applied.
-    pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
-        if let Some(rendered) = self.rendered(id) {
-            return Some(rendered.limit);
-        }
-        let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        (w.kind == WidgetKind::Label).then_some(w.line_limit)
-    }
-
-    /// The lines a Label that paints itself (a multi-line limit with `End`
-    /// truncation, or a line height) drew, top to bottom, the last ending with `…` when text
-    /// was left over; `None` for any other label or kind. Repaints first.
-    pub fn rendered_lines(&self, id: WidgetId) -> Option<Vec<String>> {
-        self.rendered(id).map(|r| r.lines)
-    }
-
-    /// Each painted line's top, in the label's client pixels, for a label
-    /// that paints itself ([`Win32TestDriver::rendered_lines`]).
-    pub fn rendered_line_tops(&self, id: WidgetId) -> Option<Vec<i32>> {
-        self.rendered(id).map(|r| r.tops)
-    }
-
     /// Requests the backend refused, with the reason (each once).
     pub fn refusals(&self) -> Vec<String> {
-        self.session.shared.state.borrow().notes.clone()
-    }
-
-    fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
-        if self.kind(id)? != WidgetKind::Label {
-            return None;
-        }
-        let hwnd = self.hwnd(id)?;
-        // SAFETY: a live label of this thread; UpdateWindow paints it now.
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
-            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
-        }
-        let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0)?.rendered.clone()
-    }
-
-    /// A Label's truncation: `End` for a label that painted its own final
-    /// ellipsis, else read from its STATIC style: `SS_ENDELLIPSIS` is
-    /// `End`, `SS_PATHELLIPSIS` is `Middle`.
-    pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
-        if self.rendered(id).is_some() {
-            return Some(Truncation::End);
-        }
-        if self.kind(id)? != WidgetKind::Label {
-            return None;
-        }
-        let hwnd = self.hwnd(id)?;
-        // SAFETY: plain query on a live window.
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-        // The ellipsis styles share bits with each other (SS_ELLIPSISMASK).
-        Some(match style & SS_ELLIPSISMASK.0 {
-            x if x == SS_ENDELLIPSIS.0 => Truncation::End,
-            x if x == SS_PATHELLIPSIS.0 => Truncation::Middle,
-            _ => Truncation::None,
-        })
-    }
-
-    /// Whether a ProgressBar is indeterminate, read from its native style
-    /// (`PBS_MARQUEE`); `None` for other kinds.
-    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
-        if self.kind(id)? != WidgetKind::ProgressBar {
-            return None;
-        }
-        let hwnd = self.hwnd(id)?;
-        // SAFETY: plain query on a live window.
-        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
-        Some(style & PBS_MARQUEE != 0)
+        self.session.shared.state.borrow().shell.notes.clone()
     }
 
     /// The backing scale the backend last reported to the core for
@@ -1961,7 +1643,8 @@ impl Win32TestDriver {
     /// that is not open.
     pub fn window_scale(&self, window: WindowId) -> f32 {
         let st = self.session.shared.state.borrow();
-        st.windows
+        st.shell
+            .windows
             .get(&window.0)
             .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
     }
@@ -1977,113 +1660,16 @@ impl Win32TestDriver {
         color: aluminium_core::protocol::SystemColor,
     ) -> Option<aluminium_core::Rgba> {
         let st = self.session.shared.state.borrow();
-        let palette = st.windows.get(&window.0)?.palette;
-        Some(super::appearance::resolve(
+        let palette = st.shell.windows.get(&window.0)?.palette;
+        Some(super::palette::resolve(
             aluminium_core::protocol::ColorValue::System(color),
             palette,
         ))
     }
-
-    /// A control's size class: Win32 controls come in one size, so every
-    /// sized control reads `Regular`; `None` for kinds without sizes.
-    pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
-        use WidgetKind as K;
-        matches!(
-            self.kind(id)?,
-            K::Button
-                | K::Checkbox
-                | K::RadioGroup
-                | K::Switch
-                | K::TextInput
-                | K::SecureInput
-                | K::NumberInput
-                | K::Select
-                | K::Slider
-                | K::ProgressBar
-        )
-        .then_some(ControlSize::Regular)
-    }
-
-    /// The style a Button is drawn in (`button.rs`): `Bordered`, comctl32's
-    /// only look, when the renderer is not installed on it. `None` for
-    /// other kinds.
-    pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
-        let st = self.session.shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        (w.kind == WidgetKind::Button).then(|| {
-            if super::button::installed(w.hwnd, id) {
-                w.button_style
-            } else {
-                ButtonStyle::Bordered
-            }
-        })
-    }
-
-    fn kind(&self, id: WidgetId) -> Option<WidgetKind> {
-        let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).map(|w| w.kind)
-    }
-
-    fn composing(&self, id: WidgetId) -> bool {
-        let st = self.session.shared.state.borrow();
-        st.widgets.get(&id.0).is_some_and(|w| w.composing)
-    }
-
-    /// The EDIT of a text widget, refusing what a user could not type into.
-    fn text_hwnd(&self, id: WidgetId) -> Result<HWND, String> {
-        match self.kind(id) {
-            Some(WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea) => {}
-            Some(other) => return Err(format!("{id} is a {other:?}, not a text input")),
-            None => return Err(format!("no widget {id}")),
-        }
-        let hwnd = self
-            .hwnd(id)
-            .ok_or_else(|| format!("{id} has no control"))?;
-        // SAFETY: plain query.
-        if !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
-            return Err(format!("{id} is disabled"));
-        }
-        Ok(hwnd)
-    }
-
-    fn end_composition(&mut self, id: WidgetId, committed: Option<&str>) -> Result<(), String> {
-        let hwnd = self.text_hwnd(id)?;
-        if !self.composing(id) {
-            return Err(format!("no composition in progress in {id}"));
-        }
-        let base = self.composition_base.remove(&id).unwrap_or_default();
-        let text = committed.map_or(base, str::to_string);
-        // As an input method ends marked text: a commit delivers its result
-        // string, a cancel clears the composition string (neither flag),
-        // and the control then holds the final text.
-        let flags = if committed.is_some() {
-            GCS_RESULTSTR.0 as isize
-        } else {
-            0
-        };
-        // SAFETY: a message to a live control of this thread.
-        unsafe {
-            SendMessageW(
-                hwnd,
-                WM_IME_COMPOSITION,
-                Some(WPARAM(0)),
-                Some(LPARAM(flags)),
-            );
-        }
-        if get_window_text(hwnd) != edit_text(self.kind(id), &text) {
-            self.type_into(hwnd, &edit_text(self.kind(id), &text));
-        }
-        // SAFETY: posting to a live control of this thread.
-        unsafe {
-            let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
-        }
-        self.pump(HOOK_SETTLE);
-        Ok(())
-    }
 }
 
 /// `text` as an EDIT of `kind` holds it (CRLF line breaks in a TextArea).
-fn edit_text(kind: Option<WidgetKind>, text: &str) -> String {
+pub(super) fn edit_text(kind: Option<WidgetKind>, text: &str) -> String {
     if kind == Some(WidgetKind::TextArea) {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {

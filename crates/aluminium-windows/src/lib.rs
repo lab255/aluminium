@@ -92,6 +92,8 @@ mod command_bar_logic;
 mod date_patterns;
 #[cfg(any(target_os = "windows", test))]
 mod drawn_menu_logic;
+#[cfg(test)]
+mod line_guard;
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
@@ -116,6 +118,11 @@ pub use win32::driver_kinds::StatusItemReadback;
 pub use win32::driver_toolbar::{ToolbarFocus, ToolbarItemReadback};
 #[cfg(target_os = "windows")]
 pub use win32::log_view::LogStats;
+/// For a backend that puts its own content in this one's windows; not for
+/// apps.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use win32::{line, run_with};
 
 use aluminium_core::{AluError, Backend, UiCore};
 
