@@ -295,7 +295,11 @@ pub fn slider_queue() {
         }
         d.until("keys in its loop", || d.since(m).len() >= 5);
         println!("SAID {:?}", d.since(m));
-        agrees("after keys in its loop");
+        d.settle();
+        let (has, shows) = (HAS.load(Ordering::SeqCst), d.value("slider"));
+        // And no value of the user's after the app's own is lost.
+        let both = (has, shows) == (57, 57.0);
+        check("after keys in its loop", both, (has, shows));
         // Two programs, each with a value.
         ANSWER.store(true, Ordering::SeqCst);
         let m = d.mark();

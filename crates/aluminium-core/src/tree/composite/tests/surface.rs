@@ -460,3 +460,44 @@ fn the_platforms_signals_are_there_before_the_first_batch() {
     core.init();
     assert!(before == signals(&core), "the same ones");
 }
+
+/// A client's size of a grid wins over its filling, and it fills again when the
+/// size goes: along the column or the row that the grid is in, whatever the node
+/// between them.
+#[test]
+fn a_clients_grid_fills_only_where_it_has_no_size() {
+    for row in [false, true] {
+        let mut ui = client(&in_a_line(row, vec![create(1, "CellGrid")]));
+        let size = |ui: &HeadlessUi| {
+            let frame = ui.widget(ui.only(WidgetKind::CellGrid)).frame;
+            if row {
+                (frame.width, frame.height)
+            } else {
+                (frame.height, frame.width)
+            }
+        };
+        // Along the line, and across it.
+        let (filled, across) = size(&ui);
+        assert!(filled > 150.0, "{filled}");
+        let along = |points: f32, grow: f32| {
+            let mut style = Style::default();
+            let field = match row {
+                true => &mut style.width,
+                false => &mut style.height,
+            };
+            *field = Dim::Px(points);
+            style.flex_grow = grow;
+            style
+        };
+        for (style, expected) in [
+            (along(120.0, 0.0), 120.0),
+            (Style::default(), filled),
+            (along(130.0, 0.0), 130.0),
+            (along(120.0, 1.0), filled),
+        ] {
+            ui.core().apply_ops(&[restyle(1, &style)]).unwrap();
+            ui.flush();
+            assert_eq!(size(&ui), (expected, across), "in a row: {row}, {style:?}");
+        }
+    }
+}

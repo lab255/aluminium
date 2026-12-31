@@ -20,9 +20,9 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{NSAccessibility, NSApplication, NSMenu, NSSlider, NSTextView, NSView};
-use objc2_foundation::NSRange;
+use objc2_foundation::{NSPoint, NSRange};
 
-use super::common::{driver, find_text, make_key, only, wait_for, QUIET, SETTLE};
+use super::common::{drag_tracked, driver, find_text, make_key, only, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -208,20 +208,13 @@ fn native_slider(driver: &MacosTestDriver, id: WidgetId) -> Retained<NSSlider> {
 
 /// Press at a fraction of the slider's width, drag to another and release.
 fn drag(driver: &mut MacosTestDriver, id: WidgetId, stops: &[f32]) {
-    let frame = driver.snapshot(id).expect("snapshot").frame;
-    let y = frame.y + frame.height / 2.0;
-    let at = |part: f32| frame.x + frame.width * part;
-    // The slider tracks in a loop of its own: the events wait in the queue.
-    driver
-        .pointer_down(W, at(stops[0]), y, PointerButton::Primary)
-        .expect("press");
-    for &stop in &stops[1..] {
-        driver.pointer_move(W, at(stop), y).expect("drag");
-    }
-    driver
-        .pointer_up(W, at(stops[stops.len() - 1]), y, PointerButton::Primary)
-        .expect("release");
-    driver.run_for(SETTLE);
+    let slider = native_slider(driver, id);
+    let size = slider.bounds().size;
+    let points: Vec<NSPoint> = stops
+        .iter()
+        .map(|&part| NSPoint::new(size.width * f64::from(part), size.height / 2.0))
+        .collect();
+    drag_tracked(driver, &slider, &points);
 }
 
 /// Wherever the pointer lets go, the thumb is on a step, each step is told

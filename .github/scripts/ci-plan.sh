@@ -13,6 +13,10 @@
 #                        and on a pull request, a draft too, that changes alu,
 #                        the WinUI crates or scripts, or ci.yml. What reaches
 #                        it otherwise (Cargo.lock) is found on main
+#   winui_content=true   run the cases of the WinUI preview: on a push to main
+#                        and on a pull request, a draft too, that changes the
+#                        preview, the line to it in aluminium-windows, the
+#                        job's scripts or ci.yml
 #   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
 #                        builds the visual runner, `native` only takes the
 #                        captures, and ci-ok fails, as nothing was tested
@@ -66,6 +70,7 @@ changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
 winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
+content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-sdk/src/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|\.github/scripts/((test-)?run-winui-content\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
@@ -79,6 +84,10 @@ emit() { # oses native bench selftest reason
 if [[ ${EVENT:-} == push ]] || { [[ ${EVENT:-} == pull_request ]] && winui_changed; }; then
   echo "plan: WinUI packaging" >&2
   echo "winui=true"
+fi
+if [[ ${EVENT:-} == push || ${EVENT:-} == pull_request ]] && content_changed; then
+  echo "plan: WinUI content" >&2
+  echo "winui_content=true"
 fi
 
 case ${EVENT:-} in
