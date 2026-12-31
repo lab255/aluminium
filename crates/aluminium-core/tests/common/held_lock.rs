@@ -13,21 +13,21 @@ use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How long a [`Writer`] holds the lock for a reader that never answers.
+/// How long a [`LockHolder`] holds the lock for a reader that never answers.
 /// Only a failing test waits this long.
 const GIVES_UP: Duration = Duration::from_secs(30);
 
 /// A writer on another thread that holds a grid's lock until it is told to
 /// let go.
-pub struct Writer {
+pub struct LockHolder {
     let_go: mpsc::Sender<()>,
     thread: std::thread::JoinHandle<bool>,
 }
 
-impl Writer {
+impl LockHolder {
     /// Returns once the writer has the lock. It puts "late" at `row` and
     /// `column` as it lets go.
-    pub fn hold(sender: CellGridSender, row: u16, column: u16) -> Writer {
+    pub fn hold(sender: CellGridSender, row: u16, column: u16) -> LockHolder {
         let (locked, wait) = mpsc::channel();
         let (let_go, told) = mpsc::channel();
         let thread = std::thread::spawn(move || {
@@ -40,7 +40,7 @@ impl Writer {
             in_time
         });
         wait.recv().unwrap();
-        Writer { let_go, thread }
+        LockHolder { let_go, thread }
     }
 
     /// Tell the writer to let go. Fails if it no longer had the lock: then
