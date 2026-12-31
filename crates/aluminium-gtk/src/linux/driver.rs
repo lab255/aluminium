@@ -46,6 +46,8 @@ pub struct GtkTestDriver {
     hover_return: Option<(WidgetId, Option<(i32, i32)>)>,
     /// Overlay scroll bars are hidden while the timers are held.
     pub(super) bars_hidden: Option<super::driver_e::ScrollBarsHidden>,
+    /// The fingers on the touch screen.
+    pub(super) fingers_down: std::collections::HashSet<i32>,
 }
 
 impl GtkTestDriver {
@@ -86,6 +88,7 @@ impl GtkTestDriver {
             a11y_recorder: None,
             hover_return: None,
             bars_hidden: None,
+            fingers_down: Default::default(),
         })
     }
 

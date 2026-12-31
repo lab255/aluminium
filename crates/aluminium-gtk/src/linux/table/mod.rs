@@ -215,6 +215,8 @@ struct Inner {
     press: Option<Press>,
     /// The press, until its release.
     held: Option<Press>,
+    /// The sliders in its rows that are dragged, and what by.
+    dragged: Vec<(Rc<Input>, WidgetId)>,
     /// The last row a click landed on (the lead GTK selected).
     clicked_lead: Option<u32>,
     /// Whether the view had the focus as a press asked for a context menu
@@ -311,6 +313,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
             work_began: None,
             press: None,
             held: None,
+            dragged: Vec::new(),
             clicked_lead: None,
             focus_before_menu: None,
             menu_watched: None,
@@ -1636,20 +1639,22 @@ impl Table {
             };
             match event.event_type() {
                 gtk4::gdk::EventType::ButtonPress | gtk4::gdk::EventType::TouchBegin => {
+                    // (Let go unseen, it is not down any more.)
+                    table.host_released(event);
                     if let (Some((x, y)), Some(widget)) = (event.position(), controller.widget()) {
                         table.host_pressed(&widget, x, y);
                     }
                 }
                 gtk4::gdk::EventType::ButtonRelease => {
-                    table.host_released();
+                    table.host_released(event);
                     table.released(controller.widget(), event);
                 }
                 gtk4::gdk::EventType::TouchEnd => {
-                    table.host_released();
+                    table.host_released(event);
                     table.released(controller.widget(), event);
                 }
                 gtk4::gdk::EventType::TouchCancel => {
-                    table.host_released();
+                    table.host_released(event);
                     drop(table.let_go(event));
                 }
                 _ => {}
@@ -1706,6 +1711,17 @@ impl Table {
             })
         };
         let Some(slider) = slider else { return };
+        if self
+            .inner
+            .borrow()
+            .dragged
+            .iter()
+            .any(|(_, s)| *s == slider)
+        {
+            return;
+        }
+        let input = shared.held.input(&picked);
+        self.inner.borrow_mut().dragged.push((input, slider));
         let began = shared
             .tables
             .borrow_mut()
@@ -1716,11 +1732,19 @@ impl Table {
         }
     }
 
-    fn host_released(&self) {
+    /// The slider that the button or the finger of `event` held is let go.
+    fn host_released(&self, event: &gtk4::gdk::Event) {
         let Some(shared) = self.shared() else { return };
-        let ended = shared.tables.borrow_mut().drags.end_in(self.id);
-        for event in ended {
-            super::dispatch(&shared, event);
+        let its: Vec<WidgetId> = {
+            let dragged = &mut self.inner.borrow_mut().dragged;
+            let its = dragged.extract_if(.., |(input, _)| input.is_of(event));
+            its.map(|(_, slider)| slider).collect()
+        };
+        for slider in its {
+            let ended = shared.tables.borrow_mut().drags.end(slider);
+            if let Some(event) = ended {
+                super::dispatch(&shared, event);
+            }
         }
     }
 

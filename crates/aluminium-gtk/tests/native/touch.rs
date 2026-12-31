@@ -19,6 +19,35 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 pub const CASES: &[Case] = &[
+    ("touch_two_fingers_on_one_widget", two_fingers_on_one_widget),
+    (
+        "touch_a_finger_and_the_mouse_on_one_widget",
+        a_finger_and_the_mouse_on_one_widget,
+    ),
+    (
+        "touch_a_finger_and_the_mouse_on_one_grid",
+        a_finger_and_the_mouse_on_one_grid,
+    ),
+    (
+        "touch_a_row_is_held_by_the_input_that_took_it",
+        a_row_is_held_by_the_input_that_took_it,
+    ),
+    (
+        "touch_a_press_that_is_taken_away_ends_once",
+        a_press_that_is_taken_away_ends_once,
+    ),
+    (
+        "touch_what_goes_while_a_finger_waits_gets_nothing",
+        what_goes_while_a_finger_waits_gets_nothing,
+    ),
+    (
+        "touch_a_grid_with_nothing_to_scroll_selects",
+        a_grid_with_nothing_to_scroll_selects,
+    ),
+    (
+        "touch_a_finger_that_moves_is_not_held",
+        a_finger_that_moves_is_not_held,
+    ),
     (
         "touch_a_tap_selects_a_row_and_a_second_activates_it",
         a_tap_selects_a_row_and_a_second_activates_it,
@@ -790,6 +819,10 @@ fn only_the_first_finger_counts() {
     d.pointer_move(one, 30.0, 20.0).unwrap();
     d.pointer_button(1, true).unwrap();
     d.pointer_button(1, false).unwrap();
+    // On the other widget neither.
+    d.pointer_move(one, 30.0, 90.0).unwrap();
+    d.pointer_button(1, true).unwrap();
+    d.pointer_button(1, false).unwrap();
     d.pump(SETTLE);
     assert_eq!(logged(), ["one Down 1"]);
     d.touch(W, 1, TouchStep::End, (50.0, 30.0)).unwrap();
@@ -797,4 +830,397 @@ fn only_the_first_finger_counts() {
     assert_eq!(logged(), ["one Up 1"]);
     tap(&mut d, (50.0, 90.0));
     assert_eq!(logged(), ["two Down 1", "two Up 1"]);
+    // Nor a finger, while the mouse has the first.
+    d.pointer_move(one, 30.0, 20.0).unwrap();
+    d.pointer_button(1, true).unwrap();
+    tap(&mut d, (50.0, 90.0));
+    assert_eq!(logged(), ["one Down 1"]);
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["one Up 1"]);
+}
+
+fn finger(d: &mut GtkTestDriver, finger: i32, step: TouchStep, at: (f32, f32)) {
+    d.touch(W, finger, step, at).expect("a touch");
+}
+
+/// A second finger beside the first does nothing, and the first goes on, also
+/// if something that scrolls has taken it.
+fn two_fingers_on_one_widget() {
+    use TouchStep::{Begin, End, Move};
+    let mut d = boot(|| {
+        let pad = Surface::new().height(100.0).on_click(|| log("click"));
+        pad.on_pointer(heard("pad")).into()
+    });
+    finger(&mut d, 1, Begin, (50.0, 30.0));
+    finger(&mut d, 2, Begin, (90.0, 40.0));
+    finger(&mut d, 2, Move, (120.0, 60.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["pad Down 1"], "the second comes");
+    finger(&mut d, 1, Move, (80.0, 30.0));
+    finger(&mut d, 2, End, (120.0, 60.0));
+    finger(&mut d, 1, End, (80.0, 30.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["pad Move 0", "pad Up 1", "click"]);
+    // The first goes first.
+    wait(&mut d, LONG);
+    finger(&mut d, 1, Begin, (50.0, 30.0));
+    finger(&mut d, 2, Begin, (90.0, 40.0));
+    finger(&mut d, 1, End, (50.0, 30.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["pad Down 1", "pad Up 1", "click"]);
+    finger(&mut d, 2, End, (90.0, 40.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), [""; 0], "the second was none");
+    wait(&mut d, LONG);
+    tap(&mut d, (50.0, 30.0));
+    assert_eq!(logged(), ["pad Down 1", "pad Up 1", "click"]);
+    // The system takes one of two away.
+    wait(&mut d, LONG);
+    finger(&mut d, 1, Begin, (50.0, 30.0));
+    finger(&mut d, 2, Begin, (90.0, 40.0));
+    d.touch_cancelled(W, 2);
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["pad Down 1"], "the second is cancelled");
+    d.touch_cancelled(W, 1);
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["pad Cancel 0"]);
+    finger(&mut d, 1, End, (50.0, 30.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), [""; 0]);
+    // One that scrolls is down still.
+    drop(d);
+    let mut d = slider_in_a_scroll();
+    let below = text(&d, "below");
+    let before = middle(&d, below);
+    finger(&mut d, 1, Begin, (40.0, 110.0));
+    for i in 1..=6 {
+        finger(&mut d, 1, Move, (40.0, 110.0 - 4.0 * i as f32));
+        wait(&mut d, Duration::from_millis(16));
+    }
+    let moved = middle(&d, below);
+    assert!(moved.1 < before.1 - 3.0, "it scrolls: {before:?} {moved:?}");
+    finger(&mut d, 2, Begin, (150.0, 10.0));
+    finger(&mut d, 2, End, (150.0, 10.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), [""; 0], "a second beside one that scrolls");
+    finger(&mut d, 1, End, (40.0, 86.0));
+    wait(&mut d, LONG);
+    tap(&mut d, (150.0, 10.0));
+    assert_eq!(logged(), ["slider Down 1", "slider Up 1"]);
+}
+
+/// The first to press a widget has it until it lets go, and the other does
+/// nothing there meanwhile.
+fn a_finger_and_the_mouse_on_one_widget() {
+    for events in [true, false] {
+        let mut d = boot(move || {
+            let pad = Surface::new().height(100.0).on_click(|| log("click"));
+            match events {
+                true => pad.on_pointer(heard("pad")).into(),
+                false => pad.into(),
+            }
+        });
+        let pad = find(&d, |d, id| {
+            d.snapshot(id).is_some_and(|s| s.frame.height == 100.0)
+        });
+        let whole = |count: usize| -> Vec<String> {
+            let all = match events {
+                true => vec![format!("pad Down {count}"), format!("pad Up {count}")],
+                false => vec![],
+            };
+            all.into_iter().chain(["click".to_string()]).collect()
+        };
+        d.pointer_move(pad, 100.0, 50.0).unwrap();
+        d.pointer_button(1, true).unwrap();
+        touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+        touch(&mut d, TouchStep::End, (40.0, 30.0));
+        d.pump(SETTLE);
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        assert_eq!(logged(), whole(1), "the mouse first, events: {events}");
+        // The mouse goes first, and the finger that came meanwhile stays none.
+        wait(&mut d, LONG);
+        d.pointer_button(1, true).unwrap();
+        touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+        d.pointer_button(1, false).unwrap();
+        touch(&mut d, TouchStep::End, (40.0, 30.0));
+        d.pump(SETTLE);
+        assert_eq!(logged(), whole(1), "the finger last, events: {events}");
+        wait(&mut d, LONG);
+        touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+        d.pointer_move(pad, 110.0, 50.0).unwrap();
+        d.pointer_button(1, true).unwrap();
+        d.pointer_move(pad, 120.0, 50.0).unwrap();
+        d.pointer_button(1, false).unwrap();
+        d.pump(SETTLE);
+        touch(&mut d, TouchStep::End, (40.0, 30.0));
+        d.pump(SETTLE);
+        assert_eq!(logged(), whole(1), "the finger first, events: {events}");
+    }
+}
+
+fn pointer_events(d: &GtkTestDriver) -> Vec<(PointerPhase, (f32, f32))> {
+    let pointer = |e: Event| match e {
+        Event::Pointer(e) => Some((e.phase, (e.x, e.y))),
+        _ => None,
+    };
+    d.events().into_iter().filter_map(pointer).collect()
+}
+
+fn the_grid(d: &GtkTestDriver) -> WidgetId {
+    find(d, |d, id| d.widgets().contains(&(id, WidgetKind::CellGrid)))
+}
+
+fn a_finger_and_the_mouse_on_one_grid() {
+    let mut d = boot(|| CellGrid::new(&CellGridHandle::new()).into());
+    let id = the_grid(&d);
+    let phases = |d: &GtkTestDriver| -> Vec<PointerPhase> {
+        pointer_events(d)
+            .into_iter()
+            .map(|(phase, _)| phase)
+            .collect()
+    };
+    d.pointer_move(id, 100.0, 50.0).unwrap();
+    d.clear_events();
+    d.pointer_button(1, true).unwrap();
+    touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+    touch(&mut d, TouchStep::End, (40.0, 30.0));
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(phases(&d), [PointerPhase::Down, PointerPhase::Up]);
+    wait(&mut d, LONG);
+    d.clear_events();
+    touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+    d.pointer_move(id, 120.0, 90.0).unwrap();
+    d.pointer_button(1, true).unwrap();
+    d.pointer_move(id, 150.0, 90.0).unwrap();
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(phases(&d), [PointerPhase::Down], "the mouse meanwhile");
+    touch(&mut d, TouchStep::Move, (70.0, 30.0));
+    touch(&mut d, TouchStep::End, (70.0, 30.0));
+    d.pump(SETTLE);
+    let heard = pointer_events(&d);
+    let last = heard.last().expect("an event");
+    assert_eq!(last.0, PointerPhase::Up);
+    assert!((last.1 .0 - 70.0).abs() < 1.0, "{heard:?}");
+    assert_eq!(heard.len(), 3, "{heard:?}");
+}
+
+/// Of a slider in a table's row: another finger, another button or the other
+/// device comes and goes meanwhile.
+fn a_row_is_held_by_the_input_that_took_it() {
+    let mut d = boot(|| {
+        let row = |i: &u32| ListRow::new(format!("Row {i}")).accessory(Slider::new(0.0, 1.0));
+        List::new(|| (0..40u32).collect(), |i| *i, row)
+            .build_rows(BuildRows::Visible)
+            .into()
+    });
+    let slider = find(&d, |d, id| d.widgets().contains(&(id, WidgetKind::Slider)));
+    let at = middle(&d, slider);
+    let held = |d: &GtkTestDriver| -> Vec<bool> {
+        let held = |e: Event| match e {
+            Event::RowHeld { held, .. } => Some(held),
+            _ => None,
+        };
+        d.events().into_iter().filter_map(held).collect()
+    };
+    let elsewhere = (20.0, at.1 + 90.0);
+    d.clear_events();
+    finger(&mut d, 1, TouchStep::Begin, at);
+    finger(&mut d, 2, TouchStep::Begin, elsewhere);
+    finger(&mut d, 2, TouchStep::End, elsewhere);
+    d.pump(SETTLE);
+    assert_eq!(held(&d), [true], "another finger");
+    finger(&mut d, 1, TouchStep::End, at);
+    d.pump(SETTLE);
+    assert_eq!(held(&d), [true, false]);
+    d.clear_events();
+    let handle = d.snapshot(slider).unwrap().frame;
+    let (x, y) = (handle.width / 2.0, handle.height / 2.0);
+    d.pointer_move(slider, x, y).unwrap();
+    d.pointer_button(1, true).unwrap();
+    finger(&mut d, 1, TouchStep::Begin, elsewhere);
+    finger(&mut d, 1, TouchStep::End, elsewhere);
+    d.pump(SETTLE);
+    assert_eq!(held(&d), [true], "a finger, the mouse holds it");
+    d.pointer_button(2, true).unwrap();
+    d.pointer_button(2, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(held(&d), [true], "another button");
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(held(&d), [true, false]);
+}
+
+fn set(d: &mut GtkTestDriver, id: WidgetId, prop: Prop) {
+    d.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+    d.pump(SETTLE);
+}
+
+/// The app disables or hides what is pressed: one `Cancel`, whoever pressed,
+/// and nothing as that lets go. The next press is one.
+fn a_press_that_is_taken_away_ends_once() {
+    let away = [
+        (Prop::Enabled(false), Prop::Enabled(true)),
+        (Prop::Hidden(true), Prop::Hidden(false)),
+    ];
+    for (goes, comes) in &away {
+        for mouse in [false, true] {
+            let mut d = boot(|| {
+                let pad = Surface::new().height(100.0).on_click(|| log("click"));
+                pad.on_pointer(heard("pad")).into()
+            });
+            let pad = find(&d, |d, id| {
+                d.snapshot(id).is_some_and(|s| s.frame.height == 100.0)
+            });
+            let case = format!("{goes:?}, mouse: {mouse}");
+            d.pointer_move(pad, 40.0, 30.0).unwrap();
+            let down = |d: &mut GtkTestDriver, down: bool| match (mouse, down) {
+                (true, _) => d.pointer_button(1, down).unwrap(),
+                (_, true) => touch(d, TouchStep::Begin, (40.0, 30.0)),
+                (_, false) => touch(d, TouchStep::End, (40.0, 30.0)),
+            };
+            down(&mut d, true);
+            assert_eq!(logged(), ["pad Down 1"], "{case}");
+            set(&mut d, pad, goes.clone());
+            assert_eq!(logged(), ["pad Cancel 0"], "{case}");
+            set(&mut d, pad, comes.clone());
+            down(&mut d, false);
+            d.pump(SETTLE);
+            assert_eq!(logged(), [""; 0], "{case}");
+            wait(&mut d, LONG);
+            down(&mut d, true);
+            down(&mut d, false);
+            d.pump(SETTLE);
+            assert_eq!(logged(), ["pad Down 1", "pad Up 1", "click"], "{case}");
+        }
+        let mut d = boot(|| CellGrid::new(&CellGridHandle::new()).into());
+        let id = the_grid(&d);
+        d.clear_events();
+        touch(&mut d, TouchStep::Begin, (40.0, 30.0));
+        set(&mut d, id, goes.clone());
+        set(&mut d, id, comes.clone());
+        touch(&mut d, TouchStep::End, (40.0, 30.0));
+        d.pump(SETTLE);
+        let heard = pointer_events(&d).into_iter().map(|(phase, _)| phase);
+        let heard: Vec<_> = heard.collect();
+        assert_eq!(
+            heard,
+            [PointerPhase::Down, PointerPhase::Cancel],
+            "{goes:?}"
+        );
+    }
+}
+
+/// A finger on a label is for the surface beneath, and waits, as they are in
+/// something that scrolls. The surface goes and comes back: that was no tap,
+/// nor is it a held finger.
+fn what_goes_while_a_finger_waits_gets_nothing() {
+    let away = [
+        (Prop::Enabled(false), Prop::Enabled(true)),
+        (Prop::Hidden(true), Prop::Hidden(false)),
+    ];
+    for (goes, comes) in &away {
+        for (at, held) in [(150.0, false), (150.0, true), (30.0, false), (30.0, true)] {
+            let mut d = boot(|| {
+                let pad = |name: &'static str| {
+                    let pad = Surface::new().height(60.0).on_click(move || log(name));
+                    pad.on_pointer(heard(name))
+                };
+                let up = Edges {
+                    top: -60.0,
+                    ..Edges::default()
+                };
+                let label = Text::new("Label").height(60.0).tooltip("Over");
+                let column = Column::new()
+                    .child(pad("plain"))
+                    .child(Surface::new().height(60.0))
+                    .child(pad("lettered").height(58.0))
+                    .child(label.margin(up))
+                    .child(Surface::new().height(900.0));
+                Scroll::new(column).grow().into()
+            });
+            let height = if at > 60.0 { 58.0 } else { 60.0 };
+            let pad = find(&d, |d, id| {
+                d.snapshot(id)
+                    .is_some_and(|s| (s.frame.height - height).abs() < 0.5)
+            });
+            let case = format!("{goes:?} at {at}, held: {held}");
+            touch(&mut d, TouchStep::Begin, (40.0, at));
+            assert_eq!(logged(), [""; 0], "{case}");
+            for prop in [goes, comes] {
+                let prop = prop.clone();
+                d.apply_mutations(vec![Mutation::SetProp { id: pad, prop }]);
+            }
+            if held {
+                wait(&mut d, LONG);
+            }
+            touch(&mut d, TouchStep::End, (40.0, at));
+            wait(&mut d, SETTLE);
+            assert_eq!(logged(), [""; 0], "{case}");
+            wait(&mut d, LONG);
+            tap(&mut d, (40.0, at));
+            assert_eq!(logged().len(), 3, "the next, {case}");
+        }
+    }
+}
+
+/// Nothing scrolls, so a finger that goes down the grid selects. Once it has
+/// more lines than it shows, that scrolls them.
+fn a_grid_with_nothing_to_scroll_selects() {
+    let grid = CellGridHandle::new();
+    let shown = grid.clone();
+    let mut d = boot(move || {
+        let (columns, rows) = (30, 10);
+        let view = CellGrid::new(&shown).size(GridSize::Fixed { columns, rows });
+        view.history(History::Lines(100)).into()
+    });
+    let id = the_grid(&d);
+    grid.update(|frame| {
+        for row in 0..8 {
+            frame.put(row, 0, &format!("line {row:02}"), CellStyle::new());
+        }
+    });
+    d.flush();
+    d.pump(SETTLE);
+    d.clear_events();
+    pan(&mut d, (20.0, 20.0), (20.0, 100.0));
+    let heard: Vec<_> = pointer_events(&d).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(heard.first(), Some(&PointerPhase::Down));
+    assert_eq!(heard.last(), Some(&PointerPhase::Up), "{heard:?}");
+    let selected = grid.selected_text().unwrap_or_default();
+    assert!(selected.contains("line 02"), "{selected:?}");
+    let rows = grid.size().rows;
+    grid.update(|frame| {
+        for line in 0..60 {
+            frame.put(rows - 1, 0, &format!("line {line:02}"), CellStyle::new());
+            frame.scroll(0..rows, 1);
+        }
+    });
+    d.flush();
+    d.pump(SETTLE);
+    let top = |d: &GtkTestDriver| d.cells(id).expect("a grid").top_line;
+    let end = top(&d);
+    d.clear_events();
+    pan(&mut d, (40.0, 30.0), (40.0, 130.0));
+    assert_eq!(pointer_events(&d), []);
+    assert!(top(&d) + 2 < end, "it scrolled");
+}
+
+/// A finger that moves across what takes no drags is not held still, however
+/// long it stays.
+fn a_finger_that_moves_is_not_held() {
+    let mut d = slider_in_a_scroll();
+    touch(&mut d, TouchStep::Begin, (40.0, 90.0));
+    for i in 1..=40 {
+        touch(&mut d, TouchStep::Move, (40.0 + 3.0 * i as f32, 90.0));
+        wait(&mut d, Duration::from_millis(20));
+    }
+    wait(&mut d, LONG);
+    assert_eq!(logged(), [""; 0]);
+    touch(&mut d, TouchStep::End, (160.0, 90.0));
+    d.pump(SETTLE);
+    assert_eq!(logged(), ["card Down 1", "card Up 1"], "as it lifts");
 }

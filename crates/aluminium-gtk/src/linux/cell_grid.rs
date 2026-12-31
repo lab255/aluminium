@@ -156,6 +156,9 @@ pub(super) fn create(shared: &Rc<Shared>, id: WidgetId) -> CellGrid {
     // scrolling (the wheel, the touchpad, kinetic deceleration).
     scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
     scrolled.set_has_frame(false);
+    // `External` would take each finger that goes up or down, also with
+    // nothing to scroll: see `layout`.
+    scrolled.set_kinetic_scrolling(false);
     scrolled.set_child(Some(&view));
     let bar = gtk4::Scrollbar::new(gtk4::Orientation::Vertical, Some(&scrolled.vadjustment()));
     bar.set_halign(gtk4::Align::End);
@@ -755,6 +758,12 @@ impl CellView {
         self.st().scrolling_by_code = true;
         adjustment.configure(value, 0.0, upper, h, (page - h).max(h), page);
         self.st().scrolling_by_code = false;
+        // A finger drags the lines if there are any out of sight, and selects
+        // if not. (The wheel does not ask this.)
+        let scrolled = self.parent().and_downcast::<gtk4::ScrolledWindow>();
+        if let Some(scrolled) = scrolled {
+            scrolled.set_kinetic_scrolling(upper > page);
+        }
         self.update_bar();
         self.queue_draw();
     }
@@ -1107,7 +1116,7 @@ impl CellView {
                 glib::Propagation::Stop
             }
             gdk::EventType::MotionNotify => {
-                if self.st().pressed.is_none() {
+                if !self.has_the_mouse() {
                     return glib::Propagation::Proceed;
                 }
                 let Some(at) = self.viewport_point(event) else {
@@ -1121,6 +1130,9 @@ impl CellView {
                 else {
                     return glib::Propagation::Proceed;
                 };
+                if !self.has_the_mouse() {
+                    return glib::Propagation::Proceed;
+                }
                 let Some((held, _)) = self.st().pressed else {
                     return glib::Propagation::Proceed;
                 };
@@ -1132,15 +1144,23 @@ impl CellView {
                 glib::Propagation::Stop
             }
             gdk::EventType::GrabBroken => {
-                self.cancel_press();
+                if self.has_the_mouse() {
+                    self.cancel_press();
+                }
                 glib::Propagation::Proceed
             }
             _ => glib::Propagation::Proceed,
         }
     }
 
+    /// Whether the mouse pressed it, and not a finger.
+    fn has_the_mouse(&self) -> bool {
+        let st = self.st();
+        st.pressed.is_some() && !st.press.as_ref().is_some_and(|input| input.is_a_finger())
+    }
+
     /// A press by `button`, or by a finger as the primary one (`touch.rs`),
-    /// at `at` of the viewport.
+    /// at `at` of the viewport, unless there is a press in the window.
     pub(super) fn press(
         &self,
         (x, y): (f64, f64),
@@ -1149,6 +1169,9 @@ impl CellView {
         mods: Modifiers,
         input: Rc<Input>,
     ) {
+        if !self.shared().is_some_and(|shared| shared.held.take(&input)) {
+            return;
+        }
         let clicks = self.count_click(time, x, y, button);
         {
             let mut st = self.st();
@@ -1178,11 +1201,11 @@ impl CellView {
 
     /// What was pressed was let go, at `at`.
     pub(super) fn release(&self, at: (f64, f64), mods: Modifiers) {
-        let pressed = {
+        let (pressed, input) = {
             let mut st = self.st();
-            st.press = None;
-            st.pressed.take()
+            (st.pressed.take(), st.press.take())
         };
+        self.let_go(input);
         if let Some((button, clicks)) = pressed {
             let button = protocol_button(button);
             self.send_pointer(PointerPhase::Up, at, button, mods, clicks);
@@ -1191,21 +1214,29 @@ impl CellView {
 
     /// The drag is over, and no release comes.
     pub(super) fn cancel_press(&self) {
-        let (pressed, at) = {
+        let (pressed, at, input) = {
             let mut st = self.st();
             let pressed = st.pressed.take();
-            st.press = None;
-            (pressed.filter(|_| st.reported), st.pointer_at)
+            let pressed = pressed.filter(|_| st.reported);
+            (pressed, st.pointer_at, st.press.take())
         };
+        self.let_go(input);
         if let Some((button, _)) = pressed {
             let button = protocol_button(button);
             self.send_pointer(PointerPhase::Cancel, at, button, Modifiers::NONE, 1);
         }
     }
 
+    /// `input` presses nothing here any more.
+    fn let_go(&self, input: Option<Rc<Input>>) {
+        if let (Some(shared), Some(input)) = (self.shared(), input) {
+            shared.held.give(&input);
+        }
+    }
+
     /// Whether it takes presses.
     pub(super) fn takes_presses(&self) -> bool {
-        self.st().enabled && self.st().pressed.is_none()
+        self.st().enabled
     }
 
     /// The click count of a press, from GTK's double-click time and

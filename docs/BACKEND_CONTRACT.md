@@ -1934,7 +1934,10 @@ that widget until the `Up` of the same button:
 * If the capturing widget is hidden (itself or an ancestor), or the system
   takes the pointer away (the window loses key status, a system gesture
   begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
-  last reported position, and end the capture. No `Up` follows.
+  last reported position, and end the capture. No `Up` follows. The same if
+  it is disabled where the system sends nothing more to what is (GTK): every
+  `Down` ends once, with an `Up` or a `Cancel`. What a batch of the app's ends
+  so is told once the batch is applied.
 * If a modal surface (`Prop::Modal`) comes over the capturing widget, its
   capture ends in the same way, in the batch that shows the surface. The
   release reports nothing, not even once the surface has gone. A cell grid's
@@ -1963,7 +1966,13 @@ composes) follows one rule. A native control handles its own.
   nothing is selected, activated or clicked when the finger lifts.
 * A press that was reported before a scroll or a menu takes the finger ends
   with `Cancel`.
-* Only the first finger counts, and the mouse does nothing to its press.
+* What the press is for may be hidden or disabled, or take no more presses,
+  while it waits: then nothing comes of the finger, also if that is back by
+  the time it lifts.
+* There is one press at a time in a window. What comes down on such a widget
+  while the mouse or a finger has pressed one does nothing, for as long as it
+  is down. Of the fingers the first counts until it lifts, also once a scroll
+  has it. Each input moves, ends and cancels its own press only.
 
 GTK sends fingers as events of their own, and the backend follows this rule
 (`touch.rs`). Windows turns a finger and a pen into mouse messages for a

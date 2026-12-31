@@ -614,9 +614,26 @@ impl GtkTestDriver {
             .ok_or("not in its window")?;
         let (dx, dy) = native.surface_transform();
         let at = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
-        super::xtouch::send(&surface, finger, step, at).ok_or("no X Input")?;
+        // The server's pointer follows a finger that is the only one.
+        let alone = self.fingers_down.iter().all(|other| *other == finger);
+        match step {
+            super::xtouch::TouchStep::End => self.fingers_down.remove(&finger),
+            _ => self.fingers_down.insert(finger),
+        };
+        super::xtouch::send(&surface, finger, step, at, alone).ok_or("no X Input")?;
         deliver(&widget.display());
         Ok(())
+    }
+
+    /// The system takes finger `finger` of `window` away. The display has no
+    /// such event to give GDK: this is what the backend does on one.
+    pub fn touch_cancelled(&mut self, window: WindowId, finger: i32) {
+        let gtk_window = self.shared.state.borrow().windows[&window].window.clone();
+        // (GDK's name for a finger on X11 is its number.)
+        let by = super::pointer::By::Finger(finger as usize);
+        super::touch::cancelled(&self.shared, gtk_window.upcast_ref(), by);
+        self.fingers_down.remove(&finger);
+        deliver(&WidgetExt::display(&gtk_window));
     }
 
     /// Whether widget `id` holds a pointer capture.

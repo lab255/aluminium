@@ -192,6 +192,8 @@ pub(crate) struct Shared {
     set_aside: RefCell<Vec<behind::SetAside>>,
     /// The pointer button, or finger, that is down.
     held: pointer::Held,
+    /// The first finger on each window.
+    fingers: RefCell<Vec<Rc<touch::Finger>>>,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -650,6 +652,7 @@ impl Shared {
             syncing_focus: Cell::new(false),
             set_aside: RefCell::default(),
             held: pointer::Held::default(),
+            fingers: RefCell::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),

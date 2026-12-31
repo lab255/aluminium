@@ -1099,10 +1099,24 @@ fn set_clickable(
         (true, None) => {
             let gesture = gtk4::GestureClick::new();
             gesture.set_button(gdk::BUTTON_PRIMARY);
-            // A finger's tap comes from `touch.rs`.
-            gesture.connect_begin(|gesture, finger| {
-                if finger.is_some() {
-                    gesture.set_state(gtk4::EventSequenceState::Denied);
+            // A finger's tap comes from `touch.rs`, and while a finger presses
+            // something in the window the mouse does not.
+            let input: Rc<std::cell::RefCell<Option<_>>> = Rc::default();
+            let (weak, pressed) = (Rc::downgrade(shared), input.clone());
+            gesture.connect_begin(move |gesture, finger| {
+                let on = weak.upgrade().zip(gesture.widget());
+                let its = on.map(|(shared, widget)| (shared.held.input(&widget), shared));
+                match its.filter(|(its, shared)| finger.is_none() && shared.held.take(its)) {
+                    Some((its, _)) => drop(pressed.replace(Some(its))),
+                    None => {
+                        gesture.set_state(gtk4::EventSequenceState::Denied);
+                    }
+                }
+            });
+            let weak = Rc::downgrade(shared);
+            gesture.connect_end(move |_, _| {
+                if let (Some(shared), Some(its)) = (weak.upgrade(), input.take()) {
+                    shared.held.give(&its);
                 }
             });
             let weak = Rc::downgrade(shared);
