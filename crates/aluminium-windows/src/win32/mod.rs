@@ -80,6 +80,7 @@ mod driver_fiber;
 mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
+mod driver_widgets;
 mod environment;
 mod field_frame;
 mod focus;
