@@ -105,7 +105,8 @@ async function drive(entry) {
   }
 }
 
-/** The component in a row goes on when the row's text changes and it is made anew. */
+/** The component in a row goes on when the row's text changes and it is made anew,
+ *  and when the list is hidden and shown. */
 async function rows(entry) {
   const s = await openEntry(inWindow, entry);
   try {
@@ -117,6 +118,15 @@ async function rows(entry) {
     }
     await button('b 3 3');
     for (const id of ['a', 'c']) await button(`${id} 0 0`);
+    for (const label of ['hide', 'show', 'hide', 'show']) {
+      const one = await button(label);
+      s.command({ cmd: 'click', id: one.surface ?? one.id });
+      await button(label === 'hide' ? 'show' : 'hide');
+      // Long enough for the window to be laid out, and for the core's answer.
+      const end = Date.now() + 100;
+      await wait(s, 'some frames', () => Date.now() > end);
+    }
+    await button('b 3 3');
     s.command({ cmd: 'close', window });
     await wait(s, 'the window closes', ({ windows }) => windows.length === 0);
     assert.equal(s.errors, 0, 'errors of the app');

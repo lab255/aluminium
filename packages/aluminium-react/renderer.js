@@ -558,19 +558,6 @@ function updateAll() {
 const said = new Set();
 /** Suspense or Activity hides `inst`, or shows it again. */
 function hide(inst, hidden) {
-  if (inst.kind !== WORDS) {
-    inst.hidden = hidden;
-    eachIn(inst, (one) => {
-      one.props[CELLS]?.host.hide(isHidden(one), () => one.node !== null && seam.askRows(one.node));
-    });
-  }
-  hideOne(inst, hidden);
-}
-function isHidden(inst) {
-  for (let up = inst; up; up = up instanceof Instance ? up.parent : up.owner) if (up instanceof Instance && up.hidden) return true;
-  return false;
-}
-function hideOne(inst, hidden) {
   inst.hidden = hidden;
   if (inst.kind === WORDS) return dirty.add(inst.parent);
   if (inst.kind !== SLOT) crowd(inst);
@@ -580,7 +567,7 @@ function hideOne(inst, hidden) {
     said.add(inst.kind);
     console.warn(`<${inst.kind}> cannot be hidden: Suspense and Activity hide what is in it, and what it shows itself stays`);
   }
-  for (const child of inst.children) hideOne(child, hidden);
+  for (const child of inst.children) hide(child, hidden);
 }
 
 // ---------------------------------------------------------------------------

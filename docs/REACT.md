@@ -295,7 +295,9 @@ the signals API: decide in `accessory`, not in the component.
 **What a component in a row keeps with `useState` is lost when its row scrolls
 away**, and its effects end: with `buildRows="visible"` only the rows on screen
 and a few beyond have views. What has to stay belongs in the item, or in state
-outside the list, by the row's key:
+outside the list, by the row's key. When `<Suspense>` or `<Activity>` hides the
+list, the rows that are on screen before and after keep it. In a `<Dialog>` they
+do not: a dialog that is hidden closes, and its list starts at the top again.
 
 ```tsx
 import { useState } from 'react';
