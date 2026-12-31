@@ -43,7 +43,7 @@ use aluminium_windows::line::{
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
-use widgets::Widget;
+use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
@@ -66,10 +66,9 @@ struct WinUiContent {
     windows: RefCell<HashMap<u32, Rc<Window>>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
-    /// The widgets that asked for a turn ([`Control::settle`]).
-    unsettled: RefCell<Vec<WidgetId>>,
-    /// The widgets to be scrolled into view as soon as XAML can.
-    unshown: RefCell<Vec<WidgetId>>,
+    /// The widgets to be scrolled into view as soon as XAML can, in the order
+    /// of the app's wishes.
+    unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
     shell: Shell,
     /// What the core measures with, when it is ours.
@@ -138,7 +137,6 @@ impl WinUiContent {
             order: Default::default(),
             windows: Default::default(),
             texts: Default::default(),
-            unsettled: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
             shell,
@@ -195,16 +193,6 @@ impl WinUiContent {
         all.filter_map(|id| Some((id, self.widget(id)?))).collect()
     }
 
-    /// Tell what the user typed that XAML has not told of yet.
-    /// Whether there was something.
-    fn catch_up(&self) -> bool {
-        let told = |(_, text): (WidgetId, Rc<Widget>)| text.control.catch_up();
-        self.texts()
-            .into_iter()
-            .map(told)
-            .fold(false, |any, one| any | one)
-    }
-
     /// Whether a composition is left behind in another widget than `focused`:
     /// its end comes before the focus is told.
     fn is_left_composing(&self, focused: Option<WidgetId>) -> bool {
@@ -212,10 +200,18 @@ impl WinUiContent {
         texts.any(|(id, text)| Some(id) != focused && text.control.is_composing())
     }
 
-    /// Scroll widget `id` into view, now or when what it is in is loaded.
-    fn show(&self, id: WidgetId) -> crate::xaml::Result<()> {
-        if !widgets::show(self, id)? {
-            self.unshown.borrow_mut().push(id);
+    /// Scroll a widget into view, now or when what it is in is loaded. A later
+    /// wish wins: where an earlier one would move the same view, it does not.
+    fn show(&self, wish: Wish) -> crate::xaml::Result<()> {
+        let moved = widgets::show(self, &wish)?;
+        let mut waiting = self.unshown.borrow_mut();
+        match moved {
+            None => waiting.push(wish),
+            Some(moved) => {
+                for earlier in waiting.iter_mut() {
+                    earlier.moved.extend(&moved);
+                }
+            }
         }
         Ok(())
     }
@@ -374,7 +370,8 @@ impl Content for WinUiContent {
             }
         }
         for id in show {
-            self.show(id).map_err(error)?;
+            let moved = Vec::new();
+            self.show(Wish { id, moved }).map_err(error)?;
         }
         self.shell.strips_on_top(Strips::Bars);
         self.shell.strips_on_top(Strips::Captions);
@@ -407,22 +404,24 @@ impl Content for WinUiContent {
     }
 
     fn idle(&self, _turn: &Turn) -> Vec<Event> {
-        for id in self.unsettled.take() {
-            if let Some(widget) = self.widget(id) {
-                widget.control.settle();
-            }
-        }
-        for id in self.unshown.take() {
+        for wish in self.unshown.take() {
             // One that fails now is no more than a wish that is not met.
-            let _ = self.show(id);
+            let _ = self.show(wish);
         }
         Vec::new()
     }
 
     fn tick(&self) {}
 
-    fn composing(&self, _window: WindowId, _msg: &MSG) -> bool {
-        false
+    /// The toolbar asks too: F6 is the input method's while it composes.
+    fn composing(&self, window: WindowId, _msg: &MSG) -> bool {
+        match self.focus_in(window) {
+            Inside::Widget(id) => {
+                let widget = self.widget(id);
+                widget.is_some_and(|widget| widget.control.is_composing())
+            }
+            _ => false,
+        }
     }
 
     /// Who takes a key is decided before XAML has it, by the contract's table:
@@ -436,8 +435,6 @@ impl Content for WinUiContent {
                 false => Offered::Pass { walk: false },
             };
         };
-        // What was typed comes before what this key does.
-        self.catch_up();
         match self.focus_in(window) {
             // A drop-down that is open: its keys, Escape among them.
             Inside::Open(_) | Inside::Else => Offered::Pass { walk: true },
@@ -534,8 +531,7 @@ impl Content for WinUiContent {
             Inside::Nothing => None,
             Inside::Else => return Err(InUse),
         };
-        // What was typed is told first.
-        if self.is_left_composing(now) || self.catch_up() {
+        if self.is_left_composing(now) {
             return Err(InUse);
         }
         Ok(now)

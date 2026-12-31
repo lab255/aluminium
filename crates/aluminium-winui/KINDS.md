@@ -316,15 +316,29 @@ input: `kinds_probe first`, `second` and `third`.
 Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
 `behind`, and by `kinds_probe text`.
 
-- **XAML tells of an edit late** (`TextChanged` comes in a later turn). So before
-  the content tells anything else, or writes a text, the field is asked for its
-  text and the edit is told first. The same text told late is dropped.
-- **A write that crosses an edit is not applied.** The edit says so in its turn
-  (`discarded_text`), and the core writes again.
-- **`TextCompositionEnded` does not say how it ended.** That a composition was cancelled is told by its last draft, which is empty,
-  or by the text of the next turn, which is the one from before.
-- **The field's value** is given to UI Automation by our own peer, which refuses a
-  write while a dialog blocks the window.
+- **Each edit is told in its place.** `TextChanging` comes in the call that
+  changes the text, also for a write by UI Automation, so that an edit stands in
+  the queue before what the user does next, in this field or another one.
+  `TextChanged` comes in a later turn and is not used. Where XAML makes one
+  change of several keys, the app hears of one edit.
+- **A write that crosses an edit is not applied**: one that comes while edits
+  wait in the queue, while an input method composes, or while the field has half
+  a character (an emoji is two units, and may come in two key presses). The last
+  edit says so in its turn (`discarded_text`), and the core writes again.
+- **The end of a composition has its place in the queue, and its text later.**
+  `TextCompositionEnded` comes with the last draft in the field, also when it
+  was cancelled. The next change, or the end's own turn, settles it: it was
+  cancelled if its last draft is empty, or if the text changes after it to the
+  one from before, with or without what was selected then.
+- **A field that loses the focus ends its composition**, whichever comes first,
+  that or XAML's event. An end without a start does nothing.
+- **`composing` answers for the field with the focus** only.
+- **The field's value** is given to UI Automation by our own peer. It refuses a
+  write while a dialog blocks the window, holds the field weakly, and refuses
+  everything once the field is gone.
+- **Wishes to show a widget** are carried out in the order they were made. One
+  that waits for its view to be loaded is void in each view that a later one has
+  moved.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
 - `ScrollViewer` puts content that is smaller than the view in its middle; ours is

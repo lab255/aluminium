@@ -17542,6 +17542,38 @@ impl ITextBox {
             .ok()
         }
     }
+    pub fn TextChanging<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<TextBox>, windows_core::Ref<TextBoxTextChangingEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<TextBox, TextBoxTextChangingEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<TextBox, TextBoxTextChangingEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<TextBox, TextBoxTextChangingEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).TextChanging)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemoveTextChanging,
+            ))
+        }
+    }
 }
 #[repr(C)]
 pub struct ITextBox_Vtbl {
@@ -17694,6 +17726,20 @@ pub struct ITextBox_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
     pub CutSelectionToClipboard:
         unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    ClearUndoRedoHistory: usize,
+    TextReadingOrder: usize,
+    SetTextReadingOrder: usize,
+    DesiredCandidateWindowAlignment: usize,
+    SetDesiredCandidateWindowAlignment: usize,
+    CandidateWindowBoundsChanged: usize,
+    RemoveCandidateWindowBoundsChanged: usize,
+    pub TextChanging: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemoveTextChanging:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     ITextBoxAutomationPeer,
@@ -17769,6 +17815,15 @@ pub struct ITextBoxSelectionChangingEventArgs_Vtbl {
     pub Cancel:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
     pub SetCancel: unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITextBoxTextChangingEventArgs,
+    ITextBoxTextChangingEventArgs_Vtbl,
+    0xa1a08d48_e8c0_5379_b138_7eb3f8d5f5e6
+);
+#[repr(C)]
+pub struct ITextBoxTextChangingEventArgs_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
     ITextChangedEventArgs,
@@ -25292,6 +25347,34 @@ impl windows_core::RuntimeName for TextBoxSelectionChangingEventArgs {
 }
 unsafe impl Send for TextBoxSelectionChangingEventArgs {}
 unsafe impl Sync for TextBoxSelectionChangingEventArgs {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextBoxTextChangingEventArgs(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    TextBoxTextChangingEventArgs,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for TextBoxTextChangingEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ITextBoxTextChangingEventArgs>();
+}
+unsafe impl windows_core::Interface for TextBoxTextChangingEventArgs {
+    type Vtable = <ITextBoxTextChangingEventArgs as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ITextBoxTextChangingEventArgs as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for TextBoxTextChangingEventArgs {
+    type Target = ITextBoxTextChangingEventArgs;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for TextBoxTextChangingEventArgs {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.TextBoxTextChangingEventArgs";
+}
+unsafe impl Send for TextBoxTextChangingEventArgs {}
+unsafe impl Sync for TextBoxTextChangingEventArgs {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextChangedEventArgs(windows_core::IUnknown);

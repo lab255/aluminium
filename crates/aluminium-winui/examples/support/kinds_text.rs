@@ -1,5 +1,5 @@
-//! `text`: a write of the app's that comes when the field has an edit XAML has
-//! not told of. From outside nobody can hit that moment.
+//! `text`: an edit is told in the call that makes it, and a write of the app's
+//! that comes before its turn is held. From outside nobody can hit that moment.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,7 +29,7 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
         let told = told.clone();
         Tell::new(move |event| told.borrow_mut().push(event))
     };
-    let made = text_input::make(id, tell, Rc::new(|| {}))?;
+    let made = text_input::make(id, tell)?;
     let control = made.kind.clone();
     let element = control.element()?;
     let sized = element.cast::<IFrameworkElement>()?;
@@ -44,16 +44,16 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
     let said = told.take();
     good &= check("a write is not told", said.is_empty(), said);
 
-    // The field changes at once; `TextChanged` comes in a later turn.
+    // `TextChanged` comes in a later turn.
     for (typed, wrote) in [("xab", "the app's"), ("yxab", "yxab")] {
         field.SetText(typed)?;
-        let said = told.take();
-        good &= check("XAML has not told of it", said.is_empty(), said);
-        write(wrote)?;
         let edit = TextEdit::new(id, typed);
         let said = told.take();
         let want = [Event::TextEdited(edit.clone())];
-        good &= check("the write tells of it first", said == want, said);
+        good &= check("it is told at once", said == want, said);
+        write(wrote)?;
+        let said = told.take();
+        good &= check("the write tells nothing", said.is_empty(), said);
         good &= check("and is left out", field.Text()? == typed, field.Text()?);
         wait(300);
         let said = told.take();
@@ -84,7 +84,7 @@ fn borderless(stage: &Stage, root: &Canvas) -> Result<bool, Box<dyn std::error::
     let ground = [0x80, 0xc0, 0x80];
     let mut good = true;
     for (plain, y) in [(false, 100), (true, 200)] {
-        let made = text_input::make(WidgetId(2), Tell::new(|_| {}), Rc::new(|| {}))?;
+        let made = text_input::make(WidgetId(2), Tell::new(|_| {}))?;
         let element = made.kind.element()?;
         made.kind.set(Prop::Text("ab".into()))?;
         if plain {

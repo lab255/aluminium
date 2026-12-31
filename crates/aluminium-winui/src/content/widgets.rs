@@ -21,7 +21,7 @@ use crate::bindings::{
     UIElementCollection, Visibility,
 };
 use crate::handler;
-use crate::kinds::{self, Control, Later, Own, Tell};
+use crate::kinds::{self, Control, Own, Tell};
 use crate::xaml::{boxed, Result};
 
 pub(super) struct Widget {
@@ -166,8 +166,8 @@ fn create(
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
-    let (tell, later) = tongue(content, id, window);
-    let Some(Own(events, control)) = kinds::make(kind, id, tell, later)? else {
+    let tell = tongue(content, window);
+    let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
@@ -212,30 +212,14 @@ fn create(
     }
 }
 
-/// How a control tells: what the user typed before goes first.
-fn tongue(content: &WinUiContent, id: WidgetId, window: WindowId) -> (Tell, Later) {
+/// How a control tells.
+fn tongue(content: &WinUiContent, window: WindowId) -> Tell {
     let (me, shell) = (content.me.clone(), content.shell.clone());
-    let event = move |event| {
-        if !matches!(event, Event::TextEdited(_)) {
-            if let Some(content) = me.upgrade() {
-                content.catch_up();
-            }
-        }
-        shell.emit(event);
-    };
-    let me = content.me.clone();
-    let tell = Tell::with(event, move || {
+    let event = move |event| shell.emit(event);
+    Tell::with(event, move || {
         let window = me.upgrade().and_then(|content| content.window(window));
         window.is_some_and(|window| window.is_usable())
-    });
-    let me = content.me.clone();
-    let later: Later = Rc::new(move || {
-        if let Some(content) = me.upgrade() {
-            content.unsettled.borrow_mut().push(id);
-            content.shell.later();
-        }
-    });
-    (tell, later)
+    })
 }
 
 /// The widget that `event` says the user did something with.
@@ -408,25 +392,47 @@ fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
     !widget.hidden.get() && !around(content, widget).any(|around| around.hidden.get())
 }
 
-/// Scroll what widget `id` is in so far that it is in view. `false`: not yet, a
-/// view that is not loaded has no size; there is a turn when it is.
-pub(super) fn show(content: &WinUiContent, id: WidgetId) -> Result<bool> {
-    let Some(widget) = content.widget(id) else {
-        return Ok(true);
+/// The app asks to see a widget.
+pub(super) struct Wish {
+    pub(super) id: WidgetId,
+    /// The scroll views that a later wish has moved: they stay as they are.
+    pub(super) moved: Vec<WidgetId>,
+}
+
+/// Scroll what the widget of `wish` is in so far that it is in view. Returns the
+/// scroll views; `None`: not yet, one that is not loaded has no size, and there
+/// is a turn when it is.
+pub(super) fn show(content: &WinUiContent, wish: &Wish) -> Result<Option<Vec<WidgetId>>> {
+    let Some(widget) = content.widget(wish.id) else {
+        return Ok(Some(Vec::new()));
     };
-    for around in around(content, &widget) {
-        if around.control.as_scroll().is_some() && !around.is_loaded(&content.shell)? {
-            return Ok(false);
+    let up = std::iter::successors(widget.parent.container(), |id| {
+        content.widget(*id)?.parent.container()
+    });
+    let up: Vec<_> = up
+        .filter_map(|id| Some((id, content.widget(id)?)))
+        .collect();
+    let mut scrolls = Vec::new();
+    for (id, around) in &up {
+        if around.control.as_scroll().is_none() || wish.moved.contains(id) {
+            continue;
         }
+        if !around.is_loaded(&content.shell)? {
+            return Ok(None);
+        }
+        scrolls.push(*id);
     }
     let mut frame = widget.frame.get();
-    for around in around(content, &widget) {
+    for (id, around) in &up {
         if let Some(scroll) = around.control.as_scroll() {
-            frame.y -= scroll.show(frame.y, frame.height)?;
+            frame.y -= match scrolls.contains(id) {
+                true => scroll.show(frame.y, frame.height)?,
+                false => scroll.offset()?,
+            };
         }
         frame.y += around.frame.get().y;
     }
-    Ok(true)
+    Ok(Some(scrolls))
 }
 
 /// Whether widget `id` can have the focus: there, shown, enabled, and of a

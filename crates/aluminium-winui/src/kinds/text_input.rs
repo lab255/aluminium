@@ -1,8 +1,7 @@
 //! `TextInput`: WinUI's `TextBox`.
 //!
-//! XAML tells of a change late, after the text is drawn, so what else the user
-//! did meanwhile could overtake it. [`Control::catch_up`] tells it at once; the
-//! content calls that before it tells anything else.
+//! XAML tells of a change at once (`TextChanging`), so each edit is told in its
+//! place among what else the user does.
 //!
 //! **Whose text counts.** The core may write a text before it has heard of what
 //! the user typed: the app's answer to an older edit, or a write of its own
@@ -11,6 +10,7 @@
 //! says what the field is to show.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
@@ -18,7 +18,7 @@ use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
-use super::{Control, Later, Made, Read, Tell};
+use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::Result;
@@ -27,58 +27,74 @@ pub struct TextInput {
     id: WidgetId,
     field: TextBox,
     tell: Tell,
-    later: Later,
-    /// The text of the last edit told, or written by the core.
+    /// The text of the last edit queued, or written by the core.
     known: RefCell<String>,
     /// The text the core has: of the last edit that it heard of, or its own.
     told: RefCell<String>,
     /// The core has heard of a draft, and not of its end.
     drafted: Cell<bool>,
-    /// The edits told whose turn has not come.
-    queued: Cell<u32>,
+    /// The edits whose turn has not come, as they are in the queue.
+    turns: RefCell<VecDeque<Turn>>,
     /// The core wrote in the meantime.
     held: Cell<bool>,
-    stage: Cell<Stage>,
+    /// An input method composes; whether its last draft is empty.
+    composing: Cell<Option<bool>>,
+    /// The text before the composition, and without what was selected then,
+    /// whose place the draft takes.
+    before: RefCell<[String; 2]>,
     /// The core's text is being put in.
     writing: Cell<bool>,
-    /// The text before the composition, and when XAML said that it is over.
-    before: RefCell<String>,
-    at_end: RefCell<String>,
 }
 
-/// Where an input method is with its composition.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stage {
-    None,
-    Composing {
-        /// Its last draft is empty.
-        emptied: bool,
-    },
-    /// It is over. The field has its last draft still, also when it was
-    /// cancelled: it is looked at in the next turn.
-    Ended {
-        emptied: bool,
-    },
-    /// The end is told, and its turn has not come.
-    Told,
+/// An edit in the queue.
+enum Turn {
+    Edit,
+    /// The end of a composition. It has its place, and its text later: XAML
+    /// says that it is over with the last draft in the field still, also when
+    /// it was cancelled.
+    End(End),
 }
 
-pub fn make(id: WidgetId, tell: Tell, later: Later) -> Result<Made<TextInput>> {
+struct End {
+    /// The last draft was empty.
+    emptied: bool,
+    before: [String; 2],
+    /// The text as XAML said that it is over.
+    draft: String,
+    /// The text after it, and whether it was cancelled, once that is known.
+    text: Option<(String, bool)>,
+}
+
+impl End {
+    fn is_before(&self, text: &str) -> bool {
+        self.before.iter().any(|before| text == before)
+    }
+
+    /// The text that it has is the one it ended with.
+    fn close(&mut self) -> String {
+        self.is(self.draft.clone(), self.emptied)
+    }
+
+    fn is(&mut self, text: String, cancelled: bool) -> String {
+        self.text = Some((text.clone(), cancelled));
+        text
+    }
+}
+
+pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
     let field = tell.control::<TextBox>()?;
     let kind = Rc::new(TextInput {
         id,
         field,
         tell,
-        later,
         known: RefCell::default(),
         told: RefCell::default(),
         drafted: Cell::new(false),
-        queued: Cell::new(0),
+        turns: RefCell::default(),
         held: Cell::new(false),
-        stage: Cell::new(Stage::None),
-        writing: Cell::new(false),
+        composing: Cell::new(None),
         before: RefCell::default(),
-        at_end: RefCell::default(),
+        writing: Cell::new(false),
     });
     let events = kind.listen()?;
     Ok(Made { events, kind })
@@ -96,7 +112,7 @@ impl Control for TextInput {
                 (self.field.cast::<ITextBox>()?).SetPlaceholderText(&text)?;
             }
             Prop::FontSize(size) => self.field.cast::<IControl>()?.SetFontSize(size.into())?,
-            Prop::Borderless(plain) => self.dress(plain)?,
+            Prop::Borderless(plain) => dress(&self.field.cast()?, plain)?,
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
             other => return Ok(Some(other)),
@@ -111,45 +127,23 @@ impl Control for TextInput {
         })
     }
 
-    fn catch_up(&self) -> bool {
-        // The turn after the end has the text.
-        if matches!(self.stage.get(), Stage::Ended { .. }) {
-            return false;
-        }
-        let text = self.text().filter(|text| *text != *self.known.borrow());
-        let Some(text) = text else {
-            return false;
-        };
-        self.known.replace(text.clone());
-        let composing = self.is_drafting();
-        self.edited(TextEdit::new(self.id, text).composing(composing));
-        true
-    }
-
-    fn settle(&self) {
-        let Stage::Ended { emptied } = self.stage.get() else {
-            return;
-        };
-        let text = self.text().unwrap_or_else(|| self.known.borrow().clone());
-        // Cancelled: the text is again what it was before, and the draft was
-        // emptied, or it went after the end. Without either the same text is the
-        // user's: they typed it again.
-        let gone = emptied || text != *self.at_end.borrow();
-        let cancelled = gone && text == *self.before.borrow();
-        self.known.replace(text.clone());
-        self.stage.set(Stage::Told);
-        self.edited(TextEdit::new(self.id, text).cancelled(cancelled));
-    }
-
     /// What an input method composes, and its end if the core has heard of a
     /// draft, are told also behind a dialog: nobody can put a draft back, and
     /// the core waits for the end.
     fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
-        self.queued.set(self.queued.get().saturating_sub(1));
-        let last = self.queued.get() == 0 && !edit.composing && !self.is_composing();
-        if last {
-            self.stage.set(Stage::None);
+        let is_end = matches!(self.turns.borrow().front(), Some(Turn::End(_)));
+        if is_end {
+            self.close_end();
         }
+        let turn = self.turns.borrow_mut().pop_front();
+        let edit = match turn {
+            Some(Turn::End(End {
+                text: Some((text, cancelled)),
+                ..
+            })) => TextEdit::new(self.id, text).cancelled(cancelled),
+            _ => edit,
+        };
+        let last = !self.is_busy();
         if late && !edit.composing && !self.drafted.get() {
             if last {
                 self.held.set(false);
@@ -165,77 +159,170 @@ impl Control for TextInput {
     }
 
     fn put_back(&self) -> Result<()> {
-        // What the user has typed since is told, with all that is in the field.
-        if self.catch_up() {
-            return Ok(());
-        }
         let told = self.told.borrow().clone();
         self.put(&told)
     }
 
     fn is_composing(&self) -> bool {
-        matches!(
-            self.stage.get(),
-            Stage::Composing { .. } | Stage::Ended { .. }
-        )
+        let ends = |turn: &Turn| matches!(turn, Turn::End(_));
+        self.composing.get().is_some() || self.turns.borrow().iter().any(ends)
     }
 
     fn edit(&self, command: Edit) -> Result<()> {
-        let field = self.field.cast::<ITextBox>()?;
-        match command {
-            Edit::Undo => field.Undo(),
-            Edit::Cut => field.CutSelectionToClipboard(),
-            Edit::Copy => field.CopySelectionToClipboard(),
-            Edit::Paste => field.PasteFromClipboard(),
-            Edit::Delete => field.SetSelectedText(""),
-            Edit::SelectAll => field.SelectAll(),
-        }
+        edit(&self.field.cast()?, command)
     }
 }
 
+/// A command of the Edit menu, for the field of any kind.
+pub(super) fn edit(field: &ITextBox, command: Edit) -> Result<()> {
+    match command {
+        Edit::Undo => field.Undo(),
+        Edit::Cut => field.CutSelectionToClipboard(),
+        Edit::Copy => field.CopySelectionToClipboard(),
+        Edit::Paste => field.PasteFromClipboard(),
+        Edit::Delete => field.SetSelectedText(""),
+        Edit::SelectAll => field.SelectAll(),
+    }
+}
+
+/// Without its box, if `plain`. The border keeps its width, so that the text
+/// stays in its place.
+pub(super) fn dress(field: &IFrameworkElement, plain: bool) -> Result<()> {
+    if !plain {
+        return field.SetResources(None);
+    }
+    let model: IFrameworkElement = XamlReader::Load(PLAIN)?.cast()?;
+    let resources = model.Resources()?;
+    // A dictionary has one owner.
+    model.SetResources(None)?;
+    field.SetResources(&resources)
+}
+
+/// Whether it is Return, with no other key held.
+pub(super) fn is_enter(args: &KeyRoutedEventArgs) -> bool {
+    let plain = [VK_SHIFT, VK_CONTROL, VK_MENU]
+        // SAFETY: a plain query.
+        .map(|key| unsafe { GetKeyState(i32::from(key.0)) } >= 0);
+    args.Key() == Ok(VirtualKey::Enter) && plain == [true; 3]
+}
+
 impl TextInput {
-    /// Without its box, if `plain`. The border keeps its width, so that the
-    /// text stays in its place.
-    fn dress(&self, plain: bool) -> Result<()> {
-        let field = self.field.cast::<IFrameworkElement>()?;
-        if !plain {
-            return field.SetResources(None);
-        }
-        let model: IFrameworkElement = XamlReader::Load(PLAIN)?.cast()?;
-        let resources = model.Resources()?;
-        // A dictionary has one owner.
-        model.SetResources(None)?;
-        field.SetResources(&resources)
+    /// The text now, and without what is selected.
+    fn without_draft(&self) -> [String; 2] {
+        let text = self.known.borrow().clone();
+        let cut = || {
+            let field = self.field.cast::<ITextBox>().ok()?;
+            let from = usize::try_from(field.SelectionStart().ok()?).ok()?;
+            let to = from + usize::try_from(field.SelectionLength().ok()?).ok()?;
+            let mut units: Vec<u16> = text.encode_utf16().collect();
+            units.drain(from..to.min(units.len()).max(from));
+            String::from_utf16(&units).ok()
+        };
+        let cut = cut().unwrap_or_else(|| text.clone());
+        [text, cut]
     }
 
-    fn is_drafting(&self) -> bool {
-        matches!(self.stage.get(), Stage::Composing { .. })
+    /// The text changed, and not by the core: queue the edit.
+    fn changed(&self) {
+        // Half a character is no edit yet.
+        let Some(text) = self.text() else {
+            return;
+        };
+        self.settle_end(&text);
+        if self.open_end(|_| ()).is_some() {
+            return;
+        }
+        if text == *self.known.borrow() {
+            // The half went again: the core's text was held for it.
+            if !self.is_busy() && self.held.take() {
+                let _ = self.put_back();
+            }
+            return;
+        }
+        self.known.replace(text.clone());
+        let edit = TextEdit::new(self.id, text).composing(self.composing.get().is_some());
+        self.turns.borrow_mut().push_back(Turn::Edit);
+        (self.tell)(Event::TextEdited(edit));
+    }
+
+    /// The core has not heard of all that the user does in it.
+    fn is_busy(&self) -> bool {
+        self.composing.get().is_some() || !self.turns.borrow().is_empty()
+    }
+
+    /// The end in the queue whose text is not known yet. What comes after it
+    /// makes it known, so it is the last one.
+    fn open_end<R>(&self, with: impl FnOnce(&mut End) -> R) -> Option<R> {
+        match self.turns.borrow_mut().back_mut() {
+            Some(Turn::End(end)) if end.text.is_none() => Some(with(end)),
+            _ => None,
+        }
+    }
+
+    /// The field has `now` after a composition: what that says of its end.
+    fn settle_end(&self, now: &str) {
+        let known = self.open_end(|end| {
+            if now == end.draft {
+                return None;
+            }
+            // Cancelled, and the draft goes only now: the text is again what it
+            // was before. Else this is another edit.
+            Some(match end.is_before(now) {
+                true => end.is(now.into(), true),
+                false => end.close(),
+            })
+        });
+        if let Some(text) = known.flatten() {
+            self.known.replace(text);
+        }
+    }
+
+    /// Nothing more comes of an end that is open.
+    fn close_end(&self) {
+        if let Some(text) = self.open_end(End::close) {
+            self.known.replace(text);
+        }
+    }
+
+    /// The composition is over, if there is one: XAML says so, or the field has
+    /// lost the focus, whichever comes first.
+    fn ended(&self) {
+        let Some(emptied) = self.composing.take() else {
+            return;
+        };
+        let draft = self.text().unwrap_or_else(|| self.known.borrow().clone());
+        self.turns.borrow_mut().push_back(Turn::End(End {
+            emptied,
+            before: self.before.take(),
+            draft,
+            text: None,
+        }));
+        // Its text comes with its turn.
+        (self.tell)(Event::TextEdited(TextEdit::new(self.id, "")));
     }
 
     fn listen(self: &Rc<Self>) -> Result<Vec<EventRevoker>> {
         let field = self.field.cast::<ITextBox>()?;
         let me = Rc::downgrade(self);
-        let changed = field.TextChanged(handler!(move || {
+        // In the call that changes it; `TextChanged` comes in a later turn.
+        let changed = field.TextChanging(handler!(move || {
             if let Some(me) = me.upgrade() {
-                me.catch_up();
+                me.changed();
             }
         }))?;
         let me = Rc::downgrade(self);
         let started = field.TextCompositionStarted(handler!(move || {
             if let Some(me) = me.upgrade() {
-                // One may begin where the last one ends.
-                me.settle();
-                me.catch_up();
-                me.before.replace(me.known.borrow().clone());
-                me.stage.set(Stage::Composing { emptied: false });
+                me.close_end();
+                me.before.replace(me.without_draft());
+                me.composing.set(Some(false));
             }
         }))?;
         let me = Rc::downgrade(self);
         let drafted = field.TextCompositionChanged(handler!(
             move |args: TextCompositionChangedEventArgs| {
-                if let Some(me) = me.upgrade().filter(|me| me.is_drafting()) {
-                    let emptied = args.Length() == Ok(0);
-                    me.stage.set(Stage::Composing { emptied });
+                if let Some(me) = me.upgrade().filter(|me| me.composing.get().is_some()) {
+                    me.composing.set(Some(args.Length() == Ok(0)));
                 }
             }
         ))?;
@@ -243,10 +330,14 @@ impl TextInput {
         // Its arguments do not say how it ended.
         let ended = field.TextCompositionEnded(handler!(move || {
             if let Some(me) = me.upgrade() {
-                let emptied = me.stage.get() == Stage::Composing { emptied: true };
-                me.at_end.replace(me.text().unwrap_or_default());
-                me.stage.set(Stage::Ended { emptied });
-                (me.later)();
+                me.ended();
+            }
+        }))?;
+        let me = Rc::downgrade(self);
+        // An input method may tell the end to what has the focus next.
+        let left = (self.field.cast::<IUIElement>()?).LostFocus(handler!(move || {
+            if let Some(me) = me.upgrade() {
+                me.ended();
             }
         }))?;
         let me = Rc::downgrade(self);
@@ -262,29 +353,19 @@ impl TextInput {
         let me = Rc::downgrade(self);
         let key = self.field.cast::<IUIElement>()?.KeyDown(handler!(
             move |args: KeyRoutedEventArgs| {
-                let plain = [VK_SHIFT, VK_CONTROL, VK_MENU]
-                    // SAFETY: a plain query.
-                    .map(|key| unsafe { GetKeyState(i32::from(key.0)) } >= 0);
-                let enter = args.Key() == Ok(VirtualKey::Enter) && plain == [true; 3];
-                if let Some(me) = me.upgrade().filter(|me| enter && !me.is_composing()) {
-                    me.catch_up();
+                let me = me.upgrade().filter(|_| is_enter(args));
+                if let Some(me) = me.filter(|me| !me.is_composing()) {
                     (me.tell)(Event::Submitted { id: me.id });
                 }
             }
         ))?;
-        Ok(vec![changed, started, drafted, ended, key, selecting])
-    }
-
-    fn edited(&self, edit: TextEdit) {
-        self.queued.set(self.queued.get() + 1);
-        (self.tell)(Event::TextEdited(edit));
+        Ok(vec![changed, started, drafted, ended, left, key, selecting])
     }
 
     /// The core writes `text`.
     fn write(&self, text: &str) -> Result<()> {
         self.told.replace(text.into());
-        self.catch_up();
-        if self.queued.get() > 0 || self.is_composing() {
+        if self.is_busy() || self.text().is_none() {
             self.held.set(true);
             return Ok(());
         }
@@ -299,12 +380,14 @@ impl TextInput {
         // Known before XAML says it back.
         self.known.replace(text.into());
         let field = self.field.cast::<ITextBox>()?;
-        let caret = field.SelectionStart()?;
+        let (start, length) = (field.SelectionStart()?, field.SelectionLength()?);
         self.writing.set(true);
-        let end = text.encode_utf16().count() as i32;
+        // Both ends of the selection stay, as far as the text goes.
+        let all = text.encode_utf16().count() as i32;
+        let (from, to) = (start.min(all), (start + length).min(all));
         let done = field
             .SetText(text)
-            .and_then(|()| field.Select(caret.min(end), 0));
+            .and_then(|()| field.Select(from, to - from));
         self.writing.set(false);
         done
     }

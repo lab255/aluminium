@@ -2,12 +2,14 @@
 //! the app's wish to see a widget, a view in a view, hiding, fewer rows) and
 //! `scroll-start` (a wish in the first turn).
 
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_NEXT};
 
 use super::*;
 
 /// The app shows "row 20" (1), "row 0" (2), "in 9" of the inner view (3),
-/// takes all rows but five (4), or hides the view (5).
+/// takes all rows but five (4), hides the view (5), or adds a view at the end
+/// and shows the last of it, then "row 0" (6).
 static WISH: AtomicU32 = AtomicU32::new(0);
 
 const ROWS: usize = 30;
@@ -33,9 +35,12 @@ fn row(prefix: &'static str, i: usize, handle: Option<FocusHandle>) -> View {
 fn view(at_start: bool) -> View {
     let [first, far, inner] = [(); 3].map(|()| FocusHandle::new());
     let few = signal(false);
+    let more = signal(false);
+    let late = FocusHandle::new();
     let gone = signal(false);
     {
         let (first, far, inner) = (first.clone(), far.clone(), inner.clone());
+        let late = late.clone();
         // The first turn comes before XAML has loaded the view.
         interval(if at_start { 1 } else { 30 }, move || {
             let what = WISH.swap(0, Ordering::SeqCst);
@@ -45,6 +50,11 @@ fn view(at_start: bool) -> View {
                 2 => first.scroll_to_visible(),
                 3 => inner.scroll_to_visible(),
                 4 => few.set(true),
+                6 => {
+                    more.set(true);
+                    late.scroll_to_visible();
+                    first.scroll_to_visible();
+                }
                 _ => gone.set(true),
             }
             say(format!("wish {what}"));
@@ -80,6 +90,21 @@ fn view(at_start: bool) -> View {
                 .height(120.0)
                 .child(Scroll::new(nested).test_id("inner")),
         )
+        .child(list_keyed(
+            move || match more.get() {
+                true => vec![()],
+                false => vec![],
+            },
+            |_| 0,
+            move |_, _| {
+                let mut rows = Column::new().spacing(8.0);
+                for i in 0..10 {
+                    rows = rows.child(row("late", i, (i == 9).then(|| late.clone())));
+                }
+                let rows = Scroll::new(rows).test_id("late");
+                Column::new().height(120.0).child(rows).into()
+            },
+        ))
         .child(plain("Go").role(ButtonRole::Default));
     Column::new()
         .padding(20.0)
@@ -190,6 +215,27 @@ pub fn scroll() {
         d.stands_at("and that in the outer one", "in 9", "view", (168.0, 200.0));
         d.wish(2);
         d.stands_at("back to the top", "row 0", "view", (0.0, 32.0));
+
+        // Two wishes, the first for a view that is not loaded yet: the later one
+        // wins where both move the same.
+        d.wish(1);
+        d.stands_at("down again", "row 20", "view", (168.0, 200.0));
+        d.wish(6);
+        d.stands_at("the later wish wins", "row 0", "view", (0.0, 32.0));
+        d.settle();
+        d.stands_at("and stays", "row 0", "view", (0.0, 32.0));
+        let view: IUIAutomationScrollPattern = d.pattern("view", UIA_ScrollPatternId);
+        // SAFETY: a UI Automation client.
+        let done = unsafe { view.SetScrollPercent(UIA_ScrollPatternNoScroll, 100.0) };
+        check("to the end", done.is_ok(), done);
+        d.stands_at(
+            "the earlier one in its own view",
+            "late 9",
+            "late",
+            (88.0, 120.0),
+        );
+        d.wish(2);
+        d.stands_at("the top after it", "row 0", "view", (0.0, 32.0));
 
         // The wheel, on a row and between two.
         d.wheel("view", 60.0, 1);

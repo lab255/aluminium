@@ -76,16 +76,15 @@ impl Scroll {
     }
 
     /// Show what lies at `start`, `extent` high, with the least movement.
-    /// Returns the offset then.
+    /// Returns the offset then: XAML may refuse.
     pub fn show(&self, start: f32, extent: f32) -> Result<f32> {
         // The frames of the batch count from here on.
         self.view.cast::<IUIElement>()?.UpdateLayout()?;
         let view = self.view.cast::<IScrollViewer>()?;
         let (now, page) = (view.VerticalOffset()? as f32, view.ViewportHeight()? as f32);
         let to = least_scroll(now, page, start, extent, view.ExtentHeight()? as f32);
-        if to != now {
-            view.ChangeViewWithOptionalAnimation(None, Some(f64::from(to)), None, true)?;
-        }
-        Ok(to)
+        let goes = to != now
+            && view.ChangeViewWithOptionalAnimation(None, Some(f64::from(to)), None, true)?;
+        Ok(if goes { to } else { now })
     }
 }

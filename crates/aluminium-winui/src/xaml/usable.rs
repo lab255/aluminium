@@ -289,8 +289,17 @@ implement_decl! {
 /// The value of a text field for assistive technology, refused while the field
 /// cannot be used, as the other actions are.
 struct Asking {
-    field: OneThread<ITextBox>,
+    /// Another program may keep this for longer than the field lives.
+    field: OneThread<Weak<ITextBox>>,
     usable: OneThread<Usable>,
+}
+
+impl Asking {
+    fn field(&self) -> Result<ITextBox> {
+        /// `UIA_E_ELEMENTNOTAVAILABLE`.
+        const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+        Ok(self.field.get().upgrade().ok_or(GONE)?)
+    }
 }
 
 impl IValueProvider_Impl for Asking_Impl {
@@ -299,13 +308,13 @@ impl IValueProvider_Impl for Asking_Impl {
     }
 
     fn Value(&self) -> Result<HSTRING> {
-        self.field.get().Text().map(Into::into)
+        self.field()?.Text().map(Into::into)
     }
 
     fn SetValue(&self, value: &HSTRING) -> Result<()> {
         /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
         const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
-        let field = self.field.get();
+        let field = self.field()?;
         if !(self.usable.get())() || !field.cast::<IControl>()?.IsEnabled()? {
             return Err(NOT_ENABLED.into());
         }
@@ -325,7 +334,7 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
         };
         let owner = field.cast::<IFrameworkElementAutomationPeer>()?.Owner()?;
         let asking = IValueProvider::from(Asking {
-            field: OneThread::new(owner.cast()?),
+            field: OneThread::new(owner.cast::<ITextBox>()?.downgrade()?),
             usable: OneThread::new(self.usable.get().clone()),
         });
         asking.cast()

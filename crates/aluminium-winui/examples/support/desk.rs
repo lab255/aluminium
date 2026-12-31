@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, BOOL, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, HGLOBAL, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -42,6 +42,29 @@ fn send(inputs: &[INPUT]) {
     }
 }
 
+/// Keys go to the window in front, whose ever it is: then a check that nothing
+/// happens would pass. So it has to be one of this program's.
+fn assert_in_front() {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: plain queries.
+        let (front, pid) = unsafe {
+            let (front, mut pid) = (GetForegroundWindow(), 0);
+            GetWindowThreadProcessId(front, Some(&mut pid));
+            (front, pid)
+        };
+        if pid == std::process::id() {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "no key is sent: the window in front is not this program's, but {}",
+            describe(front)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -57,6 +80,7 @@ fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 pub fn key_with(key: VIRTUAL_KEY, modifier: Option<VIRTUAL_KEY>) {
+    assert_in_front();
     let up = KEYEVENTF_KEYUP;
     let none = KEYBD_EVENT_FLAGS(0);
     // SAFETY: a plain query. Some input methods read the key's place.
@@ -71,6 +95,9 @@ pub fn key_with(key: VIRTUAL_KEY, modifier: Option<VIRTUAL_KEY>) {
 
 /// The key goes down, or up, and no more.
 pub fn key_half(key: VIRTUAL_KEY, up: bool) {
+    if !up {
+        assert_in_front();
+    }
     // SAFETY: a plain query.
     let place = unsafe { MapVirtualKeyW(key.0.into(), MAPVK_VK_TO_VSC) } as u16;
     let flags = if up { KEYEVENTF_KEYUP.0 } else { 0 };
@@ -79,14 +106,18 @@ pub fn key_half(key: VIRTUAL_KEY, up: bool) {
 
 /// Type `text` as characters.
 pub fn type_text(text: &str) {
-    for unit in text.encode_utf16() {
-        let none = VIRTUAL_KEY(0);
-        send(&[
-            key_input(none, unit, KEYEVENTF_UNICODE),
-            key_input(none, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-        ]);
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    text.encode_utf16().for_each(type_unit);
+}
+
+/// Type one unit: of an emoji that is one half.
+pub fn type_unit(unit: u16) {
+    assert_in_front();
+    let none = VIRTUAL_KEY(0);
+    send(&[
+        key_input(none, unit, KEYEVENTF_UNICODE),
+        key_input(none, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+    ]);
+    std::thread::sleep(Duration::from_millis(15));
 }
 
 pub fn click(at: POINT) {

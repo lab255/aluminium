@@ -93,6 +93,8 @@ impl Control for Select {
         })
     }
 
+    /// (WinUI closes the list of one that is hidden by itself, so for that no
+    /// case needs it. For the rest: `content_probe open`.)
     fn cancel(&self, _hidden: bool) {
         let _ = self.close();
     }

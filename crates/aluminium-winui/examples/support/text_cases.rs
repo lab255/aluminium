@@ -4,7 +4,10 @@
 
 use std::cell::RefCell;
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_BACK, VK_HOME, VK_LEFT, VK_X, VK_Z};
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_A, VK_BACK, VK_F6, VK_HOME, VK_LEFT, VK_RIGHT, VK_X, VK_Z,
+};
 use windows::Win32::UI::TextServices::{ITfComposition, ITfContext, ITfRange, TF_IAS_QUERYONLY};
 use windows::Win32::UI::TextServices::{
     ITfContextComposition, ITfInsertAtSelection, INSERT_TEXT_AT_SELECTION_FLAGS,
@@ -80,10 +83,17 @@ fn view() -> View {
             TextInput::new()
                 .control_style(ControlStyle::Native)
                 .text(move || loud.get())
-                .on_input(move |text| loud.set(text.to_uppercase()))
+                .on_input(move |text| {
+                    say(format!("loud {text}"));
+                    if text == "write" {
+                        name.set("the app's".into());
+                    }
+                    loud.set(text.to_uppercase())
+                })
                 .test_id("loud"),
         )
         .child(button_with(&button))
+        .child(super::button("Read").on_click(move || say(format!("read {}", name.get()))))
         .child(plain("OK").role(ButtonRole::Default))
         .child(plain("Cancel").role(ButtonRole::Cancel))
         .into()
@@ -118,6 +128,15 @@ impl Driver {
         self.settle();
         now = self.text(id);
         check(what, good && now == want, now);
+    }
+
+    /// The app says exactly `lines` after `at`, apart from the focus: WinUI
+    /// gives it to a button that another program presses.
+    fn does(&self, what: &str, at: usize, lines: &[&str]) {
+        self.settle();
+        let mut said = self.since(at);
+        said.retain(|line| !line.starts_with("focus") && !line.starts_with("did"));
+        check(what, said == lines, said);
     }
 
     /// Give an order and wait until it was taken.
@@ -206,6 +225,71 @@ pub fn text() {
         desk::type_text(" ");
         d.told("Space is a letter", at, &["name cut me "]);
 
+        // The app writes into a field whose edit it has not heard of yet.
+        let at = d.mark();
+        d.order("turn loud:write|name:w");
+        d.does("a write that crosses", at, &["loud write", "name w"]);
+        d.shows("the edit stays", "name", "w");
+
+        // More than one edit before the app hears of any.
+        for (order, lines) in [
+            ("turn name:x|name:", &["name x", "name "] as &[&str]),
+            ("turn name:x|name:xy", &["name x", "name xy"]),
+            ("turn loud:b|name:a|Read", &["loud b", "name a", "read a"]),
+        ] {
+            let at = d.mark();
+            d.order(order);
+            d.does(order, at, lines);
+        }
+        d.shows("the last one stays", "name", "a");
+        d.order("write ");
+        d.click("name");
+        d.settle();
+
+        // Half an emoji is there when the app writes.
+        let [high, low] = [0xd83d, 0xde00];
+        let at = d.mark();
+        desk::type_unit(high);
+        d.order("write app");
+        d.does("half a character is not told", at, &[]);
+        desk::type_unit(low);
+        d.does("the whole one is", at, &["name 😀"]);
+        d.shows("and is there", "name", "😀");
+        d.order("write next");
+        d.shows("the write after it counts", "name", "next");
+        d.key_with(VK_A, VK_CONTROL);
+        d.key(VK_BACK);
+        d.settle();
+        let at = d.mark();
+        desk::type_unit(high);
+        d.order("write app");
+        d.key(VK_BACK);
+        d.shows("the half goes again: the app's text", "name", "app");
+        d.does("and nothing is told", at, &[]);
+
+        // Both ends of what is selected stay when the app writes.
+        d.order("write abcdef");
+        d.key(VK_HOME);
+        d.key(VK_RIGHT);
+        for _ in 0..3 {
+            d.key_with(VK_RIGHT, VK_SHIFT);
+        }
+        d.settle();
+        d.order("write uvwxyz");
+        let at = d.mark();
+        desk::type_text("1");
+        d.does("typed over what is selected", at, &["name u1yz"]);
+
+        // Another program keeps the field's value, and the field goes.
+        d.order("turn keep");
+        d.order("remove on");
+        let at = d.mark();
+        d.order("turn kept");
+        d.does("the value of a field that is gone", at, &["kept refused"]);
+        d.order("remove off");
+        d.click("name");
+        d.settle();
+
         let at = d.mark();
         d.order("both one");
         d.told(
@@ -226,7 +310,8 @@ pub fn text() {
         d.settle();
         let word = "thequickbrownfoxjumpsoverthelazydog";
         desk::type_text(word);
-        d.shows("no letter is lost", "loud", &word.to_uppercase());
+        let all = format!("B{}", word.to_uppercase());
+        d.shows("no letter is lost", "loud", &all);
 
         d.click("name");
         d.settle();
@@ -248,6 +333,8 @@ struct Live {
 }
 
 thread_local! {
+    /// The value of the first field, as another program keeps it.
+    static KEPT: RefCell<Option<IUIAutomationValuePattern>> = const { RefCell::new(None) };
     /// What the first field shows.
     static NAME: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
@@ -259,7 +346,7 @@ unsafe extern "system" fn method(_: HWND, _: u32, _: usize, _: u32) {
     let order = {
         let mut order = ORDER.lock().unwrap();
         let ours = |o: &mut String| {
-            ["draft", "commit", "cancel", "type", "both"]
+            ["draft", "commit", "cancel", "type", "both", "turn"]
                 .iter()
                 .any(|w| o.starts_with(w))
         };
@@ -274,6 +361,44 @@ unsafe extern "system" fn method(_: HWND, _: u32, _: usize, _: u32) {
     if let Err(error) = done {
         println!("APP {error}");
     }
+}
+
+/// What another program does in one turn: `name:text` puts a text into a field,
+/// another name is a button.
+fn turn(all: &str) -> windows::core::Result<()> {
+    for what in all.split('|') {
+        let automation = desk::automation()?;
+        // SAFETY: a UI Automation client of a window of this thread.
+        unsafe {
+            let root = automation.ElementFromHandle(window("Content").expect("the window"))?;
+            let value = |id: &str| {
+                desk::find(&automation, &root, id)?
+                    .GetCurrentPattern(UIA_ValuePatternId)?
+                    .cast::<IUIAutomationValuePattern>()
+            };
+            match what.split_once(':') {
+                Some((id, text)) => value(id)?.SetValue(&text.into())?,
+                None if what == "keep" => KEPT.set(Some(value("name")?)),
+                None if what == "kept" => {
+                    let kept = KEPT.take().expect("it was kept");
+                    let done = (kept.SetValue(&"late".into()), kept.CurrentValue());
+                    println!("KEPT {done:?}");
+                    // UI Automation may have an empty text for one that is gone.
+                    let refused = done.0.is_err() && done.1.unwrap_or_default().is_empty();
+                    say(if refused {
+                        "kept refused"
+                    } else {
+                        "kept works"
+                    });
+                }
+                None => desk::find(&automation, &root, what)?
+                    .GetCurrentPattern(UIA_InvokePatternId)?
+                    .cast::<IUIAutomationInvokePattern>()?
+                    .Invoke()?,
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Another program puts `text` into the field and presses "Save". From this
@@ -298,7 +423,13 @@ fn both(text: &str) -> windows::core::Result<()> {
 
 fn compose(order: &str) -> windows::core::Result<()> {
     let (what, with) = order.split_once(' ').unwrap_or((order, ""));
-    let text: Vec<u16> = with.encode_utf16().collect();
+    let text: Vec<u16> = match what {
+        "cancel" | "commit" => Vec::new(),
+        _ => with.encode_utf16().collect(),
+    };
+    if what == "turn" {
+        return turn(with);
+    }
     if what == "both" {
         return both(with);
     }
@@ -387,7 +518,12 @@ fn compose(order: &str) -> windows::core::Result<()> {
                 composition.EndComposition(cookie)
             }
         }),
-    )
+    )?;
+    // And what comes after it in the same turn.
+    match with.is_empty() {
+        true => Ok(()),
+        false => turn(with),
+    }
 }
 
 pub fn composed() {
@@ -436,13 +572,92 @@ pub fn composed() {
             d.shows("the next write counts", "name", "next");
         }
 
-        // A text service puts a letter in and the app writes in the same turn.
-        // For XAML that is a short composition. `kinds_probe text` has the same
-        // without one.
+        // A button right after the end: the end comes first.
+        for (end, want) in [("commit", "read かab"), ("cancel", "read from the app")] {
+            start("ab");
+            d.order("draft か");
+            d.order("write from the app");
+            let at = d.mark();
+            d.order(&format!("{end} Read"));
+            let said = d.since(at);
+            let read = said.iter().find(|s| s.starts_with("read"));
+            let good = read.is_some_and(|read| read == want);
+            check(&format!("a press after the {end}"), good, said);
+        }
+        // An edit right after it is one of its own.
+        start("ab");
+        d.order("draft か");
+        let at = d.mark();
+        d.order("commit name:z");
+        d.does("an edit after a commit", at, &["name かab", "name z"]);
+        start("ab");
+        d.order("draft か");
+        let at = d.mark();
+        d.order("cancel name:z");
+        d.does("an edit after a cancel", at, &["name ab", "name z"]);
+
+        // An input method that empties its draft before the end.
+        for (end, lines, want) in [
+            ("cancel", &[] as &[&str], "from the app"),
+            ("cancel name:z", &["name ab", "name z"], "z"),
+        ] {
+            start("ab");
+            d.order("draft か");
+            d.order("draft ");
+            if lines.is_empty() {
+                d.order("write from the app");
+            }
+            let at = d.mark();
+            d.order(end);
+            d.shows(&format!("emptied, then {end}"), "name", want);
+            println!("EMPTIED {:?}", d.since(at));
+            if !lines.is_empty() {
+                d.does("and the edit after it", at, lines);
+            }
+        }
+
+        // A draft takes the place of what is selected; cancelled, it is gone
+        // with it, and the app's text counts.
+        start("abc");
+        d.key(VK_RIGHT);
+        d.key_with(VK_RIGHT, VK_SHIFT);
+        d.settle();
+        d.order("draft か");
+        check("over the b", d.text("name") == "aかc", d.text("name"));
+        d.order("write from the app");
+        d.order("cancel");
+        d.shows("the app's text after it", "name", "from the app");
+
+        // F6 goes to the toolbar, but not in the middle.
+        start("ab");
+        d.order("draft か");
+        for modifier in [None, Some(VK_SHIFT)] {
+            let at = d.mark();
+            desk::key_with(VK_F6, modifier);
+            d.does("F6 in the middle", at, &[]);
+            check(
+                "the field keeps the focus",
+                d.focused() == "name",
+                d.focused(),
+            );
+        }
+        let at = d.mark();
+        d.order("draft かな");
+        d.does("the draft goes on", at, &["name かなab"]);
+        d.order("commit");
+        let at = d.mark();
+        d.key(VK_F6);
+        d.ends("F6 after it", at, &["focus name false"]);
+        d.key(VK_F6);
+        d.until("and back", || d.focused() == "name");
+
+        // A text service puts a letter in, for XAML a short composition, and
+        // the app writes in the same turn. The app hears of the letter first,
+        // so its write counts.
         start("ab");
         let at = d.mark();
         d.order("type x");
-        d.shows("a write that crosses a letter", "name", "xab");
+        d.shows("a write after a letter", "name", "the app's");
         d.ends("the letter is told", at, &["name xab"]);
         d.order("write next");
         d.shows("the write after it counts", "name", "next");
@@ -479,12 +694,8 @@ pub fn composed() {
             let names = |s: &&String| s.starts_with("name");
             let focus = said.iter().position(|s| s == "focus name false");
             let last = said.iter().rposition(|s| s.starts_with("name"));
-            check(
-                "told at most once",
-                said.iter().filter(names).count() <= 1,
-                (),
-            );
-            check("and before the focus", last < focus, ());
+            check("told once", said.iter().filter(names).count() == 1, ());
+            check("and before the focus", last.is_some() && last < focus, ());
             if !undo.is_empty() {
                 d.order(undo);
             }
@@ -519,7 +730,8 @@ fn drive(cases: fn(&Driver)) {
         unsafe { SetTimer(None, 0, 10, Some(method)) };
         view()
     })
-    .size(320.0, 320.0);
+    .toolbar(|| Toolbar::new().item(ToolbarItem::button("Bar").on_action(|| say("bar"))))
+    .size(320.0, 420.0);
     let done = run(App::new().window(window), WinUiBackend::new(), cases);
     check("the app ends well", done.is_ok(), done);
 }

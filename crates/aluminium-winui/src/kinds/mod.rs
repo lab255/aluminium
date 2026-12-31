@@ -110,9 +110,6 @@ mod windows_only {
         }
     }
 
-    /// Asks for [`Control::settle`] in a turn of the loop's.
-    pub type Later = Rc<dyn Fn()>;
-
     /// A kind and its handlers, which have to go before the control does.
     pub struct Made<K> {
         pub events: Vec<EventRevoker>,
@@ -138,14 +135,6 @@ mod windows_only {
         fn children(&self) -> Result<Option<UIElementCollection>> {
             Ok(None)
         }
-        /// Tell what the user did that XAML has not told of yet. Called before
-        /// anything else is told, for the kinds that take text. Whether there
-        /// was something.
-        fn catch_up(&self) -> bool {
-            false
-        }
-        /// The turn that it asked for.
-        fn settle(&self) {}
         /// The turn of an edit of its: as it is told, with what is known only
         /// now. `late`: a dialog came after it. `None`: it is not told, and
         /// once the last one had its turn the field shows what the core knows.
@@ -190,12 +179,7 @@ mod windows_only {
 
     /// Widget `id` of `kind`, for the content. `None`: a kind that is not
     /// there yet.
-    pub(crate) fn make(
-        kind: WidgetKind,
-        id: WidgetId,
-        tell: Tell,
-        later: Later,
-    ) -> Result<Option<Own>> {
+    pub(crate) fn make(kind: WidgetKind, id: WidgetId, tell: Tell) -> Result<Option<Own>> {
         Ok(Some(match kind {
             WidgetKind::Label => label::make(tell)?.into(),
             WidgetKind::Button => button::make(id, tell)?.into(),
@@ -204,7 +188,7 @@ mod windows_only {
             WidgetKind::RadioGroup => radio_group::make(id, tell)?.into(),
             WidgetKind::Slider => slider::make(id, tell)?.into(),
             WidgetKind::Select => select::make(id, tell)?.into(),
-            WidgetKind::TextInput => text_input::make(id, tell, later)?.into(),
+            WidgetKind::TextInput => text_input::make(id, tell)?.into(),
             WidgetKind::ProgressBar => progress_bar::make()?.into(),
             WidgetKind::Scroll => scroll::make(tell)?.into(),
             WidgetKind::Image => image::make()?.into(),
