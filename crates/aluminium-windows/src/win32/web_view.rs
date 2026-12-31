@@ -1337,6 +1337,7 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String, load: Load) {
     };
     let (webview, request) = webview;
     let url_w = wide(&url);
+    eprintln!("PROOF {:?} Navigate {url}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
     // SAFETY: a web view of this thread; the string outlives the call.
     if let Err(e) = unsafe { webview.Navigate(PCWSTR(url_w.as_ptr())) } {
         eprintln!("aluminium-windows: WebView2 could not navigate to {url:?}: {e}");
@@ -1496,6 +1497,7 @@ fn navigation_starting(
         let _ = args.IsRedirected(&mut redirected);
     }
     let uri = take_string(uri);
+    eprintln!("PROOF {:?} starting {navigation} {uri}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000);
     // The host's own navigation (the app's `Url`)?
     {
         let mut web = shared.appliance.web.borrow_mut();
@@ -1656,6 +1658,7 @@ fn navigation_completed(
         }
     }
     let mut failure = None;
+    eprintln!("PROOF {:?} completed {navigation} success {} status {} http {http_status}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1000000, success.as_bool(), status.0);
     {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {

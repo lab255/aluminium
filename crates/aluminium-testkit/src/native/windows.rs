@@ -407,6 +407,9 @@ impl NativeDriver {
     /// not depending on what had run before, and a click there went to the
     /// taskbar.
     fn keep_on_screen(&mut self) {
+        if std::env::var("PROOF_OFF").is_ok_and(|v| !v.is_empty()) {
+            return;
+        }
         for window in self.driver.windows() {
             self.driver.keep_in_work_area(window);
         }
