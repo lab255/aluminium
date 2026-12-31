@@ -800,7 +800,7 @@ errors (`BadBatch`, `BadRecord`, `Unreadable`, `WindowKept`), and what `Rejected
 says beside the error. A kind with a record takes no plain `subject` any more.
 Version 27 (KB-4) adds the prop `ModalToolbar` of a `Surface`, and `toolbar` at the
 end of a dialog's spec: whether the window's toolbar works behind the dialog.
-Version NEXT adds `DownloadsMissed` and event mask bit 17; `ALL` is now 196607.
+Version 31 adds `DownloadsMissed` and event mask bit 17; `ALL` is now 196607.
 
 ## Dev mode
 

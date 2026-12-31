@@ -3886,7 +3886,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            27, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            31, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3898,7 +3898,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[27, 62, 2, 3, 0, 4, 1, 5],
+        &[31, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3909,36 +3909,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[27, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[31, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[27, 50, 2, 3],
+        &[31, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[27, 51, 2, 4],
+        &[31, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[27, 1]);
-    check(WebDownloadAnswer::Refuse, &[27, 2]);
+    check(WebDownloadAnswer::Export, &[31, 1]);
+    check(WebDownloadAnswer::Refuse, &[31, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[27, 1, 0, 1, b'x'],
+        &[31, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[27, 2, 4, 1, b'!'],
+        &[31, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[27, 3]);
+    check(WebDownloadState::Cancelled, &[31, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[27, index as u8]);
+        check(reason, &[31, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3949,31 +3949,31 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[27, 30, 2, 3, 1, 1, 1, b'n'],
+        &[31, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[27, 0, 0, 1, b'x', 0],
+        &[31, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[27, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[27, 31, 2, 3]);
-    check(Op::EndDownloads, &[27, 32]);
+    check(DownloadAnswer::Refuse, &[31, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[31, 31, 2, 3]);
+    check(Op::EndDownloads, &[31, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[27, 33, 1, 2, 1, b'm', 1],
+        &[31, 33, 1, 2, 1, b'm', 1],
     );
     let batch = BatchId {
         generation: 2,
         number: 300,
     };
-    check(Op::Batch { id: batch }, &[27, 34, 2, 0xac, 2]);
+    check(Op::Batch { id: batch }, &[31, 34, 2, 0xac, 2]);
     check(
         Op::SetRecord {
             id,
@@ -3982,7 +3982,7 @@ fn download_payloads() {
             props: vec![("p".into(), Value::Bool(true))],
             menu: vec![MenuEntrySpec::Separator],
         },
-        &[27, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
+        &[31, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
     );
     check(
         Op::Unreadable {
@@ -3993,14 +3993,14 @@ fn download_payloads() {
             request: Some(4),
             error: "e".into(),
         },
-        &[27, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
+        &[31, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
     );
     check(
         Op::RemoveChildren {
             id,
             also: vec![NodeId(3), NodeId(300)],
         },
-        &[27, 37, 2, 2, 3, 0xac, 2],
+        &[31, 37, 2, 2, 3, 0xac, 2],
     );
     check(
         AppEvent::Rejected {
@@ -4014,7 +4014,7 @@ fn download_payloads() {
             name: "n".into(),
         },
         &[
-            27, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
+            31, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
         ],
     );
     for (error, bytes) in [
@@ -4022,7 +4022,7 @@ fn download_payloads() {
         (OpError::Unreadable("w".into()), &[26, 1, b'w']),
         (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
-        check(error, &[&[27], bytes].concat());
+        check(error, &[&[31], bytes].concat());
     }
     check(
         Mutation::Announce {
@@ -4030,7 +4030,7 @@ fn download_payloads() {
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[27, 32, 0, 1, b'm', 0],
+        &[31, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -4044,7 +4044,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            27, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            31, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -4052,14 +4052,14 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[27, 31, 3, 3],
+        &[31, 31, 3, 3],
     );
     check(
         Event::WebDownloadsMissed {
             id: WidgetId(2),
             missed: Box::new(downloads_missed()),
         },
-        &[27, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
+        &[31, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
     );
     check(
         NodeEventKind::DownloadsMissed(Box::new(DownloadsMissed {
@@ -4068,7 +4068,7 @@ fn download_payloads() {
             trusted: false,
             ..downloads_missed()
         })),
-        &[27, 32, 0, 49, 1, b'u', 0, 0],
+        &[31, 32, 0, 49, 1, b'u', 0, 0],
     );
 }
 

@@ -7862,7 +7862,7 @@ export const schema = {
     "TextTabKey",
     "ModalToolbar"
   ],
-  "protocolVersion": 27,
+  "protocolVersion": 31,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [

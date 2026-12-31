@@ -221,10 +221,10 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
 /// [`DialogSpec`] ends with `toolbar`.
 ///
-/// Version NEXT: `Event::WebDownloadsMissed`,
+/// Version 31 (wave 7, WS-7M): `Event::WebDownloadsMissed`,
 /// `NodeEventKind::DownloadsMissed` and `EventMask::DOWNLOADS_MISSED`, which is
 /// in `EventMask::ALL`, are new.
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
