@@ -17,6 +17,11 @@ ignore = []
 
 [licenses]
 version = 2
+# A crate's own licence is all that this sees. webview2-com-sys (MIT) has
+# Microsoft's WebView2 loader in its source, a compiled library with a licence
+# of its own, which is linked into every Windows program: docs/NOTICES.md.
+# packages/scripts/notices.mjs fails when another crate brings such a file.
+#
 # Every license in the dependency graph must be on this list (for `OR`
 # expressions, at least one alternative). Add to it deliberately: it decides
 # what end users of Aluminium apps must comply with.
