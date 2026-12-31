@@ -17,6 +17,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js';
+import { OLDEST_MACOS, newerThan } from '../macos.mjs';
 import { HOSTS, atVersion, pack, platformManifest } from '../stage.mjs';
 
 const NPM = 'https://registry.npmjs.org';
@@ -37,7 +38,8 @@ Object.assign(env, { npm_config_cache: join(scratch, 'npm-cache'), npm_config_up
 function sh(cwd, command, args) {
   const shell = windows && !command.endsWith('.exe');
   return new Promise((done) => {
-    execFile(shell ? `"${command}"` : command, args, { cwd, env, shell, encoding: 'utf8', timeout: 180_000, maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
+    // cmd tells a script that it finds by a quoted name that it is in `cwd`.
+    execFile(shell && /[\\/]/.test(command) ? `"${command}"` : command, args, { cwd, env, shell, encoding: 'utf8', timeout: 180_000, maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
       done({ code: error ? (error.code ?? 'killed') : 0, out: `${stdout}${stderr}` });
     });
   });
@@ -106,6 +108,16 @@ test('the tarballs are of the packages for npm, and of this platform', () => {
     assert.ok(names.includes(`@able.online/aluminium${name}`), `@able.online/aluminium${name} is not among ${names.join(', ')}: run stage.mjs binaries first`);
   }
 });
+
+if (process.platform === 'darwin') {
+  test(`the libraries need nothing newer than macOS ${OLDEST_MACOS}`, () => {
+    for (const host of HOSTS) {
+      const file = fileURLToPath(new URL(`../../${host.dir}/npm/${key}/${host.file('darwin')}`, import.meta.url));
+      assert.deepEqual(newerThan(OLDEST_MACOS, file), [], file);
+      assert.ok(newerThan('10.0', file).length > 0, 'the headers date what the library uses');
+    }
+  });
+}
 
 // -- The project ------------------------------------------------------------
 
