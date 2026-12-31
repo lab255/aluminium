@@ -13,7 +13,10 @@
     "lib": ["ES2022"],
     "types": [],
     "paths": {
-      "aluminium": ["../index.d.ts"]
+      "@able.online/aluminium": ["../index.d.ts"],
+      "@able.online/aluminium/*": ["../*"],
+      "aluminium": ["../index.d.ts"],
+      "aluminium/*": ["../*"]
     }
   },
   "include": ["*.test.ts", "sessions/*.ts", "../globals.d.ts"]

@@ -1,7 +1,7 @@
 // Three state libraries as they are on npm, each in a small component:
 // `libraries.mjs?with=<name>`.
 import { createElement as h, StrictMode, useEffect, useState } from 'react';
-import { Button, run, Text, VStack } from '@aluminium/react';
+import { Button, run, Text, VStack } from '@able.online/aluminium-react';
 import { log, offer, params } from './tools.mjs';
 
 const name = params.get('with');

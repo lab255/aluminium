@@ -59,7 +59,7 @@ try {
         noEmit: true,
         lib: ['ES2022'],
         types: [],
-        paths: { aluminium: [join(pkg, 'index.d.ts')] },
+        paths: { '@able.online/aluminium': [join(pkg, 'index.d.ts')] },
       },
       files: [...names, join(pkg, 'globals.d.ts')],
     }),

@@ -3,7 +3,7 @@
 // By hand, not in CI: after a change to the renderer, or to a test named here.
 // Each runs in a copy of the packages, in a temporary directory.
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,14 +79,15 @@ const env = {
 };
 const dir = mkdtempSync(join(realpathSync(tmpdir()), 'react-mutants-'));
 
-/** A copy of the packages, with their own `aluminium`; npm's others are linked. */
+/** A copy of the packages, with their own `@able.online/aluminium`; npm's others are linked. */
 function copy(name) {
   const to = join(dir, name);
   for (const p of ['aluminium-ts', 'aluminium-node', 'aluminium-bun', 'aluminium-react']) {
     cpSync(join(packages, p), join(to, p), { recursive: true, filter: (from) => !/[\\/](node_modules|npm|dist)$/.test(from) });
   }
-  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](aluminium|typescript|@typescript)$/.test(from) });
-  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/aluminium'), 'junction');
+  cpSync(join(packages, 'aluminium-react/node_modules'), join(to, 'aluminium-react/node_modules'), { recursive: true, filter: (from) => !/[\\/]node_modules[\\/](@able\.online|typescript|@typescript)$/.test(from) });
+  mkdirSync(join(to, 'aluminium-react/node_modules/@able.online'));
+  symlinkSync(join(to, 'aluminium-ts'), join(to, 'aluminium-react/node_modules/@able.online/aluminium'), 'junction');
   return to;
 }
 const run = (at, file, words) =>

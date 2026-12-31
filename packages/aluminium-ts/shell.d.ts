@@ -1,5 +1,5 @@
 // Commands, menus, toolbars, dialogs, toasts and announcements (docs/TYPESCRIPT.md,
-// "Commands, menus and dialogs"). Import them from 'aluminium'.
+// "Commands, menus and dialogs"). Import them from '@able.online/aluminium'.
 
 import type { AlertButton, AlertOptions, Child, Dynamic, Signal, WindowHandle } from './index.js';
 import type { IconName } from './ui.js';
