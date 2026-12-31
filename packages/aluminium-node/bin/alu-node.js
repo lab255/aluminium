@@ -7,6 +7,7 @@
 // Exit codes as for `alu`: 0 success, 1 the app failed or reported an
 // uncaught error, 2 usage.
 
+import { devCli } from '../host.js';
 import { open, run } from '../index.js';
 
 const usage = `usage: alu-node run <entry.ts|entry.js> [--headless]
@@ -15,7 +16,7 @@ const [command, ...rest] = process.argv.slice(2);
 const headless = rest.includes('--headless');
 const files = rest.filter((a) => a !== '--headless');
 if (command === 'dev') {
-  const { runDev } = await import('aluminium/host/dev-cli.js').catch(() => import('../../aluminium-ts/host/dev-cli.js'));
+  const { runDev } = await devCli();
   process.exitCode = await runDev('alu-node', rest, {
     script: process.argv[1],
     client: new URL('../dev.js', import.meta.url).href,

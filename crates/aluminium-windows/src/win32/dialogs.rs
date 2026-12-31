@@ -93,7 +93,7 @@ pub(super) fn request(
 }
 
 fn post(shared: &Shared) {
-    let hwnd = shared.state.borrow().timer_hwnd;
+    let hwnd = shared.state.borrow().shell.timer_hwnd;
     // SAFETY: posts a private message to this session's live message-only
     // window.
     let posted = !hwnd.0.is_null()
@@ -103,13 +103,11 @@ fn post(shared: &Shared) {
         // core is busy).
         let pending: Vec<_> = shared.pending_dialogs.borrow_mut().drain(..).collect();
         for d in pending {
-            shared
-                .pending
-                .borrow_mut()
-                .push_back(Event::FileDialogCompleted {
-                    id: d.id,
-                    path: None,
-                });
+            let cancelled = Event::FileDialogCompleted {
+                id: d.id,
+                path: None,
+            };
+            super::dispatch::push(shared, cancelled);
         }
     }
 }
@@ -229,6 +227,7 @@ fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
     shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&dialog.window.0)
         .map(|w| w.hwnd)

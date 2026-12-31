@@ -58,6 +58,7 @@ use rquickjs::prelude::Func;
 use rquickjs::{
     Context, Ctx, Error as JsError, Exception, Function, Module, Persistent, Runtime, Value,
 };
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -97,6 +98,10 @@ const BUILTINS: [(&str, &str); 7] = [
         include_str!("../../../packages/aluminium-ts/cells.js"),
     ),
 ];
+
+/// The package's name on npm. An app may import it by this name or by the
+/// short one, `aluminium`: both are the same modules.
+pub(crate) const PACKAGE: &str = "@able.online/aluminium";
 
 /// The runtime globals (`console`, timers, the host object), evaluated once
 /// per engine.
@@ -1123,7 +1128,7 @@ fn load_windows(engine: &Rc<Engine>, path: &Path) -> Result<(), AluError> {
     engine.eval_entry(path)?;
     let never_ran = || {
         AluError::Script(format!(
-            "{}: the script never called run(...) from the 'aluminium' module",
+            "{}: the script never called run(...) from '{PACKAGE}'",
             path.display()
         ))
     };
@@ -1387,8 +1392,8 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
 // ---------------------------------------------------------------------------
 // Module loading
 
-/// Resolves the built-in modules (`"aluminium"`, and the files it imports
-/// relatively) plus relative and absolute file imports. Relative specifiers resolve against the importing module's
+/// Resolves the built-in modules (`"aluminium"`, or [`PACKAGE`], and the files
+/// it imports relatively) plus relative and absolute file imports. Relative specifiers resolve against the importing module's
 /// directory, trying the name as written, then with `.ts`, then `.js`.
 #[derive(Default)]
 struct AluResolver {
@@ -1404,8 +1409,9 @@ impl Resolver for AluResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        if builtin(name).is_some() {
-            return Ok(name.to_string());
+        let module = module_name(name);
+        if builtin(&module).is_some() {
+            return Ok(module.into_owned());
         }
         #[cfg(feature = "dev")]
         if let Some(dev) = &self.dev {
@@ -1413,8 +1419,8 @@ impl Resolver for AluResolver {
                 return resolved;
             }
             let own = |name: &str| dev::BUILTINS.iter().any(|(n, _)| *n == name);
-            if own(name) {
-                return Ok(name.to_string());
+            if own(&module) {
+                return Ok(module.into_owned());
             }
             // They import each other, and the modules every app has.
             if own(base) || builtin(base).is_some() {
@@ -1453,7 +1459,7 @@ impl Resolver for AluResolver {
             return Err(JsError::new_resolving_message(
                 base,
                 name,
-                "only 'aluminium' and relative './…' or '../…' imports are supported",
+                format!("only '{PACKAGE}' and relative './…' or '../…' imports are supported"),
             ));
         };
         resolve_with_extensions(&candidate).ok_or_else(|| {
@@ -1486,6 +1492,14 @@ fn resolve_with_extensions(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// `name` with the package's name on npm made the one that [`BUILTINS`] has.
+fn module_name(name: &str) -> Cow<'_, str> {
+    match name.strip_prefix(PACKAGE) {
+        Some(file) if file.is_empty() || file.starts_with('/') => format!("aluminium{file}").into(),
+        _ => name.into(),
+    }
 }
 
 /// The source of built-in module `name`, if it is one.

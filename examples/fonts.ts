@@ -9,7 +9,7 @@
 // tests/fonts/typable-sans-0.301/README.md). A relative path is relative
 // to this file, wherever `alu` is run from.
 
-import { signal, Column, Row, Text, Button, registerFont, run } from 'aluminium';
+import { signal, Column, Row, Text, Button, registerFont, run } from '@able.online/aluminium';
 
 // The family, its files' directory and their names' stems
 // (`TypableSans-Bold.ttf`): a release that renames the family or its files

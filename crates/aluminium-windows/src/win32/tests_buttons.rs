@@ -32,18 +32,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::command_bar_logic::Slot;
 
-use super::appearance::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::button::button_proc;
 use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
-use super::procs::focus_cues_shown;
+use super::palette::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_command_bar::{bar_app, item, Log};
 use super::tests_drawn_menu_bar;
 use super::tests_drawn_menus::{shown, to_front, until};
 use super::tests_interaction::button_named;
 use super::tests_primitives::{capture, focus_cues};
+use super::window::focus_cues_shown;
 
 const W: WindowId = WindowId(1);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
@@ -56,7 +56,7 @@ impl Drop for Restore {
         ACCENT_OVERRIDE.with(|a| a.set(None));
         CONTRAST_THEME.with(|t| t.set(None));
         super::draw::DRAWS_LEFT.with(|d| d.set(usize::MAX));
-        super::behind::FAIL_COPY.with(|f| f.set(false));
+        super::buffer::FAIL_COPY.with(|f| f.set(false));
     }
 }
 
@@ -444,7 +444,7 @@ pub(super) fn use_contrast_theme(driver: &mut Win32TestDriver) {
     CONTRAST_THEME.with(|t| t.set(Some(&THEME)));
     let tops = [
         driver.window_hwnd(W).unwrap(),
-        driver.session().shared.state.borrow().broadcast_hwnd,
+        driver.session().shared.state.borrow().shell.broadcast_hwnd,
     ];
     for top in tops {
         // SAFETY: a plain message to a live window of this thread.
@@ -596,7 +596,7 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
         let items = driver.toolbar_items(W);
         let index = items.iter().position(|i| i.title == title).unwrap();
         let st = driver.session().shared.state.borrow();
-        let w = &st.windows[&W.0];
+        let w = &st.shell.windows[&W.0];
         let bar = w.bar.as_ref().unwrap();
         rect_of(bar, Slot::Item(index), w.dpi)
     };
@@ -627,7 +627,7 @@ fn a_press_after_f6_takes_the_focus_visual_off_the_bar() {
         assert!(driver.toolbar_focus(W) != before, "{key:?} moves");
         let slot = {
             let st = driver.session().shared.state.borrow();
-            let w = &st.windows[&W.0];
+            let w = &st.shell.windows[&W.0];
             let bar = w.bar.as_ref().unwrap();
             rect_of(bar, bar.focus.unwrap(), w.dpi)
         };
@@ -679,7 +679,7 @@ fn the_keys_that_move_show_the_focus_visual() {
         .iter()
         .find(|id| {
             let st = driver.session().shared.state.borrow();
-            let w = &st.widgets[&id.0];
+            let w = &st.content.widgets[&id.0];
             w.kind == WidgetKind::Surface && w.focusable
         })
         .expect("the list");
@@ -844,7 +844,7 @@ fn a_button_whose_drawing_fails_is_not_left_blank() {
     let hwnd = driver.hwnd(button_named(&driver, "Bordered")).unwrap();
     for copy in [false, true] {
         super::draw::DRAWS_LEFT.with(|d| d.set(if copy { usize::MAX } else { 0 }));
-        super::behind::FAIL_COPY.with(|f| f.set(copy));
+        super::buffer::FAIL_COPY.with(|f| f.set(copy));
         let left = left_blank(hwnd);
         let shown = on_screen(hwnd);
         // comctl32 leaves the corners outside its rounded shape to the
@@ -898,12 +898,12 @@ fn a_bar_that_cannot_be_copied_is_not_left_blank() {
     let strip = tests_drawn_menu_bar::strip(&driver).unwrap();
     let bar = {
         let st = driver.session().shared.state.borrow();
-        st.windows[&W.0].bar.as_ref().unwrap().hwnd
+        st.shell.windows[&W.0].bar.as_ref().unwrap().hwnd
     };
     for (what, hwnd) in [("toolbar", bar), ("menu bar", strip)] {
         repaint(hwnd);
         let drawn = on_screen(hwnd);
-        super::behind::FAIL_COPY.with(|f| f.set(true));
+        super::buffer::FAIL_COPY.with(|f| f.set(true));
         assert_eq!(left_blank(hwnd), 0, "{what}");
         // But for the rounding of what Direct2D blends.
         let far = on_screen(hwnd)
@@ -912,7 +912,7 @@ fn a_bar_that_cannot_be_copied_is_not_left_blank() {
             .map(|(a, b)| off(*a, *b))
             .max();
         assert!(far <= Some(3), "{what}: as it always is, {far:?}");
-        super::behind::FAIL_COPY.with(|f| f.set(false));
+        super::buffer::FAIL_COPY.with(|f| f.set(false));
     }
 }
 

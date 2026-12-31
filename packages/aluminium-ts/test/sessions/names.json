@@ -1,0 +1,7 @@
+[
+  { "name": "both names are the same modules", "do": [
+    { "check": "text", "is": "the same: true, true" }] },
+  { "name": "a signal of one name is followed under the other", "do": [
+    { "cmd": "click", "label": "More" },
+    { "check": "text", "is": "count is 1" }] }
+]

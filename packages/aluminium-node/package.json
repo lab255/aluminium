@@ -1,9 +1,25 @@
 {
-  "name": "@aluminium/node",
+  "name": "@able.online/aluminium-node",
   "version": "0.1.0",
   "private": true,
   "description": "Run Aluminium apps on Node.js: native UI on the main thread, the app in a worker",
+  "keywords": [
+    "aluminium",
+    "ui",
+    "gui",
+    "native",
+    "desktop",
+    "nodejs",
+    "addon"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-node"
+  },
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -30,7 +46,9 @@
     "native.js",
     "main-native.js",
     "worker-native.js",
-    "bin/alu-node.js"
+    "bin/alu-node.js",
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.18"
@@ -40,14 +58,14 @@
     "test:native": "node test/native-macos.test.mjs"
   },
   "dependencies": {
-    "aluminium": "0.1.0"
+    "@able.online/aluminium": "0.1.0"
   },
   "optionalDependencies": {
-    "@aluminium/node-darwin-arm64": "0.1.0",
-    "@aluminium/node-darwin-x64": "0.1.0",
-    "@aluminium/node-linux-x64-gnu": "0.1.0",
-    "@aluminium/node-linux-arm64-gnu": "0.1.0",
-    "@aluminium/node-win32-x64-msvc": "0.1.0",
-    "@aluminium/node-win32-arm64-msvc": "0.1.0"
+    "@able.online/aluminium-node-darwin-arm64": "0.1.0",
+    "@able.online/aluminium-node-darwin-x64": "0.1.0",
+    "@able.online/aluminium-node-linux-x64-gnu": "0.1.0",
+    "@able.online/aluminium-node-linux-arm64-gnu": "0.1.0",
+    "@able.online/aluminium-node-win32-x64-msvc": "0.1.0",
+    "@able.online/aluminium-node-win32-arm64-msvc": "0.1.0"
   }
 }

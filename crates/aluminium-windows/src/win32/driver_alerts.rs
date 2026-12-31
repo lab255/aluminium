@@ -150,7 +150,7 @@ impl Win32TestDriver {
         loop {
             let under_an_alert = self.fiber.is_some();
             if !under_an_alert {
-                let (of_fiber, driving) = (shared.clone(), self.driving_pointer);
+                let (of_fiber, driving) = (shared.shell.shared.clone(), self.driving_pointer);
                 self.fiber = (alerts::may_hold(&shared)
                     || menus::may_hold(&shared)
                     || super::drawn_menu_bar::may_hold(&shared))
@@ -158,7 +158,7 @@ impl Win32TestDriver {
                 .flatten();
             }
             let Some(fiber) = &self.fiber else {
-                return pump_loop(&shared, self.driving_pointer, deadline);
+                return pump_loop(&shared.shell.shared, self.driving_pointer, deadline);
             };
             match fiber.resume() {
                 Ok(false) => return, // an alert or a menu is up and waits
@@ -187,7 +187,7 @@ impl Drop for Win32TestDriver {
         let shared = self.session().shared.clone();
         shared.quit.set(true); // no further alert opens
         menus::end_held(&shared);
-        super::close_open_windows(&shared);
+        super::close_open_windows(&shared.shell.shared);
         let dialog = shared.alerts.borrow().dialog;
         if let Some(dialog) = dialog {
             // With no window, or one that refused to close.

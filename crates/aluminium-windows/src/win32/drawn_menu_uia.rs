@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use super::drawn_menu::{read, Act, Element, Reading};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::text;
+use super::util::text_variant as text;
 use crate::drawn_menu_logic::RowKind;
 
 use windows::core::{implement, w, IUnknown, IUnknownImpl, Interface, Result, HRESULT};

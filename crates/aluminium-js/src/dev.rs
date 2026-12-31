@@ -14,7 +14,7 @@
 //! before any other script runs, and hands out the events that were still to
 //! be handled.
 
-use crate::engine::{js_error_message, on_engine, Engine, ScriptApp};
+use crate::engine::{js_error_message, on_engine, Engine, ScriptApp, PACKAGE};
 use crate::sourcemap;
 use crate::transpile::{is_typescript, transpile_mapped, transpile_source};
 use aluminium_capi::dev::{AppLink, DevError, DevSession, ErrorKind, Place};
@@ -278,7 +278,7 @@ impl Dev {
                 .unwrap_or_else(|e| DevError::new(ErrorKind::Engine, e.to_string(), version));
             if !relative {
                 error.message = format!(
-                    "cannot find the package '{name}': on QuickJS an app imports 'aluminium' and files of its own"
+                    "cannot find the package '{name}': on QuickJS an app imports '{PACKAGE}' and files of its own"
                 );
             }
             let message = error.message.clone();

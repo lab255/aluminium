@@ -53,11 +53,12 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
 
-use super::dispatch::apply_batch;
 use super::procs::class_proc;
-use super::state::{Shared, State};
+use super::state::State;
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
+use crate::win32::line::Turn;
+use crate::win32::Win32Content;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -166,7 +167,7 @@ unsafe extern "system" fn body_proc(
 }
 
 /// The table `hwnd` (its window or its body) belongs to.
-pub(super) fn table_of(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
+pub(super) fn table_of(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
     shared
         .tables
         .try_borrow()
@@ -177,20 +178,28 @@ pub(super) fn table_of(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
 }
 
 /// Run `f` on table `id`, if it exists and is not borrowed.
-pub(super) fn with<R>(shared: &Shared, id: WidgetId, f: impl FnOnce(&mut Table) -> R) -> Option<R> {
+pub(super) fn with<R>(
+    shared: &Win32Content,
+    id: WidgetId,
+    f: impl FnOnce(&mut Table) -> R,
+) -> Option<R> {
     let mut tables = shared.tables.try_borrow_mut().ok()?;
     tables.tables.get_mut(&id).map(f)
 }
 
 /// Read table `id`.
-pub(super) fn read<R>(shared: &Shared, id: WidgetId, f: impl FnOnce(&Table) -> R) -> Option<R> {
+pub(super) fn read<R>(
+    shared: &Win32Content,
+    id: WidgetId,
+    f: impl FnOnce(&Table) -> R,
+) -> Option<R> {
     let tables = shared.tables.try_borrow().ok()?;
     tables.tables.get(&id).map(f)
 }
 
 /// The table window was created (`widgets::create_widget`): make its
 /// body and start its state.
-pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: WindowId) {
+pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, window: WindowId) {
     let params = Rc::into_raw(shared.clone()) as *const std::ffi::c_void;
     // SAFETY: the class is registered; the parent is the live table window;
     // the params are released at the body's WM_NCDESTROY.
@@ -206,7 +215,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
             0,
             Some(hwnd),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(params),
         )
     };
@@ -214,7 +223,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
         Ok(body) => body,
         Err(e) => {
             // SAFETY: WM_NCCREATE never ran, so the params were not taken.
-            unsafe { drop(Rc::from_raw(params as *const Shared)) };
+            unsafe { drop(Rc::from_raw(params as *const Win32Content)) };
             eprintln!("aluminium-windows: the table body could not be created: {e}");
             HWND::default()
         }
@@ -253,7 +262,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
 
 /// Table `id` is being destroyed: its state goes, and the providers it
 /// handed to UI Automation are disconnected.
-pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
+pub(super) fn destroyed(shared: &Win32Content, id: WidgetId) {
     let removed = {
         let Ok(mut tables) = shared.tables.try_borrow_mut() else {
             return;
@@ -263,7 +272,7 @@ pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
         removed
     };
     if let Ok(mut st) = shared.state.try_borrow_mut() {
-        st.cell_fills.remove(&id.0);
+        st.content.cell_fills.remove(&id.0);
     }
     if let Some(table) = removed {
         uia::disconnect(table.hwnd);
@@ -277,7 +286,7 @@ pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
 }
 
 /// A table prop: true if `prop` was one.
-pub(super) fn prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
+pub(super) fn prop(shared: &Rc<Win32Content>, id: WidgetId, prop: &Prop) -> bool {
     let handled = with(shared, id, |t| {
         match prop {
             Prop::TableModel(model) => t.state.set_model(id, (**model).clone()),
@@ -300,7 +309,7 @@ pub(super) fn prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
 }
 
 /// A table mutation: true if `m` was one.
-pub(super) fn mutation(shared: &Rc<Shared>, m: &Mutation) -> bool {
+pub(super) fn mutation(shared: &Rc<Win32Content>, m: &Mutation) -> bool {
     let id = match m {
         Mutation::EditRows { id, .. }
         | Mutation::PutRows { id, .. }
@@ -353,7 +362,7 @@ pub(super) fn mutation(shared: &Rc<Shared>, m: &Mutation) -> bool {
 
 /// The table's size, look or model changed: the body fills it below the
 /// header, inside its border, and the rows' viewport follows.
-pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn layout(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some((hwnd, body)) = read(shared, id, |t| (t.hwnd, t.body)) else {
         return;
     };
@@ -398,29 +407,34 @@ pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// The DPI table `id` draws at: its window's.
-pub(super) fn table_dpi(shared: &Shared, id: WidgetId) -> u32 {
+pub(super) fn table_dpi(shared: &Win32Content, id: WidgetId) -> u32 {
     let window = read(shared, id, |t| t.window);
     shared
         .state
         .try_borrow()
         .ok()
-        .and_then(|st| window.and_then(|w| st.windows.get(&w.0)).map(|d| d.dpi))
+        .and_then(|st| {
+            window
+                .and_then(|w| st.shell.windows.get(&w.0))
+                .map(|d| d.dpi)
+        })
         .unwrap_or(96)
 }
 
 /// The DPI of `hwnd`'s top-level window.
-pub(super) fn dpi_of(shared: &Shared, hwnd: HWND) -> u32 {
+pub(super) fn dpi_of(shared: &Win32Content, hwnd: HWND) -> u32 {
     let Ok(st) = shared.state.try_borrow() else {
         // SAFETY: plain query.
         return unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96);
     };
     let window = st
+        .content
         .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .map(|w| w.window);
     window
-        .and_then(|w| st.windows.get(&w.0))
+        .and_then(|w| st.shell.windows.get(&w.0))
         .map(|d| d.dpi)
         // SAFETY: plain query.
         .unwrap_or_else(|| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
@@ -428,7 +442,7 @@ pub(super) fn dpi_of(shared: &Shared, hwnd: HWND) -> u32 {
 
 /// Repaint table `id`'s rows if anything they show changed, and its
 /// header and border if they did ([`invalidate_header`]).
-pub(super) fn invalidate(shared: &Shared, id: WidgetId) {
+pub(super) fn invalidate(shared: &Win32Content, id: WidgetId) {
     let Some((hwnd, body, dirty, header)) = with(shared, id, |t| {
         let header = std::mem::take(&mut t.header_dirty);
         (t.hwnd, t.body, t.state.dirty, header)
@@ -447,7 +461,7 @@ pub(super) fn invalidate(shared: &Shared, id: WidgetId) {
 }
 
 /// Repaint table `id`'s header and border, and its rows if they changed.
-pub(super) fn invalidate_header(shared: &Shared, id: WidgetId) {
+pub(super) fn invalidate_header(shared: &Win32Content, id: WidgetId) {
     let _ = with(shared, id, |t| t.header_dirty = true);
     invalidate(shared, id);
 }
@@ -461,7 +475,7 @@ pub(super) fn invalidate_header(shared: &Shared, id: WidgetId) {
 /// reply applied whole before the table is looked up again. Runs in `pump`
 /// with its queue empty, so no batch is being applied and no borrow is
 /// held; a request made while it runs waits for the next run.
-pub(super) fn row_step(shared: &Rc<Shared>) {
+pub(super) fn row_step(shared: &Rc<Win32Content>, turn: &Turn) {
     {
         let Ok(mut tables) = shared.tables.try_borrow_mut() else {
             return;
@@ -485,7 +499,7 @@ pub(super) fn row_step(shared: &Rc<Shared>) {
         for id in ids {
             let mut sent_visible = false;
             loop {
-                if shared.quit.get() {
+                if shared.shell.is_ending() {
                     break;
                 }
                 // Looked up again after each reply: it may have destroyed
@@ -503,13 +517,7 @@ pub(super) fn row_step(shared: &Rc<Shared>) {
                     break;
                 };
                 sent_in_round = true;
-                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-                    log.push(request.clone());
-                }
-                let batch = shared.core.handle_event(request);
-                if let Err(err) = apply_batch(shared, batch) {
-                    *shared.error.borrow_mut() = Some(err);
-                    shared.quit.set(true);
+                if !turn.tell(request) {
                     break;
                 }
                 let _ = with(shared, id, |t| t.state.refresh());
@@ -537,16 +545,16 @@ pub(super) fn row_step(shared: &Rc<Shared>) {
 /// Run the row step now if nothing is being dispatched (a scroll by the
 /// wheel or the indicator, which has no batch): the rows it needs come
 /// before its `WM_PAINT`.
-pub(super) fn step_now(shared: &Rc<Shared>) {
-    if shared.dispatching.get() {
+pub(super) fn step_now(shared: &Rc<Win32Content>) {
+    if shared.shell.is_telling() {
         return;
     }
-    super::dispatch::pump(shared);
+    shared.shell.deliver_queued();
 }
 
 /// A frame of table `id` was painted, taking `paint` of UI time: its
 /// presented rows are recorded and its frame time.
-pub(super) fn painted(shared: &Shared, id: WidgetId, started: Instant) {
+pub(super) fn painted(shared: &Win32Content, id: WidgetId, started: Instant) {
     let Ok(mut tables) = shared.tables.try_borrow_mut() else {
         return;
     };
@@ -568,7 +576,7 @@ pub(super) fn painted(shared: &Shared, id: WidgetId, started: Instant) {
 }
 
 /// The frame times since the last call.
-pub(super) fn take_frame_times(shared: &Shared) -> Vec<FrameTime> {
+pub(super) fn take_frame_times(shared: &Win32Content) -> Vec<FrameTime> {
     shared
         .tables
         .try_borrow_mut()
@@ -583,7 +591,11 @@ pub(super) fn take_frame_times(shared: &Shared) -> Vec<FrameTime> {
 /// Where a widget hosted in cell `key` goes: the body window and the
 /// cell's content box origin in its client pixels. A row out of view puts
 /// it outside the body's clip, still mapped.
-pub(super) fn host_origin(shared: &Shared, key: CellKey, dpi: u32) -> Option<(HWND, i32, i32)> {
+pub(super) fn host_origin(
+    shared: &Win32Content,
+    key: CellKey,
+    dpi: u32,
+) -> Option<(HWND, i32, i32)> {
     let tables = shared.tables.try_borrow().ok()?;
     let t = tables.tables.get(&key.table)?;
     let scale = f64::from(dpi) / 96.0;
@@ -624,7 +636,7 @@ pub(super) fn host_origin(shared: &Shared, key: CellKey, dpi: u32) -> Option<(HW
 
 /// The widgets in the cells of table `id`, in reading order: those in the
 /// rows in view, if only in part.
-pub(super) fn hosted_in_view(shared: &Shared, st: &State, id: WidgetId) -> Vec<WidgetId> {
+pub(super) fn hosted_in_view(shared: &Win32Content, st: &State, id: WidgetId) -> Vec<WidgetId> {
     let place = |t: &Table, key: &CellKey| {
         let view = t.state.visible()?;
         let row = t.state.index_of(key.row)?;
@@ -633,16 +645,20 @@ pub(super) fn hosted_in_view(shared: &Shared, st: &State, id: WidgetId) -> Vec<W
         shown.then_some((row, column, key.mount))
     };
     let hosted = |t: &Table| {
-        let of_cells = st.widgets.iter().filter_map(|(raw, w)| match w.parent {
-            NativeParent::TableCell(key) if key.table == id => {
-                Some((place(t, &key)?, WidgetId(*raw), w.parent))
-            }
-            _ => None,
-        });
+        let of_cells = st
+            .content
+            .widgets
+            .iter()
+            .filter_map(|(raw, w)| match w.parent {
+                NativeParent::TableCell(key) if key.table == id => {
+                    Some((place(t, &key)?, WidgetId(*raw), w.parent))
+                }
+                _ => None,
+            });
         let mut hosted: Vec<_> = of_cells.collect();
         // One cell can have more than one, in the order they were placed.
         hosted.sort_by_key(|(at, id, parent)| {
-            let order = st.top_order.get(parent);
+            let order = st.content.top_order.get(parent);
             let among = order.and_then(|order| order.iter().position(|o| o == id));
             (*at, among, id.0)
         });
@@ -653,12 +669,13 @@ pub(super) fn hosted_in_view(shared: &Shared, st: &State, id: WidgetId) -> Vec<W
 
 /// Move every host of table `id` to its row's place (after a scroll, an
 /// edit or a reply): queued as frames and flushed together.
-pub(super) fn place_hosts(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn place_hosts(shared: &Rc<Win32Content>, id: WidgetId) {
     let hosted: Vec<WidgetId> = {
         let Ok(st) = shared.state.try_borrow() else {
             return;
         };
-        st.widgets
+        st.content
+            .widgets
             .iter()
             .filter(|(_, w)| matches!(w.parent, NativeParent::TableCell(k) if k.table == id))
             .map(|(raw, _)| WidgetId(*raw))
@@ -672,8 +689,8 @@ pub(super) fn place_hosts(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         for host in hosted {
-            if !st.pending_frames.contains(&host) {
-                st.pending_frames.push(host);
+            if !st.content.pending_frames.contains(&host) {
+                st.content.pending_frames.push(host);
             }
         }
     }
@@ -685,7 +702,7 @@ pub(super) fn place_hosts(shared: &Rc<Shared>, id: WidgetId) {
 /// The scroll offset the core frames a hosted cell's window rectangle
 /// with (`NativeGeometry::scroll_offset`): the rows' offset, less the
 /// header, which the core's cell origins do not count.
-pub(super) fn geometry_offset(shared: &Shared, id: WidgetId) -> Option<(f32, f32)> {
+pub(super) fn geometry_offset(shared: &Win32Content, id: WidgetId) -> Option<(f32, f32)> {
     let tables = shared.tables.try_borrow().ok()?;
     let t = tables.tables.get(&id)?;
     let header = t.look.as_ref().map_or(0.0, |l| f64::from(l.header_pt));
@@ -696,7 +713,7 @@ pub(super) fn geometry_offset(shared: &Shared, id: WidgetId) -> Option<(f32, f32
 }
 
 /// How long ago the session's clock started.
-pub(super) fn since_start(shared: &Shared) -> Duration {
+pub(super) fn since_start(shared: &Win32Content) -> Duration {
     shared
         .tables
         .try_borrow()
@@ -707,13 +724,13 @@ pub(super) fn since_start(shared: &Shared) -> Duration {
 
 /// The cell around widget `id`, at any depth: the cell of the nearest
 /// ancestor hosted in a table.
-fn cell_around(shared: &Shared, id: WidgetId) -> Option<CellKey> {
+fn cell_around(shared: &Win32Content, id: WidgetId) -> Option<CellKey> {
     let st = shared.state.try_borrow().ok()?;
-    let mut parent = st.widgets.get(&id.0)?.parent;
+    let mut parent = st.content.widgets.get(&id.0)?.parent;
     loop {
         match parent {
             NativeParent::TableCell(cell) => return Some(cell),
-            other => parent = st.widgets.get(&other.container()?.0)?.parent,
+            other => parent = st.content.widgets.get(&other.container()?.0)?.parent,
         }
     }
 }
@@ -722,7 +739,7 @@ fn cell_around(shared: &Shared, id: WidgetId) -> Option<CellKey> {
 /// cell holds its row from the first move of its thumb to the end of the
 /// drag (`TB_THUMBTRACK`, `TB_ENDTRACK`), so the row stays while the
 /// pointer has it (`RowHeld`).
-pub(super) fn slider_scrolled(shared: &Rc<Shared>, id: WidgetId, code: u16) {
+pub(super) fn slider_scrolled(shared: &Rc<Win32Content>, id: WidgetId, code: u16) {
     const TB_THUMBTRACK: u16 = 5;
     const TB_ENDTRACK: u16 = 8;
     let begins = match code {
@@ -732,7 +749,7 @@ pub(super) fn slider_scrolled(shared: &Rc<Shared>, id: WidgetId, code: u16) {
     };
     if !begins {
         if let Some(event) = drag_ended(shared, id) {
-            super::dispatch::dispatch_event(shared, event);
+            shared.shell.deliver_now(event);
         }
         return;
     }
@@ -744,20 +761,20 @@ pub(super) fn slider_scrolled(shared: &Rc<Shared>, id: WidgetId, code: u16) {
         Err(_) => None,
     };
     if let Some(event) = began {
-        super::dispatch::dispatch_event(shared, event);
+        shared.shell.deliver_now(event);
     }
 }
 
 /// Slider `id` is dragged no longer, if it was: what to report.
-fn drag_ended(shared: &Shared, id: WidgetId) -> Option<aluminium_core::protocol::Event> {
+fn drag_ended(shared: &Win32Content, id: WidgetId) -> Option<aluminium_core::protocol::Event> {
     shared.tables.try_borrow_mut().ok()?.drags.end(id)
 }
 
 /// Widget `id` is about to be destroyed. If it is a slider that is dragged,
 /// its row is let go once the batch is done: its window's `TB_ENDTRACK`
 /// would come when the backend knows the slider no more, or not at all.
-pub(super) fn slider_goes(shared: &Shared, id: WidgetId) {
+pub(super) fn slider_goes(shared: &Win32Content, id: WidgetId) {
     if let Some(event) = drag_ended(shared, id) {
-        shared.pending.borrow_mut().push_back(event);
+        shared.shell.push(event);
     }
 }

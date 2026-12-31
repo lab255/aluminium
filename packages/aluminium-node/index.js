@@ -1,11 +1,11 @@
-// @aluminium/node: run Aluminium apps on Node.js, with the UI on the main
+// @able.online/aluminium-node: run Aluminium apps on Node.js, with the UI on the main
 // thread and the app's JavaScript in a worker (the worker model,
 // docs/TYPESCRIPT.md).
 //
-//   import { run } from '@aluminium/node';
+//   import { run } from '@able.online/aluminium-node';
 //   process.exitCode = await run('app.ts');
 //
-// The app itself imports the `aluminium` package, as it would under
+// The app itself imports the `@able.online/aluminium` package, as it would under
 // `alu run` (QuickJS) or Bun.
 
 import { runEntry, openEntry } from './host.js';

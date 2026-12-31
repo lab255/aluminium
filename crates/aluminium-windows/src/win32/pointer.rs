@@ -49,11 +49,12 @@ use aluminium_core::protocol::{
     PointerPhase, WidgetId, WidgetKind,
 };
 
-use super::dispatch::dispatch_event;
-use super::focus::can_take_focus;
+use super::modals::Began;
 use super::order::document_children;
-use super::state::{Shared, State, WidgetData};
+use super::state::{State, WidgetData};
 use super::util::{key, signed_x, signed_y};
+use super::widget_focus::can_take_focus;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
@@ -80,16 +81,41 @@ const HOVER_POLL_MS: u32 = 50;
 /// Handle a pointer message on Surface `hwnd`; `None` lets the surface's
 /// other handling (and then the default procedure) have it.
 pub(super) fn surface_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
+    // The others may come while the state is borrowed (`procs.rs`,
+    // `refuse_untold`): the focus brings several.
+    let ours = matches!(
+        msg,
+        WM_NCHITTEST
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_MBUTTONUP
+            | WM_CAPTURECHANGED
+            | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_TIMER
+    );
+    if !ours {
+        return None;
+    }
+    let id = shared
+        .state
+        .borrow()
+        .content
+        .widget_ids
+        .get(&key(hwnd))
+        .copied()?;
     let passive = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         let passive = w.pointer_mask == PointerMask::NONE
             && !w.clickable
             && !w.hoverable
@@ -136,7 +162,7 @@ pub(super) fn surface_message(
         WM_MOUSEMOVE => {
             let start = {
                 let mut st = shared.state.borrow_mut();
-                let w = st.widgets.get_mut(&id.0)?;
+                let w = st.content.widgets.get_mut(&id.0)?;
                 let start = w.hoverable && !w.hovered && !w.hidden;
                 if start {
                     w.hovered = true;
@@ -145,7 +171,9 @@ pub(super) fn surface_message(
             };
             if start {
                 track_leave(hwnd);
-                dispatch_event(shared, Event::HoverChanged { id, hovered: true });
+                shared
+                    .shell
+                    .deliver_now(Event::HoverChanged { id, hovered: true });
             }
             pointer_move(shared, hwnd, id, wparam, lparam);
             None
@@ -183,10 +211,10 @@ pub(super) fn surface_message(
 
 /// End a hover that no longer applies after a prop change: the surface was
 /// hidden, or `Hoverable` turned off, while the pointer was over it.
-pub(super) fn hover_prop_changed(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn hover_prop_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     let hwnd = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         if !w.hovered || (w.hoverable && !w.hidden) {
@@ -197,34 +225,39 @@ pub(super) fn hover_prop_changed(shared: &Rc<Shared>, id: WidgetId) {
     end_hover(shared, id, hwnd);
 }
 
-fn take_pressed(shared: &Shared, id: WidgetId) -> bool {
+fn take_pressed(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow_mut()
+        .content
         .widgets
         .get_mut(&id.0)
         .is_some_and(|w| std::mem::take(&mut w.pressed))
 }
 
-fn is_hovered(shared: &Shared, id: WidgetId) -> bool {
+fn is_hovered(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.hovered)
 }
 
-fn end_hover(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn end_hover(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     stop_poll(hwnd);
     let was = shared
         .state
         .borrow_mut()
+        .content
         .widgets
         .get_mut(&id.0)
         .is_some_and(|w| std::mem::take(&mut w.hovered));
     if was {
-        dispatch_event(shared, Event::HoverChanged { id, hovered: false });
+        shared
+            .shell
+            .deliver_now(Event::HoverChanged { id, hovered: false });
     }
 }
 
@@ -351,7 +384,7 @@ fn position_of(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
 }
 
 fn send_pointer(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     phase: PointerPhase,
     (x, y): (f32, f32),
@@ -363,22 +396,23 @@ fn send_pointer(
     event.button = button;
     event.modifiers = modifiers;
     event.click_count = click_count;
-    dispatch_event(shared, Event::Pointer(event));
+    shared.shell.deliver_now(Event::Pointer(event));
 }
 
 /// A button going down on surface or shape `hwnd`: focus, and then the
 /// press ([`take_press`]).
 fn press(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     id: WidgetId,
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    let began = Began::now(shared);
     let focusable = {
         let st = shared.state.borrow();
-        st.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
+        st.content.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
     };
     if button == PointerButton::Primary && focusable {
         // SAFETY: hwnd is a live window of this thread.
@@ -386,7 +420,7 @@ fn press(
             let _ = SetFocus(Some(hwnd));
         }
     }
-    take_press(shared, hwnd, id, button, wparam, lparam)
+    take_press(shared, hwnd, id, button, wparam, lparam, began)
 }
 
 /// A press `hwnd` has no use for: if it takes no pointer input at all (only
@@ -396,12 +430,13 @@ fn press(
 /// context menu takes no press: the release's default handling asks for the
 /// menu nearest to the point, whichever widget captured the pointer.
 fn press_through(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     id: WidgetId,
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
+    began: Began,
 ) -> Option<LRESULT> {
     let mut at = [POINT {
         x: signed_x(lparam),
@@ -411,11 +446,11 @@ fn press_through(
     unsafe { MapWindowPoints(Some(hwnd), None, &mut at) };
     let (to, target) = {
         let st = shared.state.borrow();
-        if takes_pointer(st.widgets.get(&id.0)?) {
+        if takes_pointer(st.content.widgets.get(&id.0)?) {
             return None;
         }
         let to = beneath(&st, id, at[0], &takes_pointer)?;
-        let w = st.widgets.get(&to.0)?;
+        let w = st.content.widgets.get(&to.0)?;
         if !enabled(w.hwnd) {
             // It takes the press, and nothing comes of it.
             return Some(LRESULT(0));
@@ -428,7 +463,7 @@ fn press_through(
         (to, w.hwnd)
     };
     let lparam = from_child(hwnd, target, lparam);
-    take_press(shared, target, to, button, wparam, lparam)
+    take_press(shared, target, to, button, wparam, lparam, began)
 }
 
 /// A press on `hwnd`, which is there for its tooltip or cursor only: sent on
@@ -437,7 +472,7 @@ fn press_through(
 /// focus. A native control beneath gets it only if `hwnd` is inside it (a
 /// table's cell), as in [`press_through`].
 fn press_beneath(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     id: WidgetId,
     msg: u32,
@@ -458,7 +493,7 @@ fn press_beneath(
         let inside = document_children(&st, NativeParent::SurfaceContent(id));
         topmost(&st, &inside, at[0], &receives)
             .or_else(|| beneath(&st, id, at[0], &receives))
-            .and_then(|to| st.widgets.get(&to.0))
+            .and_then(|to| st.content.widgets.get(&to.0))
             .map(|w| (w.kind, w.hwnd))
     };
     match target {
@@ -520,14 +555,14 @@ fn beneath(
     takes: &dyn Fn(&WidgetData) -> bool,
 ) -> Option<WidgetId> {
     loop {
-        let parent = st.widgets.get(&id.0)?.parent;
+        let parent = st.content.widgets.get(&id.0)?.parent;
         let siblings = document_children(st, parent);
         let under = siblings.iter().position(|s| *s == id).unwrap_or(0);
         if let Some(hit) = topmost(st, &siblings[..under], at, takes) {
             return Some(hit);
         }
         id = parent.container()?;
-        if takes(st.widgets.get(&id.0)?) {
+        if takes(st.content.widgets.get(&id.0)?) {
             return Some(id);
         }
     }
@@ -542,7 +577,7 @@ fn topmost(
     takes: &dyn Fn(&WidgetData) -> bool,
 ) -> Option<WidgetId> {
     siblings.iter().rev().find_map(|id| {
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         let mut rect = RECT::default();
         // SAFETY: plain queries with a valid out-pointer.
         let shown = unsafe {
@@ -566,16 +601,17 @@ fn contains(rect: &RECT, at: POINT) -> bool {
 /// `Down` and the capture with `PRESS`, and the press of a clickable
 /// surface.
 fn take_press(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     id: WidgetId,
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
+    began: Began,
 ) -> Option<LRESULT> {
     let (clickable, mask, busy) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
+        let w = st.content.widgets.get(&id.0)?;
         (
             w.clickable,
             w.pointer_mask,
@@ -589,12 +625,15 @@ fn take_press(
     let reports = mask.contains(PointerMask::PRESS);
     let clicks = button == PointerButton::Primary && clickable;
     if !reports && !clicks {
-        return press_through(shared, hwnd, id, button, wparam, lparam);
+        return press_through(shared, hwnd, id, button, wparam, lparam, began);
+    }
+    if !began.goes_on(shared, hwnd) {
+        return Some(LRESULT(0));
     }
     let at = position_of(hwnd, lparam);
     let count = {
         let mut st = shared.state.borrow_mut();
-        let w = st.widgets.get_mut(&id.0)?;
+        let w = st.content.widgets.get_mut(&id.0)?;
         w.pressed = clicks;
         if reports {
             w.capture = Some(button);
@@ -621,12 +660,24 @@ fn take_press(
             0
         }
     };
+    if reports {
+        shared.unheard_press.set(Some(id));
+    }
     // SAFETY: hwnd is live; the capture is released on the button-up.
     unsafe {
         SetCapture(hwnd);
     }
     capture_cursor(shared, id);
-    if reports {
+    // What held the pointer before was told that it does no more, and the app's
+    // answer may have taken it from this one too: then there is no press.
+    let held = reports && {
+        let st = shared.state.borrow();
+        st.content
+            .widgets
+            .get(&id.0)
+            .is_some_and(|w| w.capture == Some(button))
+    };
+    if held {
         send_pointer(
             shared,
             id,
@@ -636,6 +687,8 @@ fn take_press(
             modifiers_of(wparam),
             count,
         );
+    } else if reports {
+        shared.unheard_press.set(None);
     }
     Some(LRESULT(0))
 }
@@ -644,13 +697,14 @@ fn take_press(
 /// button, then `Clicked` for a clickable surface's primary press that
 /// ends over it. Whether the release was the widget's.
 fn release(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     id: WidgetId,
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> bool {
+    let began = Began::now(shared);
     // On the screen: the `Up`'s handler may move the surface.
     let mut point = [POINT {
         x: signed_x(lparam),
@@ -660,7 +714,7 @@ fn release(
     unsafe { MapWindowPoints(Some(hwnd), None, &mut point) };
     let (captured, pressed, count, done) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return false;
         };
         let captured = w.capture == Some(button);
@@ -703,7 +757,7 @@ fn release(
     if pressed {
         // The widget as the `Up`'s handler left it: a click is on what is
         // still under the pointer.
-        let now = (shared.state.borrow().widgets.get(&id.0))
+        let now = (shared.state.borrow().content.widgets.get(&id.0))
             .filter(|w| w.clickable && !w.hidden)
             .map(|w| w.hwnd);
         let clicks = now.is_some_and(|hwnd| {
@@ -713,10 +767,10 @@ fn release(
             let shown = unsafe {
                 IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok()
             };
-            shown && contains(&rect, point[0])
+            shown && contains(&rect, point[0]) && began.goes_on(shared, hwnd)
         });
         if clicks {
-            dispatch_event(shared, Event::Clicked { id });
+            shared.shell.deliver_now(Event::Clicked { id });
         }
     }
     true
@@ -724,12 +778,18 @@ fn release(
 
 /// A move over (or captured by) `hwnd`: `Move` with `DRAG` during the
 /// widget's capture, or with `HOVER` while no button is down.
-fn pointer_move(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, wparam: WPARAM, lparam: LPARAM) {
+fn pointer_move(
+    shared: &Rc<Win32Content>,
+    hwnd: HWND,
+    id: WidgetId,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) {
     let at = position_of(hwnd, lparam);
     let buttons = MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2;
     let report = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let seen = Some((signed_x(lparam), signed_y(lparam)));
@@ -772,10 +832,11 @@ fn pointer_move(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, wparam: WPARAM, l
 
 /// End widget `id`'s capture with `Cancel` at the last position, if it
 /// holds one.
-fn cancel_capture(shared: &Rc<Shared>, id: WidgetId) {
+fn cancel_capture(shared: &Rc<Win32Content>, id: WidgetId) {
     let ended = {
         let mut st = shared.state.borrow_mut();
-        st.widgets
+        st.content
+            .widgets
             .get_mut(&id.0)
             .and_then(|w| w.capture.take().map(|b| (b, w.last_pointer)))
     };
@@ -794,7 +855,7 @@ fn cancel_capture(shared: &Rc<Shared>, id: WidgetId) {
 
 /// After a `Hidden(true)`: end the press and capture of every widget no
 /// longer visible (itself or an ancestor hidden), with `Cancel`.
-pub(super) fn capture_hidden(shared: &Rc<Shared>) {
+pub(super) fn capture_hidden(shared: &Rc<Win32Content>) {
     // SAFETY: plain query on a live window.
     end_held(shared, |_, hwnd| {
         !unsafe { IsWindowVisible(hwnd) }.as_bool()
@@ -805,7 +866,7 @@ pub(super) fn capture_hidden(shared: &Rc<Shared>) {
 /// widget in it, with `Cancel`. Windows keeps a capture across activating
 /// another window of the same thread, which would leave a drag running
 /// that the user can no longer end with the button they hold.
-pub(super) fn window_deactivated(shared: &Rc<Shared>, window: HWND) {
+pub(super) fn window_deactivated(shared: &Rc<Win32Content>, window: HWND) {
     end_held(shared, |_, hwnd| {
         // SAFETY: a plain query on live windows.
         unsafe { GetAncestor(hwnd, GA_ROOT) == window }
@@ -814,10 +875,11 @@ pub(super) fn window_deactivated(shared: &Rc<Shared>, window: HWND) {
 
 /// End the press and capture, with `Cancel`, of every widget holding one
 /// for which `end` says so.
-fn end_held(shared: &Rc<Shared>, end: impl Fn(WidgetId, HWND) -> bool) {
+fn end_held(shared: &Rc<Win32Content>, end: impl Fn(WidgetId, HWND) -> bool) {
     let held: Vec<(WidgetId, HWND)> = shared
         .state
         .borrow()
+        .content
         .widgets
         .iter()
         .filter(|(_, w)| w.capture.is_some() || w.pressed)
@@ -829,7 +891,7 @@ fn end_held(shared: &Rc<Shared>, end: impl Fn(WidgetId, HWND) -> bool) {
         }
         let ended = {
             let mut st = shared.state.borrow_mut();
-            st.widgets.get_mut(&id.0).map(|w| {
+            st.content.widgets.get_mut(&id.0).map(|w| {
                 w.pressed = false;
                 w.capture.take().map(|b| (b, w.last_pointer))
             })
@@ -885,10 +947,11 @@ fn show_cursor(kind: CursorKind) -> bool {
 }
 
 /// During widget `id`'s capture, show its cursor (no `WM_SETCURSOR` comes).
-fn capture_cursor(shared: &Shared, id: WidgetId) {
+fn capture_cursor(shared: &Win32Content, id: WidgetId) {
     let cursor = shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .and_then(|w| w.cursor);
@@ -899,12 +962,12 @@ fn capture_cursor(shared: &Shared, id: WidgetId) {
 
 /// The cursor of the nearest widget, from `under` (the window under the
 /// pointer) up, that set one.
-pub(super) fn cursor_for(shared: &Shared, under: HWND) -> Option<CursorKind> {
+pub(super) fn cursor_for(shared: &Win32Content, under: HWND) -> Option<CursorKind> {
     let st = shared.state.borrow();
     let mut hwnd = under;
     while !hwnd.0.is_null() {
-        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
-            if let Some(kind) = st.widgets.get(&id.0).and_then(|w| w.cursor) {
+        if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
+            if let Some(kind) = st.content.widgets.get(&id.0).and_then(|w| w.cursor) {
                 return Some(kind);
             }
         }
@@ -917,7 +980,7 @@ pub(super) fn cursor_for(shared: &Shared, under: HWND) -> Option<CursorKind> {
 /// `WM_SETCURSOR` on a top-level window, for the window `under` the
 /// pointer in its client area: the nearest widget's cursor, if it set one
 /// other than `Default`.
-pub(super) fn set_cursor(shared: &Shared, under: HWND) -> Option<LRESULT> {
+pub(super) fn set_cursor(shared: &Win32Content, under: HWND) -> Option<LRESULT> {
     let kind = cursor_for(shared, under)?;
     show_cursor(kind).then_some(LRESULT(1))
 }

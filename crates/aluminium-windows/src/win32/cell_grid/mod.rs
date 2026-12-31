@@ -48,8 +48,9 @@ mod text;
 pub(super) mod uia;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
+use crate::win32::Win32Content;
 pub(super) use paint::cell_metrics;
 
 use std::collections::HashMap;
@@ -64,9 +65,8 @@ use aluminium_core::protocol::{
     PointerPhase, Prop, WidgetId, WindowId,
 };
 
-use super::dispatch::dispatch_event;
+use super::modals::Began;
 use super::procs::class_proc;
-use super::state::Shared;
 use super::util::{key, signed_x, signed_y, wheel_delta};
 use crate::scroll_indicator::{Axis, Extent, Press, ScrollIndicator, Track, Wheel};
 
@@ -244,7 +244,7 @@ impl Grid {
         (h > 0).then(|| first as f64 + self.value / f64::from(h))
     }
 
-    fn extent(&self) -> Extent {
+    pub(super) fn extent(&self) -> Extent {
         Extent {
             offset: self.value,
             visible: self.page,
@@ -285,7 +285,7 @@ unsafe extern "system" fn grid_proc(
 }
 
 /// The grid `hwnd` is.
-pub(super) fn grid_of(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
+pub(super) fn grid_of(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
     shared
         .cell_grids
         .try_borrow()
@@ -297,26 +297,34 @@ pub(super) fn grid_of(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
 
 /// A key press addressed to `hwnd` reached the message loop's key
 /// routing: counted when `hwnd` is a grid.
-pub(super) fn key_seen(shared: &Shared, hwnd: HWND) {
+pub(super) fn key_seen(shared: &Win32Content, hwnd: HWND) {
     if let Some(id) = grid_of(shared, hwnd) {
         let _ = with(shared, id, |g| g.keys_seen += 1);
     }
 }
 
 /// Run `f` on grid `id`, if it exists and is not borrowed.
-pub(super) fn with<R>(shared: &Shared, id: WidgetId, f: impl FnOnce(&mut Grid) -> R) -> Option<R> {
+pub(super) fn with<R>(
+    shared: &Win32Content,
+    id: WidgetId,
+    f: impl FnOnce(&mut Grid) -> R,
+) -> Option<R> {
     let mut grids = shared.cell_grids.try_borrow_mut().ok()?;
     grids.grids.get_mut(&id).map(f)
 }
 
 /// Read grid `id`.
-pub(super) fn read<R>(shared: &Shared, id: WidgetId, f: impl FnOnce(&Grid) -> R) -> Option<R> {
+pub(super) fn read<R>(
+    shared: &Win32Content,
+    id: WidgetId,
+    f: impl FnOnce(&Grid) -> R,
+) -> Option<R> {
     let grids = shared.cell_grids.try_borrow().ok()?;
     grids.grids.get(&id).map(f)
 }
 
 /// The ids of every grid.
-pub(super) fn ids(shared: &Shared) -> Vec<WidgetId> {
+pub(super) fn ids(shared: &Win32Content) -> Vec<WidgetId> {
     shared
         .cell_grids
         .try_borrow()
@@ -329,13 +337,13 @@ pub(super) fn ids(shared: &Shared) -> Vec<WidgetId> {
 }
 
 /// Send `event` from grid `id` to the core, keeping it for the driver.
-pub(super) fn send(shared: &Rc<Shared>, id: WidgetId, event: Event) {
+pub(super) fn send(shared: &Rc<Win32Content>, id: WidgetId, event: Event) {
     let _ = with(shared, id, |g| g.record(&event));
-    dispatch_event(shared, event);
+    shared.shell.deliver_now(event);
 }
 
 /// The grid window was created (`widgets::create_widget`).
-pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: WindowId) {
+pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, window: WindowId) {
     let mut grids = shared.cell_grids.borrow_mut();
     grids.started.get_or_insert_with(Instant::now);
     grids.by_hwnd.insert(key(hwnd), id);
@@ -347,7 +355,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
 
 /// Grid `id` is being destroyed: its input method is reset (§6.4), its
 /// state goes, and UI Automation lets go of its provider.
-pub(super) fn destroyed(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn destroyed(shared: &Rc<Win32Content>, id: WidgetId) {
     keys::reset_ime(shared, id, false);
     let removed = {
         let Ok(mut grids) = shared.cell_grids.try_borrow_mut() else {
@@ -368,7 +376,7 @@ pub(super) fn destroyed(shared: &Rc<Shared>, id: WidgetId) {
 
 /// A cell grid prop; false if `prop` is not one (or, for `Enabled`, so
 /// the window is enabled as any widget's is).
-pub(super) fn prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
+pub(super) fn prop(shared: &Rc<Win32Content>, id: WidgetId, prop: &Prop) -> bool {
     match prop {
         Prop::CellMetrics(m) => {
             let _ = with(shared, id, |g| {
@@ -421,7 +429,7 @@ pub(super) fn prop(shared: &Rc<Shared>, id: WidgetId, prop: &Prop) -> bool {
 }
 
 /// `UpdateCells` and `PasteCells`; false for any other mutation.
-pub(super) fn mutation(shared: &Rc<Shared>, m: &Mutation) -> bool {
+pub(super) fn mutation(shared: &Rc<Win32Content>, m: &Mutation) -> bool {
     match m {
         Mutation::UpdateCells { id, patch } => {
             receive(shared, *id, patch);
@@ -458,7 +466,7 @@ impl Before {
 }
 
 /// Take a patch from the core.
-fn receive(shared: &Rc<Shared>, id: WidgetId, patch: &CellPatch) {
+fn receive(shared: &Rc<Win32Content>, id: WidgetId, patch: &CellPatch) {
     let started = Instant::now();
     let outcome = with(shared, id, |g| {
         let before = Before::of(&g.grid.viewport);
@@ -509,7 +517,7 @@ fn receive(shared: &Rc<Shared>, id: WidgetId, patch: &CellPatch) {
 /// request (once until a snapshot comes, §2.4), then each paste with the
 /// clipboard's text. Runs in `pump` with its queue empty, so after the
 /// batch that asked.
-pub(super) fn take_requests(shared: &Rc<Shared>) -> Vec<Event> {
+pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
     let mut out = Vec::new();
     for id in ids(shared) {
         let (snapshot, pastes) = with(shared, id, |g| {
@@ -523,7 +531,13 @@ pub(super) fn take_requests(shared: &Rc<Shared>) -> Vec<Event> {
             out.push((id, Event::CellSnapshotRequested { id, have }));
         }
         for _ in 0..pastes {
-            let text = clipboard_text(shared, id);
+            // Behind a dialog the answer is empty.
+            let reached = read(shared, id, |g| g.hwnd)
+                .is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd));
+            let text = match reached {
+                true => clipboard_text(shared, id),
+                false => String::new(),
+            };
             out.push((id, Event::CellPaste { id, text }));
         }
     }
@@ -536,19 +550,12 @@ pub(super) fn take_requests(shared: &Rc<Shared>) -> Vec<Event> {
 }
 
 /// The clipboard's text for a paste: the driver's stub, or the system's.
-fn clipboard_text(shared: &Shared, id: WidgetId) -> String {
-    let stubbed = shared
-        .appliance
-        .services
-        .borrow()
-        .stub
-        .as_ref()
-        .map(|stub| stub.clipboard.clone().unwrap_or_default());
-    if let Some(text) = stubbed {
+fn clipboard_text(shared: &Win32Content, id: WidgetId) -> String {
+    if let Some(text) = shared.shell.stubbed_clipboard() {
         return text;
     }
     let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
-    super::services::read_system_clipboard(owner)
+    super::clipboard::read_system_clipboard(owner)
         .ok()
         .flatten()
         .unwrap_or_default()
@@ -559,13 +566,17 @@ fn clipboard_text(shared: &Shared, id: WidgetId) -> String {
 // ---------------------------------------------------------------------------
 
 /// The DPI grid `id` draws at: its window's.
-pub(super) fn dpi(shared: &Shared, id: WidgetId) -> u32 {
+pub(super) fn dpi(shared: &Win32Content, id: WidgetId) -> u32 {
     let window = read(shared, id, |g| g.window);
     shared
         .state
         .try_borrow()
         .ok()
-        .and_then(|st| window.and_then(|w| st.windows.get(&w.0)).map(|d| d.dpi))
+        .and_then(|st| {
+            window
+                .and_then(|w| st.shell.windows.get(&w.0))
+                .map(|d| d.dpi)
+        })
         .unwrap_or(96)
 }
 
@@ -581,7 +592,7 @@ fn client(hwnd: HWND) -> RECT {
 /// Size the scroll range to the history and keep where the user scrolled
 /// when it still shows the core's top line; otherwise go to the core's top
 /// line (see the module docs).
-pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn layout(shared: &Rc<Win32Content>, id: WidgetId) {
     let dpi = dpi(shared, id);
     let Some(hwnd) = read(shared, id, |g| g.hwnd) else {
         return;
@@ -618,7 +629,7 @@ pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
 /// Scroll grid `id` to `value` device pixels from the history's first
 /// line (clamped); when it moved, the core hears the line at the top edge.
 /// Every user scroll comes here (see the module docs).
-pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, value: f64) -> bool {
+pub(super) fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, value: f64) -> bool {
     let dpi = dpi(shared, id);
     let moved = with(shared, id, |g| {
         let (_, h, _) = g.cell_px(dpi)?;
@@ -640,12 +651,21 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, value: f64) -> bool {
     true
 }
 
+/// Whether nothing modal is over grid `id` (`set_aside.rs`).
+pub(super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
+    let hwnd = read(shared, id, |g| g.hwnd);
+    hwnd.is_some_and(|hwnd| super::set_aside::in_reach(shared, hwnd))
+}
+
 /// A wheel or touchpad `delta` over grid `id`: to the pixel, the rest kept
 /// for the next one (a precision touchpad's small deltas add up). A notch
 /// is the system's lines, each a row.
-pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+pub(super) fn wheel(shared: &Rc<Win32Content>, id: WidgetId, delta: i32) {
+    if !in_reach(shared, id) {
+        return;
+    }
     let dpi = dpi(shared, id);
-    let lines = super::procs::wheel_scroll_lines();
+    let lines = super::widget_procs::wheel_scroll_lines();
     let by = with(shared, id, |g| {
         g.wheels_seen += 1;
         let (_, h, _) = g.cell_px(dpi)?;
@@ -661,8 +681,12 @@ pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 }
 
 /// The wheel over a grid at screen point `(x, y)`, from the top-level
-/// window (`procs::on_top_level_wheel`): `None` when no grid is under it.
-pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) -> Option<LRESULT> {
+/// window (`widget_procs::on_top_level_wheel`): `None` when no grid is under it.
+pub(super) fn wheel_at(
+    shared: &Rc<Win32Content>,
+    (x, y): (i32, i32),
+    wparam: WPARAM,
+) -> Option<LRESULT> {
     let windows: Vec<(WidgetId, HWND)> = shared
         .cell_grids
         .try_borrow()
@@ -677,6 +701,8 @@ pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) 
         // SAFETY: plain queries.
         let visible =
             unsafe { GetWindowRect(hwnd, &mut r).is_ok() && IsWindowVisible(hwnd).as_bool() };
+        let visible = visible && super::widget_procs::is_in_window_at((x, y), hwnd);
+        let visible = visible && super::set_aside::in_reach(shared, hwnd);
         if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
             if hit.is_none_or(|h| area < h.1) {
@@ -690,7 +716,7 @@ pub(super) fn wheel_at(shared: &Rc<Shared>, (x, y): (i32, i32), wparam: WPARAM) 
 }
 
 /// The scroll indicator's track: the whole window, pixels.
-fn track(hwnd: HWND, dpi: u32) -> Track {
+pub(super) fn track(hwnd: HWND, dpi: u32) -> Track {
     let r = client(hwnd);
     Track {
         x: 0.0,
@@ -706,7 +732,7 @@ fn track(hwnd: HWND, dpi: u32) -> Track {
 // ---------------------------------------------------------------------------
 
 /// Repaint grid `id`'s window (its rows' buffer keeps what did not change).
-pub(super) fn invalidate(shared: &Shared, id: WidgetId) {
+pub(super) fn invalidate(shared: &Win32Content, id: WidgetId) {
     if let Some(hwnd) = read(shared, id, |g| g.hwnd) {
         // SAFETY: a live window of this thread.
         unsafe {
@@ -716,7 +742,7 @@ pub(super) fn invalidate(shared: &Shared, id: WidgetId) {
 }
 
 /// Redraw every row of grid `id`.
-pub(super) fn invalidate_all(shared: &Shared, id: WidgetId) {
+pub(super) fn invalidate_all(shared: &Win32Content, id: WidgetId) {
     let _ = with(shared, id, |g| g.paint.dirty_all());
     invalidate(shared, id);
 }
@@ -732,7 +758,7 @@ fn blink_period() -> u32 {
 }
 
 /// Start or stop the blink timer as the cursor asks for it.
-pub(super) fn update_blink(shared: &Shared, id: WidgetId) {
+pub(super) fn update_blink(shared: &Win32Content, id: WidgetId) {
     let change = with(shared, id, |g| {
         let wants = g.wants_blink();
         if wants == g.blink_running {
@@ -762,8 +788,8 @@ pub(super) fn update_blink(shared: &Shared, id: WidgetId) {
 
 /// A blink: the phase flips, unless the driver holds the timers (captures
 /// stay steady).
-fn blink(shared: &Shared, id: WidgetId) {
-    let held = shared.timers_held.get();
+fn blink(shared: &Win32Content, id: WidgetId) {
+    let held = shared.shell.timers_held();
     let _ = with(shared, id, |g| {
         let on = if held { true } else { !g.blink_on };
         if on != g.blink_on {
@@ -775,7 +801,7 @@ fn blink(shared: &Shared, id: WidgetId) {
     invalidate(shared, id);
 }
 
-fn focus_changed(shared: &Rc<Shared>, id: WidgetId, focused: bool) {
+fn focus_changed(shared: &Rc<Win32Content>, id: WidgetId, focused: bool) {
     let _ = with(shared, id, |g| {
         g.focused = focused;
         g.blink_on = true;
@@ -794,7 +820,7 @@ fn focus_changed(shared: &Rc<Shared>, id: WidgetId, focused: bool) {
 }
 
 /// Whether grid `id` has the keyboard focus.
-pub(super) fn has_focus(shared: &Shared, id: WidgetId) -> bool {
+pub(super) fn has_focus(shared: &Win32Content, id: WidgetId) -> bool {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     read(shared, id, |g| g.hwnd == focus).unwrap_or(false)
@@ -805,7 +831,7 @@ pub(super) fn has_focus(shared: &Shared, id: WidgetId) -> bool {
 // ---------------------------------------------------------------------------
 
 fn message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -896,7 +922,11 @@ fn message(
             Some(LRESULT(0))
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
-            release(shared, id, hwnd, wparam, lparam);
+            let button = match msg {
+                WM_LBUTTONUP => PointerButton::Primary,
+                _ => PointerButton::Middle,
+            };
+            release(shared, id, hwnd, button, wparam, lparam);
             Some(LRESULT(0))
         }
         WM_CAPTURECHANGED => {
@@ -954,7 +984,7 @@ fn message(
 }
 
 /// A frame of grid `id` was painted: its frame time is recorded.
-fn painted(shared: &Shared, id: WidgetId, started: Instant) {
+fn painted(shared: &Win32Content, id: WidgetId, started: Instant) {
     let Ok(mut grids) = shared.cell_grids.try_borrow_mut() else {
         return;
     };
@@ -974,7 +1004,7 @@ fn painted(shared: &Shared, id: WidgetId, started: Instant) {
 }
 
 /// The frame times since the last call.
-pub(super) fn take_frame_times(shared: &Shared) -> Vec<FrameTime> {
+pub(super) fn take_frame_times(shared: &Win32Content) -> Vec<FrameTime> {
     shared
         .cell_grids
         .try_borrow_mut()
@@ -1051,7 +1081,7 @@ fn track_leave(hwnd: HWND) {
     }
 }
 
-fn cursor_over_bar(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
+fn cursor_over_bar(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
     let mut p = POINT::default();
     // SAFETY: plain queries.
     unsafe {
@@ -1070,13 +1100,17 @@ fn cursor_over_bar(shared: &Shared, id: WidgetId, hwnd: HWND) -> bool {
 }
 
 fn press(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     hwnd: HWND,
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
 ) {
+    if !in_reach(shared, id) {
+        return;
+    }
+    let began = Began::now(shared);
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = dpi(shared, id);
     let t = track(hwnd, dpi);
@@ -1098,22 +1132,27 @@ fn press(
         unsafe {
             SetCapture(hwnd);
         }
-        if let Some(to) = paged {
+        if let Some(to) = paged.filter(|_| began.goes_on(shared, hwnd)) {
             scroll_to(shared, id, to);
         }
         invalidate(shared, id);
         return;
     }
-    let enabled = read(shared, id, |g| g.enabled && g.pressed.is_none()).unwrap_or(false);
+    // Another button while one is held is none.
+    let free = |g: &Grid| g.enabled && g.pressed.is_none() && !g.bar.dragging();
+    let enabled = read(shared, id, free).unwrap_or(false);
     if !enabled {
         return;
     }
     {
-        let _press = super::focus::PointerPress::enter(shared, true);
+        let _press = shared.shell.by_pointer();
         // SAFETY: a live window of this thread.
         unsafe {
             let _ = SetFocus(Some(hwnd));
         }
+    }
+    if !began.goes_on(shared, hwnd) {
+        return;
     }
     // SAFETY: plain queries.
     let (time, limits) = unsafe {
@@ -1131,6 +1170,7 @@ fn press(
     } else {
         2
     };
+    shared.unheard_press.set(Some(id));
     let Some((at, clicks)) = with(shared, id, |g| {
         let clicks = g.clicks.press(time, (x, y), code, limits);
         g.pressed = Some((button, clicks));
@@ -1141,6 +1181,11 @@ fn press(
     // SAFETY: a live window of this thread.
     unsafe {
         SetCapture(hwnd);
+    }
+    // As a surface's (`pointer.rs`): it may be taken away again already.
+    if !read(shared, id, |g| g.pressed.is_some()).unwrap_or(false) {
+        shared.unheard_press.set(None);
+        return;
     }
     send_pointer(
         shared,
@@ -1153,7 +1198,13 @@ fn press(
     );
 }
 
-fn moved(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, at: Option<(i32, i32)>) {
+fn moved(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    hwnd: HWND,
+    wparam: WPARAM,
+    at: Option<(i32, i32)>,
+) {
     let dpi = dpi(shared, id);
     let t = track(hwnd, dpi);
     let mut scroll = None;
@@ -1201,21 +1252,32 @@ fn moved(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, at: Opti
     }
 }
 
-fn release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+/// `button` was let go. Another one than is held ends nothing.
+fn release(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    hwnd: HWND,
+    button: PointerButton,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = dpi(shared, id);
     let state = with(shared, id, |g| {
-        let dragged = g.bar.release();
-        let pressed = g.pressed.take();
-        (dragged, pressed, viewport_point(g, (x, y), dpi))
+        // The indicator is dragged by the primary button only.
+        let dragged = button == PointerButton::Primary && g.bar.release();
+        let pressed = g.pressed.take_if(|(held, _)| *held == button);
+        let holds = g.pressed.is_some() || g.bar.dragging();
+        (dragged, pressed, holds, viewport_point(g, (x, y), dpi))
     });
+    let holds = matches!(state, Some((_, _, true, _)));
     // SAFETY: this thread's capture.
     unsafe {
-        if GetCapture() == hwnd {
+        if !holds && GetCapture() == hwnd {
             let _ = ReleaseCapture();
         }
     }
-    let Some((dragged, pressed, at)) = state else {
+    let Some((dragged, pressed, _, at)) = state else {
         return;
     };
     if let Some((button, clicks)) = pressed {
@@ -1235,7 +1297,7 @@ fn release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam
 }
 
 fn send_pointer(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     phase: PointerPhase,
     (x, y): (f32, f32),
@@ -1255,7 +1317,7 @@ fn send_pointer(
 // ---------------------------------------------------------------------------
 
 /// What grid `id` holds, as the driver's `cells` reads it.
-pub(super) fn snapshot_cells(shared: &Shared, id: WidgetId) -> Option<CellsSnapshot> {
+pub(super) fn snapshot_cells(shared: &Win32Content, id: WidgetId) -> Option<CellsSnapshot> {
     read(shared, id, |g| {
         let v = &g.grid.viewport;
         let mut snapshot = CellsSnapshot::default();
@@ -1273,7 +1335,7 @@ pub(super) fn snapshot_cells(shared: &Shared, id: WidgetId) -> Option<CellsSnaps
 
 /// The published text of grid `id`, cached until it changes. Read from the
 /// core without the screen's lock (§6.8).
-pub(super) fn a11y(shared: &Shared, id: WidgetId) -> Option<Rc<text::A11yText>> {
+pub(super) fn a11y(shared: &Win32Content, id: WidgetId) -> Option<Rc<text::A11yText>> {
     let text = shared.core.cell_text(id)?;
     with(shared, id, |g| {
         let fresh = g
@@ -1290,6 +1352,6 @@ pub(super) fn a11y(shared: &Shared, id: WidgetId) -> Option<Rc<text::A11yText>> 
 }
 
 /// The presented frames since the last call.
-pub(super) fn take_presented(shared: &Shared, id: WidgetId) -> Option<Vec<PresentedFrame>> {
+pub(super) fn take_presented(shared: &Win32Content, id: WidgetId) -> Option<Vec<PresentedFrame>> {
     with(shared, id, |g| std::mem::take(&mut g.presented))
 }

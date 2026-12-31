@@ -532,10 +532,46 @@ pub(super) fn remove_node(inner: &mut CoreInner, node: NodeId) {
 pub(crate) struct CellRoot {
     core: std::rc::Weak<RefCell<CoreInner>>,
     cell: crate::protocol::CellKey,
+    root: NodeId,
     scope: Option<Scope>,
 }
 
 impl CellRoot {
+    /// End what the content follows. Its widgets stay for
+    /// [`CellRoot::build`], and go if the root does.
+    pub(crate) fn end(mut self) -> Self {
+        if let Some(scope) = self.scope.take() {
+            dispose_scope(scope);
+        }
+        self
+    }
+
+    /// Show `content`, in a scope under `parent`: what it has of what the
+    /// cell shows keeps its widgets.
+    pub(crate) fn build(mut self, parent: Option<Scope>, content: Rc<dyn Fn() -> View>) -> Self {
+        let core = self.core.upgrade();
+        let window = core
+            .as_ref()
+            .and_then(|core| core.try_borrow().ok()?.tree.window_of(self.root));
+        let (Some(core), Some(window)) = (core, window) else {
+            return self;
+        };
+        let build = || {
+            create_scope(|| {
+                let _context = BuildContextGuard::enter(&core, window, None, None);
+                let views = vec![crate::reactive::untrack(|| content())];
+                super::reconcile::reconcile_children(&core, self.root, views);
+            })
+            .0
+        };
+        self.scope = Some(match parent {
+            Some(parent) => run_in_scope(parent, build),
+            None => build(),
+        });
+        super::context::release_parked(&core);
+        self
+    }
+
     /// The content's natural size; given `width`, its size at that width.
     pub(crate) fn measure(&self, width: Option<f32>) -> (f32, f32) {
         let Some(core) = self.core.upgrade() else {
@@ -577,8 +613,13 @@ impl CellRoot {
 
 impl Drop for CellRoot {
     fn drop(&mut self) {
+        // A thread that ends with its window open drops the runtime, and
+        // with it the list that holds this cell: the scope is going anyway,
+        // and a panic in a thread-local's destructor aborts the process.
         if let Some(scope) = self.scope.take() {
-            dispose_scope(scope);
+            if crate::reactive::runtime_available() {
+                dispose_scope(scope);
+            }
         }
         let Some(core) = self.core.upgrade() else {
             return;
@@ -620,21 +661,11 @@ pub(crate) fn mount_cell(
         inner.tree.open_cell(cell, key, window, (0.0, 0.0));
         root
     };
-    let build = || {
-        create_scope(|| {
-            let _context = BuildContextGuard::enter(core, window, None, None);
-            mount_view(core, crate::reactive::untrack(|| content()), root);
-        })
-        .0
-    };
-    let scope = match parent {
-        Some(parent) => run_in_scope(parent, build),
-        None => build(),
-    };
-    super::context::release_parked(core);
-    Some(CellRoot {
+    let root = CellRoot {
         core: Rc::downgrade(core),
         cell,
-        scope: Some(scope),
-    })
+        root,
+        scope: None,
+    };
+    Some(root.build(parent, content))
 }
