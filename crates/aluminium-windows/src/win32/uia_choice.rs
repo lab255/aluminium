@@ -18,7 +18,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 
 use super::a11y::effectively_hidden;
-use super::state::State;
+use super::state::ContentState;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::util::{key, text_variant as text};
 use super::Win32Content;
@@ -94,8 +94,8 @@ fn generation(items: &[String]) -> u32 {
 }
 
 /// Widget `id` as a themed choice, if it is one.
-fn is_choice(st: &State, id: WidgetId) -> bool {
-    st.content.widgets.get(&id.0).is_some_and(|w| {
+fn is_choice(st: &ContentState, id: WidgetId) -> bool {
+    st.widgets.get(&id.0).is_some_and(|w| {
         w.kind == WidgetKind::Surface
             && w.a11y.role == Some(AccessibilityRole::RadioGroup)
             && !w.a11y.themed.items.is_empty()
@@ -109,16 +109,16 @@ fn gone() -> windows::core::Error {
 
 /// Read choice `hwnd` of `shared` (on the UI thread).
 fn read_choice(shared: &Win32Content, hwnd: HWND) -> Option<Choice> {
-    let st = shared.state.try_borrow().ok()?;
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    let st = shared.try_state().ok()?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
     if !is_choice(&st, id) {
         return None;
     }
-    let w = st.content.widgets.get(&id.0)?;
+    let w = st.widgets.get(&id.0)?;
     let a = &w.a11y;
     let parts: Vec<isize> = super::order::document_children(&st, NativeParent::SurfaceContent(id))
         .into_iter()
-        .filter_map(|c| st.content.widgets.get(&c.0))
+        .filter_map(|c| st.widgets.get(&c.0))
         .filter(|c| c.kind == WidgetKind::Surface && !c.backdrop && !c.hidden)
         .map(|c| c.hwnd.0 as isize)
         .collect();
@@ -520,7 +520,7 @@ fn screen_rect(hwnd: HWND) -> RECT {
 
 fn group(shared: &Rc<Win32Content>, hwnd: HWND) -> Option<Group> {
     let st = shared.state.borrow();
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
     is_choice(&st, id).then(|| Group {
         hwnd: hwnd.0 as isize,
         session: session_ref(shared),
@@ -550,13 +550,7 @@ pub(super) fn selection_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let hwnd = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.hwnd);
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
     let Some((group, c)) =
         hwnd.and_then(|hwnd| Some((group(shared, hwnd)?, read_choice(shared, hwnd)?)))
     else {
@@ -576,13 +570,7 @@ pub(super) fn options_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let hwnd = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.hwnd);
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
     let Some(group) = hwnd.and_then(|hwnd| group(shared, hwnd)) else {
         return;
     };

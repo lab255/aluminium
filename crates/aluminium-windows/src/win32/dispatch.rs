@@ -322,10 +322,9 @@ pub(super) fn top_level_style(controls: WindowControls) -> WINDOW_STYLE {
 /// frame arithmetic (`AdjustWindowRectExForDpi`).
 pub(super) fn window_style(shared: &Shared, hwnd: HWND) -> WINDOW_STYLE {
     let st = shared.state.borrow();
-    st.shell
-        .window_ids
+    st.window_ids
         .get(&key(hwnd))
-        .and_then(|id| st.shell.windows.get(&id.0))
+        .and_then(|id| st.windows.get(&id.0))
         .map_or(WINDOW_STYLE_TOP_LEVEL, |w| top_level_style(w.controls))
 }
 
@@ -558,7 +557,7 @@ pub(super) fn create_window(
 
     {
         let mut st = shared.state.borrow_mut();
-        st.shell.windows.insert(
+        st.windows.insert(
             id.0,
             WindowData {
                 hwnd,
@@ -580,7 +579,7 @@ pub(super) fn create_window(
                 placement: (placement, anchor),
             },
         );
-        st.shell.window_ids.insert(key(hwnd), id);
+        st.window_ids.insert(key(hwnd), id);
     }
     shared.content().open(id, hwnd)?;
     // A custom title band takes the caption into the client area: the
@@ -651,7 +650,7 @@ pub(super) fn create_window(
 pub(super) fn place_content(shared: &Shared, id: WindowId) -> Option<u32> {
     let place = {
         let st = shared.state.borrow();
-        let w = st.shell.windows.get(&id.0)?;
+        let w = st.windows.get(&id.0)?;
         let mut rect = RECT::default();
         // SAFETY: a plain query on a live window; `rect` is valid for writes.
         unsafe {
@@ -730,7 +729,7 @@ fn show_created_windows(shared: &Rc<Shared>) {
     for (id, activation) in created {
         let hwnd = {
             let st = shared.state.borrow();
-            match st.shell.windows.get(&id.0) {
+            match st.windows.get(&id.0) {
                 Some(w) => w.hwnd,
                 None => continue, // closed within its creating batch
             }
@@ -775,10 +774,10 @@ fn show_created_windows(shared: &Rc<Shared>) {
 pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     let hwnd = {
         let mut st = shared.state.borrow_mut();
-        match st.shell.windows.remove(&id.0) {
+        match st.windows.remove(&id.0) {
             Some(w) => {
-                st.shell.window_ids.remove(&key(w.hwnd));
-                st.shell.closed_windows.insert(id.0);
+                st.window_ids.remove(&key(w.hwnd));
+                st.closed_windows.insert(id.0);
                 w.hwnd
             }
             None => {
@@ -791,7 +790,6 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     let timer_ids = shared
         .state
         .borrow()
-        .shell
         .timers
         .iter()
         .filter_map(|(&timer, &owner)| (owner == hwnd).then_some(timer))
@@ -809,7 +807,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
 }
 
 pub(super) fn stop_win_timer(shared: &Rc<Shared>, id: u64) {
-    if let Some(hwnd) = shared.state.borrow_mut().shell.timers.remove(&id) {
+    if let Some(hwnd) = shared.state.borrow_mut().timers.remove(&id) {
         // SAFETY: the timer was created for this hwnd and id by StartTimer.
         unsafe {
             let _ = KillTimer(Some(hwnd), id as usize);

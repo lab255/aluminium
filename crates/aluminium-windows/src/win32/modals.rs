@@ -39,7 +39,7 @@ pub(super) fn dialog_asked(shared: &Shared, window: Option<WindowId>) {
         Some(window) => vec![window],
         None => {
             let st = shared.state.borrow();
-            st.shell.windows.keys().copied().map(WindowId).collect()
+            st.windows.keys().copied().map(WindowId).collect()
         }
     };
     for window in blocked {

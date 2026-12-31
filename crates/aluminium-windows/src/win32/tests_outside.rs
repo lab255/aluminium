@@ -191,8 +191,8 @@ fn a_search_from_outside_is_an_edit() {
     };
     let search = search_id(&on.driver);
     let edit = {
-        let st = on.driver.session().shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
+        let st = on.driver.session().shared.shell_state();
+        let bar = st.windows[&W.0].bar.as_ref().unwrap();
         bar.field(search).unwrap().edit
     };
     changes(&mut on.driver);
@@ -301,12 +301,7 @@ fn a_state_from_outside_is_told_once() {
     let group = id(&driver, WidgetKind::RadioGroup, 0);
     let rows = {
         let st = driver.session().shared.state.borrow();
-        st.content.widgets[&group.0]
-            .radio
-            .as_ref()
-            .unwrap()
-            .buttons
-            .clone()
+        st.widgets[&group.0].radio.as_ref().unwrap().buttons.clone()
     };
     let checked = || [0, 1].map(|i| send(rows[i], BM_GETCHECK, 0, 0));
     send(rows[1], BM_SETCHECK, 1, 0);

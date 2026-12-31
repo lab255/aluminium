@@ -28,8 +28,8 @@ use split_toolbar::{app, client_ops, FIELDS, HEIGHT, NARROW, SHOW_SIDEBAR, TINY,
 
 /// Search item `item`'s `EDIT`, and whether an input method composes in it.
 fn field(driver: &Win32TestDriver, item: ToolbarItemId) -> (HWND, bool) {
-    let st = driver.session().shared.state.borrow();
-    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
+    let st = driver.session().shared.shell_state();
+    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
     let field = bar.field(item).expect("a search field");
     (field.edit, field.composing)
 }
@@ -39,8 +39,8 @@ const TINIEST: f32 = 160.0;
 
 /// Whether search item `item`'s field shows, not its button.
 fn is_open(driver: &Win32TestDriver, item: ToolbarItemId) -> bool {
-    let st = driver.session().shared.state.borrow();
-    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
+    let st = driver.session().shared.shell_state();
+    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
     let index = bar.index_of(item).expect("an item");
     bar.layout.slot_of(index)
         == Some(Slot::Search {
@@ -62,8 +62,8 @@ fn type_next(driver: &mut Win32TestDriver, letter: char) {
 
 /// The bar's items by title or prompt.
 fn names(driver: &Win32TestDriver) -> Vec<String> {
-    let st = driver.session().shared.state.borrow();
-    let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
+    let st = driver.session().shared.shell_state();
+    let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
     let names = bar.items.iter().map(|i| match &i.kind {
         ToolbarItemKind::Search { placeholder } => placeholder.clone(),
         _ => i.title.clone(),
@@ -316,8 +316,8 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
 
     // The keyboard on a button stays on it, wherever it goes.
     let slot = {
-        let mut st = driver.session().shared.state.borrow_mut();
-        let bar = st.shell.windows.get_mut(&W.0).and_then(|w| w.bar.as_mut());
+        let mut st = driver.session().shared.shell_state_mut();
+        let bar = st.windows.get_mut(&W.0).and_then(|w| w.bar.as_mut());
         let bar = bar.expect("a command bar");
         bar.focus = Some(Slot::Item(3));
         bar.items[3].id
@@ -327,8 +327,8 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
         vec![button(901, "Back"), search("Search"), button(906, "Next")],
     );
     {
-        let st = driver.session().shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a command bar");
+        let st = driver.session().shared.shell_state();
+        let bar = st.windows[&W.0].bar.as_ref().expect("a command bar");
         assert_eq!(bar.focus, Some(Slot::Item(0)));
         assert_eq!(bar.items[0].id, slot);
     }

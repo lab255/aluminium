@@ -39,13 +39,13 @@
 
 use aluminium_core::protocol::{
     ColorValue, CornerRadii, FillRule, LineCap, LineJoin, LinearGradient, PathCommand, Rect, Rgba,
-    ShapePath, Stroke, WidgetId,
+    ShapePath, Stroke,
 };
 use aluminium_core::theme::{FocusRingBands, Theme};
 
 use super::behind::Behind;
 use super::palette::{resolve, Palette};
-use super::state::{Shared, State, WidgetData};
+use super::state::{Shared, WidgetData};
 use crate::logic::{ring_px, shadow_layers, shadow_ramp};
 
 use windows::core::{Interface, Result};
@@ -71,9 +71,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
+use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetParent, GetWindowLongPtrW, SetLayeredWindowAttributes,
+    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WINDOW_EX_STYLE, WS_CHILD, WS_EX_LAYERED, WS_POPUP,
 };
 use windows_numerics::Vector2 as D2D_POINT_2F;
@@ -1181,37 +1181,6 @@ fn shape_geometry_at(
         }
         sink.Close()?;
         Ok(geometry)
-    }
-}
-
-/// Surface `id`'s shadow, or where it falls, changed: repaint what it
-/// falls on, its parent and the siblings it lies over.
-pub(super) fn repaint_shadow(st: &State, id: u64) {
-    let Some(w) = st.content.widgets.get(&id) else {
-        return;
-    };
-    // SAFETY: plain window-manager calls on live windows.
-    unsafe {
-        if let Ok(parent) = GetParent(w.hwnd) {
-            let _ = InvalidateRect(Some(parent), None, true);
-        }
-        for below in super::behind::siblings_below(st, WidgetId(id)) {
-            if let Some(b) = st.content.widgets.get(&below.0) {
-                let _ = InvalidateRect(Some(b.hwnd), None, false);
-            }
-        }
-    }
-}
-
-/// After a change that moves or reshapes widget `id`'s shadow.
-pub(super) fn shadow_changed(st: &State, id: u64) {
-    if st
-        .content
-        .widgets
-        .get(&id)
-        .is_some_and(|w| w.shadow.is_some())
-    {
-        repaint_shadow(st, id);
     }
 }
 

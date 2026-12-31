@@ -130,9 +130,8 @@ pub(super) fn wake_message() -> u32 {
 /// left in a host's queue.
 pub(super) fn wake_loop(shared: &Shared) {
     let hwnd = shared
-        .state
-        .try_borrow()
-        .map(|st| st.shell.timer_hwnd)
+        .try_state()
+        .map(|st| st.timer_hwnd)
         .unwrap_or_default();
     if !hwnd.0.is_null() {
         // SAFETY: posts a private message to this session's live
@@ -242,7 +241,7 @@ pub(super) unsafe fn class_proc<T: AsRef<Shared>>(
             false => (msg, wparam, lparam),
         };
         // Borrowed for a change: what is behind a dialog cannot be told.
-        let told = match shared.state.try_borrow() {
+        let told = match shared.try_state() {
             Ok(_) => None,
             Err(_) => refuse_untold(&shared.kit, hwnd, msg, wparam, lparam),
         };
@@ -277,7 +276,7 @@ pub(super) fn handle_top_level(
     if msg == super::ui_thread::run_message() {
         return Some(super::ui_thread::run(hwnd, wparam, lparam));
     }
-    let broadcast = shared.state.borrow().shell.broadcast_hwnd;
+    let broadcast = shared.state.borrow().broadcast_hwnd;
     if hwnd == broadcast {
         if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam, lparam) {
             return Some(result);
@@ -384,13 +383,7 @@ pub(super) fn handle_top_level(
             refused.then_some(LRESULT(0))
         }
         WM_CLOSE => {
-            let id = shared
-                .state
-                .borrow()
-                .shell
-                .window_ids
-                .get(&key(hwnd))
-                .copied()?;
+            let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
             // let DefWindowProcW destroy it. Under an alert it is not asked:
             // the close button is as blocked as the rest of the window. A
@@ -462,7 +455,7 @@ pub(super) fn handle_top_level(
         }
         WM_TIMER => {
             let id = wparam.0 as u64;
-            if !shared.timers_held.get() && shared.state.borrow().shell.timers.contains_key(&id) {
+            if !shared.timers_held.get() && shared.state.borrow().timers.contains_key(&id) {
                 dispatch_event(shared, Event::Tick { id });
             }
             Some(LRESULT(0))
@@ -477,13 +470,7 @@ pub(super) fn handle_top_level(
 /// that is hidden is neither remembered nor given the focus: what the user
 /// types would go where nobody sees it.
 fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
-    let id = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(hwnd))
-        .copied()?;
+    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     if loword_w(wparam) == WA_INACTIVE {
         shared.content().active(id, false);
         super::tray::window_deactivated(shared, hwnd);
@@ -492,7 +479,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {
-            if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&id.0) {
+            if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
                 w.last_focus = if is_shown_in(hwnd, focus) {
                     focus
                 } else {
@@ -506,7 +493,6 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     let saved = shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&id.0)
         .map(|w| w.last_focus)?;
@@ -536,13 +522,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
 /// or the app asks (`Focus`), as in the headless reference and AppKit.
 /// Tab from the window focuses the first control (`keyboard.rs`).
 fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
-    if !shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .contains_key(&key(hwnd))
-    {
+    if !shared.state.borrow().window_ids.contains_key(&key(hwnd)) {
         return None; // the message-only timer window
     }
     Some(LRESULT(0))
@@ -550,13 +530,7 @@ fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
 
 /// The window whose top-level handle `hwnd` is.
 fn window_id(shared: &Shared, hwnd: HWND) -> Option<WindowId> {
-    shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(hwnd))
-        .copied()
+    shared.state.borrow().window_ids.get(&key(hwnd)).copied()
 }
 
 /// What the user may do to top-level window `hwnd`, if it is one of
@@ -566,8 +540,8 @@ fn top_level_controls(
     hwnd: HWND,
 ) -> Option<aluminium_core::protocol::WindowControls> {
     let st = shared.state.borrow();
-    let id = st.shell.window_ids.get(&key(hwnd))?;
-    st.shell.windows.get(&id.0).map(|w| w.controls)
+    let id = st.window_ids.get(&key(hwnd))?;
+    st.windows.get(&id.0).map(|w| w.controls)
 }
 
 /// Enforce the window's minimum *content* size (plus frame) during resize.
@@ -577,8 +551,8 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     }
     let (min_w, min_h, dpi, style, controls, bar) = {
         let st = shared.state.borrow();
-        let id = st.shell.window_ids.get(&key(hwnd)).copied()?;
-        let w = st.shell.windows.get(&id.0)?;
+        let id = st.window_ids.get(&key(hwnd)).copied()?;
+        let w = st.windows.get(&id.0)?;
         let bar = super::command_bar::content_top_px(&st, id);
         (w.min_width, w.min_height, w.dpi, w.style, w.controls, bar)
     };
@@ -623,15 +597,9 @@ pub(super) fn on_dpi_changed(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let id = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(hwnd))
-        .copied()?;
+    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     let new_dpi = loword_w(wparam).max(1);
-    if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&id.0) {
+    if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
         w.dpi = new_dpi;
     }
     // Text is measured at the new DPI before anything can lay out: the

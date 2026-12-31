@@ -36,7 +36,7 @@ use aluminium_core::protocol::{
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
     equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
-    Focused, FocusedKey, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Shell,
+    Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Shell,
     Strips, Turn,
 };
 
@@ -242,6 +242,12 @@ impl WinUiContent {
 }
 
 impl Content for WinUiContent {
+    /// A message in the middle of a change meets nothing half changed: nothing
+    /// is borrowed while XAML is called.
+    fn held(&self) -> Held {
+        Held::Free
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         let mut c = offered;
         c.sibling_order = true;

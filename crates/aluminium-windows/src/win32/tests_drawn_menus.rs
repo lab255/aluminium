@@ -1310,7 +1310,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     // hidden one, which tells the core.
     let tops = [
         driver.window_hwnd(W).expect("the window"),
-        driver.session().shared.state.borrow().shell.broadcast_hwnd,
+        driver.session().shared.shell_state().broadcast_hwnd,
     ];
     let announce = || {
         for top in tops {
@@ -1337,8 +1337,8 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     announce();
     let palette = |driver: &Win32TestDriver| {
         let shared = driver.session().shared.clone();
-        let st = shared.state.borrow();
-        st.shell.windows[&W.0].palette
+        let st = shared.shell_state();
+        st.windows[&W.0].palette
     };
     until(&mut driver, "the window is in the contrast theme", |d| {
         palette(d) == Palette::HighContrast
@@ -2154,7 +2154,7 @@ fn a_job_stays_for_its_own_delivery() {
     let shared = driver.session().shared.clone();
     let session = ui_thread::session_ref(&shared);
     let window = driver.window_hwnd(W).unwrap().0 as isize;
-    let elsewhere = shared.state.borrow().shell.broadcast_hwnd.0 as isize;
+    let elsewhere = shared.shell_state().broadcast_hwnd.0 as isize;
     let run = ui_thread::run_message();
     let base = TURNED_AWAY.load(Ordering::SeqCst);
     let (tickets, sent) = (std::sync::mpsc::channel(), Arc::new(Mutex::new(Vec::new())));
