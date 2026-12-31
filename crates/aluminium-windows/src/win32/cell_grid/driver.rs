@@ -148,7 +148,11 @@ impl Win32TestDriver {
             .ok_or_else(|| format!("{id} is not a native cell grid"))
     }
 
-    fn edit_script(&self, id: WidgetId, edit: impl FnOnce(&mut ScriptedIme)) -> Result<(), String> {
+    pub(super) fn edit_script(
+        &self,
+        id: WidgetId,
+        edit: impl FnOnce(&mut ScriptedIme),
+    ) -> Result<(), String> {
         with(&self.session().shared, id, |g| {
             let script = g.ime.script.get_or_insert_with(ScriptedIme::default);
             edit(script);

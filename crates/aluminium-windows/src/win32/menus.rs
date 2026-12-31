@@ -1039,17 +1039,17 @@ pub(super) fn widget_destroyed(shared: &Shared, id: WidgetId) {
     }
 }
 
-/// Widget `id` (or an ancestor) was hidden: a menu on screen for it closes
-/// with `ContextMenuClosed`. (A waiting one is checked when it would open.)
-pub(super) fn widget_hidden(shared: &Shared) {
+/// Something was hidden, or a modal surface came: a menu on screen for a
+/// widget that does not show, or is behind one, closes with
+/// `ContextMenuClosed`. (A waiting one is checked when it would open.)
+pub(super) fn close_out_of_reach(shared: &Shared) {
     let visible = |id: WidgetId| {
-        let hwnd = shared
-            .state
-            .try_borrow()
-            .ok()
-            .and_then(|st| st.widgets.get(&id.0).map(|w| w.hwnd));
-        // SAFETY: plain query on a live window.
-        hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool())
+        shared.state.try_borrow().is_ok_and(|st| {
+            let hwnd = st.widgets.get(&id.0).map(|w| w.hwnd);
+            // SAFETY: plain query on a live window.
+            let shows = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
+            shows && !super::keyboard::behind_modal(&st, id)
+        })
     };
     if let Some(id) = drawn_menu::context_widget(shared).filter(|id| !visible(*id)) {
         drawn_menu::end_context(shared, |i, _| i == id, End::Dismissed);
@@ -1111,7 +1111,8 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         return; // an unknown widget: ignored
     };
     // SAFETY: plain query.
-    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+    let shows = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    if !shows || !super::set_aside::in_reach(shared, hwnd) {
         dispatch_event(shared, Event::ContextMenuClosed { id, opening });
         return;
     }

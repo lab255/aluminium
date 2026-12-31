@@ -247,6 +247,17 @@ impl Page {
         assert!(navigated, "no WebViewNavigated for {name}");
     }
 
+    /// Until the app's policy has been asked about a load of `name`. The
+    /// server can have the request before WebView2 says that it starts; until
+    /// then a post is for the page shown.
+    fn wait_asked(&mut self, name: &str) {
+        let seen = self.seen.clone();
+        let asked = self.driver.pump_until(WAIT, |_| {
+            seen.requests.borrow().iter().any(|r| r.0.ends_with(name))
+        });
+        assert!(asked, "the app was not asked about {name}");
+    }
+
     fn run(&mut self, f: impl FnMut() + 'static) {
         *self.action.borrow_mut() = Some(Box::new(f));
         let button = nth(&self.driver, WidgetKind::Button, 0);
@@ -335,13 +346,61 @@ fn a_wait_for_a_page_that_runs_out_says_how_far_it_had_come() {
     assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
 }
 
-/// The processes of `name` this process started, as the system lists them.
-pub(super) fn children(name: &str) -> Vec<u32> {
+/// The command line of process `id`, if it still runs and may be asked.
+fn command_line(id: u32) -> Option<String> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: HANDLE,
+            class: i32,
+            into: *mut c_void,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    /// `ProcessCommandLineInformation`: a `UNICODE_STRING`, then its text.
+    const COMMAND_LINE: i32 = 60;
+    // More than the longest command line, aligned for the string's pointer.
+    let mut buffer = vec![0u64; 0x11000 / 8];
+    let size = std::mem::size_of_val(&buffer[..]);
+    // SAFETY: the buffer is valid for writes of its size, and the handle is
+    // closed.
+    let status = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let into = buffer.as_mut_ptr().cast();
+        let status = NtQueryInformationProcess(process, COMMAND_LINE, into, size as u32, &mut 0);
+        let _ = CloseHandle(process);
+        status
+    };
+    if status < 0 {
+        return None;
+    }
+    // The string's length in bytes comes first; its text follows the header.
+    let len = (buffer[0] & 0xffff) as usize / 2;
+    let header = 2 * std::mem::size_of::<usize>();
+    // SAFETY: the call wrote the header and `len` units into the buffer.
+    let text = unsafe {
+        let start = buffer.as_ptr().cast::<u8>().add(header).cast::<u16>();
+        std::slice::from_raw_parts(start, len.min((size - header) / 2))
+    };
+    Some(String::from_utf16_lossy(text))
+}
+
+/// The browser processes of this program's web views: those that run on its
+/// user data folder. Not its child processes: on a machine where WebView2
+/// has never run, a browser started again after a crash is started by a
+/// process that has already ended, not by this one.
+fn browsers() -> Vec<u32> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    let folder = String::from_utf16_lossy(&super::web_view::user_data_folder());
+    let folder = folder.trim_end_matches('\0').to_lowercase();
     let mut found = Vec::new();
     // SAFETY: the snapshot is closed below; the entry is valid for writes
     // and says its size.
@@ -355,23 +414,31 @@ pub(super) fn children(name: &str) -> Vec<u32> {
         while more {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
             let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if entry.th32ParentProcessID == std::process::id() && exe.eq_ignore_ascii_case(name) {
+            if exe.eq_ignore_ascii_case("msedgewebview2.exe") {
                 found.push(entry.th32ProcessID);
             }
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
     }
+    // Its helpers (pages, GPU, crash handler) say their `--type`.
+    found.retain(|id| {
+        command_line(*id).is_some_and(|line| {
+            let line = line.to_lowercase();
+            line.contains(&folder) && !line.contains("--type=")
+        })
+    });
     found
 }
 
-/// End the browser processes this process started, as a crash does.
+/// End the browser of this program's web views, as a crash does.
 pub(super) fn end_browser() -> usize {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-    let browsers = children("msedgewebview2.exe");
+    let browsers = browsers();
     for id in &browsers {
-        // SAFETY: a process this one started; the handle is closed.
+        // SAFETY: the browser of this program's own views; the handle is
+        // closed.
         unsafe {
             if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, *id) {
                 let _ = TerminateProcess(process, 1);
@@ -383,7 +450,9 @@ pub(super) fn end_browser() -> usize {
 }
 
 /// WebView2 refuses the controller when its browser exits while it makes
-/// one; the view starts again and loads its page.
+/// one; the view starts again and loads its page. On a machine where
+/// WebView2 has never run it may instead say nothing for over a minute: the
+/// view's own deadline starts it again then.
 #[test]
 fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
     let _serial = serial();
@@ -392,7 +461,7 @@ fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
     }
     // An earlier test's browser may still be exiting.
     let quiet = std::time::Instant::now() + WAIT;
-    while !children("msedgewebview2.exe").is_empty() && std::time::Instant::now() < quiet {
+    while !browsers().is_empty() && std::time::Instant::now() < quiet {
         std::thread::sleep(Duration::from_millis(50));
     }
     let window = Window::new("Web", || WebView::new(|| "about:blank".to_string()).into());
@@ -401,7 +470,7 @@ fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
     let id = nth(&driver, WidgetKind::WebView, 0);
     // WebView2 replaces a browser that dies at once by itself: end each one
     // until it gives up on the controller.
-    let refused = driver.pump_until(WAIT, |d| {
+    let again = driver.pump_until(WAIT, |d| {
         if super::web_view::restarts(&d.session().shared, id) > 0 {
             return true;
         }
@@ -409,7 +478,7 @@ fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
         end_browser();
         false
     });
-    assert!(refused, "WebView2 never refused the controller");
+    assert!(again, "the view was not started again");
     assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
 }
 
@@ -1027,6 +1096,7 @@ fn posts_in_policy_and_during_navigation_wait_for_the_app() {
     p.wait_loaded("/app");
     p.driver.web_navigate(p.id, &other.url("foreign")).unwrap();
     let pending = other.request(&mut p, "foreign");
+    p.wait_asked("/foreign");
     p.post("during");
     assert_eq!(super::web_view::queued(&p.driver.session().shared, p.id), 2);
     assert!(p.received().is_empty());
@@ -1058,6 +1128,7 @@ fn a_fragment_during_a_foreign_navigation_keeps_messages_private() {
     let foreign = other.url("foreign");
     p.driver.web_navigate(id, &foreign).unwrap();
     let pending = other.request(&mut p, "foreign");
+    p.wait_asked("/foreign");
     p.post("during");
     assert_eq!(super::web_view::queued(&p.driver.session().shared, id), 1);
     p.driver

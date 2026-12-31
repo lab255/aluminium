@@ -33,6 +33,7 @@ use aluminium_core::protocol::{
 use super::dispatch::dispatch_event;
 use super::focus::{can_take_focus, focus_owner};
 use super::order::document_children;
+use super::set_aside::Began;
 use super::state::{Shared, State};
 use super::util::key;
 use crate::logic::{
@@ -62,8 +63,8 @@ pub(super) enum KeyRoute {
     /// Handled here: do not process it further.
     Consumed,
     /// Process it as usual, then call [`after_dispatch`] with this key and
-    /// the topmost modal surface shown before it was processed.
-    ThenButtons(Key, Modifiers, Option<WidgetId>),
+    /// the modal surfaces as they were before it was processed.
+    ThenButtons(Key, Modifiers, Before),
     /// The focused input is composing: the key belongs to the input method,
     /// so it goes straight to the control (no dialog navigation, no key
     /// dispatch to the core).
@@ -149,7 +150,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         match focused_key(WidgetKind::TextInput, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
             FocusedKey::ThenContinue => {
-                KeyRoute::ThenButtons(key, modifiers, root_modal(shared, root))
+                KeyRoute::ThenButtons(key, modifiers, Before::now(shared, root))
             }
             FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
         }
@@ -165,14 +166,23 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         let owner = focus_owner(&st, focus);
-        // Focus left on a control behind a modal surface: the control
-        // gets no key at all (not even as a native message).
-        behind_modal = owner.is_some_and(|id| {
-            st.widgets.get(&id.0).is_some_and(|w| {
+        // Behind a modal surface no control gets a key at all (not even as a
+        // native message). With the focus on the window itself
+        // (`set_aside.rs`) the dialog manager would take the arrows and the
+        // letters to the controls there. The system's own go on (Alt+F4).
+        let on_window = || {
+            let window = st.window_ids.get(&super::util::key(root));
+            focus == root
+                && msg.message == WM_KEYDOWN
+                && window.is_some_and(|w| topmost_modal(&st, *w).is_some())
+        };
+        behind_modal = match owner {
+            Some(id) => st.widgets.get(&id.0).is_some_and(|w| {
                 root_matches(&st, w.window, root)
                     && reach(&st, w.window).is_some_and(|r| !r.has(&st, id))
-            })
-        });
+            }),
+            None => on_window(),
+        };
         owner
             .filter(|id| {
                 st.widgets.get(&id.0).is_some_and(|w| {
@@ -190,7 +200,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
     };
     // A handler that shows or closes a modal surface while the key is
     // dispatched owns the key: it goes no further (one key, one owner).
-    let modal_before = root_modal(shared, root);
+    let before = Before::now(shared, root);
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
             dispatch_event(shared, Event::KeyDown { id, key, modifiers });
@@ -199,7 +209,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             }
             // A key the surface's handler consumed goes no further: not a
             // click, key equivalent or button role.
-            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
+            if shared.core.key_consumed() || before.has_changed(shared, root) {
                 return KeyRoute::Consumed;
             }
             // The KeyDown handler ran app code: activate only if the surface
@@ -233,7 +243,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             let usable = shared.state.try_borrow().is_ok_and(|st| {
                 let role = st.widgets.get(&id.0).map(|w| w.button_role);
                 can_take_focus(&st, id)
-                    && (modal_before.is_none() || role != Some(ButtonRole::Destructive))
+                    && (before.modal.is_none() || role != Some(ButtonRole::Destructive))
             });
             if usable {
                 dispatch_event(shared, Event::Clicked { id });
@@ -247,7 +257,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 return route;
             }
             super::cell_grid::keys::to_core(shared, id, key, modifiers);
-            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
+            if shared.core.key_consumed() || before.has_changed(shared, root) {
                 return KeyRoute::Consumed;
             }
             buttons_or_normal(shared, root, key, modifiers)
@@ -303,7 +313,7 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
-            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, modal_before),
+            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, before),
             FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
         },
         None => match buttons_or_normal(shared, root, key, modifiers) {
@@ -330,18 +340,40 @@ fn buttons_or_normal(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modif
 
 /// After a `ThenButtons` key was processed by the focused control: the
 /// buttons step, unless processing it showed or closed a modal surface
-/// (`modal_before` is the topmost one before), which then owns the key.
+/// (since `before`), which then owns the key.
 pub(super) fn after_dispatch(
     shared: &Rc<Shared>,
     root: HWND,
     key: Key,
     modifiers: Modifiers,
-    modal_before: Option<WidgetId>,
+    before: Before,
 ) {
-    if root_modal(shared, root) != modal_before {
+    if before.has_changed(shared, root) {
         return;
     }
     click_matching_button(shared, root, key, modifiers);
+}
+
+/// The modal surfaces of a window as a key came to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Before {
+    /// The topmost one.
+    modal: Option<WidgetId>,
+    began: Began,
+}
+
+impl Before {
+    fn now(shared: &Shared, root: HWND) -> Self {
+        Before {
+            modal: root_modal(shared, root),
+            began: Began::now(shared),
+        }
+    }
+
+    /// Whether one was shown or closed since in window `root`, or both.
+    fn has_changed(self, shared: &Shared, root: HWND) -> bool {
+        root_modal(shared, root) != self.modal || !self.began.goes_on(shared, root)
+    }
 }
 
 /// The topmost modal surface shown in the window whose HWND is `root`.
@@ -525,7 +557,9 @@ fn modals(st: &State, window: WindowId) -> Vec<WidgetId> {
         }
     }
     let mut found = Vec::new();
-    walk(st, NativeParent::Window(window), &mut found);
+    if !st.modals.is_empty() {
+        walk(st, NativeParent::Window(window), &mut found);
+    }
     found
 }
 
@@ -754,7 +788,8 @@ pub(super) fn tab(shared: &Shared, root: HWND, msg: &MSG) -> bool {
             return false;
         }
     }
-    move_on(shared, root, modifiers.contains(Modifiers::SHIFT))
+    // With no stop in the modal the dialog manager would go behind it.
+    move_on(shared, root, modifiers.contains(Modifiers::SHIFT)) || modal.is_some()
 }
 
 /// Move the focus of the window `root` to its next tab stop, or to the one
