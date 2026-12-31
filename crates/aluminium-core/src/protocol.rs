@@ -1479,6 +1479,8 @@ impl Capabilities {
 ///
 /// Added before wave 7 (W7-0, wire 25): `TextArea` takes `TextTabKey`.
 ///
+/// Added in wave 7 (wire 27): `Surface` takes `ModalToolbar`.
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -1756,6 +1758,62 @@ pub enum Prop {
     /// What Tab does in a `TextArea` ([`TextTabKey`]); `MovesFocus` when
     /// never sent. Added in version 25.
     TextTabKey(TextTabKey),
+    /// What the window's toolbar does behind a `Modal` surface
+    /// ([`ModalToolbar`]); `Blocked` when never sent. Only `Surface` takes
+    /// it, and it means nothing on one that is not modal. Added in version
+    /// 27.
+    ModalToolbar(ModalToolbar),
+}
+
+/// What the window's toolbar does while a modal surface is shown
+/// ([`Prop::ModalToolbar`],
+/// [`Dialog::toolbar`](crate::components::shell::Dialog::toolbar),
+/// [`ModalOverlay::toolbar`](crate::view::ModalOverlay::toolbar)). With
+/// several shown, the toolbar is `Active` only if each of them says so.
+///
+/// More may be added, so the wire leaves room: a value this build does not
+/// know reads as `Blocked`, under which nothing runs behind a dialog.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ModalToolbar {
+    /// Nothing in it reacts, and it looks disabled, as under a dialog of the
+    /// system's own. The default.
+    #[default]
+    Blocked,
+    /// Its buttons, toggles and menus take a click, and a press by assistive
+    /// technology. The keyboard stays in the dialog, so a search field takes
+    /// nothing.
+    Active,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Blocked`. Stays last: new variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl ModalToolbar {
+    /// What `shown`, the choice of each modal surface shown in a window,
+    /// comes to; `None` when none is shown.
+    pub fn together(shown: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let strictest = |a, b| if a == Self::Active { b } else { a };
+        let known = |choice| match choice {
+            Self::Active => Self::Active,
+            _ => Self::Blocked,
+        };
+        shown.into_iter().map(known).reduce(strictest)
+    }
+
+    /// Whether a toolbar item (`search`: a search field) takes input, as far
+    /// as the modal surfaces shown go, which come to `over`
+    /// ([`together`](Self::together)).
+    pub fn lets_through(over: Option<Self>, search: bool) -> bool {
+        match over {
+            None => true,
+            Some(Self::Active) => !search,
+            Some(_) => false,
+        }
+    }
 }
 
 /// What Tab does in a multi-line text field ([`Prop::TextTabKey`],

@@ -19,7 +19,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use aluminium_core::protocol::{
-    AccessibilityRange, AccessibilityRole, CornerRadii, Event, PointerMask, Prop, Shadow, WidgetId,
+    AccessibilityRange, AccessibilityRole, CornerRadii, Event, ModalToolbar, PointerMask, Prop,
+    Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -237,6 +238,8 @@ pub(super) struct SurfaceViewIvars {
     /// `Modal`: while this is the window's topmost visible modal surface,
     /// keys stay inside it (`keyboard.rs`).
     modal: Cell<bool>,
+    /// What the toolbar does behind it (`ModalToolbar`).
+    modal_toolbar: Cell<ModalToolbar>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -635,6 +638,7 @@ impl SurfaceView {
             role_border_width: Cell::new(false),
             role_border_color: Cell::new(false),
             modal: Cell::new(false),
+            modal_toolbar: Cell::default(),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -1247,6 +1251,15 @@ impl SurfaceView {
 
     pub(super) fn is_modal(&self) -> bool {
         self.ivars().modal.get()
+    }
+
+    /// `ModalToolbar`.
+    pub(super) fn set_modal_toolbar(&self, toolbar: ModalToolbar) {
+        self.ivars().modal_toolbar.set(toolbar);
+    }
+
+    pub(super) fn modal_toolbar(&self) -> ModalToolbar {
+        self.ivars().modal_toolbar.get()
     }
 
     /// The label set on the surface (`AccessibilityLabel`), without the
