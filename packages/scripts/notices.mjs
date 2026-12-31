@@ -22,6 +22,12 @@ const TEXT_OF = [
   [/^serde-reflection$/, 'serde-reflection.txt'],
   [/^(webkit6|javascriptcore6)(-sys)?$/, 'webkit6.txt'],
   [/^webview2-com(-sys)?$/, 'webview2-com.txt'],
+  // These are in `alu` only.
+  [/^oxc([_-](?!browserslist).*)?$/, 'oxc.txt'],
+  [/^oxc-browserslist$/, 'oxc-browserslist.txt'],
+  [/^rquickjs(-.*)?$/, 'rquickjs.txt'],
+  [/^(base64-simd|vsimd)$/, 'simd.txt'],
+  [/^json-escape-simd$/, 'json-escape-simd.txt'],
 ];
 
 /**
@@ -47,9 +53,10 @@ const NOT_LINKED = {
   'rquickjs-sys': ['vendor/wasi-libc/lib/libc.a'], // for wasm32-unknown-unknown (its build.rs)
 };
 
-/** The source of another project in a crate's, with a licence text of its own below the crate's directory. */
+/** The source of another project in a crate's: its name, and its text in the crate or in licenses/. */
 const WITHIN = {
-  'rquickjs-sys': ['QuickJS-ng (MIT)', 'quickjs/LICENSE'], // in `alu`
+  'rquickjs-sys': ['QuickJS-ng (MIT)', (dir) => join(dir, 'quickjs/LICENSE')], // in `alu`
+  'json-escape-simd': ['sonic-rs, in json-escape-simd (Apache-2.0)', () => join(root, 'packages/scripts/licenses/sonic-rs.txt')], // in `alu`
 };
 
 /** The compiled libraries below `dir`. */
@@ -170,7 +177,7 @@ export function notices(crate, triple) {
     for (const text of found) byText.set(text, [...(byText.get(text) ?? []), `${id} (${p.license ?? 'see below'})`]);
     if (WITHIN[p.name]) {
       const [name, file] = WITHIN[p.name];
-      byText.set(read(join(dir, file)), [name]);
+      byText.set(read(file(dir)), [name]);
     }
     const more = bundled(p.name, dir, triple);
     for (const text of more?.texts ?? []) byText.set(text, [more.name]);

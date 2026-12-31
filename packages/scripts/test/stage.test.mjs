@@ -167,6 +167,10 @@ test('the notices of a Windows library have those of the WebView2 loader, and on
   assert.match(noticesFault(mac, 'win32'), /without webview2-sdk-LICENSE/);
 });
 
+test('the notices of alu are whole, with QuickJS', () => {
+  assert.match(notices('alu', 'x86_64-pc-windows-msvc'), /QuickJS-ng \(MIT\)\n\nThe MIT License/);
+});
+
 test('a compiled library that nobody has looked at stops the notices', () => {
   const dir = mkdtempSync(join(tmpdir(), 'alu-stage-'));
   checkouts.push(dir);
