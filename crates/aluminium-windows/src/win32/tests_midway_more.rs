@@ -16,6 +16,7 @@ use aluminium_core::protocol::{
 };
 
 use super::driver_front::bring_to_front;
+use super::state::Shared;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
 use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
@@ -44,6 +45,41 @@ fn told_of(id: WidgetId, mut events: Vec<Event>) -> Vec<PointerPhase> {
     ending(&events)
 }
 
+/// The middle of the scroll indicator of grid `id`, whose window is `hwnd`.
+fn on_thumb(shared: &Shared, id: WidgetId, hwnd: HWND) -> (i32, i32) {
+    let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(shared, id));
+    let thumb = super::cell_grid::read(shared, id, |g| g.bar.thumb(g.extent(), &track));
+    let thumb = thumb.flatten().expect("a scroll indicator");
+    let (x, y) = (thumb.x + thumb.width / 2.0, thumb.y + thumb.height / 2.0);
+    (x as i32, y as i32)
+}
+
+/// A press sent to the scroll indicator of a grid that a dialog is over holds
+/// nothing.
+#[test]
+fn a_press_on_a_grids_indicator_behind_the_dialog_holds_nothing() {
+    let _serial = serial();
+    let handle = CellGridHandle::new();
+    let shows = handle.clone();
+    let mut on = midway(move || grid(&shows).height(120.0).into());
+    let mut line = 0;
+    handle.update(|f| super::cell_grid::tests::write_lines(f, &mut line, 300));
+    on.driver.run_for(Duration::from_millis(100));
+    let id = nth(&on.driver, WidgetKind::CellGrid, 0);
+    let hwnd = on.driver.hwnd(id).unwrap();
+    let shared = on.driver.session().shared.clone();
+    let (x, y) = on_thumb(&shared, id, hwnd);
+    for covered in [false, true] {
+        if covered {
+            on.open();
+        }
+        send(hwnd, WM_LBUTTONDOWN, 1, at(x, y));
+        let held = if covered { HWND::default() } else { hwnd };
+        assert_eq!(capture(), held, "covered {covered}");
+        send(hwnd, WM_LBUTTONUP, 0, at(x, y));
+    }
+}
+
 /// Another button pressed and let go while a grid's content or its scroll
 /// indicator is dragged ends nothing.
 #[test]
@@ -64,14 +100,7 @@ fn another_button_ends_no_drag_of_a_grid() {
         let shared = on.driver.session().shared.clone();
         let (x, y) = match bar {
             false => (20, 10),
-            true => {
-                let track = super::cell_grid::track(hwnd, super::cell_grid::dpi(&shared, id));
-                let thumb =
-                    super::cell_grid::read(&shared, id, |g| g.bar.thumb(g.extent(), &track));
-                let thumb = thumb.flatten().expect("a scroll indicator");
-                let (x, y) = (thumb.x + thumb.width / 2.0, thumb.y + thumb.height / 2.0);
-                (x as i32, y as i32)
-            }
+            true => on_thumb(&shared, id, hwnd),
         };
         let value = || super::cell_grid::read(&shared, id, |g| g.value).unwrap();
         on.driver.take_events();
@@ -275,8 +304,8 @@ fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
         super::dispatch::pump(&shared);
         on.driver.run_for(Duration::from_millis(50));
         assert_eq!(closed.get(), 1, "the slider told its value");
-        assert!(on.modals_are_gone());
         assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");
+        assert!(on.modals_are_gone());
     }
 }
 
