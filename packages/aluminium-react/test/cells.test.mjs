@@ -1,5 +1,5 @@
 // `CellGrid`: a program writes in it through its ref, so a frame costs no render.
-import { assert, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
+import { assert, growth, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
 
 const at = (props = {}, more = '') => open(`cells.mjs?props=${encodeURIComponent(JSON.stringify(props))}${more}`);
 const cells = (s) => s.command({ cmd: 'cells' });
@@ -390,10 +390,9 @@ test('4,800 grids that come and go, and 160,000 writes in 1,600 frames, keep not
   for (let i = 0; i < ROUNDS; i++) heaps.push(await round());
   assert.deepEqual(await s.app('held'), held);
   assert.equal(widgets(s).length, count);
-  // JavaScriptCore's goes up and down by a megabyte: what is kept is in the lowest too.
-  const [first, last] = [heaps.slice(0, ROUNDS / 2), heaps.slice(ROUNDS / 2)].map((half) => Math.min(...half));
-  const grown = (last - first) / (GRIDS * ROUNDS / 2);
-  console.log(`     the heap grew by ${grown.toFixed(0)} bytes for a grid (${heaps.map((h) => (h / 1e6).toFixed(1)).join(', ')} MB)`);
+  // JavaScriptCore's goes up and down by a megabyte, in one round or another.
+  const grown = growth(heaps) / GRIDS;
+  console.log(`     the heap grew by ${grown.toFixed(0)} bytes for a grid in the median round (${heaps.map((h) => (h / 1e6).toFixed(1)).join(', ')} MB)`);
   assert.ok(grown < 500, `${grown} bytes`);
   await sound(s);
 });
