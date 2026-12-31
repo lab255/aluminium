@@ -36,8 +36,8 @@ class Cells {
     this.now = () => this.version;
   }
   /** The view for the row `entry`, which came on screen. The core also asks when
-   *  the row's text changed, and before it releases what the row had: that is made
-   *  anew then, of the same components. */
+   *  it gives the row another cell, as when all rows are sent again, and before it
+   *  releases what the row had: that is made anew then, of the same components. */
   show(entry, id) {
     let cell = this.shown.get(id);
     if (cell === undefined) {
