@@ -4,6 +4,13 @@
   "private": true,
   "description": "The C ABI library for bun:ffi of @aluminium/bun for linux-arm64-gnu (aarch64-unknown-linux-gnu)",
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-bun/npm/linux-arm64-gnu"
+  },
   "os": [
     "linux"
   ],
@@ -15,6 +22,9 @@
   ],
   "main": "libaluminium_capi.so",
   "files": [
-    "libaluminium_capi.so"
+    "libaluminium_capi.so",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt"
   ]
 }

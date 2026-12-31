@@ -4,7 +4,7 @@
 // ALUMINIUM_NODE_ADDON to load a specific file. Works on the main thread
 // and in workers (the addon is context-aware).
 
-import { findNativeLibrary } from './host.js';
+import { findNativeLibrary, loadFailure } from './host.js';
 
 let addon = null;
 
@@ -19,7 +19,11 @@ export function loadNative() {
     packageUrl: import.meta.url,
   });
   const module = { exports: {} };
-  process.dlopen(module, path);
+  try {
+    process.dlopen(module, path);
+  } catch (e) {
+    throw loadFailure(e, path);
+  }
   addon = module.exports;
   return addon;
 }

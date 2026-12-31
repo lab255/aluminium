@@ -11,10 +11,10 @@
 // worker, given `dev.handle`, that calls `devClient(handle)`.
 
 import { loadNative } from './native.js';
+import { devShared } from './host.js';
 
-// The code the hosts share, from the `aluminium` package: installed, or the
-// sibling directory in the repository.
-const shared = await import('aluminium/host/dev-mode.js').catch(() => import('../aluminium-ts/host/dev-mode.js'));
+// The code the hosts share, from the `aluminium` package.
+const shared = await devShared();
 
 const native = {
   create(options) {

@@ -4,6 +4,13 @@
   "private": true,
   "description": "The C ABI library for bun:ffi of @aluminium/bun for darwin-x64 (x86_64-apple-darwin)",
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-bun/npm/darwin-x64"
+  },
   "os": [
     "darwin"
   ],
@@ -12,6 +19,9 @@
   ],
   "main": "libaluminium_capi.dylib",
   "files": [
-    "libaluminium_capi.dylib"
+    "libaluminium_capi.dylib",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt"
   ]
 }
