@@ -311,9 +311,10 @@ impl Browser {
     }
     fn finish(&mut self) {
         self.wait();
+        let ends = self.log.ends.take();
         assert!(
-            matches!(self.log.ends.take().as_slice(), [State::Finished { .. }]),
-            "download failed"
+            matches!(ends.as_slice(), [State::Finished { .. }]),
+            "download failed: {ends:?}"
         );
         assert!(!self.driver.last_download_stage().unwrap().exists());
         assert_eq!(fs::read(&self.target).unwrap(), b"abc");
@@ -466,14 +467,18 @@ pub(super) fn destinations() {
     assert!(!stage.exists());
 }
 pub(super) fn panel_replace() {
-    let mut b = browser(false);
-    fs::write(&b.target, "old").unwrap();
-    b.log.ask.set(true);
-    b.driver
-        .respond_to_next_file_dialog(Some(vec![b.target.clone()]))
-        .unwrap();
-    b.js(BLOB);
-    b.finish();
+    // Each in a folder of its own: the next panel is still in the last one's
+    // when it comes up.
+    for _ in 0..3 {
+        let mut b = browser(false);
+        fs::write(&b.target, "old").unwrap();
+        b.log.ask.set(true);
+        b.driver
+            .respond_to_next_file_dialog(Some(vec![b.target.clone()]))
+            .unwrap();
+        b.js(BLOB);
+        b.finish();
+    }
 }
 
 pub(super) fn full_disk() {
