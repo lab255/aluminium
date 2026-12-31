@@ -252,9 +252,17 @@ More node events, with the `EventMask` bit that asks for each:
 **Views in rows.** A record of a `Table`'s cell (`view`) or of a `List`'s
 row (`accessory`) may name a cell factory, a `CallbackId`. When the row is
 built, `CellsWanted` names the cell and that factory; the client builds the
-view and answers with `AttachCell`. The cell belongs to the record: sorting
-keeps it, and a new record, also one that is equal, has a new one. The view
-is disposed with its `CellsReleased`, and at once if it comes after that.
+view and answers with `AttachCell`. It is told nothing of the row, neither its
+key nor its record: **a factory names one view of one row**. The cell belongs
+to the row's record, and sorting keeps it. An edit of `rows` that sets a row
+(`set`) to a record with the same key and the same factory keeps the cell too,
+and the client is asked nothing: the same key and the same factory mean the
+same view, with the controls in it and what is typed there. A client whose view
+is to be another one names another factory, and one whose view shows something
+of the row brings that up to date itself. Every other new record has a new
+cell, also one that is equal: rows sent whole (`items`), a row put in by a
+splice, and a record under another `subject`. The view is disposed with its
+`CellsReleased`, and at once if it comes after that.
 
 **Paths.** `FileDialog`'s paths cross as `NativePath`, never lossily: a
 path that is valid Unicode is `Utf8(string)` on every platform, and one
