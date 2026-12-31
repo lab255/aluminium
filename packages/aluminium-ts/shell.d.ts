@@ -175,6 +175,12 @@ export interface DialogOptions {
    * the user a way out. Default: `'outsideOrEscape'`.
    */
   dismissal?: 'outsideOrEscape' | 'escapeOnly' | 'explicit';
+  /**
+   * What the window's toolbar does meanwhile. With `'active'` its buttons and
+   * menus work; its search fields do not, as the keyboard stays in the
+   * dialog. Default: `'blocked'`, nothing in it reacts.
+   */
+  toolbar?: 'blocked' | 'active';
   window?: WindowHandle;
 }
 
