@@ -88,7 +88,7 @@ pub(super) struct Covered {
 
 /// A window with a field of `kind`, which has "a kept text" and the focus, a
 /// button, and a command bar.
-fn covered_app(kind: WidgetKind) -> (App, impl FnOnce(Win32TestDriver) -> Covered) {
+pub(super) fn covered_app(kind: WidgetKind) -> (App, impl FnOnce(Win32TestDriver) -> Covered) {
     let (value, enabled) = (signal("a kept text".to_string()), signal(true));
     let heard: Rc<RefCell<Vec<bool>>> = Rc::default();
     let orders = Orders::default();
@@ -249,7 +249,7 @@ impl Covered {
         (both & 0xffff, both >> 16)
     }
 
-    fn select(&self, from: usize, to: usize) {
+    pub fn select(&self, from: usize, to: usize) {
         send(self.hwnd(), EM_SETSEL, from, to as isize);
     }
 
@@ -258,7 +258,7 @@ impl Covered {
     }
 
     /// The field has heard of a composition.
-    fn composes(&mut self) {
+    pub fn composes(&mut self) {
         let field = self.field;
         super::tests_drawn_menus::until(&mut self.driver, "a composition", |driver| {
             composing(driver, field)

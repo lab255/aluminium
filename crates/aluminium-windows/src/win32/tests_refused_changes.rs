@@ -32,19 +32,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_HSCROLL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PASTE, WM_SETTEXT,
 };
 
-fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+pub(super) fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: a message to a live window of this thread; what it points at
     // outlives the call.
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
 }
 
-fn send_text(hwnd: HWND, msg: u32, wparam: usize, text: &str) -> isize {
+pub(super) fn send_text(hwnd: HWND, msg: u32, wparam: usize, text: &str) -> isize {
     let text = HSTRING::from(text);
     send(hwnd, msg, wparam, text.as_ptr() as isize)
 }
 
 /// The UI Automation element of `hwnd`, or the first in it named `name`.
-fn element(hwnd: HWND, name: Option<&str>) -> IUIAutomationElement {
+pub(super) fn element(hwnd: HWND, name: Option<&str>) -> IUIAutomationElement {
     // SAFETY: COM on this thread, which the driver initialized; plain calls on
     // live objects.
     unsafe {
@@ -59,14 +59,14 @@ fn element(hwnd: HWND, name: Option<&str>) -> IUIAutomationElement {
     }
 }
 
-fn pattern<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> T {
+pub(super) fn pattern<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> T {
     // SAFETY: a plain call on a live object.
     unsafe { element.GetCurrentPatternAs(id) }.expect("the pattern")
 }
 
 /// What `driver` has told the app since it was last asked, but for the focus,
 /// the pointer and the time.
-fn changes(driver: &mut Win32TestDriver) -> Vec<Event> {
+pub(super) fn changes(driver: &mut Win32TestDriver) -> Vec<Event> {
     driver.run_for(Duration::from_millis(100));
     let mut events = driver.take_events();
     events.retain(|e| {

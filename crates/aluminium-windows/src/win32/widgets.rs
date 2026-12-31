@@ -714,10 +714,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Checked(checked) => {
             if matches!(kind, K::Checkbox | K::Switch) {
                 let value = if checked { BST_CHECKED } else { BST_UNCHECKED };
-                // SAFETY: BM_SETCHECK does not raise BN_CLICKED (no echo).
-                unsafe {
-                    SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(value.0 as usize)), None);
-                }
+                set_silently(shared, hwnd, BM_SETCHECK, value.0 as usize, 0);
             }
         }
         Prop::Value(value) => {
@@ -1013,7 +1010,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     r.selected = sel;
                     (sel, r.buttons.clone())
                 };
-                check_radio_rows(&picked.1, picked.0);
+                check_radio_rows(shared, &picked.1, picked.0);
             }
             _ => {}
         },
@@ -1357,15 +1354,20 @@ pub(super) fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
     shared.suppress.set(shared.suppress.get() - 1);
 }
 
-/// Choose item `index` of combo box `hwnd` for the app, which may while the
-/// user may not (`clipping.rs`).
-pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
+/// Set the state of control `hwnd` for the app, which may while the user may
+/// not, and does not hear of it (`outside.rs`).
+pub(super) fn set_silently(shared: &Shared, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) {
     shared.suppress.set(shared.suppress.get() + 1);
-    // SAFETY: a plain message to a live combobox.
+    // SAFETY: a plain message to a live control.
     unsafe {
-        SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(index)), None);
+        SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam)));
     }
     shared.suppress.set(shared.suppress.get() - 1);
+}
+
+/// Choose item `index` of combo box `hwnd` for the app.
+pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
+    set_silently(shared, hwnd, CB_SETCURSEL, index, 0);
 }
 
 /// Programmatic text set on an EDIT that keeps the caret and selection
@@ -1701,10 +1703,7 @@ pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
         };
         (w.hwnd, slider_tick(w.value, w.min, w.max) as isize)
     };
-    // SAFETY: TBM_SETPOS does not raise WM_HSCROLL (no echo).
-    unsafe {
-        SendMessageW(hwnd, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(tick)));
-    }
+    set_silently(shared, hwnd, TBM_SETPOS, 1, tick);
 }
 
 /// Push the stored progress value to the bar as a tick position. A no-op in
@@ -1881,7 +1880,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
         }
         buttons.push(button);
     }
-    check_radio_rows(&buttons, selected);
+    check_radio_rows(shared, &buttons, selected);
     if let Some(r) = shared
         .state
         .borrow_mut()
@@ -1992,13 +1991,13 @@ pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
 /// enters the group at its selection and the arrow keys move within it, as
 /// in a dialog. BM_SETCHECK raises no BN_CLICKED, so the core never sees an
 /// echo.
-pub(super) fn check_radio_rows(buttons: &[HWND], selected: usize) {
+pub(super) fn check_radio_rows(shared: &Shared, buttons: &[HWND], selected: usize) {
     for (i, button) in buttons.iter().enumerate() {
         let on = i == selected;
         let check = if on { BST_CHECKED } else { BST_UNCHECKED };
-        // SAFETY: rows are live; neither call raises a notification.
+        set_silently(shared, *button, BM_SETCHECK, check.0 as usize, 0);
+        // SAFETY: rows are live; this raises no notification.
         unsafe {
-            SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
             let style = GetWindowLongPtrW(*button, GWL_STYLE);
             let tab = WS_TABSTOP.0 as isize;
             let with_tab = if on { style | tab } else { style & !tab };

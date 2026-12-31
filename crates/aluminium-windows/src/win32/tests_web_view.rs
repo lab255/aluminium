@@ -990,7 +990,7 @@ fn messages_wait_across_sign_in() {
 }
 
 #[test]
-fn the_page_can_save_until_commit() {
+pub(super) fn the_page_can_save_until_commit() {
     let _serial = serial();
     if runtime() {
         bridge_tests::leaving(&mut open(None));

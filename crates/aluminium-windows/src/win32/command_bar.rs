@@ -3405,6 +3405,23 @@ unsafe extern "system" fn field_proc(
             _ if super::subclass::writes(msg) && super::subclass::refuses_edit(shared, hwnd) => {
                 LRESULT(0)
             }
+            // The same, let through (`outside.rs`).
+            WM_SETTEXT if shared.suppress.get() == 0 => {
+                let mut composing = false;
+                set_field_ime(shared, window, hwnd, |f| {
+                    composing = std::mem::replace(&mut f.composing, false);
+                });
+                // SAFETY: the message's own parameter.
+                unsafe { super::outside::write(shared, hwnd, lparam, false, composing) };
+                if composing {
+                    // It ended with this text, which the user chose.
+                    set_field_ime(shared, window, hwnd, |f| {
+                        (f.composing, f.ime_result) = (true, true);
+                    });
+                    end_field_composition(shared, window, hwnd);
+                }
+                LRESULT(1)
+            }
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN

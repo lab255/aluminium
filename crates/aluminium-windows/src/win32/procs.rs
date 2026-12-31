@@ -773,7 +773,7 @@ fn refuse_change(shared: &Shared, control: HWND, id: WidgetId, kind: WidgetKind)
             WidgetKind::Checkbox | WidgetKind::Switch => {
                 let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
                 let other = usize::from(checked != BST_CHECKED.0 as usize);
-                SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
+                super::widgets::set_silently(shared, control, BM_SETCHECK, other, 0);
             }
             WidgetKind::Select => {
                 let state = shared.state.borrow();
@@ -815,7 +815,7 @@ pub(super) fn handle_group_message(
             };
             // Owner-managed selection: reflect the pick explicitly, then
             // report it.
-            check_radio_rows(&buttons, index);
+            check_radio_rows(shared, &buttons, index);
             dispatch_event(shared, Event::SelectionChanged { id, index });
             Some(LRESULT(0))
         }
@@ -1284,7 +1284,10 @@ pub(super) fn control_message(
                     // programmatic selection paths) raises no CBN_SELCHANGE.
                     // SAFETY: control is a live combobox.
                     let index = unsafe { SendMessageW(control, CB_GETCURSEL, None, None) }.0;
-                    if index >= 0 {
+                    // Told already, when what set it told of it too
+                    // (`outside.rs`).
+                    let was = (shared.state.borrow().widgets.get(&id.0)).map(|w| w.selection);
+                    if index >= 0 && was != Some(index) {
                         note_selection(shared, id);
                         let index = index as usize;
                         dispatch_event(shared, Event::SelectionChanged { id, index });
@@ -1361,6 +1364,12 @@ pub(super) fn control_message(
                     value,
                     step,
                 ));
+            }
+            // Where it was: TB_ENDTRACK follows every change, and what sets
+            // the position from outside may tell of it itself (`outside.rs`).
+            let ticks = |value| super::widgets::slider_tick(value, min, max);
+            if ticks(value) == ticks(was) {
+                return Some(LRESULT(0));
             }
             // The stored value must track the drag: a later Range re-send
             // recomputes the tick from it, and the SetProp(Value) echo only
