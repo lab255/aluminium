@@ -74,6 +74,11 @@ async function inDevMode(files, use, { without = [], entry = 'app.tsx', options 
         session.command(command);
         return session.settle();
       },
+      /** Wait until the app has said `n` things: they come over a channel. A little longer, for one too many. */
+      async said(n) {
+        for (const end = Date.now() + 5000; log.length < n; await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, `${n} of ${log.join()}`);
+        await new Promise((r) => setTimeout(r, 20));
+      },
       texts: () => texts(session),
       async until(what) {
         for (const end = Date.now() + 5000; !this.texts().includes(what); await new Promise((r) => setTimeout(r, 5))) {
@@ -254,6 +259,7 @@ test('all effects run again: the old clean-up first, which may do what it could 
   inDevMode({ 'app.tsx': EFFECTS }, async (app) => {
     await app.until('ticks');
     await app.save({ 'app.tsx': EFFECTS.replaceAll(' 1\'', " 2'").replace("'ticks'", "'goes on'") });
+    await app.said(3);
     assert.deepEqual(app.log, ['on 1', 'off 1', 'on 2']);
     assert.match(app.session.command({ cmd: 'dump' }).windows[0].title, /^by the clean-up/);
     await app.until('goes on');
@@ -390,24 +396,29 @@ run({ title: 'B', key: 'b' }, <Count name="b" />);
 
 test('each of several windows goes on, and what it is given changes with its code', () =>
   inDevMode({ 'app.tsx': WINDOWS }, async (app) => {
+    /** What the effects said since the last time. */
+    const effects = async (...names) => {
+      await app.said(names.length);
+      assert.deepEqual(app.log.splice(0).sort(), names.map((name) => `effect of ${name}`));
+    };
+    await effects('a', 'b');
     for (const label of ['a 0', 'b 0', 'b 1']) await app.do(click(label));
-    app.log.length = 0;
     // The new code needs the new prop: it never gets the old ones.
     const text = WINDOWS.replaceAll('name=', 'names={[1]} name=').replace('({ name })', '({ name, names })').replace('{\\`\\${name} ', '{\\`').replace('label={`${name} ${n}`}', 'label={`${name.repeat(names.length)}: ${n}`}');
     assert.notEqual(text, WINDOWS);
     let result = await app.save({ 'app.tsx': text });
     assert.deepEqual(result.runtimeErrors, []);
     assert.deepEqual(app.texts().filter((t) => /^[ab]:/.test(t)).sort(), ['a: 1', 'b: 2']);
-    assert.deepEqual(app.log, ['effect of a', 'effect of b']);
+    await effects('a', 'b');
     // Other hooks, in both.
     result = await app.save({ 'app.tsx': text.replace("useState(0);", "useState(0);\n  useState('more');") });
     assert.deepEqual([result.runtimeErrors, result.lost.remounted], [[], ['<Count>']]);
     assert.deepEqual(app.texts().filter((t) => /^[ab]:/.test(t)).sort(), ['a: 0', 'b: 0']);
+    await effects('a', 'b');
     // One goes, another comes.
-    app.log.length = 0;
     await app.save({ 'app.tsx': text.replace("useState(0);", "useState(0);\n  useState('more');").replaceAll("'B'", "'C'").replaceAll("'b'", "'c'").replace('name="b"', 'name="c"') });
     assert.deepEqual(app.texts().filter((t) => /^[abc]:/.test(t)).sort(), ['a: 0', 'c: 0']);
-    assert.deepEqual(app.log.sort(), ['effect of a', 'effect of c']);
+    await effects('a', 'c');
   }));
 
 /** An app's own `sleep`, and what a component starts once and keeps in its module, or in `keep`. */
@@ -503,13 +514,15 @@ test('a version whose rows throw is refused: the first ones of a list and of a t
       assert.match(errors[0].message, message);
       assert.deepEqual([app.ids(), app.texts()], before, from);
     };
-    await refused('<Button label={`do', '<Button lable={`do', /has no prop 'lable'/);
-    await refused('title: `row ${i.id}`', 'name: `row ${i.id}`', /expected text, or an object with a 'title'/);
+    await refused('<Button label={`do', '<Button lable={`do', /has no prop 'lable'.* \(in a row of a <List> or <Table>/);
+    await refused('title: `row ${i.id}`', 'name: `row ${i.id}`', /expected text, or an object with a 'title'.* \(in a row of/);
     await refused('`row ${i.id}`', 'i.no.id', /undefined/);
     await refused('=> `cell ${i.id}`', '=> i.no.id', /undefined/);
-    await refused('<Text>{`view', '<Text color="nothing">{`view', /unknown colour/);
+    await refused('<Text>{`view', '<Text color="nothing">{`view', /unknown colour.* \(in a row of/);
     // As it is sorted at first: the last items are the first rows.
-    await refused('=> `cell ${i.id}`', "=> { if (i.id === 39) throw new Error('the first row'); return ''; }", /the first row/);
+    await refused('=> `cell ${i.id}`', "=> { if (i.id === 39) throw new Error('the first row'); return ''; }", /the first row \(in a row of/);
+    // An error beside the rows does not say so.
+    await refused('label={`n', 'lable={`n', /has no prop 'lable'(?!.*in a row of)/);
     // One further down says so, and the others are shown.
     const result = await app.save({ 'app.tsx': ROWS.replace('({ title: `row', "({ ...(i.id === 30 && i.no.id), title: `row") });
     assert.equal(result.runtimeErrors.length, 1);
@@ -517,6 +530,85 @@ test('a version whose rows throw is refused: the first ones of a list and of a t
     // It comes back, and what was tried out has left nothing.
     await app.save({ 'app.tsx': ROWS });
     assert.deepEqual([app.ids().length, app.texts().sort()], [before[0].length, before[1].sort()]);
+  }));
+
+/** The running version listens to a kept store that the new one writes as it renders:
+ *  React renders and commits that in the same go. */
+const WRITES = (version, { list, writes = false, fails = false }) => `import { useEffect, useState } from 'react';
+import { create } from 'zustand';
+import { keep } from '@able.online/aluminium';
+import { Button, List, run, Table, Text, useWindow, VStack } from '@able.online/aluminium-react';
+
+const useOpened = keep('opened', () => create(() => ({ n: 0 })));
+const add = () => useOpened.setState({ n: useOpened.getState().n + 1 });
+const items = [{ id: 1 }, { id: 2 }];
+const WRITES = ${writes}; // not in the hook: another first value is another hook
+const Row = ({ id }) => { const [n, setN] = useState(0); return <Button label={\`row \${id}: \${n}\`} onInvoke={() => setN(n + 1)} />; };
+function App() {
+  const n = useOpened((s) => s.n);
+  const win = useWindow();
+  useState(() => { if (WRITES) add(); });
+  useEffect(() => { win.setTitle(\`${version} opened \${n}\`); }, [n]);
+  if (${fails}) throw new Error('no');
+  return (
+    <VStack>
+      <Text>{\`${version}: \${n}\`}</Text>
+      <Button label="add" onInvoke={add} />
+      ${list === 'List'
+        ? '<List items={items} rowKey={(i) => i.id} height={200} row={(i) => ({ title: `item ${i.id} of ${n}` })} accessory={(i) => <Row id={i.id} />} />'
+        : "<Table items={items} rowKey={(i) => i.id} height={200} columns={[{ id: 'a', title: 'A', cell: (i) => `item ${i.id} of ${n}` }, { id: 'b', title: 'B', view: (i) => <Row id={i.id} /> }]} />"}
+    </VStack>
+  );
+}
+run({ title: 'Writes', width: 500, height: 500 }, <App />);
+`;
+
+for (const list of ['List', 'Table']) {
+  test(`the ${list} of the running version is its own while another is tried out, and so is what its effects ask for`, () =>
+    inDevMode({ 'app.jsx': WRITES('one', { list }) }, async (app) => {
+      const title = () => app.session.command({ cmd: 'dump' }).windows[0].title;
+      await app.do(click('row 1: 0'));
+      await app.do(click('add'));
+      const before = [app.ids(), app.texts()];
+      await app.save({ 'app.jsx': WRITES('two', { list, writes: true, fails: true }) }, { outcome: 'failed' });
+      // The store is kept, so what was written is there. All else is as it was.
+      const n = Number(/^one: (\d+)$/.exec(app.texts().find((t) => t?.startsWith('one: ')))[1]);
+      assert.ok(n > 1, `${n}`);
+      assert.deepEqual([app.ids(), app.texts()], [before[0], before[1].map((t) => t?.replace('one: 1', `one: ${n}`).replace(' of 1', ` of ${n}`))]);
+      assert.equal(title(), `one opened ${n} — dev — error`);
+      // One that is shown takes it all over.
+      await app.save({ 'app.jsx': WRITES('three', { list, writes: true }) });
+      assert.ok(app.texts().includes('row 1: 1'), app.texts().join());
+      assert.match(title(), /^three opened \d+ — dev$/);
+    }, { entry: 'app.jsx' }));
+}
+
+/** The handle of the running version, and a function of its, for whoever finds them. */
+const TAKES = `import { useEffect, useState } from 'react';
+import { keep } from '@able.online/aluminium';
+import { run, Text, useWindow } from '@able.online/aluminium-react';
+
+const shared: { title?: (title: string) => void; win?: ReturnType<typeof useWindow> } = keep('shared', () => ({}));
+function App() {
+  const win = useWindow();
+  // takes
+  useEffect(() => {
+    shared.win = win;
+    shared.title = (title) => win.setTitle(title);
+    win.setTitle('mine');
+  }, []);
+  return <Text>one</Text>;
+}
+run({ title: 'Takes' }, <App />);
+`;
+
+test('what a new version asks for as it renders is not shown, whoever\'s handle or function it finds', () =>
+  inDevMode({ 'app.tsx': TAKES }, async (app) => {
+    for (const call of ["shared.win!.setTitle('taken')", "shared.title!('taken')", "useState(() => shared.title!('taken'))"]) {
+      await app.edit('app.tsx', '// takes', `${call}; throw new Error('no');`, { outcome: 'failed' });
+      assert.equal(app.session.command({ cmd: 'dump' }).windows[0].title, 'mine — dev — error', call);
+      await app.save({ 'app.tsx': TAKES });
+    }
   }));
 
 /** The effect is due when the new version is tried out: that waits for the commit
@@ -534,8 +626,9 @@ function App() {
   });
   useEffect(() => {
     due.ran = n;
-    win.setTitle(\`n \${n}\`);
   });
+  // Bound: no code of the app is on the stack that tells whose it is.
+  useEffect(win.setTitle.bind(win, \`n \${n}\`));
   return <Text>{\`shows \${n}\`}</Text>;
 }
 run({ title: 'n 0' }, <App />);
@@ -556,6 +649,7 @@ console.log(\`tried with \${due.ran}\`);
       const app2 = fails ? DUE.replace('  const win', "  if (n === 0) throw new Error('no');\n  const win") : DUE;
       await app.save({ 'app.tsx': `${next}${app2.replace("import { due } from 'due';\n", '')}` }, { outcome: fails ? 'failed' : 'applied' });
       // It was due, and had not run.
+      await app.said(n);
       assert.equal(app.log.findLast((l) => l.startsWith('tried')), `tried with ${n - 1}`);
       assert.match(title(), new RegExp(`^n ${n} `));
       assert.ok(app.texts().includes(`shows ${n}`), app.texts().join());
@@ -594,11 +688,14 @@ test('a clean-up of old code reads what its module computes, and what it begins 
     const { windows, dialogs = [], alerts = [] } = app.session.command({ cmd: 'dump' });
     assert.deepEqual([windows.length, dialogs.length, alerts.length], [1, 0, 0]);
     assert.ok(!app.texts().includes('old content'), app.texts().join());
+    await app.said(6);
     const said = app.log.filter((l) => !l.startsWith('aluminium:'));
     assert.deepEqual(said.sort(), ['1 twice is 2', 'an old effect sees 1', 'late is undefined', 'one in a scope sees 1', 'the alert says null'].sort());
     assert.equal(app.log.filter((l) => l.includes('code from before the last reload still runs')).length, 1, app.log.join('\n'));
     // Nor is it in the way of what the new code keeps.
+    app.log.length = 0;
     await app.save({ 'app.tsx': ENDS.replace('V = 1', 'V = 3').replace('  return <VStack>', "  console.log('kept', keep('late', () => 'of new code'));\n  return <VStack>") });
+    await app.said(1);
     assert.ok(app.log.includes('kept of new code'), app.log.join('\n'));
   }));
 

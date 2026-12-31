@@ -630,6 +630,19 @@ shows something, and the error is printed. The next good save brings the window
 back, but its state is lost. With `--strict` dev mode goes back to the version
 before by itself, also with new state.
 
+Two things to keep to, for this render:
+
+* **Do not write to a store while rendering**, one in `keep` least of all: the
+  store is the running version's too, which shows what a version wrote that was
+  then refused. No more than that value comes through: the controls, the state
+  and the effects of the running version stay its own.
+* **What is in a row must not need what an effect sets**, such as
+  `api.current.name(item)` in an `accessory`, with `api.current` set in a
+  `useEffect`. In the window the rows come after the effects, here no effect has
+  run: every save is refused, with "in a row of a `<List>` or `<Table>`, which
+  dev mode tried before any effect ran". Pass the value itself, or read it as
+  `api.current?.name(item)`.
+
 **Timers end with the version whose code started them.**
 
 * A promise in `keep`, such as a query of a kept `QueryClient`, never settles if

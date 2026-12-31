@@ -971,13 +971,38 @@ let refresh = null;
 export const refreshWith = (it) => void (refresh = it);
 export const refreshes = () => refresh !== null;
 
-/** The window whose content is tried out just now, or null. */
-let trying = null;
+/** In what is only tried out: the window that it is for, and what the rows threw. In
+ *  the tree, as React may render what is shown in the same go. */
+const Trying = React.createContext(null);
 /** How many rows of a list or table are tried: about what a window shows. */
 const ROWS_TRIED = 20;
-/** The items of the first rows of a list or table, while it is only tried out; else
- *  `null`. Nothing is shown then, so the core asks for no row. */
-export const rowsToTry = (kind, given) => (trying === null ? null : seam.firstRows(componentOf(kind, given).view, trying, ROWS_TRIED));
+/** What the `views` show in the first rows of a list or table that is only tried
+ *  out; else `null`. Nothing is shown then, so the core asks for no row. */
+export function rowsTried(kind, given, views) {
+  const trying = React.use(Trying);
+  if (trying === null) return null;
+  let first;
+  try {
+    first = seam.firstRows(componentOf(kind, given).view, trying.win, ROWS_TRIED);
+  } catch (error) {
+    trying.byRows.add(error);
+    throw error;
+  }
+  const cells = first.map((item, i) => [...views].map(([slot, view]) => React.createElement(TriedCell, { key: `${i} ${slot}`, item, view })));
+  return portalInto(cells, new Container());
+}
+/** Notes what is thrown in it, and throws that on. */
+class TriedCell extends React.Component {
+  static contextType = Trying;
+  state = null;
+  static getDerivedStateFromError = (error) => ({ error });
+  render() {
+    if (this.state === null) return React.createElement(React.Suspense, null, React.createElement(CellOf, this.props));
+    this.context.byRows.add(this.state.error);
+    throw this.state.error;
+  }
+}
+const CellOf = ({ item, view }) => view(item);
 
 const NEVER = new Promise(() => {});
 const Never = () => React.use(NEVER);
@@ -994,16 +1019,17 @@ function trial(element, win) {
   let failed = null;
   const container = new Container();
   const root = react.createContainer(container, ConcurrentRoot, null, false, null, '', (error) => (failed ??= { error }), () => {}, () => {}, null);
-  trying = win;
-  try {
-    for (const shown of [element, null]) {
-      react.updateContainerSync(shown, root, null, null);
-      flush();
-    }
-  } finally {
-    trying = null;
+  const trying = { win, byRows: new Set() };
+  for (const shown of [React.createElement(Trying, { value: trying }, element), null]) {
+    react.updateContainerSync(shown, root, null, null);
+    flush();
   }
-  if (failed !== null) throw failed.error;
+  if (failed === null) return;
+  const { error } = failed;
+  if (!trying.byRows.has(error) || !(error instanceof Error)) throw error;
+  const more = new Error(`${error.message} (in a row of a <List> or <Table>, which dev mode tried before any effect ran)`, { cause: error });
+  more.stack = error.stack;
+  throw more;
 }
 
 /** The same for a container alone, whose children a portal gives. */

@@ -249,8 +249,11 @@ export function install(host) {
    * callback which runs. `null`: nobody can tell.
    */
   function whose(by, stack) {
-    const known = [by, codeOf(stack), binder].filter((g) => g && g !== KEPT);
+    const inApp = codeOf(stack);
+    const known = [by, inApp, binder].filter((g) => g && g !== KEPT);
     const code = known.length > (by && by !== KEPT ? 1 : 0) || binder === KEPT || hasPinned(stack);
+    // While React tries out a version it may also render the running one, whose effects run then.
+    if (acting?.starting && inApp === live && least(known) === live && I.rendering()) return live;
     // What a version sets going as it starts never shows before the commit.
     // Else what the package is calling counts only if nothing says more; and
     // what is kept goes on, whoever set it going.
