@@ -2739,7 +2739,9 @@ WebView::new(url).on_download(move |request| {
   necessary and failing if that fails. Move only the completed file.
   Without overwrite, an existing name, even a dangling link or a racing
   file, means `Exists`. With overwrite, replace a link itself. Remove the
-  temporary directory on every end. On panel acceptance, use
+  temporary directory on every end, before reporting it. The engine may be
+  another process that is still making the file, which keeps the directory:
+  try again until it is gone. On panel acceptance, use
   `symlink_metadata` and call `confirm_download_replacement` only if the
   chosen path exists at that instant. A later file must survive. On volumes
   without exclusive rename, a crash between reserving the new name and
