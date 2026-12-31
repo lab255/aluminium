@@ -31,7 +31,7 @@ pub trait DownloadTarget {
 pub(super) struct Transfers {
     pub(super) next: u64,
     // WebKit can ask about a whole batch before converting any of it.
-    // It can also silently discard an action, particularly on macOS 26.
+    // It can also silently discard an action, particularly before macOS 27.
     // Never keep that action (and thus its slot) alive ourselves.
     reservations: Vec<Rc<Reservation>>,
     main_click: Weak<Reservation>,
@@ -110,7 +110,7 @@ impl Transfers {
     }
 }
 
-// On macOS 26 WebKit can keep all the actions alive but convert only
+// Before macOS 27 WebKit can keep all the actions alive but convert only
 // the last click in the main frame. Refusing that click would lose the
 // whole batch. Retire its predecessor before checking the new click's
 // own limits. The host counts slots across views, so release the borrow.
@@ -203,6 +203,14 @@ fn action_frames(action: &WKNavigationAction) -> (Option<Retained<WKFrameInfo>>,
             action.targetFrame().is_none_or(|frame| frame.isMainFrame()),
         )
     }
+}
+
+/// Of the clicks a page makes in one turn, WebKit starts only the last before
+/// macOS 27 (measured on 15.8 and 26.7) and can start each from 27 on.
+/// Nothing older than 15 is measured. If each click starts there too, those
+/// above the limit are cancelled when they start: `claim_slot` counts again.
+fn only_the_last_click_starts() -> bool {
+    cfg!(target_os = "macos") && !objc2::available!(macos = 27)
 }
 
 impl WebDelegate {
@@ -301,13 +309,11 @@ impl WebDelegate {
     }
 
     pub(super) fn reserve_action(&self, action: &WKNavigationAction) -> bool {
-        // macOS 27 can convert every click. On 26 only the main frame
-        // has a stable identity across callbacks. Distinct subframes and
-        // new windows must never take one another's slots.
+        // Only the main frame has a stable identity across callbacks.
+        // Distinct subframes and new windows must never take one another's
+        // slots.
         // SAFETY: reading the action in the main-thread policy callback.
-        let replaces_main_click = cfg!(target_os = "macos")
-            && objc2::available!(macos = 26)
-            && !objc2::available!(macos = 27)
+        let replaces_main_click = only_the_last_click_starts()
             && unsafe {
                 action.shouldPerformDownload()
                     && action.sourceFrame().is_some_and(|f| f.isMainFrame())
@@ -716,6 +722,20 @@ mod tests {
         reserve_slot(&downloads, &first, true, true, room).unwrap();
         assert!(reserve_slot(&downloads, &last, false, true, || false).is_none());
         assert_eq!(downloads.borrow_mut().slots_used(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_click_replaces_the_one_before_on_every_macos_before_27() {
+        // The system's own word, which no compatibility version changes.
+        let version = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .env_remove("SYSTEM_VERSION_COMPAT")
+            .output()
+            .unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
+        let major: u32 = version.split('.').next().unwrap().trim().parse().unwrap();
+        assert_eq!(only_the_last_click_starts(), major < 27, "macOS {version}");
     }
 
     #[test]
