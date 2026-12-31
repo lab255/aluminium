@@ -25,6 +25,7 @@ use aluminium_core::protocol::{
     Modifiers, RowAlign, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
 };
 
+use super::super::set_aside::Began;
 use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::super::uia_provider::text;
@@ -537,11 +538,12 @@ impl IScrollProvider_Impl for Root_Impl {
                 )
             })
             .ok_or_else(gone)?;
+            let began = Began::now(shared);
             if dy != 0.0 {
                 super::input::scroll(shared, id, super::input::Scroll::To(y + dy));
             }
             if dx != 0.0 {
-                reachable(shared, id)?;
+                still_reachable(shared, id, began)?;
                 super::input::scroll(shared, id, super::input::Scroll::Sideways(x + dx));
             }
             Ok(())
@@ -555,6 +557,7 @@ impl IScrollProvider_Impl for Root_Impl {
                 (t.state.max_sideways(), t.state.max_offset())
             })
             .ok_or_else(gone)?;
+            let began = Began::now(shared);
             if vertical != NO_SCROLL {
                 super::input::scroll(
                     shared,
@@ -563,6 +566,7 @@ impl IScrollProvider_Impl for Root_Impl {
                 );
             }
             if horizontal != NO_SCROLL {
+                still_reachable(shared, id, began)?;
                 super::input::scroll(
                     shared,
                     id,
@@ -980,22 +984,28 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
         // The keyboard goes to the table, on this row, as a click.
         let key = self.key;
         self.table.run(move |shared, id| {
-            let row = read_row(shared, id, key)?;
+            read_row(shared, id, key)?;
             if !enabled(shared, id) {
                 return Err(not_enabled());
             }
+            let began = Began::now(shared);
             let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
             // SAFETY: a live window of this thread.
             unsafe {
                 let _ = SetFocus(Some(hwnd));
             }
             step_now(shared);
-            // The app may have opened a dialog at that.
+            // The app may have opened a dialog at that, or changed the rows:
+            // the row is found again by its key.
             if !enabled(shared, id) {
                 return Err(not_enabled());
             }
+            still_reachable(shared, id, began)?;
+            read_row(shared, id, key)?;
+            // Realized by now: another row in its old place is told from it.
+            let index = index_of(shared, id, key)?;
             let event = with(shared, id, |t| {
-                t.state.click_selection(id, row.index, Modifiers::NONE)
+                t.state.click_selection(id, index, Modifiers::NONE)
             })
             .ok_or_else(gone)?;
             super::super::dispatch::dispatch_event(shared, event);
@@ -1109,6 +1119,15 @@ impl ITableItemProvider_Impl for Item_Impl {
 /// Behind a dialog nothing scrolls.
 fn reachable(shared: &Shared, id: WidgetId) -> Result<()> {
     match super::input::in_reach(shared, id) {
+        true => Ok(()),
+        false => Err(not_enabled()),
+    }
+}
+
+/// [`reachable`], for what goes on after the app was told of the first part.
+fn still_reachable(shared: &Shared, id: WidgetId, began: Began) -> Result<()> {
+    let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
+    match began.goes_on(shared, hwnd) {
         true => Ok(()),
         false => Err(not_enabled()),
     }

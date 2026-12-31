@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HDC;
 use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, UDN_DELTAPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, IsWindowEnabled, SetFocus,
+    GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetWindowLongPtrW, GetWindowLongW, IsChild, IsWindow,
@@ -36,13 +36,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK, CBN_SELCHANGE,
     CREATESTRUCTW, GA_PARENT, GA_ROOT, GWLP_USERDATA, GWL_STYLE, HTCLIENT, HTTRANSPARENT,
     MINMAXINFO, MSGF_MENU, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIZE_MINIMIZED,
-    SWP_NOACTIVATE, SWP_NOZORDER, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE,
-    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST, WM_MENUSELECT, WM_MOUSEFIRST,
-    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_VSCROLL, WS_CHILD, WS_VISIBLE,
+    SWP_NOACTIVATE, SWP_NOZORDER, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
+    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST,
+    WM_KILLFOCUS, WM_MENUSELECT, WM_MOUSEFIRST, WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEWHEEL,
+    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_VSCROLL,
+    WS_CHILD, WS_VISIBLE,
 };
 
 // ---------------------------------------------------------------------------
@@ -243,6 +244,13 @@ pub(super) unsafe fn class_proc(
             // SAFETY: standard forwarding.
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
+        // What had to wait: the focus or the pointer is gone, unless it is
+        // back by now.
+        let (msg, wparam, lparam) = match msg == later_message() && msg != WM_NULL {
+            true if still_so(hwnd, wparam.0 as u32) => (wparam.0 as u32, WPARAM(0), LPARAM(0)),
+            true => return LRESULT(0),
+            false => (msg, wparam, lparam),
+        };
         // Borrowed for a change: what is behind a dialog cannot be told.
         let told = match shared.state.try_borrow() {
             Ok(_) => None,
@@ -271,6 +279,40 @@ pub(super) fn put_back_message() -> u32 {
     })
 }
 
+/// The message for a window whose state was borrowed as it got message
+/// `WPARAM`: to see to that now ([`later`]).
+pub(super) fn later_message() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.Later")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// `hwnd` was told by `msg` of the focus or the pointer while the state is
+/// borrowed: it is told again when it can do something about it.
+pub(super) fn later(hwnd: HWND, msg: u32) {
+    // SAFETY: a message posted to a live window of this thread.
+    let _ = unsafe { PostMessageW(Some(hwnd), later_message(), WPARAM(msg as usize), LPARAM(0)) };
+}
+
+/// Whether what `msg` told `hwnd` ([`later`]) is still so.
+pub(super) fn still_so(hwnd: HWND, msg: u32) -> bool {
+    // SAFETY: plain queries.
+    let (focus, capture) = unsafe { (GetFocus(), GetCapture()) };
+    match msg {
+        WM_SETFOCUS => focus == hwnd,
+        WM_KILLFOCUS => focus != hwnd,
+        WM_CAPTURECHANGED => capture != hwnd,
+        _ => false,
+    }
+}
+
 /// What `msg` comes to, sent from outside while the state is borrowed for a
 /// change: whether a dialog is over `hwnd` cannot be told, so what the user
 /// does, or a control says they did, is refused, and the control shows again
@@ -289,6 +331,11 @@ fn refuse_untold(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option
         // What is not drawn now is invalid still, and asked for again.
         WM_PAINT | WM_ERASEBKGND => done,
         WM_GETOBJECT | WM_PRINTCLIENT | WM_CTLCOLORMSGBOX..=WM_CTLCOLORSTATIC => Some(None),
+        // Not refused: it is so. The core is told when it can be.
+        WM_SETFOCUS | WM_KILLFOCUS | WM_CAPTURECHANGED => {
+            later(hwnd, msg);
+            Some(None)
+        }
         WM_COMMAND | WM_HSCROLL | WM_VSCROLL if lparam.0 == 0 => done,
         WM_COMMAND | WM_HSCROLL => {
             let control = HWND(lparam.0 as *mut c_void);

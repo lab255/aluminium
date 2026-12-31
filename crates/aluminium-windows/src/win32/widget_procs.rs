@@ -264,7 +264,17 @@ pub(super) fn handle_surface_message(
             // SAFETY: standard forwarding.
             let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             match msg {
-                WM_KILLFOCUS => super::list_focus::set(shared, HWND::default()),
+                // Unless told late, when a list may have it already.
+                WM_KILLFOCUS => {
+                    // SAFETY: a plain query.
+                    let focus = unsafe { GetFocus() };
+                    let focus = if focus == hwnd {
+                        HWND::default()
+                    } else {
+                        focus
+                    };
+                    super::list_focus::set(shared, focus);
+                }
                 WM_SETFOCUS => super::list_focus::set(shared, hwnd),
                 // SAFETY: a plain query.
                 _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
@@ -980,6 +990,16 @@ pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
     // Move everything in one deferred pass (also refreshes scroll metrics
     // and images).
     flush_frames(shared);
+}
+
+/// Whether `hwnd` is in the top-level window that is on top at the screen point
+/// `(x, y)`: the wheel scrolls nothing in one behind it.
+pub(super) fn is_in_window_at((x, y): (i32, i32), hwnd: HWND) -> bool {
+    // SAFETY: plain window-manager queries, no messages sent.
+    unsafe {
+        let root = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+        GetAncestor(hwnd, GA_ROOT) == root
+    }
 }
 
 /// Wheel messages reach the focused window; when the cursor is over a scroll

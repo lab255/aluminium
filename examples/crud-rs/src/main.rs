@@ -78,6 +78,8 @@ pub struct Contacts {
     editing: Signal<Editing>,
     draft_name: Signal<String>,
     draft_surname: Signal<String>,
+    /// The first field of the form.
+    first_name: Signal<FocusHandle>,
     /// A delete confirmation is on screen: Delete… waits for its answer,
     /// so a second one never stacks.
     confirming: Signal<bool>,
@@ -93,6 +95,7 @@ impl Contacts {
             editing: signal(Editing::Nothing),
             draft_name: signal(String::new()),
             draft_surname: signal(String::new()),
+            first_name: signal(FocusHandle::new()),
             confirming: signal(false),
         }
     }
@@ -125,14 +128,19 @@ impl Contacts {
         })
     }
 
-    /// Start a new contact: nothing selected, empty drafts.
+    /// Start a new contact: nothing selected, empty drafts. In place of
+    /// another contact, the user goes on in the first field.
     fn start_new(self) {
+        let of_another = matches!(self.editing.get_untracked(), Editing::Contact(_));
         batch(|| {
             self.editing.set(Editing::New);
             self.selected.set(None);
             self.draft_name.set(String::new());
             self.draft_surname.set(String::new());
         });
+        if of_another {
+            self.first_name.with_untracked(FocusHandle::focus);
+        }
     }
 
     /// Follow the list's selection: edit the selected contact, or, when
@@ -436,6 +444,7 @@ fn form(contacts: Contacts) -> VStack {
                         TextInput::new()
                             .placeholder("Name")
                             .bind(contacts.draft_name)
+                            .focus_handle(&contacts.first_name.get_untracked())
                     }))
                     .field(
                         Field::new("Surname", move || {

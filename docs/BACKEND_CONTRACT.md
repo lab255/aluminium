@@ -706,7 +706,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
    One input can do two things: a step takes the number that was typed first,
    a click selects a row and then activates it, a press takes the focus from a
    field, which commits, and then clicks. Ask again before each event: when
-   the app's answer to the first shows a dialog, the second does not come.
+   the app's answer to the first shows a dialog, the second does not come,
+   nor when that dialog is gone again by then: ask whether one came since the
+   input began, not whether one is there.
    (A row of a list the core composes selects and activates in one event,
    before the app shows anything.) A press or a drag that began before the
    dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
@@ -722,6 +724,13 @@ consumes it ends dispatch. "Plain" means no modifiers.
    GTK show it disabled for as long, as under a dialog of their own. The
    window's own buttons (close, minimise, zoom) and its title bar work, and
    so do the app's menu and its shortcuts.
+   A dialog may leave the toolbar alive with `Prop::ModalToolbar` (`Active`)
+   on the modal surface: its buttons, toggles and menus then take a click and
+   an assistive press, and show as the app has them. The keyboard stays in the
+   dialog all the same, so a search field takes nothing and is disabled. With
+   several modal surfaces shown, each has to say `Active`. A backend without
+   native toolbars has nothing to do: the core draws the toolbar in the
+   content, under the scrim, where it stays covered.
    Undo and Redo, whoever sends them, change nothing behind the dialog, and
    their menu items are disabled where the dialog has nothing to undo. After it
    closes, what could be undone in a text area still can be. (On macOS each

@@ -178,6 +178,8 @@ mod tests_menus;
 #[cfg(test)]
 mod tests_midway;
 #[cfg(test)]
+mod tests_midway_more;
+#[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
 mod tests_polish;
@@ -426,6 +428,7 @@ impl Session {
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
             set_aside: Default::default(),
+            came: Default::default(),
             unheard_press: Cell::new(None),
             focus_seen: Cell::new(None),
             ring_window: RefCell::new(None),
@@ -761,10 +764,10 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
                 DispatchMessageW(msg);
             }
         }
-        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, modal)) =
+        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, before)) =
             (dialog, route)
         {
-            keyboard::after_dispatch(shared, root, key, modifiers, modal);
+            keyboard::after_dispatch(shared, root, key, modifiers, before);
         }
     }
     // The core is idle again: report what the message changed (focus).

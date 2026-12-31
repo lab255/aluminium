@@ -404,10 +404,7 @@ fn a_write_before_the_app_has_heard_does_not_replace_the_users_text() {
         driver.take_events();
         let shared = driver.session().shared.clone();
         // Told in the same turn, before the field loses the keyboard.
-        shared
-            .pending
-            .borrow_mut()
-            .push_back(Event::Clicked { id: write });
+        super::dispatch::push(&shared, Event::Clicked { id: write });
         // SAFETY: a live button of this thread.
         unsafe { SetFocus(driver.hwnd(write)) }.expect("the focus moves");
         assert!(driver.take_events().is_empty(), "{case}: too early");

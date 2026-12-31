@@ -786,15 +786,28 @@ fn a_log_view_behind_a_dialog_stays() {
     let id = nth(&under.driver, WidgetKind::LogView, 0);
     let shared = under.driver.session().shared.clone();
     let hwnd = super::log_view::hwnd(&shared, id).unwrap();
-    for (msg, how) in [(WM_VSCROLL, 2), (WM_MOUSEWHEEL, 240 << 16)] {
+    let line = windows::Win32::UI::Controls::EM_LINESCROLL;
+    for (msg, how, by) in [
+        (WM_VSCROLL, 2, 0),
+        (WM_MOUSEWHEEL, 240 << 16, 0),
+        (line, 0, -5),
+    ] {
         let shared = shared.clone();
         let top =
             move |_: &mut Win32TestDriver| format!("{:?}", super::log_view::top_line(&shared, id));
         let scroll = move |_: &mut Win32TestDriver| {
-            send(hwnd, msg, how, 0);
+            send(hwnd, msg, how, by);
         };
         under.refused(&format!("{msg:#x}"), scroll, top);
     }
+    // What the backend scrolls itself it does.
+    send(hwnd, WM_VSCROLL, 7, 0); // SB_BOTTOM
+    under.driver.run_for(Duration::from_millis(50));
+    assert_eq!(super::log_view::shows_end(&shared, id), Some(true));
+    under.show();
+    handle.append("more\n".repeat(20));
+    under.driver.run_for(Duration::from_millis(300));
+    assert_eq!(super::log_view::shows_end(&shared, id), Some(true));
 }
 
 /// A combo box that is disabled takes no choice from outside, with no dialog;

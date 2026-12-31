@@ -103,13 +103,11 @@ fn post(shared: &Shared) {
         // core is busy).
         let pending: Vec<_> = shared.pending_dialogs.borrow_mut().drain(..).collect();
         for d in pending {
-            shared
-                .pending
-                .borrow_mut()
-                .push_back(Event::FileDialogCompleted {
-                    id: d.id,
-                    path: None,
-                });
+            let cancelled = Event::FileDialogCompleted {
+                id: d.id,
+                path: None,
+            };
+            super::dispatch::push(shared, cancelled);
         }
     }
 }

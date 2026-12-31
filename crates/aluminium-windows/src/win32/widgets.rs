@@ -6,8 +6,8 @@ use std::rc::Rc;
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
-    NativeParent, PointerMask, Prop, Rect, ScrollBars, Size, TextAlign, Truncation, WidgetId,
-    WidgetKind,
+    ModalToolbar, NativeParent, PointerMask, Prop, Rect, ScrollBars, Size, TextAlign, Truncation,
+    WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -18,6 +18,7 @@ use super::images::{prune_image_cache, refresh_image};
 use super::order::place;
 use super::palette::{composite, resolve, Palette};
 use super::pointer::hover_prop_changed;
+use super::set_aside::Began;
 use super::state::{
     A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
 };
@@ -380,6 +381,7 @@ pub(super) fn create_widget(
                 button_role: ButtonRole::Normal,
                 button_style: ButtonStyle::Bordered,
                 modal: false,
+                modal_toolbar: ModalToolbar::default(),
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -1267,6 +1269,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 super::widget_keys::sync_default_emphasis(shared);
             }
         }
+        Prop::ModalToolbar(toolbar) => {
+            if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
+                w.modal_toolbar = toolbar;
+            }
+        }
         // A clickable surface (a themed button) takes one too
         // (`surface_key_equivalents`).
         Prop::KeyEquivalent(shortcut) => {
@@ -2136,6 +2143,7 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
 /// value already is (at a bound) emits nothing, matching the reference
 /// backend's `spin`.
 pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+    let began = Began::now(shared);
     commit_number_edit(shared, id);
     // The app may have opened a dialog at that: what was typed is all.
     let hwnd = shared
@@ -2145,7 +2153,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         .widgets
         .get(&id.0)
         .map(|w| w.hwnd);
-    if !hwnd.is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd)) {
+    if !hwnd.is_some_and(|hwnd| super::procs::usable(hwnd) && began.goes_on(shared, hwnd)) {
         return;
     }
     let stepped = {

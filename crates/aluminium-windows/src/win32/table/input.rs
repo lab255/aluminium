@@ -18,6 +18,7 @@ use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
 use super::super::dispatch::dispatch_event;
+use super::super::set_aside::Began;
 use super::super::state::Shared;
 use super::super::util::{signed_x, signed_y, wheel_delta};
 use super::{
@@ -337,9 +338,10 @@ fn header_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
 fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
+    let began = Began::now(shared);
     focus_for_press(shared, id);
     // The app may have opened a dialog at the focus.
-    if !in_reach(shared, id) {
+    if !began.goes_on(shared, hwnd) {
         return;
     }
     let pressed = with(shared, id, |t| {
@@ -535,6 +537,7 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     if !in_reach(shared, id) {
         return;
     }
+    let began = Began::now(shared);
     // The scroll indicators take a press near their edge first.
     let bar = with(shared, id, |t| {
         let (ve, he) = super::paint::extents(t);
@@ -556,7 +559,7 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
         unsafe {
             SetCapture(hwnd);
         }
-        if let Some(to) = paged {
+        if let Some(to) = paged.filter(|_| began.goes_on(shared, hwnd)) {
             scroll(shared, id, to);
         }
         invalidate(shared, id);
@@ -591,7 +594,7 @@ fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lpa
     .flatten();
     focus_for_press(shared, id);
     // The app may have opened a dialog at the focus.
-    if !in_reach(shared, id) {
+    if !began.goes_on(shared, hwnd) {
         let _ = with(shared, id, |t| t.press = None);
         return;
     }
@@ -651,6 +654,7 @@ pub(super) fn click_row(shared: &Rc<Shared>, id: WidgetId, modifiers: Modifiers,
     if !enabled(shared, id) {
         return;
     }
+    let began = Began::now(shared);
     let Some((selection, activation)) = with(shared, id, |t| {
         let index = t.state.clicked_now()?;
         let activates = t.state.click_activates(modifiers, count);
@@ -665,8 +669,9 @@ pub(super) fn click_row(shared: &Rc<Shared>, id: WidgetId, modifiers: Modifiers,
     uia_selection(shared, id);
     dispatch_event(shared, selection);
     if let Some((revision, row)) = activation {
-        let stays = read(shared, id, |t| t.state.clicked_now().is_some()).unwrap_or(false);
-        if stays {
+        // Nor has a dialog come at the selection.
+        let stays = read(shared, id, |t| t.state.clicked_now().map(|_| t.hwnd)).flatten();
+        if stays.is_some_and(|hwnd| began.goes_on(shared, hwnd)) {
             dispatch_event(
                 shared,
                 Event::RowsActivated {
@@ -757,7 +762,9 @@ pub(in super::super) fn wheel_at(
         }
         // SAFETY: plain query.
         let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(body) };
-        let visible = visible.as_bool() && super::super::set_aside::in_reach(shared, body);
+        let visible =
+            visible.as_bool() && super::super::widget_procs::is_in_window_at((x, y), body);
+        let visible = visible && super::super::set_aside::in_reach(shared, body);
         if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
             if hit.is_none_or(|h| area < h.1) {

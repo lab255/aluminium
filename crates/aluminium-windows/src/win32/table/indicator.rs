@@ -131,7 +131,6 @@ impl ScrollIndicator {
         self.hot || self.grab.is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn dragging(&self) -> bool {
         self.grab.is_some()
     }

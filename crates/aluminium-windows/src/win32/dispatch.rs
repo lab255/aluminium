@@ -18,6 +18,7 @@ use super::focus::{
 use super::menus;
 use super::palette::Palette;
 use super::procs::wake_loop;
+use super::set_aside::Began;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
 use super::ALU_WINDOW_CLASS;
@@ -50,8 +51,14 @@ pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
     if shared.quit.get() {
         return;
     }
-    shared.pending.borrow_mut().push_back(event);
+    push(shared, event);
     pump(shared);
+}
+
+/// Put `event` in the queue, and no more.
+pub(super) fn push(shared: &Shared, event: Event) {
+    let queued = (Began::now(shared), event);
+    shared.pending.borrow_mut().push_back(queued);
 }
 
 /// Queue `event` and return: it is delivered after the message being handled,
@@ -61,7 +68,7 @@ pub(super) fn queue_event(shared: &Shared, event: Event) {
     if shared.quit.get() {
         return;
     }
-    shared.pending.borrow_mut().push_back(event);
+    push(shared, event);
     wake_for_pending(shared);
 }
 
@@ -105,8 +112,8 @@ impl Drop for Leaving<'_> {
 ///
 /// Nor is anything told of what a dialog has come over in the meantime
 /// (`set_aside.rs`).
-fn when_told(shared: &Rc<Shared>, event: Event) -> Option<Event> {
-    if super::set_aside::too_late(shared, &event) {
+fn when_told(shared: &Rc<Shared>, began: Began, event: Event) -> Option<Event> {
+    if super::set_aside::too_late(shared, began, &event) {
         return None;
     }
     match event {
@@ -117,6 +124,13 @@ fn when_told(shared: &Rc<Shared>, event: Event) -> Option<Event> {
             });
             let discarded = edit.discarded_text || held;
             Some(Event::TextEdited(edit.discarded_text(discarded)))
+        }
+        // The core waits for an answer: there is nothing to paste.
+        Event::CellPaste { id, .. } if began.is_late(shared, &shared.state.borrow(), id) => {
+            Some(Event::CellPaste {
+                id,
+                text: String::new(),
+            })
         }
         Event::ValueChanged { id, .. } => {
             if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
@@ -164,8 +178,8 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     let _dispatching = Dispatching::enter(shared);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
-        let batch = if let Some(event) = next {
-            let Some(event) = when_told(shared, event) else {
+        let batch = if let Some((began, event)) = next {
+            let Some(event) = when_told(shared, began, event) else {
                 continue;
             };
             handle(shared, event)
@@ -178,10 +192,9 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             super::table::row_step(shared);
             // What the cell grids owe the core after the batches that
             // asked (`cell_grid/`): snapshot requests and pastes.
-            shared
-                .pending
-                .borrow_mut()
-                .extend(super::cell_grid::take_requests(shared));
+            for event in super::cell_grid::take_requests(shared) {
+                push(shared, event);
+            }
             // Each reports its size, which is queued.
             show_created_windows(shared);
             if !shared.pending.borrow().is_empty() {

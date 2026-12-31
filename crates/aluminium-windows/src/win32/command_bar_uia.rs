@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{ToolbarItemId, ToolbarItemKind, WindowId};
 
-use super::command_bar::{blocked, window_of_bar, CommandBar, OVERFLOW_NAME};
+use super::command_bar::{blocked, slot_blocked, window_of_bar, CommandBar, OVERFLOW_NAME};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::uia_provider::text;
@@ -245,7 +245,8 @@ impl BarRef {
             // Behind a modal surface the bar takes nothing, as a click; with
             // the state borrowed it cannot tell, and takes nothing either.
             let behind_modal =
-                with_bar_window_of(shared, hwnd, |window| blocked(shared, window)).unwrap_or(true);
+                with_bar_window_of(shared, hwnd, |window| slot_blocked(shared, window, slot))
+                    .unwrap_or(true);
             if !enabled || behind_modal {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
