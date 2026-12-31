@@ -14,7 +14,7 @@ ours is not needed, so that route was not tried.
    (`0x8007007E`). Full paths in the manifest (`loadFrom`), or an assembly in
    the runtime's folder, do not change that.
 2. **Each DLL of the runtime loaded first, by its full path** (27 files; mostly 20
-   to 40 ms the first time, 119 ms at most, and 1 ms or less after that).
+   to 40 ms the first time, 119 ms at most, and under 2 ms after that).
 3. **`Application.ResourceManagerRequested`** answered with the full path of
    `resources.pri`. Otherwise it is looked for beside the program. Microsoft's
    variable `MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY` does not help.
