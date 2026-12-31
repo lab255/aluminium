@@ -23,7 +23,7 @@ use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::{search_id, W};
 use super::tests_refused_changes::{changes, element, pattern, send, send_text, spin};
 use super::tests_set_aside::covered;
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::*;
@@ -146,13 +146,20 @@ impl Midway {
 
     pub(super) fn modals_are_gone(&self) -> bool {
         let shared = &self.driver.session().shared;
-        shared.state.borrow().modals.is_empty()
+        shared.state.borrow().content.modals.is_empty()
     }
 
     /// Until there is a dialog.
     fn shown(&mut self) {
         super::tests_drawn_menus::until(&mut self.driver, "a dialog", |driver| {
-            !driver.session().shared.state.borrow().modals.is_empty()
+            !driver
+                .session()
+                .shared
+                .state
+                .borrow()
+                .content
+                .modals
+                .is_empty()
         });
         self.driver.run_for(Duration::from_millis(50));
     }
@@ -205,7 +212,7 @@ fn a_number_is_not_stepped_after_the_dialog() {
         on.driver.take_events();
         let up = {
             let st = on.driver.session().shared.state.borrow();
-            st.widgets[&field.0].number.as_ref().unwrap().updown
+            st.content.widgets[&field.0].number.as_ref().unwrap().updown
         };
         spin(up);
         on.driver.run_for(Duration::from_millis(100));
@@ -486,7 +493,7 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
         Scroll::new(rows).height(120.0).into()
     });
     let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
-    let bar = on.driver.session().shared.state.borrow().widgets[&scroll.0].indicator;
+    let bar = on.driver.session().shared.state.borrow().content.widgets[&scroll.0].indicator;
     send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
     ends(&mut on, bar, "a scroll bar", |on| {
         let shared = &on.driver.session().shared;
@@ -496,9 +503,9 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
     // A scroll bar of a text area, whose move would be the pointer's own.
     let mut on = covered(WidgetKind::TextArea);
     let lines = "a line\r\n".repeat(60);
-    super::widgets::set_text(&on.driver.session().shared.clone(), on.hwnd(), &lines);
+    on.driver.session().shared.kit.set_text(on.hwnd(), &lines);
     super::overlay_scroll::update_all(&on.driver.session().shared.clone());
-    let bar = on.driver.session().shared.state.borrow().widgets[&on.field.0].indicator;
+    let bar = on.driver.session().shared.state.borrow().content.widgets[&on.field.0].indicator;
     send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
     assert_eq!(capture(), bar);
     on.order(super::tests_set_aside::OPEN);
@@ -585,7 +592,7 @@ fn a_drag_whose_change_opens_a_dialog_changes_no_more() {
         let shared = &on.driver.session().shared;
         let tick = super::widgets::slider_tick(heard[0], 0.0, 10.0) as isize;
         assert_eq!(send(slider, super::TBM_GETPOS, 0, 0), tick);
-        assert_eq!(shared.state.borrow().widgets[&id.0].value, heard[0]);
+        assert_eq!(shared.state.borrow().content.widgets[&id.0].value, heard[0]);
     }
 }
 
@@ -681,7 +688,7 @@ fn a_drag_from_before_does_not_go_on_after() {
             "a scroll bar" => {
                 let scroll = nth(&on.driver, WidgetKind::Scroll, 0);
                 let st = on.driver.session().shared.state.borrow();
-                (st.widgets[&scroll.0].indicator, 2, 2)
+                (st.content.widgets[&scroll.0].indicator, 2, 2)
             }
             _ => {
                 let id = nth(&on.driver, WidgetKind::Table, 0);
@@ -928,12 +935,12 @@ fn a_text_sent_while_the_state_is_borrowed_is_refused() {
         let search = search_id(&on.driver);
         let edit = {
             let st = shared.state.borrow();
-            let bar = st.windows[&W.0].bar.as_ref().unwrap();
+            let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
             bar.field(search).unwrap().edit
         };
         on.driver.use_system_clipboard();
         super::services::write_system_clipboard(on.root(), "pasted").expect("the clipboard");
-        super::widgets::set_text(&shared, edit, "find");
+        shared.kit.set_text(edit, "find");
         changes(&mut on.driver);
         let field = on.hwnd();
         {
@@ -1001,7 +1008,7 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     let scroll_id = nth(&on.driver, WidgetKind::Scroll, 0);
     let (rows, up, scroll, bar) = {
         let st = shared.state.borrow();
-        let one = |kind| &st.widgets[&nth(&on.driver, kind, 0).0];
+        let one = |kind| &st.content.widgets[&nth(&on.driver, kind, 0).0];
         let scroll = one(WidgetKind::Scroll);
         (
             one(WidgetKind::RadioGroup)
@@ -1034,15 +1041,15 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         (middle.left + middle.right) / 2,
         (middle.top + middle.bottom) / 2,
     );
-    let range = super::uia_provider::set_value_message();
-    let invoke = super::surface_acc::invoke_message();
+    let range = super::window::set_value_message();
+    let invoke = super::window::invoke_message();
     let act = || {
         // SAFETY: a plain query of a live window.
         let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();
         // The combo box has its choice made before it reports it.
-        shared.suppress.set(shared.suppress.get() + 1);
+        shared.kit.suppress.set(shared.kit.suppress.get() + 1);
         send(combo, CB_SETCURSEL, 2, 0);
-        shared.suppress.set(shared.suppress.get() - 1);
+        shared.kit.suppress.set(shared.kit.suppress.get() - 1);
         send(
             parent(combo),
             WM_COMMAND,

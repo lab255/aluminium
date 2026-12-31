@@ -5,28 +5,24 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ActivationPolicy, Event, Mutation, Size, WindowActivation, WindowAppearance, WindowBackground,
-    WindowControls, WindowId, WindowPlacement, WindowStyle,
+    ActivationPolicy, Event, ModalToolbar, Mutation, Size, WindowActivation, WindowAppearance,
+    WindowBackground, WindowControls, WindowId, WindowPlacement, WindowStyle,
 };
 use aluminium_core::AluError;
 
-use super::appearance::{apply_backdrop, update_window, Palette};
-use super::dialogs;
+use super::appearance::{apply_backdrop, update_window};
+use super::batch::apply_batch;
 use super::focus::{
     apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
-    request_focus,
 };
-use super::frames::{apply_frame, apply_scroll_content, flush_frames};
-use super::menus;
-use super::order::place;
+use super::line::{Content, Place, Turn};
+use super::modals::Began;
+use super::palette::Palette;
 use super::procs::wake_loop;
-use super::set_aside::Began;
 use super::state::{Shared, WindowData};
-use super::transactions;
 use super::util::{key, wide};
-use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
-use super::ALU_WINDOW_CLASS;
-use crate::logic::{timer_interval, to_px};
+use super::{menus, ALU_WINDOW_CLASS};
+use crate::logic::to_px;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -36,11 +32,11 @@ use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, EnableMenuItem, GetClientRect, GetForegroundWindow,
-    GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowPos,
-    ShowWindow, CW_USEDEFAULT, MF_BYCOMMAND, MF_GRAYED, SC_CLOSE, SHOW_WINDOW_CMD,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
+    GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, KillTimer, SetWindowPos, ShowWindow,
+    CW_USEDEFAULT, MF_BYCOMMAND, MF_GRAYED, SC_CLOSE, SHOW_WINDOW_CMD, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,73 +75,35 @@ pub(super) fn queue_event(shared: &Shared, event: Event) {
 /// The loop comes to what is in `pending`, though the message that put it
 /// there was sent from outside and the loop has none to go on with. A
 /// dispatch in progress comes to it by itself.
-fn wake_for_pending(shared: &Shared) {
+pub(super) fn wake_for_pending(shared: &Shared) {
     let waits = !shared.dispatching.get() && shared.leaving.get() == 0;
     if waits && !shared.pending.borrow().is_empty() {
         wake_loop(shared);
     }
 }
 
-/// A field is losing the focus (`WM_KILLFOCUS`): for the guard's lifetime
-/// events are queued and nothing is delivered. Windows is in the middle of the
-/// focus change, so an app's handler that ran now, and moved the focus itself,
-/// would be overruled by what Windows has yet to do.
-pub(super) struct Leaving<'a> {
-    shared: &'a Shared,
-}
-
-impl<'a> Leaving<'a> {
-    pub(super) fn enter(shared: &'a Shared) -> Self {
-        shared.leaving.set(shared.leaving.get() + 1);
-        Leaving { shared }
-    }
-}
-
-impl Drop for Leaving<'_> {
-    fn drop(&mut self) {
-        self.shared.leaving.set(self.shared.leaving.get() - 1);
-        wake_for_pending(self.shared);
-    }
-}
-
-/// `event` as the core gets it, now that its turn has come. What the app wrote
-/// into a field while the field's last word was still in the queue has waited
-/// for it (`widgets.rs`, `command_bar.rs`), as it does during a composition:
-/// the user's committed text or number wins, and a cancelled composition
-/// leaves the app's. `None` when that is all there is to it.
-///
-/// Nor is anything told of what a dialog has come over in the meantime
-/// (`set_aside.rs`).
-fn when_told(shared: &Rc<Shared>, began: Began, event: Event) -> Option<Event> {
-    if super::set_aside::too_late(shared, began, &event) {
-        return None;
-    }
+/// `event` as the core gets it, now that its turn has come; `None` when there
+/// is nothing to tell any more. What came over the toolbar in the meantime
+/// ends what the user did there before.
+fn when_told(
+    shared: &Rc<Shared>,
+    content: &dyn Content,
+    began: Began,
+    event: Event,
+) -> Option<Event> {
     match event {
-        Event::TextEdited(edit) if !edit.composing => {
-            let mut st = shared.state.borrow_mut();
-            let held = st.widgets.get_mut(&edit.id.0).is_some_and(|w| {
-                std::mem::take(&mut w.end_queued) && !w.composing && w.held_text.take().is_some()
-            });
-            let discarded = edit.discarded_text || held;
-            Some(Event::TextEdited(edit.discarded_text(discarded)))
+        Event::ToolbarAction { window, .. } => {
+            let through = content
+                .modal(window)
+                .is_ok_and(|modal| ModalToolbar::lets_through(modal.toolbar, false));
+            (through && !began.is_over_bar(shared, window)).then_some(event)
         }
-        // The core waits for an answer: there is nothing to paste.
-        Event::CellPaste { id, .. } if began.is_late(shared, &shared.state.borrow(), id) => {
-            Some(Event::CellPaste {
-                id,
-                text: String::new(),
-            })
-        }
-        Event::ValueChanged { id, .. } => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                w.value_queued = false;
-            }
-            Some(event)
-        }
+        // What the app wrote into the field while its last word was still in
+        // the queue has waited for it (`command_bar.rs`).
         Event::ToolbarSearchChanged { window, item, .. } => {
             super::command_bar::search_told(shared, window, item).then_some(event)
         }
-        event => Some(event),
+        event => content.telling(began, event),
     }
 }
 
@@ -180,10 +138,11 @@ pub(super) fn pump(shared: &Rc<Shared>) {
         return;
     }
     let _dispatching = Dispatching::enter(shared);
+    let content = shared.content();
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let batch = if let Some((began, event)) = next {
-            let Some(event) = when_told(shared, began, event) else {
+            let Some(event) = when_told(shared, &*content, began, event) else {
                 continue;
             };
             handle(shared, event)
@@ -191,12 +150,8 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             shared.core.menu_bar_closed()
         } else {
             shared.core.run_row_step();
-            // The tables' rounds (`table::row_step`), before the windows a
-            // batch created are shown.
-            super::table::row_step(shared);
-            // What the cell grids owe the core after the batches that
-            // asked (`cell_grid/`): snapshot requests and pastes.
-            for event in super::cell_grid::take_requests(shared) {
+            // Before the windows a batch created are shown.
+            for event in content.idle(&Turn::new(shared.clone())) {
                 push(shared, event);
             }
             // Each reports its size, which is queued.
@@ -211,14 +166,25 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             };
             handle(shared, event)
         };
-        if let Err(err) = apply_batch(shared, batch) {
-            *shared.error.borrow_mut() = Some(err);
-            shared.quit.set(true);
-            wake_loop(shared);
-        }
+        apply(shared, batch);
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
+    }
+}
+
+/// Tell the core `event`, out of turn, and apply its answer.
+pub(super) fn tell(shared: &Rc<Shared>, event: Event) {
+    let batch = handle(shared, event);
+    apply(shared, batch);
+}
+
+/// Apply `batch`; an error ends the session.
+fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
+    if let Err(err) = apply_batch(shared, batch) {
+        *shared.error.borrow_mut() = Some(err);
+        shared.quit.set(true);
+        wake_loop(shared);
     }
 }
 
@@ -242,420 +208,6 @@ pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPAREN
 // ---------------------------------------------------------------------------
 // Batch application
 // ---------------------------------------------------------------------------
-
-pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
-    // The windows whose content the batch changes: an alert drawn over one
-    // prints it again; one over another window, or a batch that changes
-    // nothing on screen, prints nothing.
-    let mut touched: Vec<WindowId> = Vec::new();
-    let mut names = super::surface_acc::NameChanges::default();
-    for mutation in batch {
-        if !shared.state.borrow_mut().skipped.admit(&mutation) {
-            continue;
-        }
-        note_change(shared, &mutation);
-        names.before(shared, &mutation);
-        if let Some(window) = window_touched(&shared.state.borrow(), &mutation) {
-            if !touched.contains(&window) {
-                touched.push(window);
-            }
-        }
-        let created = match &mutation {
-            Mutation::Create { id, .. } => Some(*id),
-            _ => None,
-        };
-        apply_one(shared, mutation)?;
-        // A new widget's window is known once it exists.
-        if let Some(window) = created.and_then(|id| {
-            let st = shared.state.borrow();
-            st.widgets.get(&id.0).map(|w| w.window)
-        }) {
-            if !touched.contains(&window) {
-                touched.push(window);
-            }
-        }
-    }
-    finish_batch(shared, &touched)?;
-    names.raise(shared);
-    Ok(())
-}
-
-/// The window whose content `mutation` changes, as it stands before it is
-/// applied (a widget's, or the window it names); `None` for one that
-/// changes no window's content (a timer, a menu, the clipboard, an alert)
-/// or creates a widget (known once it exists).
-fn window_touched(st: &super::state::State, mutation: &Mutation) -> Option<WindowId> {
-    match mutation {
-        Mutation::CreateWindow { window, .. }
-        | Mutation::SetWindowTitle { window, .. }
-        | Mutation::CloseWindow { window }
-        | Mutation::SetWindowAppearance { window, .. }
-        | Mutation::SetWindowSubtitle { window, .. }
-        | Mutation::SetWindowBackground { window, .. }
-        | Mutation::SetToolbar { window, .. }
-        | Mutation::SetToolbarItemState { window, .. }
-        | Mutation::SetToolbarSearchText { window, .. }
-        | Mutation::FocusToolbarItem { window, .. }
-        | Mutation::FocusWindow { window } => Some(*window),
-        Mutation::SetProp { id, .. }
-        | Mutation::SetFrame { id, .. }
-        | Mutation::SetScrollContentSize { id, .. }
-        | Mutation::Destroy { id }
-        | Mutation::Reorder { id, .. }
-        | Mutation::Focus { id }
-        | Mutation::AppendText { id, .. }
-        | Mutation::ScrollToVisible { id }
-        | Mutation::PostWebMessage { id, .. }
-        | Mutation::ReloadWebView { id }
-        | Mutation::EditRows { id, .. }
-        | Mutation::PutRows { id, .. }
-        | Mutation::ReleaseRows { id, .. }
-        | Mutation::ForgetRowHeights { id }
-        | Mutation::SelectRows { id, .. }
-        | Mutation::ScrollToRow { id, .. }
-        | Mutation::RowLocated { id, .. } => st.widgets.get(&id.0).map(|w| w.window),
-        _ => None,
-    }
-}
-
-fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
-    {
-        match mutation {
-            Mutation::CreateWindow {
-                window,
-                title,
-                width,
-                height,
-                min_width,
-                min_height,
-                background,
-                appearance,
-                style,
-                subtitle,
-                activation,
-                controls,
-                placement,
-                ..
-            } => create_window(
-                shared,
-                window,
-                &title,
-                Size::new(width, height),
-                Size::new(min_width, min_height),
-                WindowLook {
-                    activation,
-                    background,
-                    appearance,
-                    style,
-                    subtitle,
-                    controls,
-                    placement,
-                },
-            )?,
-            Mutation::SetWindowTitle { window, title } => {
-                let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
-                match hwnd {
-                    Some(hwnd) => {
-                        set_text(shared, hwnd, &title);
-                        super::chrome::title_changed(shared, hwnd);
-                    }
-                    None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
-                }
-            }
-            Mutation::SetWindowSubtitle { window, subtitle } => {
-                let hwnd = {
-                    let mut st = shared.state.borrow_mut();
-                    st.windows.get_mut(&window.0).map(|w| {
-                        w.subtitle = subtitle;
-                        w.hwnd
-                    })
-                };
-                match hwnd {
-                    Some(hwnd) => super::chrome::title_changed(shared, hwnd),
-                    None => debug_assert!(false, "SetWindowSubtitle for unknown {window:?}"),
-                }
-            }
-            Mutation::Create {
-                id,
-                kind,
-                parent,
-                props,
-                before,
-            } => {
-                transactions::created(shared, id);
-                create_widget(shared, id, kind, parent, props, before)?
-            }
-            Mutation::Reorder { id, before } => place(shared, id, before),
-            Mutation::Focus { id } => request_focus(shared, id),
-            Mutation::SetProp { id, prop } => {
-                if !transactions::set_prop(shared, id, &prop) {
-                    apply_prop(shared, id, prop)
-                }
-            }
-            Mutation::SetFrame { id, frame } => {
-                if !transactions::set_frame(shared, id, frame) {
-                    apply_frame(shared, id, frame)
-                }
-            }
-            Mutation::Transaction { duration_ms, curve } => {
-                transactions::begin(shared, duration_ms, curve)
-            }
-            Mutation::SetScrollContentSize { id, width, height } => {
-                apply_scroll_content(shared, id, width, height)
-            }
-            Mutation::Destroy { id } => {
-                transactions::destroyed(shared, id);
-                destroy_widget(shared, id)
-            }
-            Mutation::CloseWindow { window } => close_window(shared, window),
-            Mutation::Quit => {
-                shared.quit.set(true);
-                super::alerts::close_app_alert(shared);
-                let ids = shared
-                    .state
-                    .borrow()
-                    .timers
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>();
-                for id in ids {
-                    stop_win_timer(shared, id);
-                }
-                // The message-only window stays until the session ends
-                // (`release_leftovers`): it receives the loop's wake-up.
-                wake_loop(shared);
-            }
-            Mutation::SetWindowAppearance { window, appearance } => {
-                update_window(shared, window, Some(appearance));
-            }
-            Mutation::StartTimer { id, ms } => {
-                stop_win_timer(shared, id);
-                let hwnd = shared.state.borrow().timer_hwnd;
-                // No new timers once the core has quit (the close path in
-                // `Session::drop` still applies batches).
-                if !hwnd.0.is_null() && !shared.quit.get() {
-                    // SAFETY: hwnd is live and WM_TIMER is handled on this
-                    // same UI thread. A zero interval uses
-                    // USER_TIMER_MINIMUM; intervals beyond USER_TIMER_MAXIMUM
-                    // saturate rather than wrap (`timer_interval`).
-                    let native =
-                        unsafe { SetTimer(Some(hwnd), id as usize, timer_interval(ms), None) };
-                    if native != 0 {
-                        shared.state.borrow_mut().timers.insert(id, hwnd);
-                    }
-                }
-            }
-            Mutation::StopTimer { id } => {
-                stop_win_timer(shared, id);
-            }
-            Mutation::ShowFileDialog {
-                id,
-                window,
-                kind,
-                options,
-            } => dialogs::request(shared, id, window, kind, options),
-            Mutation::ShowAlert {
-                id,
-                window,
-                style,
-                title,
-                message,
-                buttons,
-                behavior,
-                presentation,
-                suppression,
-                ..
-            } => super::alerts::request(
-                shared,
-                super::alerts::PendingAlert {
-                    id,
-                    window: Some(window),
-                    style,
-                    title,
-                    message,
-                    buttons,
-                    behavior,
-                    suppression,
-                    in_window: super::drawn_alert::draws(presentation),
-                },
-            ),
-            Mutation::ShowAppAlert {
-                id,
-                style,
-                title,
-                message,
-                buttons,
-                behavior,
-                suppression,
-                ..
-            } => super::alerts::request(
-                shared,
-                super::alerts::PendingAlert {
-                    id,
-                    window: None,
-                    style,
-                    title,
-                    message,
-                    buttons,
-                    behavior,
-                    suppression,
-                    // No window to be drawn in: always the task dialog.
-                    in_window: false,
-                },
-            ),
-            Mutation::FocusWindow { window } => {
-                shared.window_focus_requests.borrow_mut().push(window)
-            }
-            update @ Mutation::SetMenuBar { .. } => menus::update_bar(shared, update),
-            update @ Mutation::SetMenuItemState {
-                item,
-                enabled,
-                checked,
-                ..
-            } => {
-                menus::update_bar(shared, update);
-                menus::set_pending_item_state(shared, item, enabled, checked);
-                super::tray::set_item_state(shared, item, enabled, checked);
-            }
-            Mutation::ShowContextMenu {
-                id,
-                menu,
-                x,
-                y,
-                opening,
-                ..
-            } => menus::show_context_menu(shared, id, menu, x, y, opening),
-            Mutation::CloseContextMenu { id, opening, .. } => {
-                menus::close_context_menu(shared, id, opening)
-            }
-            Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
-            // WS-5E: the Appliance kinds and services.
-            Mutation::DecideNavigation {
-                id,
-                navigation,
-                allow,
-            } => super::web_view::decide(shared, id, navigation, allow),
-            Mutation::ReloadWebView { id } => super::web_view::reload(shared, id),
-            Mutation::PostWebMessage { id, message } => {
-                super::web_view::post_message(shared, id, message)
-            }
-            Mutation::AppendText { id, text } => super::log_view::append(shared, id, &text),
-            Mutation::SetStatusItem { id, item } => super::tray::set_status_item(shared, id, item),
-            Mutation::SetActivationPolicy { policy } => {
-                super::services::set_activation_policy(shared, policy)
-            }
-            Mutation::SetClipboardText { text } => {
-                super::services::set_clipboard_text(shared, text)
-            }
-            Mutation::OpenUrl { url } => super::services::open_url(shared, url),
-            Mutation::SetToolbar { window, toolbar } => {
-                super::command_bar::set_toolbar(shared, window, toolbar)
-            }
-            Mutation::SetToolbarItemState {
-                window,
-                item,
-                enabled,
-                checked,
-            } => super::command_bar::set_item_state(shared, window, item, enabled, checked),
-            Mutation::SetToolbarSearchText { window, item, text } => {
-                super::command_bar::set_search_text(shared, window, item, &text)
-            }
-            Mutation::FocusToolbarItem { window, item } => {
-                super::command_bar::focus_item(shared, window, item)
-            }
-            Mutation::SetStandardMenuBar { bar } => menus::set_standard(shared, bar),
-            m @ (Mutation::EditRows { .. }
-            | Mutation::PutRows { .. }
-            | Mutation::ReleaseRows { .. }
-            | Mutation::ForgetRowHeights { .. }
-            | Mutation::SelectRows { .. }
-            | Mutation::ScrollToRow { .. }
-            | Mutation::RowLocated { .. }) => {
-                super::table::mutation(shared, &m);
-            }
-            m @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {
-                super::cell_grid::mutation(shared, &m);
-            }
-            Mutation::Announce {
-                window,
-                message,
-                priority,
-            } => {
-                super::cell_grid::uia::announce(shared, window, &message, priority);
-            }
-            other => aluminium_core::unhandled!("win32", "Mutation", &other),
-        }
-    }
-    Ok(())
-}
-
-/// After a batch's mutations: frames, stacking, overlays, emphasis, then
-/// the alerts drawn over the windows in `touched`, then focus.
-fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluError> {
-    flush_frames(shared);
-    super::order::stack_overlaps(shared);
-    // Once everything else is in place: what overlays cover, and what
-    // images are composed over.
-    super::behind::refresh(shared);
-    super::images::refresh_changed(shared);
-    // A modal surface shown or hidden moves the default emphasis.
-    super::keyboard::sync_default_emphasis(shared);
-    super::command_bar::raise_bars(shared);
-    super::overlay_scroll::update_all(shared);
-    super::chrome::raise_captions(shared);
-    let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
-    for id in reveal {
-        super::frames::scroll_to_visible(shared, id);
-    }
-    transactions::end_batch(shared);
-    super::list_focus::update(shared);
-    super::clipping::cut_editors(shared);
-    // What the batch changed under an alert drawn inside its window.
-    super::drawn_alert::refresh(shared, touched);
-    // An open menu ends if the batch said so, and follows its theme.
-    super::drawn_menu::refresh(shared);
-    // A strip follows its window theme's menu text.
-    super::drawn_menu_bar::refresh_fonts(shared);
-    // Every control has its new font by now: those of replaced faces go.
-    if shared.state.borrow().fonts.needs_sweep() {
-        let used = super::fonts::fonts_in_use();
-        let mut st = shared.state.borrow_mut();
-        st.fonts.sweep(&|font| used.contains(&font));
-    }
-    // Before anything takes the focus.
-    super::set_aside::dialog_came(shared);
-    // A window created by this batch is shown (and activated) afterwards,
-    // which would undo a focus set now: `show_created_windows` applies it.
-    shared.focus_seen.set(None);
-    if shared.pending_show.borrow().is_empty() {
-        apply_window_focus_requests(shared);
-        apply_focus_request(shared);
-    }
-    Ok(())
-}
-
-/// `mutation` may change what an overlay covers (`behind.rs`).
-fn note_change(shared: &Shared, mutation: &Mutation) {
-    use aluminium_core::protocol::NativeParent as P;
-    let mut st = shared.state.borrow_mut();
-    match mutation {
-        Mutation::SetProp { id, .. }
-        | Mutation::SetFrame { id, .. }
-        | Mutation::SetScrollContentSize { id, .. }
-        | Mutation::Reorder { id, .. }
-        | Mutation::ScrollToVisible { id }
-        | Mutation::AppendText { id, .. }
-        | Mutation::Destroy { id } => super::behind::changed(&mut st, Some(*id)),
-        Mutation::Create {
-            parent: P::SurfaceContent(p) | P::ScrollContent(p),
-            ..
-        } => super::behind::changed(&mut st, Some(*p)),
-        Mutation::Create { .. } | Mutation::SetWindowAppearance { .. } => {
-            super::behind::changed(&mut st, None)
-        }
-        _ => {}
-    }
-}
 
 /// How a new window looks: `CreateWindow`'s background, appearance and
 /// title bar style.
@@ -695,9 +247,10 @@ pub(super) fn top_level_style(controls: WindowControls) -> WINDOW_STYLE {
 /// frame arithmetic (`AdjustWindowRectExForDpi`).
 pub(super) fn window_style(shared: &Shared, hwnd: HWND) -> WINDOW_STYLE {
     let st = shared.state.borrow();
-    st.window_ids
+    st.shell
+        .window_ids
         .get(&key(hwnd))
-        .and_then(|id| st.windows.get(&id.0))
+        .and_then(|id| st.shell.windows.get(&id.0))
         .map_or(WINDOW_STYLE_TOP_LEVEL, |w| top_level_style(w.controls))
 }
 
@@ -870,7 +423,7 @@ pub(super) fn create_window(
             rect.bottom - rect.top,
             None,
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             Some(raw),
         )
     };
@@ -930,7 +483,7 @@ pub(super) fn create_window(
 
     {
         let mut st = shared.state.borrow_mut();
-        st.windows.insert(
+        st.shell.windows.insert(
             id.0,
             WindowData {
                 hwnd,
@@ -938,7 +491,6 @@ pub(super) fn create_window(
                 min_height,
                 dpi,
                 last_focus: HWND::default(),
-                tooltip: HWND::default(),
                 appearance,
                 reported_appearance: None,
                 palette: Palette::Light,
@@ -953,8 +505,9 @@ pub(super) fn create_window(
                 placement: (placement, anchor),
             },
         );
-        st.window_ids.insert(key(hwnd), id);
+        st.shell.window_ids.insert(key(hwnd), id);
     }
+    shared.content().open(id, hwnd)?;
     // A custom title band takes the caption into the client area: the
     // frame changes with the style just recorded (`chrome.rs`).
     if style == WindowStyle::FullSizeContent {
@@ -1008,14 +561,8 @@ pub(super) fn create_window(
     // Measure at the DPI this window will draw at: the DPI of the display
     // it was placed on (`WM_DPICHANGED` recorded it, and reported its
     // scale, during the placement).
-    let placed_dpi = shared
-        .state
-        .borrow()
-        .windows
-        .get(&id.0)
-        .map_or(dpi, |w| w.dpi);
-    let (measure, report) = crate::logic::creation_scale(dpi, placed_dpi);
-    shared.measure_dpi.set(measure);
+    let placed_dpi = place_content(shared, id).unwrap_or(dpi);
+    let (_, report) = crate::logic::creation_scale(dpi, placed_dpi);
     if let Some(scale) = report {
         // Contract: report a backing scale other than 1.0 after creation
         // (queued; the batch creating the window is still applying).
@@ -1023,6 +570,23 @@ pub(super) fn create_window(
     }
     shared.pending_show.borrow_mut().push((id, activation));
     Ok(())
+}
+
+/// Tell the content of window `id` where it is now; its DPI.
+pub(super) fn place_content(shared: &Shared, id: WindowId) -> Option<u32> {
+    let place = {
+        let st = shared.state.borrow();
+        let w = st.shell.windows.get(&id.0)?;
+        let mut rect = RECT::default();
+        // SAFETY: a plain query on a live window; `rect` is valid for writes.
+        unsafe {
+            let _ = GetClientRect(w.hwnd, &mut rect);
+        }
+        rect.top = super::command_bar::content_top_px(&st, id).min(rect.bottom);
+        Place { rect, dpi: w.dpi }
+    };
+    shared.content().place(id, place);
+    Some(place.dpi)
 }
 
 /// How to show a new window, and whether to ask for the foreground for it.
@@ -1091,7 +655,7 @@ fn show_created_windows(shared: &Rc<Shared>) {
     for (id, activation) in created {
         let hwnd = {
             let st = shared.state.borrow();
-            match st.windows.get(&id.0) {
+            match st.shell.windows.get(&id.0) {
                 Some(w) => w.hwnd,
                 None => continue, // closed within its creating batch
             }
@@ -1107,6 +671,7 @@ fn show_created_windows(shared: &Rc<Shared>) {
         if to_front {
             bring_to_front(shared, hwnd);
         }
+        place_content(shared, id);
         let mut rect = RECT::default();
         // SAFETY: rect is valid for writes.
         if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
@@ -1135,14 +700,10 @@ fn show_created_windows(shared: &Rc<Shared>) {
 pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     let hwnd = {
         let mut st = shared.state.borrow_mut();
-        match st.windows.remove(&id.0) {
+        match st.shell.windows.remove(&id.0) {
             Some(w) => {
-                st.window_ids.remove(&key(w.hwnd));
-                st.closed_windows.insert(id.0);
-                st.top_order
-                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
-                st.shadowed
-                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
+                st.shell.window_ids.remove(&key(w.hwnd));
+                st.shell.closed_windows.insert(id.0);
                 w.hwnd
             }
             None => {
@@ -1151,9 +712,11 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             }
         }
     };
+    shared.content().close(id);
     let timer_ids = shared
         .state
         .borrow()
+        .shell
         .timers
         .iter()
         .filter_map(|(&timer, &owner)| (owner == hwnd).then_some(timer))
@@ -1171,7 +734,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
 }
 
 pub(super) fn stop_win_timer(shared: &Rc<Shared>, id: u64) {
-    if let Some(hwnd) = shared.state.borrow_mut().timers.remove(&id) {
+    if let Some(hwnd) = shared.state.borrow_mut().shell.timers.remove(&id) {
         // SAFETY: the timer was created for this hwnd and id by StartTimer.
         unsafe {
             let _ = KillTimer(Some(hwnd), id as usize);

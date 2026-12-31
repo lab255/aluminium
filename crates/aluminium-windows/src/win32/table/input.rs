@@ -17,15 +17,14 @@ use aluminium_core::protocol::{
 use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
-use super::super::dispatch::dispatch_event;
-use super::super::set_aside::Began;
-use super::super::state::Shared;
+use super::super::modals::Began;
 use super::super::util::{signed_x, signed_y, wheel_delta};
 use super::{
     invalidate, invalidate_header, layout, place_hosts, read, step_now, table_of, with, Table,
 };
 use crate::logic::{to_pt, to_px};
 use crate::scroll_indicator::Press;
+use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -138,14 +137,14 @@ fn paint_with(hwnd: HWND, msg: u32, wparam: WPARAM, paint: impl FnOnce(HDC)) -> 
 }
 
 /// Whether the user may change the table now.
-fn enabled(shared: &Shared, id: WidgetId) -> bool {
+fn enabled(shared: &Win32Content, id: WidgetId) -> bool {
     let hwnd = read(shared, id, |t| t.hwnd);
     hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd))
 }
 
 /// Focus the table for a pointer press, and report it before the press's
 /// own events, as the headless reference orders them.
-fn focus_for_press(shared: &Rc<Shared>, id: WidgetId) {
+fn focus_for_press(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some(hwnd) = read(shared, id, |t| t.hwnd) else {
         return;
     };
@@ -162,7 +161,7 @@ fn focus_for_press(shared: &Rc<Shared>, id: WidgetId) {
 // ---------------------------------------------------------------------------
 
 pub(super) fn table_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -187,7 +186,7 @@ pub(super) fn table_message(
                 t.focused = focused;
                 // A focus that came by the keyboard shows its ring.
                 if focused {
-                    t.cues = !shared.pointer_press.get();
+                    t.cues = !shared.shell.is_by_pointer();
                 }
                 t.state.dirty = true;
             });
@@ -285,7 +284,7 @@ fn in_header(t: &Table, y: i32, dpi: u32) -> bool {
     y >= 0 && y < super::paint::header_height_px(t, dpi)
 }
 
-fn cursor_edge(shared: &Shared, id: WidgetId, hwnd: HWND) -> Option<usize> {
+fn cursor_edge(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> Option<usize> {
     let mut p = POINT::default();
     // SAFETY: plain queries.
     unsafe {
@@ -302,7 +301,7 @@ fn cursor_edge(shared: &Shared, id: WidgetId, hwnd: HWND) -> Option<usize> {
     .flatten()
 }
 
-fn header_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+fn header_move(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
     let resized = with(shared, id, |t| {
@@ -330,12 +329,14 @@ fn header_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     }
     if let Some((column, width)) = resized {
         // Live: the core lays the columns out again and sends the model.
-        dispatch_event(shared, Event::ColumnResized { id, column, width });
+        shared
+            .shell
+            .deliver_now(Event::ColumnResized { id, column, width });
     }
     invalidate_header(shared, id);
 }
 
-fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+fn header_press(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
     let began = Began::now(shared);
@@ -378,7 +379,7 @@ fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     invalidate_header(shared, id);
 }
 
-fn header_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+fn header_release(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
     let sort = with(shared, id, |t| {
@@ -403,7 +404,9 @@ fn header_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM)
     }
     if let Some(column) = sort {
         if enabled(shared, id) {
-            dispatch_event(shared, Event::SortRequested { id, column });
+            shared
+                .shell
+                .deliver_now(Event::SortRequested { id, column });
         }
     }
     invalidate_header(shared, id);
@@ -414,7 +417,7 @@ fn header_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM)
 // ---------------------------------------------------------------------------
 
 pub(super) fn body_message(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -471,7 +474,7 @@ pub(super) fn body_message(
         WM_CONTEXTMENU => Some(context_menu(shared, id, lparam)),
         // The hosted controls' notifications and colours: the body is
         // their parent, as a scroll view's content is.
-        _ => super::super::procs::control_message(shared, hwnd, msg, wparam, lparam),
+        _ => super::super::widget_procs::control_message(shared, hwnd, msg, wparam, lparam),
     }
 }
 
@@ -481,7 +484,7 @@ fn row_at_px(t: &Table, y: i32, dpi: u32) -> Option<u32> {
     t.state.row_at(f64::from(to_pt(y, dpi)))
 }
 
-fn body_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, at: Option<(i32, i32)>) {
+fn body_move(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, at: Option<(i32, i32)>) {
     let dpi = super::table_dpi(shared, id);
     let size = client_size(hwnd);
     let mut scroll_to = None;
@@ -530,7 +533,7 @@ fn body_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, at: Option<(i32, i32
     invalidate(shared, id);
 }
 
-fn body_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+fn body_press(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::table_dpi(shared, id);
     let size = client_size(hwnd);
@@ -618,7 +621,7 @@ fn over_rows(hwnd: HWND, (x, y): (i32, i32)) -> bool {
 
 /// The primary button was let go. On the row that was pressed it is a
 /// click; a drag to anywhere else is none.
-fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+fn body_release(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::table_dpi(shared, id);
     let over = over_rows(hwnd, (x, y));
@@ -650,7 +653,7 @@ fn body_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
 /// The `count`th click (0: of no series) with `modifiers` on the table's
 /// clicked row: it selects, then activates that row if the model activates
 /// on this click and the row is still there after the selection's reply.
-pub(super) fn click_row(shared: &Rc<Shared>, id: WidgetId, modifiers: Modifiers, count: u32) {
+pub(super) fn click_row(shared: &Rc<Win32Content>, id: WidgetId, modifiers: Modifiers, count: u32) {
     if !enabled(shared, id) {
         return;
     }
@@ -667,30 +670,27 @@ pub(super) fn click_row(shared: &Rc<Shared>, id: WidgetId, modifiers: Modifiers,
         return;
     };
     uia_selection(shared, id);
-    dispatch_event(shared, selection);
+    shared.shell.deliver_now(selection);
     if let Some((revision, row)) = activation {
         // Nor has a dialog come at the selection.
         let stays = read(shared, id, |t| t.state.clicked_now().map(|_| t.hwnd)).flatten();
         if stays.is_some_and(|hwnd| began.goes_on(shared, hwnd)) {
-            dispatch_event(
-                shared,
-                Event::RowsActivated {
-                    id,
-                    revision,
-                    targets: ActivationTargets::Row(row),
-                },
-            );
+            shared.shell.deliver_now(Event::RowsActivated {
+                id,
+                revision,
+                targets: ActivationTargets::Row(row),
+            });
         }
     }
 }
 
 /// Whether nothing modal is over table `id` (`set_aside.rs`).
-pub(super) fn in_reach(shared: &Shared, id: WidgetId) -> bool {
+pub(super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
     let hwnd = read(shared, id, |t| t.hwnd);
     hwnd.is_some_and(|hwnd| super::super::set_aside::in_reach(shared, hwnd))
 }
 
-fn uia_selection(shared: &Rc<Shared>, id: WidgetId) {
+fn uia_selection(shared: &Rc<Win32Content>, id: WidgetId) {
     super::uia::selection_changed(shared, id);
 }
 
@@ -706,7 +706,7 @@ pub(super) enum Scroll {
 
 /// Scroll table `id`; when it moved, its hosts follow, the rows it now
 /// needs are asked for, and it repaints.
-pub(super) fn scroll(shared: &Rc<Shared>, id: WidgetId, how: Scroll) -> bool {
+pub(super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bool {
     let moved = with(shared, id, |t| {
         let moved = match how {
             Scroll::To(to) => t.state.scroll_to_offset(to),
@@ -735,10 +735,10 @@ pub(super) fn scroll(shared: &Rc<Shared>, id: WidgetId, how: Scroll) -> bool {
 }
 
 /// The wheel over the table at screen point `(x, y)` in window `window`,
-/// from the top-level window (`procs::on_top_level_wheel`): `None` when no
+/// from the top-level window (`widget_procs::on_top_level_wheel`): `None` when no
 /// table is under it.
 pub(in super::super) fn wheel_at(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     (x, y): (i32, i32),
     wparam: WPARAM,
     horizontal: bool,
@@ -762,7 +762,8 @@ pub(in super::super) fn wheel_at(
         }
         // SAFETY: plain query.
         let visible = unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(body) };
-        let visible = visible.as_bool() && super::super::procs::is_in_window_at((x, y), body);
+        let visible =
+            visible.as_bool() && super::super::widget_procs::is_in_window_at((x, y), body);
         let visible = visible && super::super::set_aside::in_reach(shared, body);
         if visible && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
             let area = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
@@ -779,10 +780,10 @@ pub(in super::super) fn wheel_at(
 
 /// A wheel or touchpad `delta` over table `id`: to the pixel, the rest kept
 /// for the next one. A notch is the system's lines, each a row's estimate.
-pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32, horizontal: bool) {
+pub(super) fn wheel(shared: &Rc<Win32Content>, id: WidgetId, delta: i32, horizontal: bool) {
     let dpi = super::table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
-    let lines = super::super::procs::wheel_scroll_lines();
+    let lines = super::super::widget_procs::wheel_scroll_lines();
     let by = with(shared, id, |t| {
         let line = f64::from(t.state.estimate()) * scale;
         let (vw, vh) = t.state.viewport();
@@ -813,7 +814,7 @@ pub(super) fn wheel(shared: &Rc<Shared>, id: WidgetId, delta: i32, horizontal: b
 /// A key down while table `id` has the focus (`keyboard.rs`): whether the
 /// table took it.
 pub(in super::super) fn key(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     id: WidgetId,
     key: Key,
     modifiers: Modifiers,
@@ -833,7 +834,7 @@ pub(in super::super) fn key(
     });
     match outcome {
         Some(KeyOutcome::Send(event)) => {
-            dispatch_event(shared, event);
+            shared.shell.deliver_now(event);
             invalidate(shared, id);
             true
         }
@@ -850,18 +851,18 @@ pub(in super::super) fn key(
 /// row under the pointer (the lead row by the keyboard), at its point in
 /// the table, points. The core picks what the menu acts on and opens it as
 /// for any widget.
-fn context_menu(shared: &Rc<Shared>, id: WidgetId, lparam: LPARAM) -> LRESULT {
+fn context_menu(shared: &Rc<Win32Content>, id: WidgetId, lparam: LPARAM) -> LRESULT {
     let keyboard = lparam.0 as i32 == -1 || (signed_x(lparam) == -1 && signed_y(lparam) == -1);
     let (menu, window) = {
         let Ok(st) = shared.state.try_borrow() else {
             return LRESULT(0);
         };
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) => (w.context_menu, w.window),
             None => return LRESULT(0),
         }
     };
-    if !menu || !enabled(shared, id) || super::super::command_bar::blocked(shared, window) {
+    if !menu || !enabled(shared, id) || shared.shell.blocked(window) {
         return LRESULT(0);
     }
     let Some((hwnd, body)) = read(shared, id, |t| (t.hwnd, t.body)) else {
@@ -910,17 +911,13 @@ fn context_menu(shared: &Rc<Shared>, id: WidgetId, lparam: LPARAM) -> LRESULT {
     let Some((revision, row)) = request else {
         return LRESULT(0);
     };
-    shared.menus.borrow_mut().by_keyboard = keyboard;
-    dispatch_event(
-        shared,
-        Event::RowMenuRequested {
-            id,
-            revision,
-            row,
-            x: to_pt(point.0, dpi),
-            y: to_pt(point.1, dpi),
-        },
-    );
-    shared.menus.borrow_mut().by_keyboard = false;
+    let event = Event::RowMenuRequested {
+        id,
+        revision,
+        row,
+        x: to_pt(point.0, dpi),
+        y: to_pt(point.1, dpi),
+    };
+    shared.shell.menu_asked(event, keyboard);
     LRESULT(0)
 }
