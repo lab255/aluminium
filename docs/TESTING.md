@@ -1218,23 +1218,25 @@ WS-8 Phase A merges.
 
 ### Oldest macOS
 
+macOS 14 is the floor: the oldest macOS that Aluminium is for
+([decision D9](design/DESIGN_SYSTEM.md)).
+
 | macOS | What we know |
 |---|---|
 | 26 | the full suites run on it |
-| 15 | programs start there, headless and with every Rust example's window (the job `oldest macOS`); the native suites do not run |
-| 12 to 14 | expected to work, never run |
-| 11 | programs link nothing newer, so they should start; an `Icon` in a view needs macOS 12 and stops the program |
+| 15 | the oldest that is tested: programs start there, headless and with every Rust example's window (the job `oldest macOS`); the native suites do not run |
+| 14 | the floor: expected to work, never run, as GitHub has no runner for it any more |
+| before 14 | not supported, even where a program starts |
 
-15 is the oldest macOS that GitHub has a runner for. A program is linked for
-11.0, Rust's own oldest on Apple silicon. dyld starts it only if the system has
-every symbol it is linked to, used or not, and a runner with a current macOS
-cannot notice one that is too new. So `check` runs
-`.github/scripts/macos-oldest.mjs` on `alu`, an example and the Node and Bun
-libraries: it compares what they link with the availability marks in the SDK's
-headers. If it fails, do without the constant (a role's name is a string of our
-own), or load it at run time.
+dyld starts a program only if the system has every symbol it is linked to, used
+or not, and a runner with a current macOS cannot notice one that is too new. So
+`check` runs `.github/scripts/macos-oldest.mjs` on `alu`, an example and the
+Node and Bun libraries: it compares what they link with the availability marks
+in the SDK's headers, and refuses what came after macOS 14. If it fails, do
+without the constant (a role's name is a string of our own), or load it at run
+time.
 
 It does not see classes and selectors, which are looked up as they are used.
-Ask for one that is newer than the oldest macOS through
+Ask for one that is newer than macOS 14 through
 `crates/aluminium-macos/src/appkit/availability.rs`, with a fallback, and test
 the fallback with `MacosTestDriver::pretend_legacy_macos`.

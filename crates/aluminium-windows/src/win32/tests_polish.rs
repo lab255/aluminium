@@ -313,8 +313,10 @@ fn the_wheel_and_the_thumb_move_a_ring_at_the_edge() {
         return;
     }
     for kind in ROWS {
-        let (driver, id) = focused(kind, 60, 1.0);
-        let mut driver = driver;
+        let (mut driver, id) = focused(kind, 60, 1.0);
+        // The thumb goes where this test sends it: a move that Windows makes
+        // of a pointer that went elsewhere (a runner's does) is no drag.
+        driver.driving_pointer = true;
         let view = match kind {
             Rows::Table => rows_window(&driver, id).0,
             Rows::List(_) => driver.hwnd(nth(&driver, WidgetKind::Scroll, 0)).unwrap(),
@@ -379,8 +381,9 @@ fn the_wheel_and_the_thumb_move_a_ring_at_the_edge() {
         for (to, whole) in [(grip + 40, true), (grip, false)] {
             mouse(WM_MOUSEMOVE, to);
             driver.pump(SETTLE);
-            assert_eq!(offset(&driver) > 0, whole, "{kind:?}: dragged to {to}");
-            assert_eq!(around(&driver), whole, "{kind:?}: dragged to {to}");
+            let at = offset(&driver);
+            assert_eq!(at > 0, whole, "{kind:?}: dragged to {to}, at {at}");
+            assert_eq!(around(&driver), whole, "{kind:?}: the ring at {to}");
         }
         mouse(WM_LBUTTONUP, grip);
         driver.pump(SETTLE);

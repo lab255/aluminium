@@ -32,3 +32,7 @@ node_modules/
 core
 core.[0-9]*
 !core/
+
+# What packages/scripts/stage.mjs puts into the npm packages of each platform.
+/packages/*/npm/*/*
+!/packages/*/npm/*/package.json

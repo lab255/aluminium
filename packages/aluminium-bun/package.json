@@ -3,7 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "description": "Run Aluminium apps on Bun: native UI on the main thread over bun:ffi, the app in a worker",
+  "keywords": [
+    "aluminium",
+    "ui",
+    "gui",
+    "native",
+    "desktop",
+    "bun",
+    "ffi"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-bun"
+  },
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -30,7 +46,9 @@
     "ffi.js",
     "main-native.js",
     "worker-native.js",
-    "bin/alu-bun.js"
+    "bin/alu-bun.js",
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "bun": ">=1.2"
