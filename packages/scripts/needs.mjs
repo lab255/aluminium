@@ -7,10 +7,11 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS } from '../aluminium-ts/host/platform.js';
+import { OLDEST_MACOS, newerThan } from './macos.mjs';
 import { HOSTS } from './stage.mjs';
 
 /** The oldest system that each library is for. */
-export const OLDEST = { macos: '11.0', glibc: '2.35' };
+export const OLDEST = { macos: OLDEST_MACOS, glibc: '2.35' };
 
 export function compare(a, b) {
   const [x, y] = [a, b].map((v) => v.split('.').map(Number));
@@ -47,6 +48,8 @@ function needs(file, os) {
   if (os === 'darwin') {
     const oldest = /minos (\S+)/.exec(tool('otool', '-l'))[1];
     if (compare(oldest, OLDEST.macos) > 0) throw new Error(`${file} needs macOS ${oldest}`);
+    const newer = newerThan(OLDEST.macos, file);
+    if (newer.length) throw new Error(`${file} does not load on macOS ${OLDEST.macos}: ${newer.join(', ')}`);
     const signed = /Signature=(\S+)/.exec(execFileSync('sh', ['-c', 'codesign -dv "$1" 2>&1 || true', 'sh', file], { encoding: 'utf8' }))?.[1] ?? 'none';
     return `macOS ${oldest}; signature: ${signed}`;
   }

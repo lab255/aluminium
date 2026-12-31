@@ -113,7 +113,7 @@ test('the tarballs are of the packages for npm, and of this platform', () => {
   }
 });
 
-if (process.platform === 'darwin') {
+if (process.platform === 'darwin' && !released) { // needs.mjs has asked this of a release.
   test(`the libraries need nothing newer than macOS ${OLDEST_MACOS}`, () => {
     for (const host of HOSTS) {
       const file = fileURLToPath(new URL(`../../${host.dir}/npm/${key}/${host.file('darwin')}`, import.meta.url));
