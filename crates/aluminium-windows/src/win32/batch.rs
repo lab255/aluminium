@@ -16,7 +16,7 @@ use super::order::place;
 use super::procs::wake_loop;
 use super::state::Shared;
 use super::transactions;
-use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
+use super::widgets::{apply_prop, create_widget, destroy_widget};
 use crate::logic::timer_interval;
 
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
@@ -140,7 +140,7 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
                     .map(|w| w.hwnd);
                 match hwnd {
                     Some(hwnd) => {
-                        set_text(shared, hwnd, &title);
+                        shared.kit.set_text(hwnd, &title);
                         super::chrome::title_changed(shared, hwnd);
                     }
                     None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),

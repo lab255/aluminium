@@ -47,21 +47,20 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::UI::Controls::{
     BCM_GETIDEALSIZE, BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_GETSEL, EM_SETCUEBANNER,
-    EM_SETMODIFY, EM_SETSEL, PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE,
-    PROGRESS_CLASSW, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW,
-    UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UPDOWN_CLASSW,
-    WC_BUTTON, WC_COMBOBOX, WC_EDIT, WC_STATIC,
+    EM_SETMODIFY, PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE, PROGRESS_CLASSW,
+    TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, UDM_SETBUDDY,
+    UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UPDOWN_CLASSW, WC_BUTTON,
+    WC_COMBOBOX, WC_EDIT, WC_STATIC,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
-    CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
-    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
-    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, BM_SETCHECK, BS_AUTOCHECKBOX,
+    BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL,
+    CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -671,7 +670,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     match prop {
         Prop::Text(text) => match kind {
             K::Label => {
-                set_text(shared, hwnd, &text);
+                shared.kit.set_text(hwnd, &text);
                 // The accessible name of a label with '&' (`a11y.rs`).
                 a11y::refresh(shared, id);
             }
@@ -679,7 +678,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // (there is no SS_NOPREFIX equivalent), so double it to render
             // literally; the measurer uses DT_NOPREFIX on the unescaped
             // text, which matches what the control then draws.
-            K::Button | K::Checkbox => set_text(shared, hwnd, &text.replace('&', "&&")),
+            K::Button | K::Checkbox => shared.kit.set_text(hwnd, &text.replace('&', "&&")),
             // The marked-text guard: a programmatic Text never lands while
             // the input method is composing. It is held (the latest
             // replaces an earlier one) and discarded when the composition
@@ -1385,19 +1384,6 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     }
 }
 
-/// Programmatic text set with the EN_CHANGE echo suppressed.
-pub(super) fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
-    let text_w = wide(text);
-    // EDIT controls send EN_CHANGE synchronously from inside SetWindowTextW;
-    // the suppress counter keeps that echo away from the core.
-    shared.kit.suppress.set(shared.kit.suppress.get() + 1);
-    // SAFETY: text_w is NUL-terminated and outlives the call.
-    unsafe {
-        let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
-    }
-    shared.kit.suppress.set(shared.kit.suppress.get() - 1);
-}
-
 /// Choose item `index` of combo box `hwnd` for the app, which may while the
 /// user may not (`clipping.rs`).
 pub(super) fn choose_item(shared: &Shared, hwnd: HWND, index: usize) {
@@ -1426,23 +1412,11 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
             Some(LPARAM(&mut end as *mut u32 as isize)),
         );
     }
-    set_text(shared, hwnd, text);
+    shared.kit.set_text(hwnd, text);
     // SAFETY: plain query on a live control.
     let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as u32;
     let (start, end) = clamp_selection(start, end, len);
-    select_text(shared, hwnd, start as usize, end as usize);
-}
-
-/// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
-pub(super) fn select_text(shared: &Shared, hwnd: HWND, start: usize, end: usize) {
-    shared.kit.suppress.set(shared.kit.suppress.get() + 1);
-    // SAFETY: a plain message to a live control. EM_SETSEL raises no
-    // EN_CHANGE.
-    unsafe {
-        let (start, end) = (WPARAM(start), LPARAM(end as isize));
-        SendMessageW(hwnd, EM_SETSEL, Some(start), Some(end));
-    }
-    shared.kit.suppress.set(shared.kit.suppress.get() - 1);
+    shared.kit.select_text(hwnd, start as usize, end as usize);
 }
 
 /// Recompute a Surface's colour over its parents' and a brush of it, then
@@ -2090,7 +2064,7 @@ pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
     };
     let text = format_number(value);
     if get_window_text(hwnd) != text {
-        set_text(shared, hwnd, &text);
+        shared.kit.set_text(hwnd, &text);
     }
 }
 

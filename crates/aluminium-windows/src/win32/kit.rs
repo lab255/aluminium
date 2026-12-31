@@ -12,7 +12,12 @@ use windows::Win32::Foundation::HINSTANCE;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH};
 
 use super::palette;
-use super::util::colorref;
+use super::util::{colorref, wide};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, SetWindowTextW};
 
 pub(super) struct Kit {
     pub(super) hinstance: HINSTANCE,
@@ -66,6 +71,31 @@ impl Kit {
             d2d: RefCell::new(None),
             com: RefCell::new(None),
         }
+    }
+
+    /// Programmatic text set with the EN_CHANGE echo suppressed.
+    pub(super) fn set_text(&self, hwnd: HWND, text: &str) {
+        let text_w = wide(text);
+        // EDIT controls send EN_CHANGE synchronously from inside SetWindowTextW;
+        // the suppress counter keeps that echo away from the core.
+        self.suppress.set(self.suppress.get() + 1);
+        // SAFETY: text_w is NUL-terminated and outlives the call.
+        unsafe {
+            let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
+        }
+        self.suppress.set(self.suppress.get() - 1);
+    }
+
+    /// The backend's own selection in `EDIT` `hwnd`, behind a dialog too.
+    pub(super) fn select_text(&self, hwnd: HWND, start: usize, end: usize) {
+        self.suppress.set(self.suppress.get() + 1);
+        // SAFETY: a plain message to a live control. EM_SETSEL raises no
+        // EN_CHANGE.
+        unsafe {
+            let (start, end) = (WPARAM(start), LPARAM(end as isize));
+            SendMessageW(hwnd, EM_SETSEL, Some(start), Some(end));
+        }
+        self.suppress.set(self.suppress.get() - 1);
     }
 }
 

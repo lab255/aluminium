@@ -904,9 +904,9 @@ pub(super) fn set_search_text(
 /// Write `text` into a search field without reporting it, the caret at
 /// its end.
 fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
-    super::widgets::set_text(shared, edit, text);
+    shared.kit.set_text(edit, text);
     let len = text.encode_utf16().count();
-    super::widgets::select_text(shared, edit, len, len);
+    shared.kit.select_text(edit, len, len);
 }
 
 /// `FocusToolbarItem`: search item `item`'s field takes the keyboard

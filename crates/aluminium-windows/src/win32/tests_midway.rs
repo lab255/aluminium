@@ -496,7 +496,7 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
     // A scroll bar of a text area, whose move would be the pointer's own.
     let mut on = covered(WidgetKind::TextArea);
     let lines = "a line\r\n".repeat(60);
-    super::widgets::set_text(&on.driver.session().shared.clone(), on.hwnd(), &lines);
+    on.driver.session().shared.kit.set_text(on.hwnd(), &lines);
     super::overlay_scroll::update_all(&on.driver.session().shared.clone());
     let bar = on.driver.session().shared.state.borrow().content.widgets[&on.field.0].indicator;
     send(bar, WM_LBUTTONDOWN, 1, at(2, 2));
@@ -933,7 +933,7 @@ fn a_text_sent_while_the_state_is_borrowed_is_refused() {
         };
         on.driver.use_system_clipboard();
         super::services::write_system_clipboard(on.root(), "pasted").expect("the clipboard");
-        super::widgets::set_text(&shared, edit, "find");
+        shared.kit.set_text(edit, "find");
         changes(&mut on.driver);
         let field = on.hwnd();
         {

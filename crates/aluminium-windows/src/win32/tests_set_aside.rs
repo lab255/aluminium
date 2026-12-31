@@ -573,7 +573,7 @@ fn the_command_bar_is_set_aside_too() {
         let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         (bar.hwnd, bar.field(search).unwrap().edit)
     };
-    super::widgets::set_text(&on.driver.session().shared, edit, "find");
+    on.driver.session().shared.kit.set_text(edit, "find");
     for of_bar in [edit, bar] {
         on.driver.perform(on.button, NativeAction::Focus);
         // SAFETY: a focus change on a live window of this thread.
