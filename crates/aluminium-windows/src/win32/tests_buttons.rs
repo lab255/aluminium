@@ -32,11 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::command_bar_logic::Slot;
 
-use super::appearance::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::button::button_proc;
 use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
+use super::palette::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
 use super::procs::focus_cues_shown;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_command_bar::{bar_app, item, Log};
@@ -56,7 +56,7 @@ impl Drop for Restore {
         ACCENT_OVERRIDE.with(|a| a.set(None));
         CONTRAST_THEME.with(|t| t.set(None));
         super::draw::DRAWS_LEFT.with(|d| d.set(usize::MAX));
-        super::behind::FAIL_COPY.with(|f| f.set(false));
+        super::buffer::FAIL_COPY.with(|f| f.set(false));
     }
 }
 
@@ -844,7 +844,7 @@ fn a_button_whose_drawing_fails_is_not_left_blank() {
     let hwnd = driver.hwnd(button_named(&driver, "Bordered")).unwrap();
     for copy in [false, true] {
         super::draw::DRAWS_LEFT.with(|d| d.set(if copy { usize::MAX } else { 0 }));
-        super::behind::FAIL_COPY.with(|f| f.set(copy));
+        super::buffer::FAIL_COPY.with(|f| f.set(copy));
         let left = left_blank(hwnd);
         let shown = on_screen(hwnd);
         // comctl32 leaves the corners outside its rounded shape to the
@@ -903,7 +903,7 @@ fn a_bar_that_cannot_be_copied_is_not_left_blank() {
     for (what, hwnd) in [("toolbar", bar), ("menu bar", strip)] {
         repaint(hwnd);
         let drawn = on_screen(hwnd);
-        super::behind::FAIL_COPY.with(|f| f.set(true));
+        super::buffer::FAIL_COPY.with(|f| f.set(true));
         assert_eq!(left_blank(hwnd), 0, "{what}");
         // But for the rounding of what Direct2D blends.
         let far = on_screen(hwnd)
@@ -912,7 +912,7 @@ fn a_bar_that_cannot_be_copied_is_not_left_blank() {
             .map(|(a, b)| off(*a, *b))
             .max();
         assert!(far <= Some(3), "{what}: as it always is, {far:?}");
-        super::behind::FAIL_COPY.with(|f| f.set(false));
+        super::buffer::FAIL_COPY.with(|f| f.set(false));
     }
 }
 

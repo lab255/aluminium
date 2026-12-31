@@ -2715,7 +2715,7 @@ fn return_on_a_focused_destructive_button_in_a_dialog_does_nothing() {
 
 /// The text of a widget's window.
 fn window_text(driver: &Win32TestDriver, id: WidgetId) -> String {
-    super::widgets::get_window_text(driver.hwnd(id).expect("window"))
+    super::text::get_window_text(driver.hwnd(id).expect("window"))
 }
 
 /// Click (press and release through the window under the point) the

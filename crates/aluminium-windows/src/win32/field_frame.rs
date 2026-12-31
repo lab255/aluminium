@@ -26,7 +26,7 @@
 use aluminium_core::protocol::Rgba;
 use windows::Win32::UI::Controls::{EM_SETMARGINS, EM_SETRECTNP};
 
-use super::appearance::{sys_color, Palette};
+use super::palette::{sys_color, Palette};
 use super::state::Shared;
 
 use windows::core::{w, PCWSTR};

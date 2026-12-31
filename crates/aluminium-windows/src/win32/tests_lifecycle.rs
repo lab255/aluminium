@@ -370,7 +370,7 @@ fn the_initial_environment_is_reported_when_it_is_not_the_default() {
         super::driver::Win32TestDriver::new(native(window(|| Text::new("Env").into()))).unwrap();
     driver.pump(SETTLE);
     let reported = environment_events(&driver.take_events());
-    match super::appearance::user_accent() {
+    match super::palette::user_accent() {
         Some(accent) => {
             assert_eq!(reported.len(), 1, "{reported:?}");
             assert_eq!(reported[0].accent, Some(accent));

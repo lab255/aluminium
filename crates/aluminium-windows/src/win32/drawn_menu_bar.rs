@@ -39,9 +39,9 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::{ThemePlace, TypeStyle};
 
-use super::appearance::{sys_color, Palette};
 use super::draw::Mark;
 use super::drawn_menu::{self, End, Purpose, Request};
+use super::palette::{sys_color, Palette};
 use super::state::{Shared, State};
 use super::util::{colorref, key, signed_x, signed_y};
 use crate::alert_layout::Area;
@@ -707,12 +707,12 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC, print: bool) {
         right: p.size.0,
         bottom: p.size.1,
     };
-    let painted = super::behind::buffered(hdc, &all, |dc| {
+    let painted = super::buffer::buffered(hdc, &all, |dc| {
         paint_into(shared, dc, &all, &p);
         true
     });
     // Straight onto the window, then. A print's DC may start elsewhere,
-    // which Direct2D ignores (`behind::buffered`).
+    // which Direct2D ignores (`buffer::buffered`).
     if !painted && !print {
         paint_into(shared, hdc, &all, &p);
     }

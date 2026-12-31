@@ -75,13 +75,12 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::ReturnKey;
 
-use super::appearance::{sys_color, Palette};
 use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::draw::Mark;
 use super::keyboard::KeyRoute;
+use super::palette::{composite, sys_color, Palette};
 use super::state::{Shared, State};
 use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
-use super::widgets::composite;
 use crate::alert_layout::Area;
 use crate::command_bar_logic::{
     self as logic, BarLayout, Look, MenuEntry, Move, Reveal, Slot, BAR_HEIGHT, BUTTON_HEIGHT,
@@ -2052,12 +2051,12 @@ fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC, print: bool) {
         right: p.size.0,
         bottom: p.size.1,
     };
-    let painted = super::behind::buffered(hdc, &all, |dc| {
+    let painted = super::buffer::buffered(hdc, &all, |dc| {
         paint_into(shared, dc, &all, &p);
         true
     });
     // Straight onto the window, then. A print's DC may start elsewhere,
-    // which Direct2D ignores (`behind::buffered`).
+    // which Direct2D ignores (`buffer::buffered`).
     if !painted && !print {
         paint_into(shared, hdc, &all, &p);
     }
@@ -2586,7 +2585,7 @@ fn search_report(shared: &Shared, window: WindowId, edit: HWND, taken: bool) -> 
         }
         field.item
     };
-    let text = super::widgets::get_window_text(edit);
+    let text = super::text::get_window_text(edit);
     Some(Event::ToolbarSearchChanged { window, item, text })
 }
 
@@ -2603,7 +2602,7 @@ fn search_left(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
             .is_some_and(|f| bar.expanded == Some(f.item));
         (bar.hwnd, opened)
     };
-    if opened && super::widgets::get_window_text(edit).is_empty() {
+    if opened && super::text::get_window_text(edit).is_empty() {
         close_search(shared, window, false);
     }
     // SAFETY: plain invalidation of a live window.

@@ -126,7 +126,7 @@ impl Win32TestDriver {
         let edit = self
             .with_bar(window, |bar, _| bar.field(item).map(|f| f.edit))
             .flatten()?;
-        Some(super::widgets::get_window_text(edit))
+        Some(super::text::get_window_text(edit))
     }
 
     /// The tooltip window `window`'s command bar shows over item `item`
@@ -315,7 +315,7 @@ impl Win32TestDriver {
             );
         }
         let text = committed.unwrap_or(before);
-        if super::widgets::get_window_text(edit) != text {
+        if super::text::get_window_text(edit) != text {
             self.type_into(edit, text);
         }
         // SAFETY: posting to a live control of this thread.

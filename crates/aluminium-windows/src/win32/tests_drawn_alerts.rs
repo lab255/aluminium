@@ -20,11 +20,11 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::show_alert_with_answer;
 
-use super::appearance::Palette;
 use super::drawn_alert::{
     button_colors, colors, high_contrast_colors, parts_of, style_icon, SystemColors,
 };
 use super::driver::Win32TestDriver;
+use super::palette::Palette;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_primitives::capture;
 use crate::logic::contrast_ratio;
@@ -507,7 +507,7 @@ fn a_drawn_alert_follows_the_windows_palette() {
         // Outside the card: the window, dimmed.
         let under = pixel_of(owner, 2, 2);
         let dimmed = at(2, 2);
-        let expected = super::widgets::composite(c.smoke, under);
+        let expected = super::palette::composite(c.smoke, under);
         assert!(
             near(dimmed, expected, 6),
             "{palette:?}: {under:?} dimmed to {dimmed:?}, not {expected:?}"
@@ -567,12 +567,12 @@ fn every_label_reads_on_its_fill_whatever_the_accent() {
         Rgba::rgb(128, 128, 128),
     ];
     for accent in accents {
-        super::appearance::ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
+        super::palette::ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
         for palette in [Palette::Light, Palette::Dark] {
             check_contrast(&colors(palette), &format!("{accent:?} {palette:?}"));
         }
     }
-    super::appearance::ACCENT_OVERRIDE.with(|a| a.set(None));
+    super::palette::ACCENT_OVERRIDE.with(|a| a.set(None));
 }
 
 fn check_contrast(c: &super::drawn_alert::Colors, name: &str) {
@@ -698,14 +698,14 @@ fn the_window_under_a_drawn_alert_shows_what_the_app_changes() {
     let smoke = colors(Palette::Light).smoke;
     let before = pixel_of(popup, x, y);
     assert!(
-        near(before, super::widgets::composite(smoke, RED), 8),
+        near(before, super::palette::composite(smoke, RED), 8),
         "red, dimmed: {before:?}"
     );
     driver.core().handle().setter(&blue).set(true);
     driver.pump(SETTLE);
     let after = pixel_of(popup, x, y);
     assert!(
-        near(after, super::widgets::composite(smoke, BLUE), 8),
+        near(after, super::palette::composite(smoke, BLUE), 8),
         "blue, dimmed: {after:?}"
     );
     driver.respond_to_next_alert(Some(2));
@@ -792,7 +792,7 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
         for y in (r.top - origin.top).max(0)..(r.bottom - origin.top).min(above) {
             for x in (r.left - origin.left).max(0)..(r.right - origin.left).min(w) {
                 let i = (y * w + x) as usize;
-                let expected = super::widgets::composite(smoke, rgb(window[i]));
+                let expected = super::palette::composite(smoke, rgb(window[i]));
                 total += 1;
                 if !near(rgb(shown[i]), expected, 8) {
                     wrong += 1;
@@ -850,7 +850,7 @@ fn a_non_blocking_drawn_alert_is_the_card_alone() {
 fn the_ring_in_a_drawn_alert_follows_the_input() {
     use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
     let _serial = serial();
-    if super::appearance::high_contrast() {
+    if super::palette::high_contrast() {
         return;
     }
     let (mut driver, _answers, _) = launch(WindowAppearance::Light);

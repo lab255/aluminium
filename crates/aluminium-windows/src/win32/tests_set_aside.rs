@@ -16,7 +16,7 @@ use super::driver_front::bring_to_front;
 use super::tests::{native, nth, serial, start, SETTLE};
 use super::tests_command_bar::{search_id, W};
 use super::tests_composition::{composing, with_input_method};
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};

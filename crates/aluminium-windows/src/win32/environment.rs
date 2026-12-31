@@ -20,8 +20,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Environment, Event};
 
-use super::appearance::{high_contrast, registry_dword, user_accent};
 use super::dispatch::dispatch_event;
+use super::palette::{high_contrast, registry_dword, user_accent};
 use super::state::Shared;
 
 use windows::core::{w, BOOL};

@@ -4,24 +4,25 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{CellMetrics, ScrollBars, Size, TextMeasurer, TextStyle};
+use aluminium_core::protocol::{CellMetrics, Rgba, ScrollBars, Size, TextMeasurer, TextStyle};
 use aluminium_core::AluError;
 
 use super::fonts::FontCache;
+use super::util::colorref;
 use crate::logic::{font_height_px, to_pt};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetTextFaceW,
-    GetTextMetricsW, SelectObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, HDC, HFONT, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, TEXTMETRICW,
+    GetTextMetricsW, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK,
+    FF_DONTCARE, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, NONCLIENTMETRICSW, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    GetWindowTextLengthW, GetWindowTextW, SystemParametersInfoW, NONCLIENTMETRICSW, SM_CXVSCROLL,
+    SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 /// The face name of the system message font (`lfMessageFont`), used for all
@@ -341,5 +342,45 @@ impl Drop for Win32Measurer {
         unsafe {
             let _ = DeleteDC(self.hdc);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A control's text, and text drawn as a label
+// ---------------------------------------------------------------------------
+
+/// Read a control's current text.
+pub(super) fn get_window_text(hwnd: HWND) -> String {
+    // SAFETY: hwnd is a live control owned by this backend.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    // SAFETY: the wrapper passes the slice length (which includes the NUL
+    // slot) as the buffer capacity.
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    let copied = copied.clamp(0, len) as usize;
+    String::from_utf16_lossy(&buf[..copied])
+}
+
+/// `text` in `rect`, in `font` and an opaque `color` (a button's label,
+/// `button.rs`'s too).
+pub(super) fn draw_label(
+    hdc: HDC,
+    font: HFONT,
+    text: &str,
+    mut rect: RECT,
+    color: Rgba,
+    format: DRAW_TEXT_FORMAT,
+) {
+    let mut buffer: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: the control's paint DC; the font is selected back out.
+    unsafe {
+        let old = SelectObject(hdc, HGDIOBJ(font.0));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, colorref(color));
+        DrawTextW(hdc, &mut buffer, &mut rect, format);
+        SelectObject(hdc, old);
     }
 }

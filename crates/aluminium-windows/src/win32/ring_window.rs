@@ -23,10 +23,10 @@ use std::rc::Rc;
 use aluminium_core::protocol::{CornerRadii, NativeParent, Rect, Rgba, WidgetId, WidgetKind};
 use aluminium_core::theme::{rings_its_parts, Band, ThemePlace};
 
-use super::appearance::Palette;
 use super::behind::Behind;
 use super::draw::{Mark, Ring};
 use super::list_focus::Px;
+use super::palette::Palette;
 use super::state::{Shared, State, WidgetData};
 use super::util::key;
 use crate::logic::ring_cover;
@@ -340,7 +340,7 @@ fn paint(shared: &Shared, hdc: HDC) {
         right,
         bottom,
     };
-    super::behind::buffered(hdc, &all, |dc| {
+    super::buffer::buffered(hdc, &all, |dc| {
         super::draw::paint_layers(shared, dc, &all, &look.behind);
         let mark = Mark::Focus {
             rect: D2D_RECT_F {

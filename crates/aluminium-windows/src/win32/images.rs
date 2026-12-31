@@ -6,9 +6,9 @@ use std::time::SystemTime;
 
 use aluminium_core::protocol::{Icon, ImageFit, Rgba, SystemColor, WidgetId};
 
+use super::palette::composite;
 use super::state::Shared;
 use super::util::{session_com, wide};
-use super::widgets::composite;
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;
@@ -127,15 +127,15 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        let palette = super::appearance::Palette::of(&st, w.window);
+        let palette = super::palette::Palette::of(&st, w.window);
         let bg = super::behind::behind(&st, id).color(palette.face());
         if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
         let symbol = img.symbol.clone().map(|name| {
             let tint = img.tint.map_or_else(
-                || super::appearance::system_rgba(SystemColor::Label, palette),
-                |c| super::appearance::resolve(c, palette),
+                || super::palette::system_rgba(SystemColor::Label, palette),
+                |c| super::palette::resolve(c, palette),
             );
             (name, composite(tint, bg))
         });

@@ -23,12 +23,11 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Rgba, WidgetId};
 
-use super::appearance::{sys_color, Palette};
 use super::comctl::comctl32;
+use super::palette::{composite, sys_color, Palette};
 use super::procs::{guarded, panicked};
 use super::state::Shared;
 use super::util::colorref;
-use super::widgets::composite;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{

@@ -21,7 +21,7 @@ use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::{search_id, W};
 use super::tests_refused_changes::{changes, element, pattern, send, send_text, spin};
 use super::tests_set_aside::covered;
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::*;

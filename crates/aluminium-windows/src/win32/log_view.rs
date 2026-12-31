@@ -422,7 +422,7 @@ fn replacement(shared: &Shared, old: HWND, was: WINDOW_STYLE, wrap: bool) -> Opt
 /// the place the reader is at.
 fn carry_over(log: &LogData, old: HWND) {
     let new = log.hwnd;
-    let text = wide(&super::widgets::get_window_text(old));
+    let text = wide(&super::text::get_window_text(old));
     let (mut start, mut end) = (0u32, 0u32);
     // SAFETY: plain EDIT messages to live controls of this thread; buffers
     // outlive the calls.
@@ -782,7 +782,7 @@ unsafe extern "system" fn log_proc(
 /// The control's text, with the protocol's LF line breaks.
 pub(super) fn text(shared: &Shared, id: WidgetId) -> Option<String> {
     let hwnd = shared.appliance.logs.borrow().map.get(&id.0)?.hwnd;
-    Some(super::widgets::get_window_text(hwnd).replace("\r\n", "\n"))
+    Some(super::text::get_window_text(hwnd).replace("\r\n", "\n"))
 }
 
 pub(super) fn stats(shared: &Shared, id: WidgetId) -> Option<LogStats> {
@@ -805,7 +805,7 @@ pub(super) fn top_line(shared: &Shared, id: WidgetId) -> Option<String> {
     let first = unsafe { SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, None, None) }
         .0
         .max(0) as usize;
-    let text = super::widgets::get_window_text(hwnd);
+    let text = super::text::get_window_text(hwnd);
     text.split("\r\n").nth(first).map(str::to_owned)
 }
 

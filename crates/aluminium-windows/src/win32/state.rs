@@ -20,9 +20,9 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
-use super::appearance::Palette;
 use super::dialogs::PendingDialog;
 use super::images::CachedImage;
+use super::palette::Palette;
 use crate::logic::WheelAccumulator;
 
 // ---------------------------------------------------------------------------
@@ -534,7 +534,7 @@ pub(super) struct Shared {
     /// What the curves they lie in cut from the windows of the editors
     /// (`clipping::cut_editors`), by widget and window.
     pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
-    /// The focus ring last painted from a theme (`draw::Ring::of`).
+    /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
     pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).

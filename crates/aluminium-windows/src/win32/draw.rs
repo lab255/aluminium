@@ -43,8 +43,8 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::theme::{FocusRingBands, Theme};
 
-use super::appearance::{resolve, Palette};
 use super::behind::Behind;
+use super::palette::{resolve, Palette};
 use super::state::{Shared, State, WidgetData};
 use crate::logic::{ring_px, shadow_layers, shadow_ramp};
 
@@ -891,7 +891,7 @@ pub(super) fn paint_clipped(
         GdiFlush, GetClipBox, IntersectRect, OffsetRect, NULLREGION,
     };
     if behind.clips.is_empty() {
-        return super::behind::buffered(hdc, rect, paint);
+        return super::buffer::buffered(hdc, rect, paint);
     }
     // What of the window shows: no more is worth cutting.
     let mut shown = RECT::default();
@@ -909,7 +909,7 @@ pub(super) fn paint_clipped(
         true => behind.bands(size),
         false => vec![whole_px(size)],
     };
-    super::behind::buffered_with(hdc, rect, |dc, pixels| {
+    super::buffer::buffered_with(hdc, rect, |dc, pixels| {
         paint(dc)
             && bands.iter().all(|band| {
                 let mut part = RECT::default();
@@ -935,7 +935,7 @@ pub(super) fn paint_clipped(
                 let mut there = behind.clone();
                 there.shift(-part.left as f32, -part.top as f32);
                 let all = whole_px((w, h));
-                super::behind::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
+                super::buffer::buffered(dc, &part, |dc| compose(shared, dc, &all, &there, &drawn))
             })
     })
 }
@@ -1330,7 +1330,7 @@ pub(super) fn stroke_px(
 /// The two strokes of Fluent's focus visual for `palette`: outer, inner.
 fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT};
-    let sys = super::appearance::sys_color;
+    let sys = super::palette::sys_color;
     match palette {
         // FocusStrokeColorOuter / Inner (Windows 11 light and dark).
         Palette::Light => (Rgba::new(0, 0, 0, 228), Rgba::new(255, 255, 255, 179)),
@@ -1344,8 +1344,8 @@ fn focus_colors(palette: Palette) -> (Rgba, Rgba) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Ring {
     pub(super) bands: FocusRingBands,
-    outer: Rgba,
-    inner: Rgba,
+    pub(super) outer: Rgba,
+    pub(super) inner: Rgba,
 }
 
 impl Ring {
@@ -1361,39 +1361,6 @@ impl Ring {
             outer,
             inner,
         }
-    }
-
-    /// The ring of the theme widget `id` is under, on a fill of `on`.
-    /// Fluent's own if the core has no theme for it.
-    ///
-    /// Not while the state is borrowed: a computed theme is the app's code.
-    pub(super) fn of(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32, on: Rgba) -> Self {
-        let place = aluminium_core::theme::ThemePlace::Widget(id);
-        let fluent = Ring::fluent(palette, dpi);
-        let Some(theme) = shared.core.theme_at(place) else {
-            // The core is busy: what the widget had, if it is the last one.
-            let last = shared.last_ring.get();
-            return last.filter(|(w, _)| *w == id).map_or(fluent, |(_, r)| r);
-        };
-        let bands = ring_px(&theme.theme().metrics, dpi as f32 / 96.0);
-        let own = resolve(
-            theme.resolve(aluminium_core::theme::ColorToken::FocusRing),
-            palette,
-        );
-        // A contrast theme's colours are the system's. A keyline keeps the
-        // ring readable on any fill; without one, its colour has to be.
-        let outer = match palette {
-            Palette::HighContrast => fluent.outer,
-            _ if bands.keyline.is_some() => own,
-            _ => crate::logic::readable_on(on, [own, fluent.outer, fluent.inner]),
-        };
-        let ring = Ring {
-            bands,
-            outer,
-            inner: fluent.inner,
-        };
-        shared.last_ring.set(Some((id, ring)));
-        ring
     }
 }
 
@@ -1475,7 +1442,7 @@ pub(super) fn toggle_colors(
     use windows::Win32::Graphics::Gdi::{
         COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
-    let sys = |i| color(super::appearance::sys_color(i), 1.0);
+    let sys = |i| color(super::palette::sys_color(i), 1.0);
     let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
     let dark = look.palette == Palette::Dark;
     // The Windows 11 ToggleSwitch resources, light and dark.

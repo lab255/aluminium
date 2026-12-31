@@ -1,7 +1,7 @@
 //! Drawing a table: shapes through the session's Direct2D DC render target
 //! (`draw::paint_marks`), all text through GDI in the theme's fonts (the
 //! owner's wave-6 ruling: Win32 text is GDI-only), each frame drawn into a
-//! back buffer (`behind::buffered`) and copied in one blit.
+//! back buffer (`buffer::buffered`) and copied in one blit.
 //!
 //! The table window paints what is behind it, its background, border and
 //! header; the body paints the rows over its own client area. Colours are
@@ -17,9 +17,9 @@ use aluminium_core::theme::{
     focused_row, row_inset, ControlState, FocusRow, Space, TextRole, ThemePlace, ThemeSnapshot,
 };
 
-use super::super::appearance::{resolve, Palette};
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
 use super::super::drawn_menu::{make_font, Font};
+use super::super::palette::{resolve, Palette};
 use super::super::state::Shared;
 use super::super::util::colorref;
 use super::Table;
@@ -607,7 +607,7 @@ pub(super) enum RingAt {
 fn ring(shared: &Shared, id: WidgetId, palette: Palette, dpi: u32) -> Ring {
     let on = super::read(shared, id, |t| t.state.look.as_ref().map(|l| l.background)).flatten();
     let on = on.map_or(palette.face(), |c| {
-        super::super::widgets::composite(resolve(c, palette), palette.face())
+        super::super::palette::composite(resolve(c, palette), palette.face())
     });
     Ring::of(shared, id, palette, dpi, on)
 }

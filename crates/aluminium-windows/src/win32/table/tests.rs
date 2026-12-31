@@ -422,8 +422,8 @@ fn a_cells_text_centres_as_the_layout_rounds() {
 /// (W6-F: the dark `tables-scrolled` header).
 #[test]
 fn the_headers_background_is_laid_once() {
-    use super::super::appearance::resolve;
     use super::super::draw::Mark;
+    use super::super::palette::resolve;
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     let _serial = serial();
     let driver = start(machines(20, false));
@@ -467,8 +467,8 @@ fn the_headers_background_is_laid_once() {
 /// chevrons sat in boxes of the window's face).
 #[test]
 fn a_hosted_view_lies_on_its_rows_fill() {
-    use super::super::appearance::resolve;
-    use super::super::widgets::composite;
+    use super::super::palette::composite;
+    use super::super::palette::resolve;
     let _serial = serial();
     let app = App::new().window(
         Window::new("Notes", move || {

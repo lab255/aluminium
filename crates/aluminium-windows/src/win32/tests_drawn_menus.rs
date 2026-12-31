@@ -1275,12 +1275,12 @@ fn an_open_menu_follows_the_theme() {
 /// theme's own colours: its text in WindowText, a disabled item's in
 /// GrayText, the highlight in Highlight with HighlightText on it. The theme
 /// is Windows 11's "Night sky", whose colours are none of Fluent's, standing
-/// in for the system's (`appearance::CONTRAST_THEME`); the app learns of it
+/// in for the system's (`palette::CONTRAST_THEME`); the app learns of it
 /// as of a real one, by `WM_SETTINGCHANGE` with `SPI_SETHIGHCONTRAST`. What
 /// is checked is the picture the popup was given.
 #[test]
 fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
-    use super::appearance::{Palette, CONTRAST_THEME};
+    use super::palette::{Palette, CONTRAST_THEME};
     use aluminium_core::protocol::Rgba;
     use windows::Win32::Graphics::Gdi::{
         COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,

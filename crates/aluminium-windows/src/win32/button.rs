@@ -38,12 +38,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_THEMECHANGED, WM_UPDATEUISTATE, WS_VISIBLE,
 };
 
-use super::appearance::{sys_color, system_rgba, Palette};
 use super::comctl::comctl32;
 use super::draw::{paint_button, ButtonPaint};
+use super::palette::{composite, sys_color, system_rgba, Palette};
 use super::procs::{focus_cues_shown, guarded};
 use super::state::Shared;
-use super::widgets::{composite, get_window_text};
+use super::text::get_window_text;
 
 const BST_PUSHED: usize = 0x4;
 const BST_FOCUS: usize = 0x8;
@@ -312,7 +312,7 @@ fn paint(shared: &Shared, hwnd: HWND, hdc: HDC) -> bool {
     }
     // The border is left to rounding: a label that fits is never cut.
     let inset = (PADDING_X * scale).floor() as i32;
-    super::drawn_alert::draw_label(
+    super::text::draw_label(
         hdc,
         font,
         &get_window_text(hwnd).replace("&&", "&"),
@@ -473,7 +473,7 @@ pub(super) unsafe fn drawn_proc(
         let mut rect = RECT::default();
         // SAFETY: plain query on a live window.
         let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-        super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc))
+        super::buffer::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc))
     };
     guarded(Some(&shared), || match msg {
         WM_ERASEBKGND => LRESULT(1),

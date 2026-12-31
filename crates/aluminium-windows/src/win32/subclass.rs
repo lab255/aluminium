@@ -30,8 +30,9 @@ use super::dispatch::{dispatch_event, queue_event, Leaving};
 use super::procs::{guarded, panicked, usable};
 use super::set_aside::in_reach;
 use super::state::Shared;
+use super::text::get_window_text;
 use super::util::key;
-use super::widgets::{commit_number_edit, get_window_text};
+use super::widgets::commit_number_edit;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -292,7 +293,7 @@ unsafe fn edit_subclass(
                 let color = shared.as_deref().and_then(|s| {
                     let st = s.state.try_borrow().ok()?;
                     let w = st.widgets.get(&id.0)?;
-                    let palette = super::appearance::Palette::of(&st, w.window);
+                    let palette = super::palette::Palette::of(&st, w.window);
                     // SAFETY: a plain query on a live window.
                     let enabled = unsafe {
                         windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd)

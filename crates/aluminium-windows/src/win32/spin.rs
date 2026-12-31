@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PRINTCLIENT, WM_TIMER,
 };
 
-use super::appearance::{sys_color, Palette};
 use super::comctl::comctl32;
 use super::draw::{color, point, rounded_path, with_target};
+use super::palette::{sys_color, Palette};
 use super::procs::{color_behind, guarded, palette_at};
 use super::state::Shared;
 
@@ -311,7 +311,7 @@ unsafe extern "system" fn spin_proc(
             // SAFETY: plain query on a live window.
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
             let hdc = HDC(wparam.0 as *mut _);
-            if super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
+            if super::buffer::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
                 LRESULT(0)
             } else {
                 // SAFETY: standard forwarding along the subclass chain.

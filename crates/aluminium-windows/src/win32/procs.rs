@@ -15,21 +15,21 @@ use aluminium_core::protocol::{
     CornerRadii, Event, Rgba, TextEdit, WidgetId, WidgetKind, WindowId,
 };
 
-use super::appearance::{
-    dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
-};
+use super::appearance::on_setting_change;
 use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
+use super::palette::{dark_control_colorref, default_text, Palette, DARK_TEXT};
 use super::pointer;
 use super::set_aside::may_change;
 use super::state::{Shared, State};
 use super::surface_acc;
+use super::text::get_window_text;
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
 use super::widgets::{
-    apply_font, check_radio_rows, commit_number_edit, get_window_text, note_selection, spin_number,
+    apply_font, check_radio_rows, commit_number_edit, note_selection, spin_number,
     update_trackbar_pos,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
@@ -500,7 +500,7 @@ fn with_print_buffer(
     paint: impl FnOnce(HDC) -> bool,
 ) -> bool {
     if shared.printing.get() {
-        super::behind::buffered(hdc, rect, paint)
+        super::buffer::buffered(hdc, rect, paint)
     } else {
         paint(hdc)
     }
@@ -599,7 +599,7 @@ pub(super) fn handle_surface_message(
             let mut rect = RECT::default();
             // SAFETY: plain query on a live window.
             let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-            super::behind::buffered(hdc, &rect, |hdc| {
+            super::buffer::buffered(hdc, &rect, |hdc| {
                 paint_surface(shared, hwnd, hdc, &rect);
                 true
             });
@@ -756,7 +756,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         };
         let shape = w.shape.as_deref().map(|shape| ShapeJob {
             path: shape.path.clone(),
-            fill: shape.fill.map(|c| super::appearance::resolve(c, palette)),
+            fill: shape.fill.map(|c| super::palette::resolve(c, palette)),
             gradient: shape.gradient.clone(),
             stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
             opacity: w.opacity,
@@ -803,7 +803,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         let behind = flat.unwrap_or_else(|| job.behind.color(palette.face()));
         let fill = job
             .fill
-            .map_or(behind, |f| super::widgets::composite(f, behind));
+            .map_or(behind, |f| super::palette::composite(f, behind));
         let rect = *rect;
         // SAFETY: every GDI object created here is deleted here.
         unsafe {
@@ -811,7 +811,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             FillRect(hdc, &rect, brush);
             let _ = DeleteObject(brush.into());
             if let Some((border, width)) = job.border {
-                let brush = CreateSolidBrush(colorref(super::widgets::composite(border, fill)));
+                let brush = CreateSolidBrush(colorref(super::palette::composite(border, fill)));
                 let mut rect = rect;
                 for _ in 0..width.round() as i32 {
                     FrameRect(hdc, &rect, brush);
@@ -833,7 +833,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         let under = job.behind.color(palette.face());
         let on = job
             .fill
-            .map_or(under, |fill| super::widgets::composite(fill, under));
+            .map_or(under, |fill| super::palette::composite(fill, under));
         let ring = super::draw::Ring::of(shared, of, palette, dpi, on);
         let radii = super::draw::radii_px(corners, dpi);
         super::draw::paint_focus_visual(shared, hdc, &rect, radii, &ring);
