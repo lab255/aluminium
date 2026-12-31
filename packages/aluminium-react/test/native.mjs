@@ -145,7 +145,7 @@ function start(entry) {
 
 let failed = 0;
 let ran = 0;
-const list = { 'React list': new URL('./apps/native-rows.mjs', import.meta.url) };
+const list = { 'React list': new URL('./apps/native-rows.mjs', import.meta.url), 'React table': new URL('./apps/native-rows.mjs?table', import.meta.url) };
 for (const [how, run, entries] of [['is typed in and pressed', drive, examples], ['keeps what is in its rows', rows, list], ['runs until it is told to quit', start, examples]]) {
   for (const [api, entry] of Object.entries(entries)) {
     ran++;

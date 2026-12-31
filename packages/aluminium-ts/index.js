@@ -3831,9 +3831,10 @@ export const __renderer = Object.freeze({
   outside: (content) => Object.assign(new V('column'), { outside: content }),
   /**
    * The component `kind` with `props`, checked. Its children are not given. Of a
-   * list, `cells` renders the views in its rows: `accessory(item)` gives what one
-   * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
-   * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
+   * list or a table, `cells` renders the views in its rows: `views` has, by slot (0
+   * for a list's accessory, else the column's id), the function of the item that
+   * gives what one shows, or nothing. `host.show(entry, id, slot)` gives the view that
+   * holds it, once the row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
    * that is there. `host.settled(cells, isRow, ask)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says

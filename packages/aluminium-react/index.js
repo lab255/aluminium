@@ -7,7 +7,7 @@ import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Roo
 import { Text } from './ui.js';
 
 export * from './ui.js';
-export { List } from './rows.js';
+export { List, Table } from './rows.js';
 export { flushSync } from './renderer.js';
 export {
   announce,

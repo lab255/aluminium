@@ -7,8 +7,8 @@ import * as kit from '@aluminium/react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;
-// A list is of data: rows.test.mjs.
-const kinds = schema.composites.filter((c) => c.name in kit && c.name !== 'List');
+// Lists and tables are of data: rows.test.mjs and table.test.mjs.
+const kinds = schema.composites.filter((c) => c.name in kit && !['List', 'Table'].includes(c.name));
 const camel = (name) => (/^[A-Z]+$/.test(name) ? name.toLowerCase() : name[0].toLowerCase() + name.slice(1));
 
 const DATES = { DatePicker: ['2026-01-02', '2026-03-04'], TimePicker: ['10:20', '11:30'], DateTimePicker: ['2026-01-02T10:20', '2026-03-04T11:30'] };

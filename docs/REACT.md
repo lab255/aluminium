@@ -146,7 +146,7 @@ elements such as `<button>`.
   changes. An error boundary catches it; without one the window is left empty and
   the error is reported.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
-  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List`). `autoFocus` gives the
+  (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`). `autoFocus` gives the
   component the keyboard when it is first shown.
   Once the component is gone, a call on a handle that the app still has does
   nothing.
@@ -330,6 +330,54 @@ keyboard in a list with `buildRows="visible"`. So give a field in a row its
 `<Sidebar>` has no views in its rows: `items` are records, and `selected`,
 `defaultSelected` and `onSelect` are as with other inputs.
 
+### Tables
+
+`<Table>` shows rows from data under column headers. All that is said of lists
+above holds for it too: the rows' keys, the selection, `RowStore`, and what a
+component in a row keeps.
+
+```tsx
+import { useState } from 'react';
+import { ProgressView, Table, type TableColumn, type TableSort } from '@aluminium/react';
+
+interface Download { url: string; name: string; bytes: number; done: number }
+
+const COLUMNS: readonly TableColumn<Download>[] = [
+  { id: 'name', title: 'Name', cell: (d) => d.name, sortBy: (a, b) => a.name.localeCompare(b.name) },
+  { id: 'size', title: 'Size', cell: (d) => ({ number: `${d.bytes} B` }), sortBy: (a, b) => a.bytes - b.bytes, width: 90 },
+  { id: 'done', title: 'Done', view: (d) => d.done < 1 && <ProgressView value={d.done} /> },
+];
+
+export function Downloads({ downloads }: { downloads: readonly Download[] }) {
+  const [sort, setSort] = useState<TableSort | null>({ column: 'name', direction: 'ascending' });
+  return (
+    <Table label="Downloads" items={downloads} rowKey={(d) => d.url} columns={COLUMNS} sort={sort} onSort={setSort} />
+  );
+}
+```
+
+| Signals | React |
+|---|---|
+| `view` in what `cell` returns | the column's `view`: `(item) => <ProgressView … />` |
+| `sort`: a signal | the value, or a signal; also `defaultSort` |
+| `layout`: a signal | the value, or a signal; also `defaultLayout` |
+
+* **`cell` is data, `view` is components.** A cell shows the text, the icon and
+  the view that it has. For a cell without a view return `null`, `undefined` or
+  `false`; a column that has only views needs no `cell`. The text is also what a
+  search by typing and a screen reader find, so give one where there is one.
+* **The sort is controlled or left alone.** Without a word from the app, a click on
+  the header of a column with a `sortBy` sorts by it. With `sort={sort}` the table
+  shows that, whatever the user does: take what `onSort` says. `null` is the order
+  of the items. A column without a `sortBy` is the app's to sort: its header
+  tells `onSort`, and the table shows the arrow.
+* **`layout`** is the columns' order and widths. To keep the user's, save what
+  `onColumnsChange` says and give it back as `defaultLayout` at the next start.
+* **A column's `id` is its name.** Columns may come, go and change places: what is
+  in the cells of one that stays keeps its state.
+* **`columns` may be written in place**, as functions may. Defined outside the
+  component they cost nothing when it renders.
+
 ### Themes
 
 `<ThemeScope theme={…}>` gives what is directly in it, and all that holds, a
@@ -409,7 +457,7 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **Tables and the cell grid** (`Table`, `CellGrid`).
+* **The cell grid** (`CellGrid`).
 * **A text area, images and shapes.** In the signals API these are builders
   (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
   component here yet.

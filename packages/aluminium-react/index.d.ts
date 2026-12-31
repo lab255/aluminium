@@ -3,8 +3,8 @@ import type { Key, ReactElement, ReactNode, ReactPortal } from 'react';
 import type { AlertButton, DialogOptions, Handle, ReadonlySignal, RunOptions, Theme, WindowHandle } from 'aluminium';
 
 export * from './ui.js';
-export { List } from './rows.js';
-export type { ListProps } from './rows.js';
+export { List, Table } from './rows.js';
+export type { ListProps, TableColumn, TableProps } from './rows.js';
 export type { Leaf, Parent, ReactProps, TextOf } from './types.js';
 export {
   announce,
@@ -23,7 +23,8 @@ export {
   signal,
 } from 'aluminium';
 export type {
-  AlertButton, AlertOptions, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, Theme, ToastOptions, WindowHandle,
+  AlertButton, AlertOptions, ColumnWidth, CommandsOptions, Handle, ListRow, MenuEntry, ReadonlySignal, RowKey, RowsHandle, RunOptions, Signal, TableSort, Theme, ToastOptions,
+  WindowHandle,
 } from 'aluminium';
 
 /** Options for {@link run}. */

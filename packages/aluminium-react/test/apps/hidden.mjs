@@ -1,10 +1,10 @@
-// A list in each kind of container, which Suspense and Activity hide and show.
+// A list, or a table with a view in two of its columns, in each kind of container, which Suspense and Activity hide and show.
 import { offer, params } from './tools.mjs';
 import * as React from 'react';
 import * as kit from '@aluminium/react';
 
 const { createElement: h, Activity, Suspense, use, useEffect, useLayoutEffect, useState } = React;
-const { List, Text, VStack } = kit;
+const { List, Table, Text, VStack } = kit;
 const p = JSON.parse(params.get('props'));
 
 const answers = new Map();
@@ -19,12 +19,12 @@ const during = (set, it) => () => {
   return () => set.delete(it);
 };
 let made = 0;
-function Cell({ item }) {
+function Cell({ item, column = 0 }) {
   const [me] = useState(() => ++made);
   if (item.waits) use(answer(item.waits).promise);
   useEffect(during(effects, me), []);
   useLayoutEffect(during(layoutEffects, me), []);
-  return h(Text, null, `C|${item.id}|${me}`);
+  return h(Text, null, `C|${item.id * 2 + column}|${me}`);
 }
 const Beside = ({ waits }) => (waits ? `beside ${use(answer(waits).promise)}` : 'beside');
 
@@ -51,9 +51,15 @@ const AROUND = {
 
 let set;
 function App() {
-  const [{ items, hides, beside, sibling }, change] = useState({ items: p.items, hides: false, beside: null, sibling: false });
+  const [{ items, hides, beside, sibling, turned }, change] = useState({ items: p.items, hides: false, beside: null, sibling: false, turned: false });
   set = (more) => kit.flushSync(() => change((now) => ({ ...now, ...more })));
-  const list = h(List, { key: 'list', items, rowKey: (it) => it.id, row: (it) => `row ${it.id}`, accessory: (item) => h(Cell, { item }), buildRows: p.buildRows, height: 150 });
+  const props = { key: 'list', items, rowKey: (it) => it.id, buildRows: p.buildRows, height: 150 };
+  const row = (it) => `row ${it.id}`;
+  const columns = [
+    { id: 'row', cell: row, view: (item) => h(Cell, { item }) },
+    { id: 'more', view: (item) => h(Cell, { item, column: 1 }) },
+  ];
+  const list = p.table ? h(Table, { ...props, columns: turned ? columns.toReversed() : columns }) : h(List, { ...props, row, accessory: (item) => h(Cell, { item }) });
   return h(
     VStack,
     null,

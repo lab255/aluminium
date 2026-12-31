@@ -2,8 +2,8 @@
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
   Button, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
-  StatusBar, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
-  type Handle, type ListProps, type RowsHandle,
+  StatusBar, Table, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
+  type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
 } from '@aluminium/react';
 
 const count = signal(0);
@@ -82,7 +82,43 @@ export function Lists() {
   );
 }
 
+const columns: readonly TableColumn<Item>[] = [
+  { id: 'name', title: 'Name', cell: named, sortBy: (a, b) => a.id - b.id, width: { min: 40 } },
+  { id: 'id', cell: (it) => it.id, align: 'end' },
+  { id: 'look', cell: (it) => ({ text: it.name, icon: 'star', secondary: true }), view: (it) => it.done && <Button label={it.name} /> },
+  { id: 'only', view: (it) => <Text>{it.name}</Text> },
+  { id: 'none', cell: named, view: null },
+];
+const sorted = signal<TableSort | null>(null);
+export function Tables() {
+  const [sort, setSort] = useState<TableSort | null>(null);
+  const [keys, setKeys] = useState<number[]>([]);
+  const rows = useRef<RowsHandle<number>>(null);
+  return (
+    <VStack>
+      <Table items={items} rowKey={id} columns={columns} ref={rows} label="Items" disabled={(it) => !!it.done} rowTestId={named} />
+      <Table items={store} rowKey={(it) => it.id} columns={[{ id: 'a', cell: (it) => it.name, view: (it) => it.name }]} sort={sort} onSort={setSort} />
+      <Table items={items} rowKey={id} columns={columns} sort={sorted} multiSelection={keys} onSelect={setKeys} />
+      <Table items={items} rowKey={id} columns={columns} defaultSort={{ column: 'name', direction: 'descending' }} selection={1} onSelect={(now) => void (now === 2)} />
+      <Table items={items} rowKey={id} columns={columns} layout={[{ id: 'name', width: 90 }]} onColumnsChange={(now) => void now[0]?.width} reorderableColumns />
+      <Table items={items} rowKey={id} columns={columns} defaultLayout={[{ id: 'name' }]} empty={<Text>none</Text>} />
+    </VStack>
+  );
+}
+
 export const refused = [
+  // @ts-expect-error a table needs columns
+  <Table items={items} rowKey={id} />,
+  // @ts-expect-error a cell is data: its view is a prop of the column
+  <Table items={items} rowKey={id} columns={[{ id: 'a', cell: (it) => ({ text: it.name, view: () => <Text>x</Text> }) }]} />,
+  // @ts-expect-error a cell is data, not a component
+  <Table items={items} rowKey={id} columns={[{ id: 'a', cell: (it) => <Text>{it.name}</Text> }]} />,
+  // @ts-expect-error a column shows something
+  <Table items={items} rowKey={id} columns={[{ id: 'a' }]} />,
+  // @ts-expect-error a direction
+  <Table items={items} rowKey={id} columns={columns} sort={{ column: 'name', direction: 'up' }} />,
+  // @ts-expect-error either one or several
+  <Table items={items} rowKey={id} columns={columns} selection={1} multiSelection={[1]} />,
   // @ts-expect-error a list needs what names its rows
   <List items={items} row={named} />,
   // @ts-expect-error React's `key` is not what names the rows
