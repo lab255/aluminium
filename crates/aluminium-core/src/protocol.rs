@@ -1408,6 +1408,10 @@ pub struct Capabilities {
     pub web_downloads: bool,
     pub web_navigation_downloads: bool,
     pub web_download_export: bool,
+    /// The platform's own controls are what `ControlStyle::Auto` means here,
+    /// also where they do not follow the theme's variants or sizes. A theme or
+    /// a control that asks for `Themed` is still drawn.
+    pub native_controls_preferred: bool,
 }
 
 impl Capabilities {

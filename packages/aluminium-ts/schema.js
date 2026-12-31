@@ -45,6 +45,7 @@ export const schema = {
     "materials",
     "menu_bar",
     "modal_surfaces",
+    "native_controls_preferred",
     "open_url",
     "overlay_scroll_bars",
     "pointer_events",
@@ -7855,7 +7856,7 @@ export const schema = {
     "TextTabKey",
     "ModalToolbar"
   ],
-  "protocolVersion": 27,
+  "protocolVersion": 28,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [

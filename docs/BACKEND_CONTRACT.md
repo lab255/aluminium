@@ -3147,6 +3147,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
+| `native_controls_preferred` | `ControlStyle::Auto` means the platform's own controls, also where they do not follow the theme's variants or sizes (`button_styles`, `control_sizes`). `Themed` is still drawn. WinUI. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). AppKit, Win32 and GTK have it. |
 | `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
 | `window_placement` | `CreateWindow`'s `placement`. |
