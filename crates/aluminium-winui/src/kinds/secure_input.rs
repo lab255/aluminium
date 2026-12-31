@@ -50,11 +50,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
     // XAML gives it the focus then, and it is not typed all the same.
     let by_program = Rc::new(Cell::new(false));
     let (on, off) = (by_program.clone(), by_program.clone());
-    let field = password_box(
-        tell.changeable(),
-        move || on.set(true),
-        move || off.set(false),
-    )?;
+    let field = password_box(tell.usable(), move || on.set(true), move || off.set(false))?;
     let kind = Rc::new(SecureInput {
         id,
         field,

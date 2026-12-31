@@ -86,7 +86,7 @@ impl End {
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
     let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
     let its = me.clone();
-    let field = usable::text_box(tell.changeable(), move || {
+    let field = usable::text_box(tell.usable(), move || {
         if let Some(kind) = its.get().and_then(Weak::upgrade) {
             kind.close_end();
         }
@@ -330,6 +330,16 @@ impl TextInput {
             }
         }))?;
         let me = Rc::downgrade(self);
+        let are_in = Cell::new(false);
+        // Its template is there then.
+        let loaded = (self.field.cast::<IFrameworkElement>()?).Loaded(handler!(move || {
+            if let Some(me) = me.upgrade().filter(|_| !are_in.replace(true)) {
+                (me.field.cast())
+                    .and_then(|field| usable::stand_in_buttons(&field, me.tell.usable()))
+                    .expect("the buttons of a text field");
+            }
+        }))?;
+        let me = Rc::downgrade(self);
         let started = field.TextCompositionStarted(handler!(move || {
             if let Some(me) = me.upgrade() {
                 me.close_end();
@@ -365,7 +375,7 @@ impl TextInput {
                 // Behind a dialog only the app changes anything, not another
                 // program by the text's ranges.
                 let me = me.upgrade();
-                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_usable()) {
+                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_unblocked()) {
                     let _ = args.SetCancel(true);
                 }
             }))?;
@@ -378,7 +388,9 @@ impl TextInput {
                 }
             }
         ))?;
-        Ok(vec![changed, started, drafted, ended, left, key, selecting])
+        Ok(vec![
+            changed, loaded, started, drafted, ended, left, key, selecting,
+        ])
     }
 
     /// The core writes `text`.

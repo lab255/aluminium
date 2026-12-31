@@ -485,3 +485,26 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   changed nothing; otherwise what it left counts as typed.
 - Numbers are read and written by a formatter of ours, as plain decimals in every
   country.
+
+## 8. What another program keeps
+
+A program that works a window by UI Automation may keep an action, and use it when
+the user could not: the widget, or what it is in, is hidden or gone, it is disabled,
+or a dialog blocks its window. All kinds ask the same question then (`Tell::usable`),
+from the peer that stands for the control (`xaml/usable.rs`), and refuse. Cases:
+`content_probe kept-actions`, `kept-clear`, `fields-kept`, `behind`.
+
+Parts that such a program finds in our kinds, by the raw view of the tree:
+
+| Kind | Parts with an action | Who answers |
+| --- | --- | --- |
+| `Select` | the rows of its list | our peer; it also asks whether the list is enabled. A row stands for its text: after the app changed the list it refuses, or chooses that text wherever it is now, and never another |
+| `RadioGroup` | the rows | our peer. A row stands for its place, and says its new name if the app changes it; one that the app took away refuses |
+| `TextInput`, `NumberInput` | the button that clears it, while the user types | our peer |
+| `NumberInput` | the text part, the arrows | our peer |
+| `Scroll` | the scroll bar's buttons | WinUI's |
+| `Slider`, `Switch` | none: the thumb has no action | |
+
+The scroll bar's buttons, and the wish to bring something into view, which every
+text has, scroll also behind a dialog. The app hears nothing of that, and nothing but
+the place changes.
