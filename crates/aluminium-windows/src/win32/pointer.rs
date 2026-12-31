@@ -87,6 +87,25 @@ pub(super) fn surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // The others may come while the state is borrowed (`procs.rs`,
+    // `refuse_untold`): the focus brings several.
+    let ours = matches!(
+        msg,
+        WM_NCHITTEST
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_MBUTTONUP
+            | WM_CAPTURECHANGED
+            | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_TIMER
+    );
+    if !ours {
+        return None;
+    }
     let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
     let passive = {
         let st = shared.state.borrow();

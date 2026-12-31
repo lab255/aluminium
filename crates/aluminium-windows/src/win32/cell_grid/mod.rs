@@ -1130,7 +1130,9 @@ fn press(
         invalidate(shared, id);
         return;
     }
-    let enabled = read(shared, id, |g| g.enabled && g.pressed.is_none()).unwrap_or(false);
+    // Another button while one is held is none.
+    let free = |g: &Grid| g.enabled && g.pressed.is_none() && !g.bar.dragging();
+    let enabled = read(shared, id, free).unwrap_or(false);
     if !enabled {
         return;
     }

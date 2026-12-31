@@ -315,7 +315,7 @@ fn a_release_that_opens_a_dialog_is_no_click() {
 #[track_caller]
 fn ends(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> String) -> Vec<Event> {
     assert_eq!(capture(), hwnd, "{what}: the press holds the pointer");
-    on.driver.take_events();
+    settle(on);
     on.open();
     assert_eq!(capture(), HWND::default(), "{what}: it holds it still");
     let told = on.driver.take_events();
@@ -337,9 +337,17 @@ fn ends(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> Stri
     told
 }
 
+/// Windows tells what takes the pointer where that is, on the runner anywhere:
+/// a move of its own, before the dialog.
+fn settle(on: &mut Midway) {
+    on.driver.run_for(Duration::from_millis(50));
+    on.driver.take_events();
+}
+
 /// [`ends`] for a control that drags by itself: it tells nothing of that.
 #[track_caller]
 fn ends_silently(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> String) {
+    settle(on);
     let before = shown(on);
     let told = ends(on, hwnd, what, &shown);
     let of_the_drag = |e: &&Event| {

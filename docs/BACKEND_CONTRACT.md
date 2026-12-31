@@ -706,7 +706,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
    One input can do two things: a step takes the number that was typed first,
    a click selects a row and then activates it, a press takes the focus from a
    field, which commits, and then clicks. Ask again before each event: when
-   the app's answer to the first shows a dialog, the second does not come.
+   the app's answer to the first shows a dialog, the second does not come,
+   nor when that dialog is gone again by then: ask whether one came since the
+   input began, not whether one is there.
    (A row of a list the core composes selects and activates in one event,
    before the app shows anything.) A press or a drag that began before the
    dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
