@@ -491,8 +491,8 @@ TypeScript spellings: `width`, `height`, `minWidth`, `minHeight`,
 
 Notes:
 
-* There is **no `height_percent`** builder method. A percent height needs a
-  full `Style` with `height: Dim::Percent(p)` — see below.
+* `.height_percent(p)`, like `.width_percent(p)`, takes 0 to 100, of the
+  parent's height.
 * Unset dimensions are `Dim::Auto`: content-sized, then grown/shrunk by
   flex. `.grow()` on one child of a `Row` gives it all leftover width; two
   growing children split it.
@@ -653,6 +653,13 @@ scroll view's content nothing is bounded, so a column there keeps its
 minimum. A fixed-height block in a scrolling page (a 220pt navigation
 split, say) then keeps its height, and the content after it starts below
 it.
+
+**Content with a height of its own.** A height or a minimum height in points
+on the content is kept, however low the scroll view is: `.height(500.0)` in a
+200pt scroll view is 500pt high and scrolls. There are two ways to have content
+that follows the view instead: a height in percent, which is of the scroll
+view (`.height_percent(100.0)`), and `.max_height(..)`, which limits the height
+in points.
 
 **The scroll gutter.** Where scroll bars are not overlays (Windows, and
 macOS or GNOME when the user sets them to always show), a vertical scroll
