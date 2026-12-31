@@ -3893,7 +3893,7 @@ impl Edit {
 /// `make(index, record)`. A write with an edit [`Edit::read`] refuses is
 /// refused whole (`false`): no row of it is made, so what its rows name stays the
 /// client's.
-pub(crate) fn apply_row_edits<T: Clone + 'static>(
+pub(crate) fn apply_row_edits<T: HasViews + 'static>(
     store: &RowStore<T>,
     write: Value,
     make: &dyn Fn(usize, &Record) -> T,
@@ -3921,8 +3921,11 @@ pub(crate) fn apply_row_edits<T: Clone + 'static>(
             }
             Edit::Move { from, count, to } => store.move_row(from, count, to),
             Edit::Set { at, rows } => {
-                for (i, row) in made(at, &rows).into_iter().enumerate() {
-                    store.update(at + i, |t| *t = row);
+                for (i, mut row) in made(at, &rows).into_iter().enumerate() {
+                    store.update(at + i, |t| {
+                        row.take_over(t);
+                        *t = row;
+                    });
                 }
             }
             Edit::Splice { at, remove, insert } => {
@@ -4046,6 +4049,22 @@ impl HasViews for RecordRow {
             cell
         });
         self.options = Some(renewed.collect());
+    }
+
+    fn take_over(&mut self, old: &Self) {
+        let (Some(cells), Some(before)) = (&self.options, &old.options) else {
+            return;
+        };
+        if self.key != old.key {
+            return;
+        }
+        let kept = cells.iter().cloned().map(|mut cell| {
+            let there = before.iter().find(|b| b.column == cell.column);
+            let there = there.and_then(|b| b.view.as_ref());
+            cell.view = cell.view.map(|f| f.or_old(there));
+            cell
+        });
+        self.options = Some(kept.collect());
     }
 }
 
