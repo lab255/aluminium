@@ -47,8 +47,9 @@ await app.close();
 
 ## Systems
 
-macOS, Windows, and Linux with glibc, on x64 and arm64. Linux also needs GTK 4,
-libadwaita and WebKitGTK 6.0. On Debian and Ubuntu:
+macOS 14 or later, Windows, and Linux with glibc, on x64 and arm64. The oldest
+macOS it is tested on is 15. Linux also needs GTK 4, libadwaita and
+WebKitGTK 6.0. On Debian and Ubuntu:
 
 ```sh
 sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fails if a program or library needs a newer macOS than the oldest one that
-// Aluminium is linked for:
+// Aluminium is for:
 //
 //   node .github/scripts/macos-oldest.mjs <file>...
 //
@@ -14,8 +14,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Rust's own oldest macOS on Apple silicon. docs/TESTING.md, "Oldest macOS". */
-export const OLDEST_MACOS = '11.0';
+/** The oldest macOS that Aluminium is for: decision D9 in docs/design/DESIGN_SYSTEM.md. */
+export const OLDEST_MACOS = '14.0';
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
 const number = (version) => {
@@ -61,7 +61,7 @@ export function newerThan(oldest, file) {
   return [...newer].sort();
 }
 
-/** The macOS that `file` says it is built for: dyld refuses an older one. */
+/** The oldest macOS that `file` says it is built for. */
 export const builtFor = (file) => /\bminos (\S+)/.exec(run('otool', '-l', file))[1];
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
