@@ -84,6 +84,8 @@ mod command_bar_logic;
 mod date_patterns;
 #[cfg(any(target_os = "windows", test))]
 mod drawn_menu_logic;
+#[cfg(test)]
+mod line_guard;
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]

@@ -421,6 +421,24 @@ impl Shell {
         super::focus::PointerPress::enter(&self.shared, true)
     }
 
+    /// Whether the message being handled is a press of the pointer.
+    pub fn is_by_pointer(&self) -> bool {
+        self.shared.pointer_press.get()
+    }
+
+    /// Whether a test driver holds the timers: nothing blinks then.
+    pub(super) fn timers_held(&self) -> bool {
+        self.shared.timers_held.get()
+    }
+
+    /// The text of the clipboard that a test driver has in place of the
+    /// system's; `None` without one.
+    pub(super) fn stubbed_clipboard(&self) -> Option<String> {
+        let services = self.shared.appliance.services.borrow();
+        let stub = services.stub.as_ref()?;
+        Some(stub.clipboard.clone().unwrap_or_default())
+    }
+
     /// The core, to ask it. Events go by [`Shell::emit`] and the others.
     pub fn core(&self) -> &UiCore {
         &self.shared.core

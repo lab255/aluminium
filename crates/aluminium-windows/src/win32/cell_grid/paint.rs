@@ -578,7 +578,7 @@ pub(super) fn paint(shared: &Win32Content, id: WidgetId, hdc: HDC, window: bool)
         Err(_) => return,
     };
     let colors_over = behind.color(palette.face());
-    let held = shared.timers_held.get();
+    let held = shared.shell.timers_held();
     let Ok(mut grids) = shared.cell_grids.try_borrow_mut() else {
         return;
     };

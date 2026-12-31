@@ -178,6 +178,8 @@ mod tests_leaving;
 #[cfg(test)]
 mod tests_lifecycle;
 #[cfg(test)]
+mod tests_line;
+#[cfg(test)]
 mod tests_list_focus;
 #[cfg(test)]
 mod tests_log_view;

@@ -186,7 +186,7 @@ pub(super) fn table_message(
                 t.focused = focused;
                 // A focus that came by the keyboard shows its ring.
                 if focused {
-                    t.cues = !shared.pointer_press.get();
+                    t.cues = !shared.shell.is_by_pointer();
                 }
                 t.state.dirty = true;
             });
@@ -911,14 +911,13 @@ fn context_menu(shared: &Rc<Win32Content>, id: WidgetId, lparam: LPARAM) -> LRES
     let Some((revision, row)) = request else {
         return LRESULT(0);
     };
-    shared.menus.borrow_mut().by_keyboard = keyboard;
-    shared.shell.deliver_now(Event::RowMenuRequested {
+    let event = Event::RowMenuRequested {
         id,
         revision,
         row,
         x: to_pt(point.0, dpi),
         y: to_pt(point.1, dpi),
-    });
-    shared.menus.borrow_mut().by_keyboard = false;
+    };
+    shared.shell.menu_asked(event, keyboard);
     LRESULT(0)
 }

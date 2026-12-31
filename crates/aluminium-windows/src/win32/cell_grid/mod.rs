@@ -551,14 +551,7 @@ pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
 
 /// The clipboard's text for a paste: the driver's stub, or the system's.
 fn clipboard_text(shared: &Win32Content, id: WidgetId) -> String {
-    let stubbed = shared
-        .appliance
-        .services
-        .borrow()
-        .stub
-        .as_ref()
-        .map(|stub| stub.clipboard.clone().unwrap_or_default());
-    if let Some(text) = stubbed {
+    if let Some(text) = shared.shell.stubbed_clipboard() {
         return text;
     }
     let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
@@ -796,7 +789,7 @@ pub(super) fn update_blink(shared: &Win32Content, id: WidgetId) {
 /// A blink: the phase flips, unless the driver holds the timers (captures
 /// stay steady).
 fn blink(shared: &Win32Content, id: WidgetId) {
-    let held = shared.timers_held.get();
+    let held = shared.shell.timers_held();
     let _ = with(shared, id, |g| {
         let on = if held { true } else { !g.blink_on };
         if on != g.blink_on {
