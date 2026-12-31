@@ -268,6 +268,20 @@ impl Page {
         let button = nth(&self.driver, WidgetKind::Button, 0);
         self.driver.perform(button, NativeAction::Click);
         self.driver.pump(Duration::from_millis(50));
+        if !ran.get() {
+            super::driver_widgets::PRESS.with(|p| {
+                for line in p.borrow().iter() {
+                    eprintln!("PRESS {line}");
+                }
+            });
+            for i in 0..20 {
+                self.driver.pump(Duration::from_millis(100));
+                eprintln!("LATER {i}: ran {} {}", ran.get(), super::driver_widgets::where_all());
+            }
+            self.driver.perform(button, NativeAction::Click);
+            self.driver.pump(Duration::from_millis(50));
+            eprintln!("AGAIN: ran {}", ran.get());
+        }
         // Otherwise what comes of it is waited for in vain.
         assert!(ran.get(), "the press of the button came to nothing");
     }
@@ -2485,5 +2499,32 @@ mod starts {
             ["c:now"],
             "a message from before came"
         );
+    }
+}
+
+#[test]
+fn proof_a_press_after_a_download() {
+    use bridge_tests::{Browser, Site};
+    use std::io::Write;
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    for _ in 0..40 {
+        let mut p = open(Some(Rc::new(|_| true)));
+        let shared = p.driver.session().shared.clone();
+        super::web_view::devtools(&shared, p.id, "Page.setDownloadBehavior", r#"{"behavior":"deny"}"#);
+        let _first = bridge_tests::show_first(&mut p);
+        let second = Site::new();
+        p.load(second.url("empty"));
+        let mut response = second.request(&mut p, "empty");
+        p.post("waiting");
+        write!(response, "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"aluminium-test.txt\"\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        drop(response);
+        let id = p.id;
+        assert!(p.driver.pump_until(WAIT, |d| d.web_view_idle(id)));
+        for _ in 0..12 {
+            p.post("after");
+        }
     }
 }

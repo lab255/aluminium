@@ -200,9 +200,16 @@ impl Win32TestDriver {
         let _press = super::focus::PointerPress::enter(shared, true);
         // SAFETY: BM_CLICK synthesizes a press and release on a live
         // button, which notifies its parent with BN_CLICKED.
+        PRESS.with(|p| p.borrow_mut().clear());
+        note(format!("before: {}", where_all()));
         unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+            let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, logged as *const () as isize);
+            OLD.with(|o| o.set(old));
             SendMessageW(hwnd, BM_CLICK, None, None);
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
         }
+        note(format!("after: {}", where_all()));
         super::dispatch::pump(&shared.shell.shared);
     }
 
@@ -468,4 +475,37 @@ impl Win32TestDriver {
         self.pump(HOOK_SETTLE);
         Ok(())
     }
+}
+
+thread_local! {
+    pub(super) static PRESS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OLD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+fn note(what: String) {
+    PRESS.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.push(what)
+        }
+    });
+}
+pub(super) fn where_all() -> String {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture, GetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let d = super::driver_front::describe_window;
+    unsafe {
+        format!(
+            "focus {:?} in {}; capture {:?}; active {}; foreground {}",
+            GetFocus(), d(GetFocus()), GetCapture(), d(GetActiveWindow()), d(GetForegroundWindow())
+        )
+    }
+}
+unsafe extern "system" fn logged(
+    hwnd: HWND, msg: u32, w: windows::Win32::Foundation::WPARAM, l: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    note(format!("> {msg:#06x} w {:#x} l {:#x} capture {:?}", w.0, l.0, GetCapture()));
+    let old = OLD.with(|o| o.get());
+    let r = windows::Win32::UI::WindowsAndMessaging::CallWindowProcW(std::mem::transmute(old), hwnd, msg, w, l);
+    note(format!("< {msg:#06x} = {:#x} capture {:?}", r.0, GetCapture()));
+    r
 }
