@@ -448,8 +448,8 @@ impl PointerState {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        let clicks = self.clickable.get() && input.may_click();
-        shared.held.give(input);
+        let clicks = self.clickable.get() && input.may_click(self.id);
+        shared.held.give(input, self.id);
         if clicks && capture.button == gdk::BUTTON_PRIMARY && inside {
             dispatch(&shared, Event::Clicked { id: self.id });
         }
@@ -499,7 +499,7 @@ impl PointerState {
         };
         input.over.set(true);
         if let Some(shared) = self.shared.upgrade() {
-            shared.held.give(input);
+            shared.held.give(input, self.id);
         }
         if capture.reported {
             let button = Some(capture.button);
@@ -621,11 +621,12 @@ pub(super) struct Input {
     over: Cell<bool>,
     /// The gestures at work on it were told, or are about to be.
     told: Cell<bool>,
-    /// What it pressed was hidden, disabled or removed, or took no more
-    /// presses, if only for a moment: nothing more comes of that press.
-    ended: Cell<bool>,
-    /// What it pressed took no clicks, if only for a moment.
-    unclicked: Cell<bool>,
+    /// The widgets it pressed that were hidden, disabled or removed, or took no
+    /// more presses, if only for a moment: nothing more comes of its press of
+    /// those.
+    ended: RefCell<Vec<WidgetId>>,
+    /// Those that took no clicks, if only for a moment.
+    unclicked: RefCell<Vec<WidgetId>>,
 }
 
 impl Input {
@@ -633,14 +634,14 @@ impl Input {
         self.over.get()
     }
 
-    /// Whether its press of a surface, a shape or a cell grid is over.
-    pub(super) fn is_ended(&self) -> bool {
-        self.ended.get() || self.is_over()
+    /// Whether its press of `id`, a surface, a shape or a cell grid, is over.
+    pub(super) fn is_ended(&self, id: WidgetId) -> bool {
+        self.is_over() || self.ended.borrow().contains(&id)
     }
 
     /// Whether that press may still be a click.
-    pub(super) fn may_click(&self) -> bool {
-        !self.is_ended() && !self.unclicked.get()
+    pub(super) fn may_click(&self, id: WidgetId) -> bool {
+        !self.is_ended(id) && !self.unclicked.borrow().contains(&id)
     }
 
     /// Whether `event` is of the button or the finger this is of.
@@ -649,11 +650,16 @@ impl Input {
     }
 
     pub(super) fn is_a_finger(&self) -> bool {
-        matches!(self.by, Some(By::Finger(_)))
+        matches!(self.by, Some(By::Finger { .. }))
     }
 
     pub(super) fn is_by(&self, by: By) -> bool {
         self.by == Some(by)
+    }
+
+    /// See [`By::is_gone`].
+    pub(super) fn is_gone(&self, new: By, alone: bool) -> bool {
+        self.by.is_some_and(|by| by.is_gone(new, alone))
     }
 
     pub(super) fn is_on(&self, widget: &gtk4::Widget) -> bool {
@@ -695,26 +701,51 @@ pub(super) enum By {
     Button(u32),
     /// The hardware's code for it.
     Key(u32),
-    /// The address GTK knows its touches by.
-    Finger(usize),
+    /// The address GTK knows its touches by. Two seats may use the same.
+    Finger {
+        seat: usize,
+        touch: usize,
+    },
 }
 
 impl By {
-    fn of(event: &gdk::Event) -> Self {
+    pub(super) fn of(event: &gdk::Event) -> Self {
         if let Some(event) = event.downcast_ref::<gdk::KeyEvent>() {
             return By::Key(event.keycode());
         }
         match event.downcast_ref::<gdk::ButtonEvent>() {
             Some(event) => By::Button(event.button()),
-            None => By::finger(&event.event_sequence()),
+            None => {
+                use gtk4::glib::translate::ToGlibPtr;
+                let sequence = event.event_sequence();
+                let known: *mut gdk::ffi::GdkEventSequence = sequence.to_glib_none().0;
+                By::finger(event.seat().as_ref(), known as usize)
+            }
         }
     }
 
-    /// The finger GTK knows as `sequence`.
-    pub(super) fn finger(sequence: &gdk::EventSequence) -> Self {
-        use gtk4::glib::translate::ToGlibPtr;
-        let known: *mut gdk::ffi::GdkEventSequence = sequence.to_glib_none().0;
-        By::Finger(known as usize)
+    /// The finger of `seat` that GTK knows as `touch`.
+    pub(super) fn finger(seat: Option<&gdk::Seat>, touch: usize) -> Self {
+        let seat = seat.map_or(0, |seat| seat.as_ptr() as usize);
+        By::Finger { seat, touch }
+    }
+
+    /// The finger, or the button, a gesture follows as `sequence`.
+    pub(super) fn of_gesture(
+        gesture: &impl IsA<gtk4::Gesture>,
+        sequence: Option<&gdk::EventSequence>,
+    ) -> Option<Self> {
+        Some(By::of(&gesture.last_event(sequence)?))
+    }
+
+    /// Whether this is down no more as `new` comes down: it is that finger, or
+    /// that is the first there is on their seat (`alone`).
+    pub(super) fn is_gone(self, new: By, alone: bool) -> bool {
+        let seat = |by| match by {
+            By::Finger { seat, .. } => Some(seat),
+            _ => None,
+        };
+        self == new || alone && seat(self).is_some() && seat(self) == seat(new)
     }
 }
 
@@ -826,8 +857,8 @@ impl Held {
             by,
             over: Cell::new(false),
             told: Cell::new(false),
-            ended: Cell::new(false),
-            unclicked: Cell::new(false),
+            ended: RefCell::default(),
+            unclicked: RefCell::default(),
         });
         let mut inputs = self.inputs.borrow_mut();
         inputs.retain(|input| input.strong_count() > 0);
@@ -860,9 +891,10 @@ impl Held {
         self.presses.borrow().len()
     }
 
-    /// `input` presses nothing any more: its window is free.
-    pub(super) fn give(&self, input: &Rc<Input>) {
-        self.remove(|press| Rc::ptr_eq(&press.input, input));
+    /// `input` presses widget `id` no more. What that is in may have the press
+    /// too and gives back its own: the window is free when all have.
+    pub(super) fn give(&self, input: &Rc<Input>, id: WidgetId) {
+        self.remove(|press| Rc::ptr_eq(&press.input, input) && press.id == id);
     }
 
     /// Forget the presses that `are` so.
@@ -874,11 +906,11 @@ impl Held {
         drop(gone);
     }
 
-    /// The inputs whose presses `are` so.
-    fn pressing(&self, are: impl Fn(&Press) -> bool) -> Vec<Rc<Input>> {
+    /// The presses that `are` so: whose, and of what.
+    fn pressing(&self, are: impl Fn(&Press) -> bool) -> Vec<(Rc<Input>, WidgetId)> {
         let presses = self.presses.borrow();
         let its = presses.iter().filter(|press| are(press));
-        its.map(|press| press.input.clone()).collect()
+        its.map(|press| (press.input.clone(), press.id)).collect()
     }
 
     /// Whether what `widget` reports now is the rest of an input that is
@@ -943,7 +975,7 @@ pub(super) fn take(
     root: &gtk4::Widget,
     of: Of,
 ) -> bool {
-    if input.is_ended() {
+    if input.is_ended(id) {
         return false;
     }
     let window = input.around().last();
@@ -965,7 +997,7 @@ pub(super) fn take(
         let (shared, input) = (Rc::downgrade(shared), Rc::downgrade(input));
         move || {
             if let (Some(shared), Some(input)) = (shared.upgrade(), input.upgrade()) {
-                end(&shared, &input);
+                end(&shared, &input, id);
             }
         }
     };
@@ -989,12 +1021,14 @@ pub(super) fn take(
     true
 }
 
-/// The press of `input` is over, also if what ended it is undone in the same
-/// batch. The app is told once that is applied.
-fn end(shared: &Rc<Shared>, input: &Rc<Input>) {
-    if input.ended.replace(true) {
+/// The press of `id` by `input` is over, also if what ended it is undone in
+/// the same batch. The app is told once that is applied. A press of what `id`
+/// is in goes on.
+fn end(shared: &Rc<Shared>, input: &Rc<Input>, id: WidgetId) {
+    if input.ended.borrow().contains(&id) {
         return;
     }
+    input.ended.borrow_mut().push(id);
     shared.after_batch.borrow_mut().push(Box::new(end_presses));
     if !shared.suppress.get() {
         super::run_after_batch(shared);
@@ -1004,15 +1038,15 @@ fn end(shared: &Rc<Shared>, input: &Rc<Input>) {
 /// Widget `id` is disabled, takes no more presses, or goes: whatever has
 /// pressed it.
 pub(super) fn end_on(shared: &Rc<Shared>, id: WidgetId) {
-    for input in shared.held.pressing(|press| press.id == id) {
-        end(shared, &input);
+    for (input, id) in shared.held.pressing(|press| press.id == id) {
+        end(shared, &input, id);
     }
 }
 
 /// Widget `id` takes no more clicks. Its press goes on where it reports that.
 pub(super) fn unclick(shared: &Shared, id: WidgetId) {
-    for input in shared.held.pressing(|press| press.id == id) {
-        input.unclicked.set(true);
+    for (input, id) in shared.held.pressing(|press| press.id == id) {
+        input.unclicked.borrow_mut().push(id);
     }
 }
 
@@ -1021,7 +1055,9 @@ fn end_presses(shared: &Rc<Shared>) {
     loop {
         let press = {
             let mut presses = shared.held.presses.borrow_mut();
-            let over = presses.iter().position(|press| press.input.is_ended());
+            let over = presses
+                .iter()
+                .position(|press| press.input.is_ended(press.id));
             over.map(|at| presses.remove(at))
         };
         let Some(press) = press else { return };
@@ -1406,8 +1442,8 @@ pub(crate) fn cancel_captures_in(shared: &Rc<Shared>, window: &gtk4::Widget) {
         let of = press.window.as_ref().and_then(|w| w.upgrade());
         !press.input.is_a_finger() && of.as_ref() == Some(window)
     };
-    for input in shared.held.pressing(its) {
-        end(shared, &input);
+    for (input, id) in shared.held.pressing(its) {
+        end(shared, &input, id);
     }
 }
 
@@ -1429,4 +1465,25 @@ pub(crate) fn cursor_name(kind: CursorKind) -> Option<&'static str> {
             return None;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::By;
+
+    /// The first finger on a touch screen says that no other of its seat is
+    /// down, and nothing of another seat's, which may use the same numbers.
+    #[test]
+    fn a_first_finger_speaks_for_its_seat_only() {
+        let finger = |seat, touch| By::Finger { seat, touch };
+        let new = finger(1, 7);
+        assert!(finger(1, 6).is_gone(new, true), "its seat's, not seen to");
+        assert!(!finger(1, 6).is_gone(new, false), "beside it");
+        assert!(!finger(2, 6).is_gone(new, true), "another seat's");
+        assert!(!finger(2, 7).is_gone(new, true), "with the same number");
+        assert!(finger(1, 7).is_gone(new, false), "the same finger again");
+        for other in [By::Button(1), By::Key(7)] {
+            assert!(!other.is_gone(new, true), "{other:?}");
+        }
+    }
 }

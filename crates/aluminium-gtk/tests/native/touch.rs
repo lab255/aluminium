@@ -70,6 +70,14 @@ pub const CASES: &[Case] = &[
         "touch_a_slider_that_goes_is_not_dragged",
         a_slider_that_goes_is_not_dragged,
     ),
+    (
+        "touch_a_press_of_two_ends_for_each",
+        a_press_of_two_ends_for_each,
+    ),
+    (
+        "touch_an_ended_finger_leaves_anothers_menu",
+        an_ended_finger_leaves_anothers_menu,
+    ),
     ("touch_two_fingers_on_one_widget", two_fingers_on_one_widget),
     (
         "touch_a_finger_and_the_mouse_on_one_widget",
@@ -357,8 +365,10 @@ fn a_long_press_opens_a_rows_menu() {
         assert!(opened, "native: {native}, {heard:?}");
         let activated = heard.iter().any(|e| e.starts_with("activated"));
         assert!(!activated, "native: {native}, {heard:?}");
-        // A tap opens none.
-        tap(&mut d, at);
+        // A tap opens none. (A touch screen gives each finger a new number.)
+        finger(&mut d, 2, TouchStep::Begin, at);
+        finger(&mut d, 2, TouchStep::End, at);
+        d.pump(SETTLE);
         assert!(d.context_menu().is_none(), "native: {native}");
         assert_eq!(logged().last().map(String::as_str), Some("activated [1]"));
         // One with nothing in it is no tap either.
@@ -1767,6 +1777,141 @@ fn ends_once(d: &mut GtkTestDriver, by: By, kind: Kind, end: End, at_once: bool)
         tap(d, (120.0, y));
         assert_eq!(told(d, on), whole, "{case}: then a finger, {on:?}");
     }
+}
+
+/// The mouse presses a surface that is only clicked, in one that reports
+/// presses: each has the press, and gives back its own. Whatever ends it for
+/// the outer one tells that of the end at once, not of the release. The inner
+/// one alone going leaves the outer's press as it is.
+fn a_press_of_two_ends_for_each() {
+    let ends = [
+        None,
+        Some(End::Disabled),
+        Some(End::Hidden),
+        Some(End::NoClicks),
+        Some(End::NoEvents),
+        Some(End::Removed),
+    ];
+    for on_inner in [false, true] {
+        for end in ends {
+            for at_once in [false, true] {
+                let applies = match end {
+                    None | Some(End::Removed) => !at_once && !on_inner,
+                    Some(End::NoEvents) => !on_inner,
+                    _ => true,
+                };
+                if applies {
+                    press_of_two(end, on_inner, at_once);
+                }
+            }
+        }
+    }
+}
+
+fn press_of_two(end: Option<End>, on_inner: bool, at_once: bool) {
+    let case = format!("{end:?}, inner: {on_inner}, at once: {at_once}");
+    let mut d = boot(move || {
+        let there = signal(true);
+        THERE.set(Some(there));
+        let two = move || -> View {
+            let inner = Surface::new().height(40.0).on_click(|| {});
+            let mut outer = Surface::new().height(60.0).on_pointer(|_| {});
+            if end == Some(End::NoClicks) {
+                outer = outer.on_click(|| {}).focusable(false);
+            }
+            match there.get() {
+                true => outer.child(inner.focusable(false)).into(),
+                false => Text::new("gone").height(60.0).into(),
+            }
+        };
+        let away = Button::new("Away").on_click(|| THERE.get().unwrap().set(false));
+        let other = Surface::new().height(50.0).on_pointer(|_| {});
+        Column::new()
+            .child(Dyn::new(two))
+            .child(other)
+            .child(away)
+            .into()
+    });
+    let (outer, inner) = (of_height(&d, 60.0), of_height(&d, 40.0));
+    let other = of_height(&d, 50.0);
+    d.pointer_move(inner, 40.0, 20.0).unwrap();
+    d.pump(SETTLE);
+    d.clear_events();
+    d.pointer_button(1, true).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(told(&d, outer), ["Down"], "{case}");
+    assert_eq!(d.still_pressed(), ["press", "press", "down"], "{case}");
+    let id = if on_inner { inner } else { outer };
+    let set = |on: bool| {
+        let prop = match end {
+            Some(End::Disabled) => Prop::Enabled(on),
+            Some(End::Hidden) => Prop::Hidden(!on),
+            Some(End::NoClicks) => Prop::Clickable(on),
+            _ if on => Prop::PointerEvents(PointerMask::PRESS),
+            _ => Prop::PointerEvents(PointerMask::NONE),
+        };
+        Mutation::SetProp { id, prop }
+    };
+    match end {
+        None => {}
+        Some(End::Removed) => {
+            let away = text(&d, "Away");
+            d.perform(away, NativeAction::Click);
+        }
+        _ if at_once => d.apply_mutations(vec![set(false), set(true)]),
+        _ => d.apply_mutations(vec![set(false)]),
+    }
+    d.pump(SETTLE);
+    let ends: &[&str] = match end {
+        None | Some(End::Removed | End::NoClicks) => &["Down"],
+        _ if on_inner => &["Down"],
+        _ => &["Down", "Cancel"],
+    };
+    assert_eq!(told(&d, outer), ends, "{case}, before the release");
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    let (whole, clicks): (&[&str], &[&str]) = match end {
+        None => (&["Down", "Up"], &["click"]),
+        // (Either is clicked there, where it has not lost that.)
+        Some(End::NoClicks) if on_inner => (&["Down", "Up", "click"], &[]),
+        Some(End::NoClicks) => (&["Down", "Up"], &["click"]),
+        _ if on_inner => (&["Down", "Up"], &[]),
+        _ => (ends, &[]),
+    };
+    assert_eq!(told(&d, outer), whole, "{case}");
+    assert_eq!(told(&d, inner), clicks, "{case}");
+    assert_eq!(d.still_pressed(), [""; 0], "{case}");
+    d.pointer_move(other, 40.0, 20.0).unwrap();
+    d.pointer_button(1, true).unwrap();
+    d.pointer_button(1, false).unwrap();
+    d.pump(SETTLE);
+    assert_eq!(told(&d, other), ["Down", "Up"], "{case}: the next");
+}
+
+/// A finger whose press is over opens no menu, for as long as it is down. A
+/// second one, held on a control elsewhere, does.
+fn an_ended_finger_leaves_anothers_menu() {
+    let mut d = boot(|| {
+        let menu = |name: &'static str| move || Menu::new("").item(MenuItem::new(name, || {}));
+        let card = Surface::new().height(60.0).on_click(|| {});
+        let button = Button::new("Button").context_menu(menu("Button's"));
+        Column::new()
+            .child(card.context_menu(menu("Card's")))
+            .child(button)
+            .into()
+    });
+    let (card, button) = (of_height(&d, 60.0), middle(&d, text(&d, "Button")));
+    finger(&mut d, 1, TouchStep::Begin, (40.0, 30.0));
+    let set = |on| Mutation::SetProp {
+        id: card,
+        prop: Prop::Enabled(on),
+    };
+    d.apply_mutations(vec![set(false), set(true)]);
+    wait(&mut d, LONG);
+    assert_eq!(d.context_menu_lines(), [""; 0], "its press is over");
+    finger(&mut d, 2, TouchStep::Begin, button);
+    wait(&mut d, LONG);
+    assert_eq!(d.context_menu_lines(), ["Button's"]);
 }
 
 /// The finger has the window from the moment it comes down: the mouse presses

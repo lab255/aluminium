@@ -630,7 +630,8 @@ impl GtkTestDriver {
     pub fn touch_cancelled(&mut self, window: WindowId, finger: i32) {
         let gtk_window = self.shared.state.borrow().windows[&window].window.clone();
         // (GDK's name for a finger on X11 is its number.)
-        let by = super::pointer::By::Finger(finger as usize);
+        let seat = WidgetExt::display(&gtk_window).default_seat();
+        let by = super::pointer::By::finger(seat.as_ref(), finger as usize);
         super::touch::cancelled(&self.shared, gtk_window.upcast_ref(), by);
         self.fingers_down.remove(&finger);
         deliver(&WidgetExt::display(&gtk_window));
