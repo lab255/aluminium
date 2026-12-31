@@ -659,7 +659,8 @@ on the content is kept, however low the scroll view is: `.height(500.0)` in a
 200pt scroll view is 500pt high and scrolls. There are two ways to have content
 that follows the view instead: a height in percent, which is of the scroll
 view (`.height_percent(100.0)`), and `.max_height(..)`, which limits the height
-in points.
+in points. `.flex_shrink(..)` on the content has no effect when the content
+has a height in points.
 
 **The scroll gutter.** Where scroll bars are not overlays (Windows, and
 macOS or GNOME when the user sets them to always show), a vertical scroll
