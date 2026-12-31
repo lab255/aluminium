@@ -24,8 +24,9 @@ pub(super) struct Kit {
     pub(super) hinstance: HINSTANCE,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
-    /// The size of the font the core measures text with when a widget sets
-    /// none: the installed metrics' body font. Widgets start with it.
+    /// The size of the text of the title bars, toolbars, menus and alerts, and
+    /// of a widget that sets none: the body font of the metrics the core has.
+    /// The shell measures it, whatever content there is.
     pub(super) body_size: Cell<f32>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the
     /// most recently created or rescaled window.

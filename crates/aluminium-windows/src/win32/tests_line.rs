@@ -15,7 +15,7 @@ use aluminium_core::protocol::{
     WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
-use aluminium_core::{AluError, UiCore};
+use aluminium_core::{AluError, PlatformMetrics, UiCore};
 
 use super::content::Win32Content;
 use super::driver::{pump_loop, Win32TestDriver};
@@ -26,9 +26,11 @@ use super::tests::{native, nth, serial, start, SETTLE};
 use super::window::register_class;
 use super::{run_with, Session};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect, HBRUSH};
+use windows::Win32::UI::Controls::GetWindowTheme;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_F5, VK_F6, VK_SHIFT, VK_TAB,
 };
@@ -90,6 +92,10 @@ struct Answers {
     /// Whether it cannot tell which widget has the focus.
     focus_in_use: bool,
     can_focus: bool,
+    /// Whether it cannot give a widget the focus yet.
+    not_now: bool,
+    /// Whether the control takes a key that waited.
+    declined: bool,
     /// A popup of its own, and the window it belongs to.
     popup: Option<(HWND, WindowId)>,
     /// Emitted at the next mutation it applies.
@@ -105,8 +111,11 @@ struct Recorder {
     /// Its window in each window.
     windows: RefCell<HashMap<u32, HWND>>,
     widgets: RefCell<HashMap<u64, WindowId>>,
+    kinds: RefCell<HashMap<u64, WidgetKind>>,
     /// Its widget with the focus.
     focused: Cell<Option<WidgetId>>,
+    /// The widgets it was asked about a key of that waited.
+    asked: RefCell<Vec<WidgetId>>,
     answers: RefCell<Answers>,
 }
 
@@ -118,7 +127,9 @@ impl Recorder {
             shell,
             windows: Default::default(),
             widgets: Default::default(),
+            kinds: Default::default(),
             focused: Cell::new(None),
+            asked: Default::default(),
             answers: RefCell::new(Answers {
                 offer: Offered::Pass { walk: false },
                 walk: false,
@@ -128,6 +139,8 @@ impl Recorder {
                 composing: false,
                 focus_in_use: false,
                 can_focus: true,
+                not_now: false,
+                declined: false,
                 popup: None,
                 in_apply: None,
                 in_idle: None,
@@ -153,7 +166,8 @@ impl Recorder {
 impl Content for Recorder {
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         note("capabilities");
-        offered
+        // As if it drew all that the Win32 content does.
+        crate::capabilities::with_widgets(offered, true, false)
     }
 
     fn open(&self, window: WindowId, parent: HWND) -> Result<(), AluError> {
@@ -245,7 +259,10 @@ impl Content for Recorder {
     fn apply(&self, mutation: Mutation) -> Result<(), AluError> {
         note(format!("apply {}", name(&mutation)));
         match mutation {
-            Mutation::Create { id, parent, .. } => {
+            Mutation::Create {
+                id, parent, kind, ..
+            } => {
+                self.kinds.borrow_mut().insert(id.0, kind);
                 let mut widgets = self.widgets.borrow_mut();
                 let window = match parent {
                     NativeParent::Window(window) => window,
@@ -315,6 +332,17 @@ impl Content for Recorder {
         self.answers.borrow().offer
     }
 
+    fn declined(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
+        note("declined");
+        self.asked.borrow_mut().push(widget);
+        self.answers.borrow().declined
+    }
+
+    fn untaken(&self, widget: WidgetId, _key: Key, _modifiers: Modifiers) {
+        note("untaken");
+        self.asked.borrow_mut().push(widget);
+    }
+
     fn key_target(
         &self,
         _window: WindowId,
@@ -356,6 +384,9 @@ impl Content for Recorder {
 
     fn focus(&self, widget: WidgetId) -> Focused {
         note(format!("focus {}", widget.0));
+        if self.answers.borrow().not_now {
+            return Focused::NotNow;
+        }
         let window = self.widgets.borrow()[&widget.0];
         self.take_focus(window, widget);
         Focused::Moved
@@ -917,6 +948,81 @@ fn the_focus_goes_to_the_toolbar_and_comes_back() {
     assert_eq!(focus(), run.content.window(W));
 }
 
+/// The title bar, the toolbar and the repaint of a window whose appearance
+/// changes are the shell's: this content does nothing about them.
+#[test]
+fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
+    let _serial = serial();
+    let run = Run::quiet(native(
+        App::new().window(
+            Window::new("Bar", || Text::new("Body").into())
+                .toolbar(|| Toolbar::new().item(ToolbarItem::search("Find"))),
+        ),
+    ));
+    let shared = &run.session.shared;
+    let root = run.root();
+    let field = {
+        let st = shared.state.borrow();
+        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a toolbar");
+        bar.searches[0].edit
+    };
+    let mut themes = Vec::new();
+    for (appearance, dark) in [
+        (WindowAppearance::Light, false),
+        (WindowAppearance::Dark, true),
+        (WindowAppearance::Light, false),
+    ] {
+        // SAFETY: a live window of this thread.
+        unsafe {
+            let _ = ValidateRect(Some(root), None);
+        }
+        let batch = vec![Mutation::SetWindowAppearance {
+            window: W,
+            appearance,
+        }];
+        super::batch::apply_batch(shared, batch).expect("apply");
+        let mut title = BOOL::default();
+        // SAFETY: plain queries of live windows; `title` has the size given.
+        let (theme, repaints) = unsafe {
+            let size = std::mem::size_of::<BOOL>() as u32;
+            let out = &mut title as *mut BOOL as *mut _;
+            DwmGetWindowAttribute(root, DWMWA_USE_IMMERSIVE_DARK_MODE, out, size)
+                .expect("the title bar's look");
+            let repaints = GetUpdateRect(root, None, false).as_bool();
+            (GetWindowTheme(field), repaints)
+        };
+        assert_eq!(title.as_bool(), dark, "the title bar, {appearance:?}");
+        themes.push(theme);
+        // The window was light at the start.
+        let changes = themes.len() > 1;
+        assert_eq!(repaints, changes, "the repaint, {appearance:?}");
+    }
+    assert_ne!(themes[0], themes[1], "the field's theme: {themes:?}");
+}
+
+/// The shell measures the size of its own text. The driver's tests have the
+/// core's defaults, where the two agree.
+#[test]
+fn the_text_of_the_strips_has_the_systems_size_whatever_the_content() {
+    let _serial = serial();
+    let body = |measuring| {
+        let make = |shell, _| -> Result<Rc<dyn Content>, AluError> { Ok(Recorder::make(shell)?) };
+        let core = UiCore::new(counter());
+        let session = Session::start(core, make, measuring, true, true).expect("a session");
+        let kit = session.shared.kit.clone();
+        (
+            kit.body_size.get(),
+            super::metrics::body_font_size(kit.measure_dpi.get()),
+        )
+    };
+    let default = aluminium_core::DefaultMetrics.body_font().size;
+    let (size, system) = body(Measuring::Given);
+    assert_eq!(size, default);
+    assert_ne!(system, default, "this test sees nothing here");
+    let (size, system) = body(Measuring::Platform);
+    assert_eq!(size, system);
+}
+
 /// `press`, with Shift held as this thread sees it.
 fn with_shift<R>(press: impl FnOnce() -> R) -> R {
     let mut keys = [0u8; 256];
@@ -1141,4 +1247,328 @@ fn a_resize_leaves_the_measuring_to_the_window_that_changed_scale() {
     let resized = |e: &Event| matches!(e, Event::WindowResized { window, .. } if *window == one);
     assert!(events.iter().any(resized), "{events:?}");
     assert_eq!(measured_at(&driver), 144);
+}
+
+/// A handler of the content's is on the stack, and Windows sends messages into
+/// it: a size, a wake.
+#[test]
+fn nothing_is_told_inside_a_handler_and_everything_after_it() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let shell = run.content.shell.clone();
+    let hold = shell.hold();
+    shell.emit(Event::Clicked { id: run.widget(GO) });
+    let mut rect = RECT::default();
+    // SAFETY: plain calls on a live window of this thread.
+    unsafe {
+        GetWindowRect(run.root(), &mut rect).expect("GetWindowRect");
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let keep = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE;
+        SetWindowPos(run.root(), None, 0, 0, width + 30, height, keep).expect("wider");
+    }
+    shell.later();
+    run.pump();
+    assert_eq!(run.events(), []);
+    assert_eq!(only(&["telling", "begin"]), [""; 0]);
+    drop(hold);
+    assert_eq!(run.events(), [], "told by the drop itself");
+    run.pump();
+    let told = only(&["telling"]);
+    assert_eq!(told, ["telling Clicked", "telling WindowResized"]);
+
+    // A turn with nothing in the queue: the focus moved.
+    let hold = shell.hold();
+    run.content.take_focus(W, run.widget(GO));
+    shell.later();
+    run.pump();
+    run.events();
+    drop(hold);
+    run.pump();
+    let gained = Event::FocusChanged {
+        id: run.widget(GO),
+        focused: true,
+    };
+    assert_eq!(run.events(), [gained]);
+}
+
+/// An app whose window has a clickable surface that uses `a`, a button, and
+/// a menu with F5.
+fn keys(chosen: Rc<Cell<u32>>) -> App {
+    let view = || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .focusable(true)
+                    .on_click(|| {})
+                    .on_key_press(|key, _| key == Key::Character('a')),
+            )
+            .child(Button::new("Go").on_click(|| {}))
+            .into()
+    };
+    let bar = move || {
+        let chosen = chosen.clone();
+        let item = MenuItem::new("Again", move || chosen.set(chosen.get() + 1));
+        let item = item.shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+        MenuBar::new().menu(Menu::new("Run").item(item))
+    };
+    native(App::new().window(Window::new("Keys", view)).menu_bar(bar))
+}
+
+/// Keys that a handler of the content's marks as used wait for the core.
+#[test]
+fn a_key_that_waits_has_its_steps_in_its_turn() {
+    let _serial = serial();
+    let chosen = Rc::new(Cell::new(0));
+    let run = Run::quiet(keys(chosen.clone()));
+    let shell = run.content.shell.clone();
+    let none = Modifiers::NONE;
+    let kinds = run.content.kinds.borrow().clone();
+    let of = |kind| WidgetId(*kinds.iter().find(|(_, k)| **k == kind).expect("one").0);
+    let (surface, go) = (of(WidgetKind::Surface), of(WidgetKind::Button));
+    let down = |key| Event::KeyDown {
+        id: surface,
+        key,
+        modifiers: none,
+    };
+    let steps = || {
+        run.pump();
+        only(&["telling", "declined", "Equivalent", "Role", "untaken"]).join(", ")
+    };
+    let all = Rest::StepsThenUntaken;
+
+    // Nobody uses it: everybody is asked, in this order.
+    shell.emit_key(W, surface, Some(down(Key::Tab)), Key::Tab, none, all);
+    let nobody = "telling KeyDown, declined, Equivalent, Role, untaken";
+    assert_eq!(steps(), nobody);
+    assert_eq!(run.events(), [down(Key::Tab)]);
+    // The control had it: only the steps are left.
+    shell.emit_key(W, surface, None, Key::Tab, none, Rest::Steps);
+    assert_eq!(steps(), "Equivalent, Role");
+    // The control takes it now.
+    run.answer(|a| a.declined = true);
+    shell.emit_key(W, surface, None, Key::Space, none, all);
+    assert_eq!(steps(), "declined");
+    run.answer(|a| a.declined = false);
+    // The menu has it, between the two steps.
+    shell.emit_key(W, surface, None, Key::F(5), none, all);
+    assert_eq!(steps(), "declined, Equivalent, telling MenuAction");
+    assert_eq!(chosen.get(), 1);
+
+    // The surface uses it: no step. Another key after it with no event of its
+    // own is not taken for used.
+    run.answer(|a| a.role = Ok(Some(go)));
+    run.events();
+    let a = Key::Character('a');
+    shell.emit_key(W, surface, Some(down(a)), a, none, all);
+    shell.emit_key(W, surface, None, Key::Enter, none, all);
+    let second = "declined, Equivalent, Role, telling Clicked";
+    assert_eq!(steps(), format!("telling KeyDown, {second}"));
+    assert_eq!(run.events(), [down(a), Event::Clicked { id: go }]);
+
+    // What it does keeps its place among the events around it.
+    let first = Event::Clicked { id: surface };
+    let last = Event::HoverChanged {
+        id: surface,
+        hovered: true,
+    };
+    shell.emit(first.clone());
+    shell.emit_key(W, surface, None, Key::Enter, none, all);
+    shell.emit(last.clone());
+    steps();
+    assert_eq!(run.events(), [first, Event::Clicked { id: go }, last]);
+}
+
+/// The app's handler moves the focus and leaves the key: it is still the one's
+/// that it was pressed for, not of what has the focus in its turn.
+#[test]
+fn a_key_that_waits_stays_its_widgets() {
+    let _serial = serial();
+    let to = FocusHandle::new();
+    let view = move || {
+        let (there, on_key) = (to.clone(), to.clone());
+        let surface = || Surface::new().width(200.0).height(40.0).focusable(true);
+        let first = surface().on_key_press(move |_, _| {
+            on_key.focus();
+            false
+        });
+        let second = surface().focus_handle(&there).on_click(|| {});
+        Column::new().child(first).child(second).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Keys", view))));
+    let (first, second) = (run.widget(0), run.widget(1));
+    let (key, modifiers) = (Key::Space, Modifiers::NONE);
+    run.content.take_focus(W, first);
+    run.pump();
+    let shell = &run.content.shell;
+    let down = Event::KeyDown {
+        id: first,
+        key,
+        modifiers,
+    };
+    shell.emit_key(W, first, Some(down), key, modifiers, Rest::StepsThenUntaken);
+    run.pump();
+    assert_eq!(run.content.focused.get(), Some(second));
+    assert_eq!(run.content.asked.take(), [first, first]);
+}
+
+/// A menu that is asked for from inside a handler of the content's: the app
+/// hears of it in the next turn, and still how it was asked for.
+#[test]
+fn a_menu_asked_for_from_a_handler_waits_and_knows_the_keyboard() {
+    let _serial = serial();
+    let view = || {
+        let menu = || Menu::new("").item(MenuItem::new("Copy", || {}));
+        Button::new("Go").context_menu(menu).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Menu", view))));
+    let shared = &run.session.shared;
+    let id = run.widget(0);
+    for by_keyboard in [true, false] {
+        let handler = run.content.shell.hold();
+        let event = Event::ContextMenuRequested { id, x: 1.0, y: 1.0 };
+        run.content.shell.menu_asked(event.clone(), by_keyboard);
+        run.content.shell.deliver_queued();
+        assert_eq!(run.events(), [], "told inside the handler");
+        drop(handler);
+        // Told by itself, not with the loop, which would open the menu.
+        run.content.shell.deliver_queued();
+        assert_eq!(run.events(), [event]);
+        let opens = super::menus::opens_by_keyboard(shared);
+        assert_eq!(opens, Some(by_keyboard));
+    }
+}
+
+/// Without a handler around it nothing is told either, until the loop's turn.
+#[test]
+fn a_menu_asked_for_is_not_told_at_once() {
+    let _serial = serial();
+    let run = Run::quiet(keys(Default::default()));
+    let id = run.widget(0);
+    let event = Event::ContextMenuRequested { id, x: 1.0, y: 1.0 };
+    run.content.shell.menu_asked(event.clone(), true);
+    assert_eq!(run.events(), []);
+    run.pump();
+    assert_eq!(run.events(), [event]);
+}
+
+#[test]
+fn a_key_that_waits_ends_with_the_dialog_or_the_window() {
+    let _serial = serial();
+    let run = Run::quiet(keys(Default::default()));
+    let shell = run.content.shell.clone();
+    let none = Modifiers::NONE;
+    let all = Rest::StepsThenUntaken;
+    let id = run.widget(0);
+    let clicked = Event::Clicked { id };
+    let press = || shell.emit_key(W, id, Some(clicked.clone()), Key::Tab, none, all);
+    let steps = || {
+        run.pump();
+        only(&["telling", "declined", "Equivalent", "Role", "untaken"]).join(", ")
+    };
+    // A dialog comes between the press and its turn, and may be gone again:
+    // the event is told, and no step runs.
+    press();
+    shell.modal_came(W, ModalToolbar::default());
+    assert_eq!(steps(), "telling Clicked");
+    // One that the content shows, or cannot tell of, then or now.
+    let modal = Ok(Modal {
+        topmost: Some(id),
+        ..Modal::default()
+    });
+    for (then, now) in [
+        (Ok(Modal::default()), modal),
+        (Ok(Modal::default()), Err(InUse)),
+        (Err(InUse), Ok(Modal::default())),
+        (Err(InUse), Err(InUse)),
+    ] {
+        run.answer(|a| a.modal = then);
+        press();
+        run.answer(|a| a.modal = now);
+        assert_eq!(steps(), "telling Clicked", "{then:?}, {now:?}");
+    }
+    // The same one all the time is nothing new.
+    run.answer(|a| a.modal = modal);
+    press();
+    let every = "telling Clicked, declined, Equivalent, Role, untaken";
+    assert_eq!(steps(), every);
+    // Its window is gone: nothing is told or asked.
+    run.events();
+    shell.emit_key(WindowId(9), id, Some(clicked.clone()), Key::Tab, none, all);
+    assert_eq!((steps(), run.events()), (String::new(), vec![]));
+}
+
+/// The content is not ready to give the focus: it has it later.
+#[test]
+fn a_focus_that_cannot_be_given_yet_is_given_later() {
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let view = move || {
+        let to = handle.clone();
+        Column::new()
+            .child(Button::new("Go").on_click(move || to.focus()))
+            .child(TextInput::new().a11y_label("Name").focus_handle(&handle))
+            .into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Focus", view))));
+    let (go, field) = (run.widget(0), run.widget(1));
+    let shell = run.content.shell.clone();
+    let focus = format!("focus {}", field.0);
+    let asked = |run: &Run| {
+        run.pump();
+        let mut calls = CALLS.take();
+        calls.retain(|call| *call == focus);
+        calls.len()
+    };
+    let ask = |run: &Run| {
+        run.answer(|a| a.not_now = true);
+        shell.deliver_now(Event::Clicked { id: go });
+        assert!(asked(run) > 0);
+        run.events();
+        run.answer(|a| a.not_now = false);
+    };
+
+    ask(&run);
+    shell.later();
+    assert_eq!(asked(&run), 1);
+    let gained = Event::FocusChanged {
+        id: field,
+        focused: true,
+    };
+    assert_eq!(run.events(), [gained]);
+    shell.later();
+    assert_eq!(asked(&run), 0, "it has it");
+
+    // The user moved the focus meanwhile, and keeps it.
+    run.content.take_focus(W, go);
+    wake(&run);
+    ask(&run);
+    run.content.focused.set(None);
+    shell.later();
+    assert_eq!(asked(&run), 0);
+    // The widget cannot have it any more, and later can.
+    ask(&run);
+    run.answer(|a| a.can_focus = false);
+    shell.later();
+    assert_eq!(asked(&run), 0);
+    run.answer(|a| a.can_focus = true);
+    shell.later();
+    assert_eq!(asked(&run), 0);
+    // The app asks for another, which cannot have it.
+    ask(&run);
+    run.answer(|a| a.can_focus = false);
+    let batch = vec![Mutation::Focus { id: go }];
+    super::batch::apply_batch(&run.session.shared, batch).expect("apply");
+    run.answer(|a| a.can_focus = true);
+    shell.later();
+    assert_eq!(asked(&run), 0);
+    // What the content cannot tell now is no change.
+    ask(&run);
+    run.answer(|a| a.focus_in_use = true);
+    shell.later();
+    assert_eq!(asked(&run), 0);
+    run.answer(|a| a.focus_in_use = false);
+    shell.later();
+    assert_eq!(asked(&run), 1);
 }

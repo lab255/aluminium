@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
-use super::dispatch::dispatch_event;
-use super::line::{Content, Deliver, InUse, KeyStep, Offered};
+use super::dispatch::{dispatch_event, tell, when_told};
+use super::line::{Content, Deliver, InUse, KeyStep, Offered, Rest};
 use super::modals::Began;
 use super::util::key;
 use super::window::{message_key, modifiers_now};
@@ -187,6 +187,83 @@ fn steps(
         dispatch_event(shared, Event::Clicked { id });
     }
     hit.is_some()
+}
+
+/// A key in the queue ([`Shell::emit_key`](super::line::Shell::emit_key)).
+pub(super) struct Waiting {
+    window: WindowId,
+    /// The one it was for.
+    widget: WidgetId,
+    event: Option<Event>,
+    key: Key,
+    modifiers: Modifiers,
+    rest: Rest,
+    /// As it was pressed.
+    before: Before,
+}
+
+impl Waiting {
+    pub(super) fn now(
+        shared: &Shared,
+        (window, widget): (WindowId, WidgetId),
+        event: Option<Event>,
+        (key, modifiers): (Key, Modifiers),
+        rest: Rest,
+    ) -> Self {
+        let before = Before::now(shared, window);
+        Waiting {
+            window,
+            widget,
+            event,
+            key,
+            modifiers,
+            rest,
+            before,
+        }
+    }
+}
+
+/// The turn of a key that waited: tell its event, then do for it what nobody
+/// has done. Called with the queue in dispatch.
+pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiting) {
+    let Waiting {
+        window,
+        widget,
+        event,
+        key,
+        modifiers,
+        rest,
+        before,
+    } = waiting;
+    let root = || {
+        let st = shared.state.borrow();
+        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+    };
+    if root().is_none() {
+        return;
+    }
+    let event = event.and_then(|event| when_told(shared, content, before.began, event));
+    if let Some(event) = event {
+        // After any other event the core still has the answer to the last key.
+        let answers = matches!(event, Event::KeyDown { .. });
+        tell(shared, event);
+        if answers && shared.core.key_consumed() {
+            return;
+        }
+    }
+    // It was pressed before the dialog that is there now, or there was.
+    let changed = before.has_changed(shared, window);
+    let Some(root) = root().filter(|_| !changed && !shared.quit.get()) else {
+        return;
+    };
+    // What the key does comes before what was queued after it.
+    let after = shared.pending.take();
+    let untaken = rest == Rest::StepsThenUntaken;
+    let taken = untaken && content.declined(widget, key, modifiers);
+    if !taken && !steps(shared, content, window, root, key, modifiers) && untaken {
+        content.untaken(widget, key, modifiers);
+    }
+    shared.pending.borrow_mut().extend(after);
 }
 
 /// The modal surfaces of a window as a key came to it.

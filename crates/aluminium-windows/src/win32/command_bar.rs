@@ -100,8 +100,8 @@ use windows::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, RGN_DIFF, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    EM_SETCUEBANNER, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTM_GETTEXTW,
-    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    SetWindowTheme, EM_SETCUEBANNER, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW,
+    TTM_GETTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -3204,6 +3204,28 @@ pub(super) fn window_of(shared: &Shared, hwnd: HWND) -> Option<WindowId> {
     let mut windows = st.shell.windows.iter();
     let bar = windows.find(|(_, w)| w.bar.as_ref().is_some_and(|b| b.contains(hwnd)));
     bar.map(|(id, _)| WindowId(*id))
+}
+
+/// Give the search fields of `window` the theme of a dark or light window, as
+/// the content gives it to its own fields.
+pub(super) fn theme_fields(shared: &Shared, window: WindowId, dark: bool) {
+    let edits: Vec<HWND> = {
+        let st = shared.state.borrow();
+        let bar = st.shell.windows.get(&window.0).and_then(|w| w.bar.as_ref());
+        bar.map_or(Vec::new(), |bar| {
+            bar.searches.iter().map(|f| f.edit).collect()
+        })
+    };
+    let theme = match dark {
+        true => w!("DarkMode_CFD"),
+        false => PCWSTR::null(),
+    };
+    for edit in edits {
+        // SAFETY: a live field; null is the default theme.
+        unsafe {
+            let _ = SetWindowTheme(edit, theme, PCWSTR::null());
+        }
+    }
 }
 
 /// Whether search field `hwnd` does nothing at `msg`, which is not the
