@@ -19,7 +19,8 @@ for CI.
 
   (or your distro's equivalent).
 * **macOS and Windows:** nothing beyond the Rust toolchain — AppKit and Win32
-  ship with the OS.
+  ship with the OS. macOS 14 is the oldest supported; 15 is the oldest tested,
+  and the full suites run on 26 ([Oldest macOS](TESTING.md#oldest-macos)).
 
 ## Clone and build
 

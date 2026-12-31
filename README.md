@@ -169,7 +169,7 @@ the contract's invariants on every batch.
 
 | Platform | Backend                    | Status |
 |----------|----------------------------|--------|
-| macOS    | AppKit (`aluminium-macos`) | Native widgets |
+| macOS    | AppKit (`aluminium-macos`) | Native widgets — macOS 14 or later; tested on 26, and started on 15 in CI |
 | Linux    | GTK 4 (`aluminium-gtk`)    | Native widgets — compile-checked in CI (not yet executed); manual QA pending |
 | Windows  | Win32 (`aluminium-windows`)| Native widgets — compile-checked in CI (not yet executed); manual QA pending |
 | iOS      | UIKit (`aluminium-mobile`) | Early — runs in the iPad simulator (`examples/ipad-rs`), never on a device; compile-checked in CI; visual layer and timers not implemented |

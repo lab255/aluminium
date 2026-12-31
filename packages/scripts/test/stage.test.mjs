@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
-import { PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { OLDEST_MACOS, PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { OLDEST_MACOS as LINKED_FOR } from '../../../.github/scripts/macos-oldest.mjs';
 import { bundled, noticesFault, notices } from '../notices.mjs';
 import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
 
@@ -206,6 +207,18 @@ test('a library that does not load keeps the reason', () => {
   const e = loadFailure(cause, '/a/lib.node', false);
   assert.match(e.message, /\/a\/lib\.node: the reason/);
   assert.equal(e.cause, cause);
+});
+
+test('a library that does not load on a macOS that is too old says which one it needs', () => {
+  assert.equal(LINKED_FOR, `${OLDEST_MACOS}.0`);
+  for (const dir of ['aluminium-node', 'aluminium-bun']) {
+    assert.match(readFileSync(new URL(`../../${dir}/README.md`, import.meta.url), 'utf8'), new RegExp(`macOS ${OLDEST_MACOS} or later`), dir);
+  }
+  if (process.platform !== 'darwin') return;
+  const says = (kernel) => loadFailure(new Error('the reason'), '/a/lib.node', false, kernel).message;
+  assert.match(says('22.6.0'), /the reason\nAluminium needs macOS 14 or later/); // macOS 13
+  assert.doesNotMatch(says('23.0.0'), /macOS/); // macOS 14
+  assert.doesNotMatch(says('25.1.0'), /macOS/); // macOS 26
 });
 
 await run();

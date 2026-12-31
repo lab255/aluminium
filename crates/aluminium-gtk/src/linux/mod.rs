@@ -348,6 +348,8 @@ pub(crate) struct WidgetState {
     tab_key: aluminium_core::protocol::TextTabKey,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
+    /// What the toolbar does behind it (`Prop::ModalToolbar`).
+    modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// Images: the semantic icon shown (`Prop::Icon`) and its tint.
     icon: Option<aluminium_core::protocol::Icon>,
     icon_tint: Option<aluminium_core::protocol::Rgba>,

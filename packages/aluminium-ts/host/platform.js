@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { release } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -122,8 +123,11 @@ const LINUX_PACKAGES =
 /** The oldest release of each that has all of it. */
 const LINUX_RELEASES = 'Ubuntu 24.04, Debian 13 and Fedora 40 are the oldest that are new enough.';
 
+/** The oldest macOS that the packages are for. */
+export const OLDEST_MACOS = 14;
+
 /** The error for a library that is there and does not load, from what the runtime threw. */
-export function loadFailure(error, path, musl = hasMusl()) {
+export function loadFailure(error, path, musl = hasMusl(), kernel = release()) {
   const why = error?.message ?? String(error);
   let hint = '';
   if (process.platform === 'linux') {
@@ -131,6 +135,8 @@ export function loadFailure(error, path, musl = hasMusl()) {
     else if (/GLIBC(XX)?_\d/.test(why)) hint = `\nThis Linux is older than the library needs. ${LINUX_RELEASES}`;
     else if (/cannot open shared object file|undefined symbol/.test(why)) hint = `\nIt needs ${LINUX_NEEDS}. ${LINUX_PACKAGES} ${LINUX_RELEASES}`;
   }
+  // Darwin 20 is macOS 11, and so on up to Darwin 24 and macOS 15.
+  if (process.platform === 'darwin' && parseInt(kernel, 10) - 9 < OLDEST_MACOS) hint = `\nAluminium needs macOS ${OLDEST_MACOS} or later; this is an older one.`;
   return new Error(`cannot load Aluminium's native library ${path}: ${why}${hint}`, { cause: error });
 }
 

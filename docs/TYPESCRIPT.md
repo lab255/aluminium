@@ -47,9 +47,9 @@ The name is `@able.online/aluminium`: `aluminium` on npm is a package of
 somebody else. For React see [REACT.md](REACT.md#getting-started). `alu` has the
 module built in and needs no package.
 
-| System | Processors | The oldest it is built for |
+| System | Processors | The oldest it is for |
 |---|---|---|
-| macOS | arm64, x64 | 11.0, or what your Node or Bun needs |
+| macOS | arm64, x64 | macOS 14, or what your Node or Bun needs; tested on 15 and 26 |
 | Linux with glibc | x64, arm64 | Ubuntu 24.04, Debian 13, Fedora 40: GTK 4.14, libadwaita 1.5, WebKitGTK 6.0 and glibc 2.35 |
 | Windows | x64, arm64 | what your Node or Bun needs |
 

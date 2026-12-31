@@ -88,7 +88,7 @@ jobs:
       # bring vcruntime140.dll, and a system may be without it.
       - name: Build
         env:
-          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked --target ${{ matrix.target }} -p aluminium-node -p aluminium-capi
 

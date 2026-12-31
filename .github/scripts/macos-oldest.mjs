@@ -1,13 +1,21 @@
-// What a library needs of macOS that an older one does not have. dyld loads a
-// library only if the system has every symbol it is linked to, so one name
-// that is too new stops it from loading at all, whether or not it is used. No
-// test on a current macOS sees that; the SDK's headers say it.
+#!/usr/bin/env node
+// Fails if a program or library needs a newer macOS than the oldest one that
+// Aluminium is for:
+//
+//   node .github/scripts/macos-oldest.mjs <file>...
+//
+// dyld starts a program only if the system has every symbol that it is linked
+// to, so one constant that is too new stops it at once, whether or not it is
+// used. No test on a current macOS sees that; the SDK's headers say it. (What
+// is sent at run time, a class or a selector, is asked for where it is used:
+// crates/aluminium-macos/src/appkit/availability.rs.)
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-/** The oldest macOS that the packages are for. */
-export const OLDEST_MACOS = '11.0';
+/** The oldest macOS that Aluminium is for: decision D9 in docs/design/DESIGN_SYSTEM.md. */
+export const OLDEST_MACOS = '14.0';
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
 const number = (version) => {
@@ -51,4 +59,22 @@ export function newerThan(oldest, file) {
     }
   }
   return [...newer].sort();
+}
+
+/** The oldest macOS that `file` says it is built for. */
+export const builtFor = (file) => /\bminos (\S+)/.exec(run('otool', '-l', file))[1];
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const files = process.argv.slice(2);
+  if (files.length === 0) throw new Error('usage: macos-oldest.mjs <file>...');
+  for (const file of files) {
+    const newer = newerThan(OLDEST_MACOS, file);
+    if (number(builtFor(file)) > number(OLDEST_MACOS)) newer.push(`built for macOS ${builtFor(file)}`);
+    // A scan that dates nothing would pass everything.
+    if (newerThan('10.0', file).length === 0) newer.push('no symbol with a date found: is this an AppKit program?');
+    if (newer.length) {
+      console.log(`::error::${file} does not start on macOS ${OLDEST_MACOS}: ${newer.join(', ')}`);
+      process.exitCode = 1;
+    } else console.log(`${file}: links nothing newer than macOS ${OLDEST_MACOS}`);
+  }
 }

@@ -1428,6 +1428,9 @@ impl Shared {
                 entry.input.modal = value;
                 return;
             }
+            // No native toolbar: the core draws it in the content, under
+            // the modal surface's scrim.
+            Prop::ModalToolbar(_) => return,
             Prop::ButtonRole(role) => {
                 entry.input.role = Some(role);
                 return;

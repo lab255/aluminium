@@ -7,7 +7,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLATFORMS } from '../aluminium-ts/host/platform.js';
-import { OLDEST_MACOS, newerThan } from './macos.mjs';
+import { OLDEST_MACOS, newerThan } from '../../.github/scripts/macos-oldest.mjs';
 import { HOSTS } from './stage.mjs';
 
 /** The oldest system that each library is for. */

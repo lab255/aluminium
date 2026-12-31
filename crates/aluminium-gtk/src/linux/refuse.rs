@@ -44,7 +44,7 @@
 
 use super::native::Native;
 use super::{behind, Shared, WidgetEntry};
-use aluminium_core::protocol::{Event, Prop, WidgetId, WindowId};
+use aluminium_core::protocol::{Event, ModalToolbar, Prop, WidgetId, WindowId};
 use gtk4::glib;
 use gtk4::glib::translate::{IntoGlib, ToGlibPtr};
 use gtk4::prelude::*;
@@ -115,8 +115,13 @@ fn disabled_cell(shared: &Shared, id: WidgetId) -> bool {
     )
 }
 
-/// Whether input to the toolbar of `window` is refused ([`may_change`]).
+/// Whether a press in the toolbar of `window` is refused ([`may_change`]). A
+/// modal surface may leave its buttons alive.
 fn toolbar_refused(shared: &Shared, window: WindowId) -> bool {
+    let over = super::behind::has_modals(shared).then(|| super::keys::over_toolbar(shared, window));
+    if over.flatten() == Some(ModalToolbar::Active) {
+        return window_blocked(shared, window);
+    }
     let header = {
         let state = shared.state.borrow();
         state.windows.get(&window).map(|w| w.chrome.header())

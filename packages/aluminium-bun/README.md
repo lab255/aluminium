@@ -46,9 +46,10 @@ await app.close();
 
 ## Systems
 
-macOS, Windows, and Linux with glibc, on x64 and arm64. On Linux: Ubuntu 24.04,
-Debian 13, Fedora 40, or later, or another one with GTK 4.14, libadwaita 1.5 and
-WebKitGTK 6.0. They have to be installed:
+macOS 14 or later, Windows, and Linux with glibc, on x64 and arm64. The oldest
+macOS it is tested on is 15. On Linux: Ubuntu 24.04, Debian 13, Fedora 40, or
+later, or another one with GTK 4.14, libadwaita 1.5 and WebKitGTK 6.0. They have
+to be installed:
 
 ```sh
 sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4   # Debian, Ubuntu

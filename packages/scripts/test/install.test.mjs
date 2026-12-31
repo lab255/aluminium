@@ -18,7 +18,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
 import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js';
-import { OLDEST_MACOS, newerThan } from '../macos.mjs';
+import { OLDEST_MACOS, newerThan } from '../../../.github/scripts/macos-oldest.mjs';
 import { HOSTS, atVersion, pack, platformManifest } from '../stage.mjs';
 
 const NPM = 'https://registry.npmjs.org';
