@@ -141,7 +141,7 @@ async function rows(entry) {
   }
 }
 
-/** A text area shows what the app makes of an edit, and stays the same control. */
+/** A text area shows what the app makes of an edit, and stays the same control; so does what is in a box that is clicked. */
 async function views(entry) {
   const s = await openEntry(inWindow, entry);
   try {
@@ -151,6 +151,13 @@ async function views(entry) {
     for (const [typed, answer] of [['one', 'ONE'], ['two words', 'TWO WORDS']]) {
       s.command({ cmd: 'type', id, text: typed });
       assert.equal((await area(answer)).id, id);
+    }
+    const words = (text) => wait(s, `a box says "${text}"`, ({ widgets }) => widgets.find((w) => w.text === text));
+    const label = await words('clicked 0');
+    const boxes = s.command({ cmd: 'dump' }).widgets.filter((w) => w.kind === 'Surface');
+    for (const n of [1, 2, 3]) {
+      s.command({ cmd: 'click', id: boxes[0].id });
+      assert.equal((await words(`clicked ${n}`)).id, label.id, 'its text is the same control');
     }
     s.command({ cmd: 'close', window });
     await wait(s, 'the window closes', ({ windows }) => windows.length === 0);
