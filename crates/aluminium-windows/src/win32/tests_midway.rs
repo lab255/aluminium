@@ -1034,8 +1034,8 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         (middle.left + middle.right) / 2,
         (middle.top + middle.bottom) / 2,
     );
-    let range = super::uia_provider::set_value_message();
-    let invoke = super::surface_acc::invoke_message();
+    let range = super::window::set_value_message();
+    let invoke = super::window::invoke_message();
     let act = || {
         // SAFETY: a plain query of a live window.
         let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();

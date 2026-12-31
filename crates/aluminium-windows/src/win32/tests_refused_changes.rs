@@ -467,7 +467,7 @@ fn drawn_controls_refuse_assistive_technology() {
     // SAFETY: a plain property of a live object.
     let rail = unsafe { element(root, Some("Volume")).CurrentNativeWindowHandle() }.unwrap();
     let message = move |_: &mut Win32TestDriver| {
-        let msg = super::uia_provider::set_value_message();
+        let msg = super::window::set_value_message();
         send(rail, msg, 3.0f64.to_bits() as usize, 0);
     };
     under.refused("a range by its message", message, set);

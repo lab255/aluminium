@@ -15,7 +15,7 @@ use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::kit::Kit;
 use super::palette::{dark_control_colorref, default_text, Palette, DARK_TEXT};
 use super::pointer;
-use super::procs::{class_proc, flip_back, focus_cues_shown, put_back_message};
+use super::procs::class_proc;
 use super::set_aside::may_change;
 use super::state::{Shared, State};
 use super::surface_acc;
@@ -27,6 +27,7 @@ use super::widgets::{
     apply_font, check_radio_rows, commit_number_edit, note_selection, spin_number,
     update_trackbar_pos,
 };
+use super::window::{flip_back, focus_cues_shown, put_back_message};
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::to_px;
 
@@ -229,14 +230,14 @@ pub(super) fn handle_surface_message(
     if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
-    if msg == super::uia_provider::set_value_message() {
+    if msg == super::window::set_value_message() {
         // A range surface's UIA SetValue (`uia_provider.rs`).
         if may_change(shared, hwnd) {
             super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
         }
         return Some(LRESULT(0));
     }
-    if msg == surface_acc::invoke_message() {
+    if msg == super::window::invoke_message() {
         // The default action of a clickable surface's accessible object
         // (UIA Invoke): one Clicked, if it can still be pressed.
         let id = shared

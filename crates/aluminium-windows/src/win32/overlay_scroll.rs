@@ -409,7 +409,7 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
         );
         // A disabled target (or a window an alert disabled) takes no
         // input through its thumb either: a disabled window is not hit.
-        let usable = super::procs::usable(target);
+        let usable = super::window::usable(target);
         if IsWindowEnabled(indicator).as_bool() != usable {
             let _ = EnableWindow(indicator, usable);
         }
@@ -524,7 +524,7 @@ fn indicator_message(
         }
         WM_LBUTTONDOWN => {
             let (target, kind) = target?;
-            if !super::procs::usable(target) || covered(shared, id) {
+            if !super::window::usable(target) || covered(shared, id) {
                 return Some(LRESULT(0));
             }
             let mut p = POINT::default();

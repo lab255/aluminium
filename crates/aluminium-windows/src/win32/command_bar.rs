@@ -999,7 +999,7 @@ fn field_to_focus(
 /// have it get the focus with the window.
 fn give_focus(shared: &Shared, window: WindowId, root: HWND, target: HWND) {
     debug_assert!(
-        super::procs::is_shown_in(root, target),
+        super::window::is_shown_in(root, target),
         "the keyboard would go to a hidden control"
     );
     // Before the call: what the app does inside it is not the bar's doing.
@@ -1903,7 +1903,7 @@ struct BarPaint {
 }
 
 fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
-    let cues = super::procs::focus_cues_shown(bar_hwnd);
+    let cues = super::window::focus_cues_shown(bar_hwnd);
     let st = shared.state.borrow();
     let (window, _) = window_of_bar(&st, bar_hwnd)?;
     let w = st.shell.windows.get(&window.0)?;
@@ -2472,7 +2472,7 @@ fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
 /// Whether the bar of window `window` takes no input: a modal surface
 /// covers the window (`widget_keys::topmost_modal`, as for the content behind
 /// it), or the window is disabled (an alert drawn in it, a task dialog, a
-/// file dialog: what keeps the content from input, `procs::usable`).
+/// file dialog: what keeps the content from input, `window::usable`).
 /// Keyboard, pointer and UI Automation activation, of the bar's items and
 /// its overflow, all ask it.
 pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {

@@ -151,7 +151,7 @@ fn control(shared: &Shared, focus: HWND) -> Option<Control> {
     let w = st.content.widgets.get(&id.0).filter(|w| has(w))?;
     // SAFETY: plain queries on a live window.
     let there = unsafe { IsWindowVisible(focus).as_bool() && IsWindowEnabled(focus).as_bool() };
-    let shows = there && w.a11y.themed.enabled && super::procs::focus_cues_shown(focus);
+    let shows = there && w.a11y.themed.enabled && super::window::focus_cues_shown(focus);
     shows.then(|| Control {
         id,
         hwnd: focus,

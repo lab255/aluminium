@@ -55,6 +55,8 @@ use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::util::key;
+use super::util::text_variant;
+use super::window::set_value_message;
 
 /// The heading provider. It holds plain data; each call reads the widget
 /// on the UI thread (`ui_thread.rs`), whichever thread COM calls it on.
@@ -121,16 +123,8 @@ impl From<Value> for VARIANT {
             Value::Empty => VARIANT::default(),
             Value::Int(v) => VARIANT::from(v),
             Value::Bool(v) => VARIANT::from(v),
-            Value::Text(v) => text(&v),
+            Value::Text(v) => text_variant(&v),
         }
-    }
-}
-
-pub(super) fn text(s: &str) -> VARIANT {
-    if s.is_empty() {
-        VARIANT::default()
-    } else {
-        VARIANT::from(BSTR::from(s))
     }
 }
 
@@ -205,7 +199,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
         unsafe {
             PostMessageW(
                 Some(self.hwnd()),
-                super::surface_acc::invoke_message(),
+                super::window::invoke_message(),
                 WPARAM(0),
                 LPARAM(0),
             )
@@ -290,25 +284,6 @@ fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
     })
 }
 
-/// The message a range provider posts to its slider's window to set its
-/// value (`WPARAM`: the value's `f64` bits).
-pub(super) fn set_value_message() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!(
-                "Aluminium.RangeSetValue"
-            ))
-        };
-        if id == 0 {
-            windows::Win32::UI::WindowsAndMessaging::WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
 /// Set the value of range surface `hwnd` as an assistive client asks: an
 /// `AccessibilityRange`'s goes to the core as it is; a themed slider's,
 /// which has none, as a press on its track.
@@ -364,7 +339,7 @@ pub(super) fn range_changed(shared: &Rc<Shared>, id: WidgetId, was: Option<&Acce
         );
     }
     if was.words() != now.words() {
-        let words = |range: &AccessibilityRange| text(range.words().unwrap_or_default());
+        let words = |range: &AccessibilityRange| text_variant(range.words().unwrap_or_default());
         raise(UIA_ValueValuePropertyId, words(was), words(&now));
     }
 }
@@ -479,9 +454,9 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
                 }
                 .0,
             ),
-            p if p == UIA_NamePropertyId => text(&r.label),
-            p if p == UIA_HelpTextPropertyId => text(&r.help),
-            p if p == UIA_AutomationIdPropertyId => text(&r.identifier),
+            p if p == UIA_NamePropertyId => text_variant(&r.label),
+            p if p == UIA_HelpTextPropertyId => text_variant(&r.help),
+            p if p == UIA_AutomationIdPropertyId => text_variant(&r.identifier),
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(r.enabled),
             // Whether it has the focus is the host provider's to say.
             p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(r.focusable),
@@ -645,13 +620,4 @@ pub(super) fn set_range_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) -> Re
     let range: IRangeValueProvider = provider(shared, hwnd, Role::Heading).cast()?;
     // SAFETY: a call on a provider of this thread.
     unsafe { range.SetValue(value) }
-}
-
-/// Release what UIA holds for `hwnd`'s provider; call as the window is
-/// destroyed.
-pub(super) fn disconnect(hwnd: HWND) {
-    // SAFETY: the documented release, with no provider.
-    unsafe {
-        UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
-    }
 }

@@ -396,7 +396,7 @@ unsafe extern "system" fn host_proc(
         WM_NCDESTROY => {
             return guarded(None, || {
                 // UIA may hold the web-area provider.
-                super::uia_provider::disconnect(hwnd);
+                super::window::disconnect(hwnd);
                 // SAFETY: releases the reference stashed in WM_NCCREATE.
                 unsafe {
                     let raw = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);

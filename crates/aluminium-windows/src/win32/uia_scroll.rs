@@ -33,8 +33,9 @@ use windows::Win32::UI::Accessibility::{
 use super::frames::{scroll_to, snapshot_scroll};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::{gone, text};
+use super::uia_provider::gone;
 use super::util::key;
+use super::util::text_variant as text;
 
 /// An overlay scroll view's provider. It holds plain data; each call reads
 /// the view on the UI thread (`ui_thread.rs`).

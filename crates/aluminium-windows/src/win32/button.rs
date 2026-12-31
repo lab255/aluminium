@@ -41,9 +41,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::comctl::comctl32;
 use super::draw::{paint_button, ButtonPaint};
 use super::palette::{composite, sys_color, system_rgba, Palette};
-use super::procs::{focus_cues_shown, guarded};
+use super::procs::guarded;
 use super::state::Shared;
 use super::text::get_window_text;
+use super::window::focus_cues_shown;
 
 const BST_PUSHED: usize = 0x4;
 const BST_FOCUS: usize = 0x8;

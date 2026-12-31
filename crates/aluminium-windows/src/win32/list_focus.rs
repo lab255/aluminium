@@ -224,7 +224,7 @@ fn focused_list(st: &State, focus: HWND) -> Option<(WidgetId, u32)> {
     let is_list = w.kind == WidgetKind::Surface
         && w.focusable
         && w.a11y.role == Some(AccessibilityRole::List);
-    let shows = is_list && super::procs::focus_cues_shown(focus);
+    let shows = is_list && super::window::focus_cues_shown(focus);
     shows.then(|| {
         (
             list,

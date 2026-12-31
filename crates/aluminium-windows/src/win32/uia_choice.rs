@@ -20,8 +20,8 @@ use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, Widget
 use super::a11y::effectively_hidden;
 use super::state::{Shared, State};
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::text;
 use super::util::key;
+use super::util::text_variant as text;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BOOL};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -481,7 +481,7 @@ impl ISelectionItemProvider_Impl for Item_Impl {
             unsafe {
                 PostMessageW(
                     Some(HWND(part as *mut _)),
-                    super::surface_acc::invoke_message(),
+                    super::window::invoke_message(),
                     WPARAM(0),
                     LPARAM(0),
                 )

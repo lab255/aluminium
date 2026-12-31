@@ -26,11 +26,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use super::state::{Shared, WidgetData};
 use super::text::get_window_text;
 use super::util::key;
+use super::window::invoke_message;
 
 use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
 
@@ -45,23 +45,9 @@ use windows::Win32::UI::Accessibility::{
     LresultFromObject, NotifyWinEvent, UiaClientsAreListening,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, GetWindowLongW, PostMessageW, RegisterWindowMessageW, CHILDID_SELF,
-    EVENT_OBJECT_NAMECHANGE, GWL_STYLE, GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WM_NULL, WS_VISIBLE,
+    GetWindow, GetWindowLongW, PostMessageW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE,
+    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
 };
-
-/// The private message a pressed surface posts to itself.
-pub(super) fn invoke_message() -> u32 {
-    static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceInvoke")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
 
 /// Whether surface `hwnd` answers with an object of its own: it can be
 /// pressed, or its props give it a state.

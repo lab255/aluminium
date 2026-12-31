@@ -2,7 +2,7 @@
 //! does, not after a click.
 //!
 //! Windows keeps this per window (`UISF_HIDEFOCUS`), and everything drawn
-//! here asks for it (`procs::focus_cues_shown`). The dialog manager only
+//! here asks for it (`window::focus_cues_shown`). The dialog manager only
 //! ever turns it on, and only for the keys it moves the focus with itself;
 //! [`follow`] turns it off at a press of the pointer, and on for the keys
 //! that move the focus or a selection wherever they are taken. The others
@@ -20,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, SendMessageW, GA_ROOT, MSG, WM_CHANGEUISTATE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
 };
 
-use super::procs::focus_cues_shown;
-use super::widget_focus::is_pointer_press;
+use super::window::focus_cues_shown;
+use super::window::is_pointer_press;
 
 const UIS_SET: usize = 1;
 const UIS_CLEAR: usize = 2;

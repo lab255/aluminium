@@ -17,33 +17,25 @@ use super::appearance::on_setting_change;
 use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::state::Shared;
-use super::surface_acc;
 use super::util::{hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y};
 use super::widget_procs::{
     control_message, erase_with_background, on_top_level_wheel, refresh_window_widgets,
 };
+use super::window::{is_live_child, is_shown_in, later_message, refuse_untold, still_so, usable};
 use crate::logic::to_px;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HDC;
-use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, UDN_DELTAPOS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled, SetFocus,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetWindowLongPtrW, GetWindowLongW, IsChild, IsWindow,
-    PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_TYPEMASK, CBN_SELCHANGE,
-    CREATESTRUCTW, GA_PARENT, GA_ROOT, GWLP_USERDATA, GWL_STYLE, HTCLIENT, HTTRANSPARENT,
-    MINMAXINFO, MSGF_MENU, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIZE_MINIMIZED,
-    SWP_NOACTIVATE, SWP_NOZORDER, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-    WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KEYFIRST, WM_KEYLAST,
-    WM_KILLFOCUS, WM_MENUSELECT, WM_MOUSEFIRST, WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_VSCROLL,
-    WS_CHILD, WS_VISIBLE,
+    DefWindowProcW, GetWindowLongPtrW, PostMessageW, RegisterWindowMessageW, SetWindowLongPtrW,
+    SetWindowPos, CREATESTRUCTW, GWLP_USERDATA, HTCLIENT, MINMAXINFO, MSGF_MENU, SC_CLOSE,
+    SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE,
+    WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_GETMINMAXINFO, WM_MENUSELECT, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
+    WM_NCDESTROY, WM_NULL, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND,
+    WM_TIMER,
 };
 
 // ---------------------------------------------------------------------------
@@ -193,7 +185,7 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
         }
     } else if msg == WM_NCDESTROY {
         // A heading surface may have handed UIA a provider.
-        super::uia_provider::disconnect(hwnd);
+        super::window::disconnect(hwnd);
         // SAFETY: take back the pointer stored at WM_NCCREATE (if any).
         let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
         if !ptr.is_null() {
@@ -264,128 +256,6 @@ pub(super) unsafe fn class_proc(
     })
 }
 
-/// The message that has a container put back what control `WPARAM` shows, when
-/// its state can be read again ([`refuse_untold`]).
-pub(super) fn put_back_message() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.PutBack")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
-/// The message for a window whose state was borrowed as it got message
-/// `WPARAM`: to see to that now ([`later`]).
-pub(super) fn later_message() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.Later")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
-/// `hwnd` was told by `msg` of the focus or the pointer while the state is
-/// borrowed: it is told again when it can do something about it.
-pub(super) fn later(hwnd: HWND, msg: u32) {
-    // SAFETY: a message posted to a live window of this thread.
-    let _ = unsafe { PostMessageW(Some(hwnd), later_message(), WPARAM(msg as usize), LPARAM(0)) };
-}
-
-/// Whether what `msg` told `hwnd` ([`later`]) is still so.
-pub(super) fn still_so(hwnd: HWND, msg: u32) -> bool {
-    // SAFETY: plain queries.
-    let (focus, capture) = unsafe { (GetFocus(), GetCapture()) };
-    match msg {
-        WM_SETFOCUS => focus == hwnd,
-        WM_KILLFOCUS => focus != hwnd,
-        WM_CAPTURECHANGED => capture != hwnd,
-        _ => false,
-    }
-}
-
-/// What `msg` comes to, sent from outside while the state is borrowed for a
-/// change: whether a dialog is over `hwnd` cannot be told, so what the user
-/// does, or a control says they did, is refused, and the control shows again
-/// what it showed. `Some(None)`: the default procedure has it; `None`: it is
-/// no such message.
-fn refuse_untold(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Option<LRESULT>> {
-    let done = Some(Some(LRESULT(0)));
-    match msg {
-        // SAFETY: a plain query.
-        WM_NCHITTEST => Some(
-            (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_CHILD.0 != 0)
-                .then_some(LRESULT(HTTRANSPARENT as isize)),
-        ),
-        WM_MOUSEFIRST..=WM_MOUSELAST | WM_KEYFIRST..=WM_KEYLAST => done,
-        WM_CONTEXTMENU | WM_SETCURSOR => done,
-        // What is not drawn now is invalid still, and asked for again.
-        WM_PAINT | WM_ERASEBKGND => done,
-        WM_GETOBJECT | WM_PRINTCLIENT | WM_CTLCOLORMSGBOX..=WM_CTLCOLORSTATIC => Some(None),
-        // Not refused: it is so. The core is told when it can be.
-        WM_SETFOCUS | WM_KILLFOCUS | WM_CAPTURECHANGED => {
-            later(hwnd, msg);
-            Some(None)
-        }
-        WM_COMMAND | WM_HSCROLL | WM_VSCROLL if lparam.0 == 0 => done,
-        WM_COMMAND | WM_HSCROLL => {
-            let control = HWND(lparam.0 as *mut c_void);
-            // SAFETY: plain messages to live windows of this thread, none of
-            // which raises a notification.
-            unsafe {
-                let kind = GetWindowLongW(control, GWL_STYLE) as u32 & BS_TYPEMASK as u32;
-                match (msg, hiword_w(wparam)) {
-                    // Itself read at once: it flipped before it reported.
-                    (WM_COMMAND, BN_CLICKED) if kind == BS_AUTOCHECKBOX as u32 => {
-                        flip_back(control)
-                    }
-                    (WM_COMMAND, CBN_SELCHANGE) | (WM_HSCROLL, _) => {
-                        let control = WPARAM(lparam.0 as usize);
-                        let _ = PostMessageW(Some(hwnd), put_back_message(), control, LPARAM(0));
-                    }
-                    _ => {}
-                }
-            }
-            done
-        }
-        WM_NOTIFY if lparam.0 != 0 => {
-            // SAFETY: for WM_NOTIFY, lparam points at a live NMHDR.
-            let code = unsafe { (*(lparam.0 as *const NMHDR)).code };
-            // Nonzero: the arrows' control does not move.
-            Some((code == UDN_DELTAPOS).then_some(LRESULT(1)))
-        }
-        _ if msg == super::uia_provider::set_value_message()
-            || msg == surface_acc::invoke_message() =>
-        {
-            done
-        }
-        _ => None,
-    }
-}
-
-/// Check box `control` flipped itself before it reported a press that is
-/// refused.
-///
-/// # Safety
-/// `control` must be a live check box of this thread.
-pub(super) unsafe fn flip_back(control: HWND) {
-    // SAFETY: plain messages, neither of which raises a notification.
-    unsafe {
-        let checked = SendMessageW(control, BM_GETCHECK, None, None).0 as usize;
-        let other = usize::from(checked != BST_CHECKED.0 as usize);
-        SendMessageW(control, BM_SETCHECK, Some(WPARAM(other)), None);
-    }
-}
-
 /// Window procedure for top-level Aluminium windows.
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -395,33 +265,6 @@ pub(super) unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     // SAFETY: this proc is only registered for the top-level class.
     unsafe { class_proc(hwnd, msg, wparam, lparam, handle_top_level) }
-}
-
-/// Whether `hwnd`'s window shows keyboard focus cues (`WM_QUERYUISTATE`):
-/// Fluent shows its focus visual for keyboard focus, not after a click.
-pub(super) fn focus_cues_shown(hwnd: HWND) -> bool {
-    const UISF_HIDEFOCUS: isize = 0x1;
-    // SAFETY: a plain query on a live window of this thread.
-    let state = unsafe {
-        SendMessageW(
-            hwnd,
-            windows::Win32::UI::WindowsAndMessaging::WM_QUERYUISTATE,
-            None,
-            None,
-        )
-    };
-    state.0 & UISF_HIDEFOCUS == 0
-}
-
-/// Whether input may reach `hwnd`: it is enabled, and so is its window,
-/// which an alert or a file dialog disables. Windows keeps only the pointer
-/// and the keyboard from a disabled window. What an assistive app asks for
-/// (MSAA's default action, say) arrives by message, so it is refused here.
-pub(super) fn usable(hwnd: HWND) -> bool {
-    // SAFETY: plain queries on a live window.
-    unsafe {
-        IsWindowEnabled(hwnd).as_bool() && IsWindowEnabled(GetAncestor(hwnd, GA_ROOT)).as_bool()
-    }
 }
 
 /// Top-level window messages. `None` falls through to `DefWindowProcW`.
@@ -639,31 +482,6 @@ pub(super) fn handle_top_level(
         }
         _ => control_message(shared, hwnd, msg, wparam, lparam),
     }
-}
-
-/// Whether `child` is a live descendant of `window`.
-fn is_live_child(window: HWND, child: HWND) -> bool {
-    // SAFETY: plain window-manager queries.
-    !child.0.is_null()
-        && unsafe { IsWindow(Some(child)) }.as_bool()
-        && unsafe { IsChild(window, child) }.as_bool()
-}
-
-/// Whether `child`, a descendant of `window`, shows as far as the window
-/// does: neither it nor what it is in is hidden. (`IsWindowVisible` also
-/// says no while the window itself is hidden.)
-pub(super) fn is_shown_in(window: HWND, child: HWND) -> bool {
-    let mut at = child;
-    while !at.0.is_null() && at != window {
-        // SAFETY: plain window-manager queries.
-        unsafe {
-            if GetWindowLongW(at, GWL_STYLE) as u32 & WS_VISIBLE.0 == 0 {
-                return false;
-            }
-            at = GetAncestor(at, GA_PARENT);
-        }
-    }
-    true
 }
 
 /// Remember the focused control when the window is deactivated, and give

@@ -30,7 +30,7 @@ use aluminium_core::protocol::{ToolbarItemId, ToolbarItemKind, WindowId};
 use super::command_bar::{blocked, slot_blocked, window_of_bar, CommandBar, OVERFLOW_NAME};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::text;
+use super::util::text_variant as text;
 use crate::command_bar_logic::Slot;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result};

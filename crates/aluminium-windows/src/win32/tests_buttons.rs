@@ -37,13 +37,13 @@ use super::comctl::comctl32;
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
 use super::palette::{high_contrast, ACCENT_OVERRIDE, CONTRAST_THEME};
-use super::procs::focus_cues_shown;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_command_bar::{bar_app, item, Log};
 use super::tests_drawn_menu_bar;
 use super::tests_drawn_menus::{shown, to_front, until};
 use super::tests_interaction::button_named;
 use super::tests_primitives::{capture, focus_cues};
+use super::window::focus_cues_shown;
 
 const W: WindowId = WindowId(1);
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];

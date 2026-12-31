@@ -28,7 +28,7 @@ use aluminium_core::protocol::{
 use super::super::set_aside::Began;
 use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::super::uia_provider::text;
+use super::super::util::text_variant as text;
 use super::{read, step_now, table_dpi, with};
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL};

@@ -2153,7 +2153,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         .widgets
         .get(&id.0)
         .map(|w| w.hwnd);
-    if !hwnd.is_some_and(|hwnd| super::procs::usable(hwnd) && began.goes_on(shared, hwnd)) {
+    if !hwnd.is_some_and(|hwnd| super::window::usable(hwnd) && began.goes_on(shared, hwnd)) {
         return;
     }
     let stepped = {

@@ -225,6 +225,7 @@ mod widget_keys;
 mod widget_look;
 mod widget_procs;
 mod widgets;
+mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -691,8 +692,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
-    let _press =
-        widget_focus::PointerPress::enter(shared, widget_focus::is_pointer_press(msg.message));
+    let _press = widget_focus::PointerPress::enter(shared, window::is_pointer_press(msg.message));
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {

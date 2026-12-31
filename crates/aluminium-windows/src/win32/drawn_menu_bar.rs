@@ -1831,7 +1831,7 @@ pub(super) fn filter(shared: &Rc<Shared>, msg: &MSG) -> bool {
             return true;
         }
     }
-    let press = super::widget_focus::is_pointer_press(msg.message);
+    let press = super::window::is_pointer_press(msg.message);
     if !of_keyboard && !press {
         return false;
     }

@@ -1698,7 +1698,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
                 super::drawn_menu_bar::switch(shared, window, to, false, held);
                 return true;
             }
-            (Some(to), m) if super::widget_focus::is_pointer_press(m) => {
+            (Some(to), m) if super::window::is_pointer_press(m) => {
                 if to == slot {
                     close(shared, End::Dismissed);
                 } else {
@@ -1726,7 +1726,7 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
             true
         }
         WM_MOUSEHWHEEL => true,
-        m if super::widget_focus::is_pointer_press(m) => {
+        m if super::window::is_pointer_press(m) => {
             let Some((level, spot)) = hit else {
                 close(shared, End::Dismissed);
                 // The press goes on to what is there, but for the button

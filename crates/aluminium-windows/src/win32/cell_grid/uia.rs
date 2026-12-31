@@ -27,7 +27,7 @@ use aluminium_core::protocol::{AnnouncementPriority, Event, TextPoint, WidgetId,
 
 use super::super::state::Shared;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::super::uia_provider::text as text_variant;
+use super::super::util::text_variant;
 use super::read;
 use super::text::{A11yText, Unit};
 

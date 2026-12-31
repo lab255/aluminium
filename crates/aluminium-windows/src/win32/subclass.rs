@@ -27,12 +27,13 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::dispatch::{dispatch_event, queue_event, Leaving};
-use super::procs::{guarded, panicked, usable};
+use super::procs::{guarded, panicked};
 use super::set_aside::in_reach;
 use super::state::Shared;
 use super::text::get_window_text;
 use super::util::key;
 use super::widgets::commit_number_edit;
+use super::window::usable;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -236,9 +237,9 @@ unsafe fn edit_subclass(
             // alert disabled, or behind a dialog.
             _ if shared.as_deref().is_some_and(|s| refuses(s, hwnd, msg)) => LRESULT(0),
             // The focus went while the state was borrowed ([`left`]).
-            _ if msg == super::procs::later_message() => {
+            _ if msg == super::window::later_message() => {
                 if let Some(shared) = shared.as_ref() {
-                    if super::procs::still_so(hwnd, wparam.0 as u32) {
+                    if super::window::still_so(hwnd, wparam.0 as u32) {
                         left(shared, id, hwnd);
                     }
                 }
@@ -641,7 +642,7 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
 /// has no edit left. The app hears of both after the message.
 fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
     if shared.state.try_borrow_mut().is_err() {
-        super::procs::later(hwnd, WM_KILLFOCUS);
+        super::window::later(hwnd, WM_KILLFOCUS);
         return;
     }
     end_composition(shared, id, hwnd);

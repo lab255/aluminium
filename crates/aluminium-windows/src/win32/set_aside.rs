@@ -174,10 +174,10 @@ pub(super) fn in_reach(shared: &Shared, hwnd: HWND) -> bool {
 
 /// Whether the user may change control `hwnd` now, directly or through
 /// assistive technology: it is enabled, as is its window
-/// ([`usable`](super::procs::usable)), and it is [`in_reach`]. Asked where the
+/// ([`usable`](super::window::usable)), and it is [`in_reach`]. Asked where the
 /// change is made; the app's own do not ask.
 pub(super) fn may_change(shared: &Shared, hwnd: HWND) -> bool {
-    super::procs::usable(hwnd) && in_reach(shared, hwnd)
+    super::window::usable(hwnd) && in_reach(shared, hwnd)
 }
 
 /// A batch is applied, and what it asks the focus for has not got it yet. What
@@ -343,8 +343,8 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             // SAFETY: plain queries, on a window that may be gone.
             let usable = |hwnd: &HWND| unsafe {
                 IsChild(root, *hwnd).as_bool()
-                    && super::procs::usable(*hwnd)
-                    && super::procs::is_shown_in(root, *hwnd)
+                    && super::window::usable(*hwnd)
+                    && super::window::is_shown_in(root, *hwnd)
                     && !is_covered(shared, &st, *hwnd)
             };
             let within = first.and_then(|first| first.within).filter(usable);
@@ -419,7 +419,7 @@ fn still_usable(st: &State, root: HWND, control: Control) -> Option<Control> {
         }
         None => {
             let mut bars = st.shell.windows.values().filter_map(|w| w.bar.as_ref());
-            let shown = live(hwnd) && super::procs::is_shown_in(root, hwnd);
+            let shown = live(hwnd) && super::window::is_shown_in(root, hwnd);
             (shown && bars.any(|bar| bar.contains(hwnd))).then_some(control)
         }
     }

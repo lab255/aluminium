@@ -34,37 +34,6 @@ impl Drop for PointerPress<'_> {
     }
 }
 
-/// Whether `message` is a pointer button going down (in the client or the
-/// non-client area), the press that may move the focus.
-pub(super) fn is_pointer_press(message: u32) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_NCLBUTTONDBLCLK,
-        WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCRBUTTONDBLCLK,
-        WM_NCRBUTTONDOWN, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDBLCLK,
-        WM_RBUTTONDOWN, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
-    };
-    matches!(
-        message,
-        WM_LBUTTONDOWN
-            | WM_LBUTTONDBLCLK
-            | WM_RBUTTONDOWN
-            | WM_RBUTTONDBLCLK
-            | WM_MBUTTONDOWN
-            | WM_MBUTTONDBLCLK
-            | WM_XBUTTONDOWN
-            | WM_XBUTTONDBLCLK
-            | WM_NCLBUTTONDOWN
-            | WM_NCLBUTTONDBLCLK
-            | WM_NCRBUTTONDOWN
-            | WM_NCRBUTTONDBLCLK
-            | WM_NCMBUTTONDOWN
-            | WM_NCMBUTTONDBLCLK
-            | WM_NCXBUTTONDOWN
-            | WM_NCXBUTTONDBLCLK
-            | WM_POINTERDOWN
-    )
-}
-
 /// Whether a widget of `kind` takes keyboard focus at all (when enabled
 /// and visible). A surface does only with `Focusable(true)`.
 pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool {
