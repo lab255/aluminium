@@ -445,6 +445,17 @@ export type ThemeColor = ColorTokenName | Color | { light: HexColor; dark: HexCo
 export type LengthValue = number | LengthTokenName | readonly [token: LengthTokenName, factor: number];
 
 /**
+ * The lengths of a component's edges: one for all of them, `[horizontal,
+ * vertical]`, or one for each (none for an edge left out). An array is always
+ * the pair: a token times a factor goes inside it, or by its edge.
+ */
+export type InsetsValue =
+  | number
+  | LengthTokenName
+  | readonly [horizontal: LengthValue, vertical: LengthValue]
+  | { left?: LengthValue; top?: LengthValue; right?: LengthValue; bottom?: LengthValue };
+
+/**
  * Acts on the component it is given to, as its `handle` prop. What is asked
  * of it in a function that builds the content of a `ui.ControlSizeScope`
  * (JavaScript may give it one) waits until the views in front of the scope are mounted, and goes to the
@@ -624,8 +635,8 @@ export interface BaseMethods extends View {
 }
 
 /**
- * Interaction, presentation and accessibility, honoured by every view the
- * platform draws: widgets, `Surface` and `Scroll`, but not the layout-only
+ * Presentation and accessibility, honoured by every view the platform
+ * draws: widgets, `Surface` and `Scroll`, but not the layout-only
  * `Column`, `Row`, `Dyn` and spacers (as in the Rust API; the runtime
  * throws if they are called there). Wrap a stack in a `Surface` to give it
  * any of these.
@@ -633,19 +644,13 @@ export interface BaseMethods extends View {
 export interface ViewMethods extends View {
   /** Hover tooltip. */
   tooltip(s: Reactive<string>): this;
-  /** Opacity, 0 to 1. */
-  opacity(n: Reactive<number>): this;
-  /** A drop shadow, or `null` for none. */
-  shadow(s: Reactive<Shadow | null>): this;
   /** The pointer shape over the view. */
   cursor(c: Reactive<Cursor>): this;
-  /** Whether the view takes keyboard focus. */
-  focusable(b?: Reactive<boolean>): this;
-  /** Which pointer interactions the view receives. */
-  pointerEvents(m: Reactive<PointerEvents>): this;
   /**
    * The menu a secondary click opens: entries, or a closure or signal of
-   * them. `true` asks for the platform's own, where the view has one.
+   * them. `true` asks for the platform's own, where the view has one. A field
+   * the user types in keeps the platform's editing menu in its place on macOS
+   * (but not a `NumberInput`) and on Windows.
    */
   contextMenu(menu?: boolean | Dynamic<readonly MenuEntry[]>): this;
   /** The name assistive technology announces. */
@@ -662,12 +667,12 @@ export interface ViewMethods extends View {
   accessibilitySelected(b?: Reactive<boolean>): this;
   /** Tell assistive technology the field must be filled in. */
   accessibilityRequired(b?: Reactive<boolean>): this;
-  /** The pointer entered (`true`) or left (`false`) the view. */
-  onHover(f: (hovered: boolean) => void): this;
+}
+
+/** Views that take the keyboard. */
+export interface FocusMethod {
   /** The view gained (`true`) or lost (`false`) keyboard focus. */
   onFocus(f: (focused: boolean) => void): this;
-  /** A key was pressed while the view had focus. */
-  onKeyDown(f: (event: KeyEvent) => void): this;
 }
 
 /**
@@ -725,6 +730,10 @@ export interface EnabledMethod {
 
 /** A drawn outline, what fills it, and the pointer over it. */
 export interface DrawnMethods {
+  /** Opacity, 0 to 1. */
+  opacity(n: Reactive<number>): this;
+  /** Which pointer interactions the view receives. */
+  pointerEvents(m: Reactive<PointerEvents>): this;
   /** The pointer pressed, dragged or let go, or what `pointerEvents()` asks for. */
   onPointer(f: (event: PointerEvent) => void): this;
   /** A drawn outline in place of the box, in the view's frame. */
@@ -737,8 +746,16 @@ export interface DrawnMethods {
   gradient(g: Reactive<LinearGradient | null>): this;
 }
 
-/** The visual layer of a `Surface`. */
-export interface SurfaceMethods extends DrawnMethods {
+/** The visual layer of a `Surface`, and the pointer and keys it takes. */
+export interface SurfaceMethods extends DrawnMethods, FocusMethod {
+  /** A drop shadow, or `null` for none. */
+  shadow(s: Reactive<Shadow | null>): this;
+  /** Whether the surface takes keyboard focus. */
+  focusable(b?: Reactive<boolean>): this;
+  /** The pointer entered (`true`) or left (`false`) the surface. */
+  onHover(f: (hovered: boolean) => void): this;
+  /** A key was pressed while the surface had focus. */
+  onKeyDown(f: (event: KeyEvent) => void): this;
   /**
    * Give a drawn control a value for assistive technology, which reads it
    * and, with `onAdjust`, sets it; `null` for none. The surface needs the
@@ -815,7 +832,7 @@ export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod 
 }
 
 /** A `Button`. */
-export interface ButtonBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface ButtonBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Button activated (mouse or keyboard). */
   onClick(f: () => void): this;
   /** Replace the label. */
@@ -829,7 +846,7 @@ export interface ButtonBuilder extends LayoutMethods, ViewMethods, FontSizeMetho
 }
 
 /** A `TextInput` or `SecureInput`. */
-export interface TextInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface TextInputBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Placeholder text shown while the field is empty. */
   placeholder(s: string): this;
   /**
@@ -852,7 +869,7 @@ export interface TextInputBuilder extends LayoutMethods, ViewMethods, FontSizeMe
 }
 
 /** A `TextArea`. */
-export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Reactive text content (one-way — pair with `onInput`, or use `bind`). */
   text(f: () => string): this;
   /** Two-way binding; composes with `onInput` like `TextInput.bind`. */
@@ -876,7 +893,7 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMet
 }
 
 /** A `Checkbox`. */
-export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Reactive checked state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -886,7 +903,7 @@ export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FontSizeMet
 }
 
 /** A `Switch`. */
-export interface SwitchBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
+export interface SwitchBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Reactive on/off state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -896,7 +913,7 @@ export interface SwitchBuilder extends LayoutMethods, ViewMethods, EnabledMethod
 }
 
 /** A `Slider`. */
-export interface SliderBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
+export interface SliderBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Reactive value (one-way — pair with `onChange`). */
   value(f: () => number): this;
   /** Two-way binding; composes with `onChange`. */
@@ -906,7 +923,7 @@ export interface SliderBuilder extends LayoutMethods, ViewMethods, EnabledMethod
 }
 
 /** A `NumberInput`. */
-export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Arrow-click increment; the default is 1. */
   step(n: number): this;
   /** Reactive value (one-way — pair with `onChange`). */
@@ -921,7 +938,7 @@ export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FontSize
 }
 
 /** A `Select`. */
-export interface SelectBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
+export interface SelectBuilder extends LayoutMethods, ViewMethods, FocusMethod, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**
@@ -939,7 +956,7 @@ export interface SelectBuilder extends LayoutMethods, ViewMethods, EnabledMethod
 }
 
 /** A `RadioGroup`. */
-export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, FocusMethod, FontSizeMethod, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**

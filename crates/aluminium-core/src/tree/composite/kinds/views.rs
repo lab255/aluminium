@@ -2,7 +2,9 @@
 //! surfaces and text.
 
 use super::layout::{ALIGNS, ALIGN_TABLE, JUSTIFIES, JUSTIFY_TABLE};
-use super::{children, pick};
+use super::{
+    children, cursor, family, figures, pick, positive, CURSOR, FIGURES, FONT_FAMILY, FONT_SIZE,
+};
 use crate::controls::{gated, CLEAR};
 use crate::protocol::{FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation};
 use crate::reactive::{signal, untrack, Signal};
@@ -428,6 +430,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(menu) = c.client_menu() {
         surface = surface.context_menu(move || menu());
     }
+    surface = surface.on_focus(c.focus_emitter());
     if let Some(color) = c.color("borderColor") {
         surface = surface.border_color(color);
     }
@@ -451,7 +454,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
 )
 .client_props(WIDGET_PROPS)
 .takes_context_menu()
-.events(&["Invoked"])
+.events(&["Invoked", "FocusChanged"])
 .props(&[
     PropSpec::choice(
         "role",
@@ -529,7 +532,14 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
     if let Some(role) = pick(c, "role", TEXT_ROLES) {
         text = text.text_style(role);
     }
-    // After the role, whose weight it overrides.
+    // After the role: what is given wins over that part of it alone.
+    if let Some(size) = positive(c, "fontSize") {
+        text = text.font_size(size);
+    }
+    text = text.themed_font(family(c).as_slice(), figures(c));
+    if let Some(multiple) = positive(c, "lineHeight") {
+        text = text.line_height(multiple);
+    }
     if let Value::Int(weight) = c.value("weight") {
         text = text.weight(FontWeight(weight.clamp(1, 1000) as u16));
     }
@@ -573,6 +583,12 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
     if c.flag("a11yHidden") {
         text = text.a11y_hidden(true);
     }
+    if let Some(cursor) = cursor(c) {
+        text = text.cursor(cursor);
+    }
+    if let Some(menu) = c.client_menu() {
+        text = text.context_menu(move || menu());
+    }
     c.control(text).into()
 })
 .doc("Text, in a role of the theme's type scale and a colour of its palette.")
@@ -615,6 +631,15 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
         PropDefault::Null,
         "A numeric weight from 1 to 1000 (400 is regular, 700 bold), over the role's.",
     ),
+    FONT_SIZE,
+    FONT_FAMILY,
+    FIGURES,
+    PropSpec::new(
+        "lineHeight",
+        PropType::Number,
+        PropDefault::Null,
+        "The height of a line, as a multiple of the font's own. A platform without line heights leaves it out.",
+    ),
     PropSpec::flag(
         "wrap",
         false,
@@ -646,4 +671,6 @@ pub(crate) static TEXT: CompositeSpec = CompositeSpec::new("Text", "view::Text",
         false,
         "Leave it out of the accessibility tree (decoration only).",
     ),
-]);
+    CURSOR,
+])
+.takes_context_menu();

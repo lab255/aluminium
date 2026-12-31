@@ -21,7 +21,7 @@ use super::glyphs;
 use super::indicator::glyph;
 use super::state::{Machine, Painter};
 use super::ControlKind;
-use crate::protocol::{AccessibilityRole, Prop, WidgetKind};
+use crate::protocol::{AccessibilityRole, CursorKind, Prop, WidgetKind};
 use crate::reactive::{signal, untrack, Signal};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{use_theme, ColorToken, ComponentStyle, ControlStyle, Space, Theme};
@@ -194,6 +194,8 @@ pub struct SearchField {
     test_id: Option<String>,
     client: Option<crate::runtime::tree::NodeId>,
     focus: Option<crate::view::FocusHandle>,
+    on_focus: Option<Rc<dyn Fn(bool)>>,
+    cursor: Option<CursorKind>,
     style: Style,
 }
 
@@ -238,6 +240,8 @@ impl SearchField {
             test_id: None,
             client: None,
             focus: None,
+            on_focus: None,
+            cursor: None,
             style: Style::default(),
         }
     }
@@ -296,6 +300,17 @@ impl SearchField {
         self.focus = Some(handle.clone());
         self
     }
+    /// Called with `true` when the editor gains keyboard focus and `false`
+    /// when it loses it.
+    pub fn on_focus(mut self, f: impl Fn(bool) + 'static) -> Self {
+        self.on_focus = Some(Rc::new(f));
+        self
+    }
+    /// The pointer's appearance while it is over the editor.
+    pub fn cursor(mut self, cursor: CursorKind) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
     /// Grow along the parent's main axis.
     pub fn grow(mut self) -> Self {
         self.style.flex_grow = 1.0;
@@ -324,6 +339,8 @@ impl From<SearchField> for View {
             test_id,
             client,
             focus,
+            on_focus,
+            cursor,
             style,
         } = f;
         let mut input = TextInput::new().placeholder(placeholder);
@@ -370,6 +387,12 @@ impl From<SearchField> for View {
         }
         if let Some(handle) = &focus {
             input = input.focus_handle(handle);
+        }
+        if let Some(f) = on_focus {
+            input = input.on_focus(move |focused| f(focused));
+        }
+        if let Some(cursor) = cursor {
+            input = input.cursor(cursor);
         }
         let mut editor = match View::from(input.control_style(ControlStyle::Native)).node {
             ViewNode::Element(el) => *el,

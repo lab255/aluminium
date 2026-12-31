@@ -2950,3 +2950,23 @@ fn a_grid_fills_only_where_the_app_gave_no_size() {
         assert_eq!((frame.width, frame.height), expected, "{what}, in a {line}");
     }
 }
+
+/// In a scroll view too: a height above or below the view's is the grid's, and
+/// without one it fills the view.
+#[test]
+fn a_grid_in_a_scroll_view_has_its_height_or_the_views() {
+    for (height, expected) in [(None, 200.0), (Some(120.0), 120.0), (Some(500.0), 500.0)] {
+        let handle = CellGridHandle::new();
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            let grid = CellGrid::new(&handle).test_id("grid");
+            let grid = match height {
+                Some(height) => grid.height(height),
+                None => grid,
+            };
+            let scroll = Scroll::new(grid).height(200.0).flex_grow(0.0);
+            Column::new().child(scroll).into()
+        })));
+        let frame = ui.widget(ui.find_by_test_id("grid").unwrap()).frame;
+        assert_eq!(frame.height, expected, "{height:?}");
+    }
+}

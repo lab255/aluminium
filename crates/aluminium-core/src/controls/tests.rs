@@ -1163,6 +1163,84 @@ fn a_themed_button_label_takes_the_apps_font_size() {
     assert_eq!(ui.widget(label).font_size, Some(32.0));
 }
 
+/// What the app sets of a themed control's font takes the place of that part
+/// of the theme's, and of no other.
+#[test]
+fn a_themed_controls_font_is_the_themes_but_for_what_the_app_sets() {
+    use crate::protocol::{Figures, FontFamily, FontWeight, Prop};
+    use crate::style::Style;
+    use crate::{HeuristicMeasurer, UiCore};
+    let mut theme = crate::theme::Theme::aluminium();
+    theme.type_scale.body.weight = FontWeight::SEMIBOLD;
+    theme.type_scale.fonts.text = FontFamily::named("Kit Sans");
+    theme.type_scale.fonts.mono = FontFamily::named("Kit Mono");
+    let size = theme.type_scale.body.size;
+    // What the label is created with: size, weight, family and figures.
+    let with = |style: Style| {
+        let theme = theme.clone();
+        let core = UiCore::new(App::new().window(Window::new("t", move || {
+            let button = Button::new("Go").style(style.clone());
+            ThemeScope::new(theme.clone(), button.control_style(ControlStyle::Themed)).into()
+        })));
+        core.set_measurer(HeuristicMeasurer);
+        core.set_capabilities(headless_capabilities());
+        let label = core.init().into_iter().find_map(|m| match m {
+            crate::Mutation::Create { props, .. } => {
+                props.contains(&Prop::Text("Go".into())).then_some(props)
+            }
+            _ => None,
+        });
+        let mut font = (
+            0.0,
+            FontWeight::REGULAR,
+            FontFamily::System,
+            Figures::Proportional,
+        );
+        for prop in label.expect("a label") {
+            match prop {
+                Prop::FontSize(size) => font.0 = size,
+                Prop::FontWeight(weight) => font.1 = weight,
+                Prop::FontFamily(family) => font.2 = family,
+                Prop::Figures(figures) => font.3 = figures,
+                _ => {}
+            }
+        }
+        font
+    };
+    let own = Style::default;
+    let (semibold, figures) = (FontWeight::SEMIBOLD, Figures::Proportional);
+    let (sans, mono) = (FontFamily::named("Kit Sans"), FontFamily::named("Kit Mono"));
+    assert_eq!(with(own()), (size, semibold, sans, figures));
+    let big = Style {
+        font_size: Some(32.0),
+        ..own()
+    };
+    assert_eq!(with(big), (32.0, semibold, sans, figures));
+    let code = Style {
+        font_family: FontFamily::Mono,
+        ..own()
+    };
+    assert_eq!(with(code), (size, semibold, mono, figures));
+    let digits = Style {
+        font_family: FontFamily::MonoDigits,
+        ..own()
+    };
+    assert_eq!(with(digits), (size, semibold, sans, Figures::Tabular));
+    let named = Style {
+        font_family: FontFamily::named("Own"),
+        ..own()
+    };
+    assert_eq!(
+        with(named),
+        (size, semibold, FontFamily::named("Own"), figures)
+    );
+    let light = Style {
+        font_weight: Some(FontWeight(300)),
+        ..own()
+    };
+    assert_eq!(with(light), (size, FontWeight(300), sans, figures));
+}
+
 /// A destructive themed button is drawn in the danger colour.
 #[test]
 fn a_destructive_themed_button_is_drawn_in_the_danger_colour() {

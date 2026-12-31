@@ -1,0 +1,17 @@
+[package]
+name = "aluminium-winui-sdk"
+description = "Fetches the Windows App SDK and writes aluminium-winui's bindings (a tool, not published)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "winui-sdk"
+path = "src/main.rs"
+
+[dependencies]
+sha2 = "0.10"
+windows-bindgen = "0.104"

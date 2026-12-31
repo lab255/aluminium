@@ -99,9 +99,17 @@ impl Calendar {
             let (shared, state) = (Rc::downgrade(shared), Rc::downgrade(&self.0));
             move || {
                 let (shared, state) = (shared.clone(), state.clone());
+                let there = shared.upgrade().zip(state.upgrade());
+                let input = there.map(|(s, state)| s.held.input(state.view.upcast_ref()));
                 glib::idle_add_local_full(glib::Priority::HIGH, move || {
                     if let (Some(shared), Some(state)) = (shared.upgrade(), state.upgrade()) {
-                        Calendar(state).report(&shared);
+                        let calendar = Calendar(state);
+                        // What lost the focus to it may have had a dialog
+                        // come, and go.
+                        match input.as_ref().is_some_and(|input| input.is_over()) {
+                            true => calendar.show(calendar.shown()),
+                            false => calendar.report(&shared),
+                        }
                     }
                     glib::ControlFlow::Break
                 });

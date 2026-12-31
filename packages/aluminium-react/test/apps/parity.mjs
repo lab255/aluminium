@@ -64,6 +64,8 @@ function values(kind, p) {
   if (p.name === 'disabledDates') return [['2026-01-02'], ['2026-01-03', '2026-01-04']];
   if (p.name === 'disabledWeekdays') return [['Saturday'], ['Sunday']];
   if (p.name === 'icon') return ['star', 'heart'];
+  if (p.name === 'shortcut') return ['primary+s', 'ctrl+shift+F5'];
+  if (p.name === 'fontFamily') return ['mono', 'Inter'];
   switch (p.type) {
     case 'Bool': return [p.default !== true, p.default === true];
     case 'Int': return [1, 2];
@@ -72,6 +74,7 @@ function values(kind, p) {
     case 'Enum': return p.names.filter((n) => n !== p.default).map(camel).slice(0, 2);
     case 'Color': return ['#112233', { system: 'accent' }];
     case 'Length': return [12, 24];
+    case 'Insets': return [['related', 8], { top: 4, left: 'control' }];
     case 'TextList': return [['x', 'y', 'z'], ['x']];
     case 'Record': return [{ min: 100 }, { min: 200, max: 300 }];
     default: throw new Error(`${kind.name} ${p.name}: no values for a ${p.type}`);

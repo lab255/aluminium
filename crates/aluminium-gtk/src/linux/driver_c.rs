@@ -581,6 +581,44 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// A finger (`finger`, any number) on a touch screen does `step` at
+    /// `(x, y)` of the content of `window`.
+    pub fn touch(
+        &mut self,
+        window: WindowId,
+        finger: i32,
+        step: super::xtouch::TouchStep,
+        at: (f32, f32),
+    ) -> Result<(), String> {
+        let content = {
+            let state = self.shared.state.borrow();
+            let entry = state.windows.get(&window).ok_or("unknown window")?;
+            entry.root.clone()
+        };
+        self.touch_widget(content.upcast_ref(), finger, step, at)
+    }
+
+    /// [`touch`](Self::touch), at `(x, y)` of `widget`: in a list that hangs
+    /// from a control too, which has a surface of its own.
+    pub fn touch_widget(
+        &mut self,
+        widget: &gtk4::Widget,
+        finger: i32,
+        step: super::xtouch::TouchStep,
+        (x, y): (f32, f32),
+    ) -> Result<(), String> {
+        let native = widget.native().ok_or("not in a window")?;
+        let surface = native.surface().ok_or("not realized")?;
+        let at = widget
+            .compute_point(&native, &gtk4::graphene::Point::new(x, y))
+            .ok_or("not in its window")?;
+        let (dx, dy) = native.surface_transform();
+        let at = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
+        super::xtouch::send(&surface, finger, step, at).ok_or("no X Input")?;
+        deliver(&widget.display());
+        Ok(())
+    }
+
     /// Whether widget `id` holds a pointer capture.
     pub fn captured(&self, id: WidgetId) -> bool {
         self.shared

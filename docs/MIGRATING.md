@@ -19,6 +19,27 @@ CellGrid::new(&screen).min_height(100.0)
 
 In TypeScript that is `minHeight: 100`.
 
+## TypeScript builders have only the methods their widget honours
+
+The types of the builders offered some methods on every view that all backends
+ignore on most of them. They are now where they do something, and a call
+elsewhere is a type error; what the program does is the same:
+
+| Method | Now on |
+|---|---|
+| `onKeyDown`, `onHover`, `focusable`, `shadow` | `Surface` |
+| `opacity`, `pointerEvents` | `Surface`, `Shape` |
+| `onFocus` | `Surface` and the controls that take the keyboard |
+
+Take the call away, or wrap the view in a `Surface` that has it.
+
+## A themed control keeps the theme's font beside the app's
+
+`Button::font_size` on a control drawn by the theme changed the weight to
+regular as well, and a `font_family` counted only together with a size. Each
+now changes what it names, and the theme's rest stays. An app that wants the
+old look sets `font_weight: Some(FontWeight::REGULAR)` in the control's `Style`.
+
 ## Rows of a `RowStore` that read a signal
 
 In TypeScript, when a list or table is made anew round the same `RowStore` with

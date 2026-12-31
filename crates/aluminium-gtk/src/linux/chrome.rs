@@ -355,6 +355,41 @@ impl Chrome {
         self.app_menus.borrow().clone()
     }
 
+    /// The toolbar's button or field that `widget` is in, the primary menu's
+    /// included; `None` for a decoration and the window's own.
+    pub(super) fn has(&self, widget: &gtk4::Widget) -> Option<ItemWidget> {
+        let within = |of: &gtk4::Widget| widget == of || widget.is_ancestor(of);
+        let items = self.items.borrow();
+        let mut items = items.iter().map(|(_, item)| item);
+        let item = items.find(|item| {
+            let own = !matches!(item, ItemWidget::Decoration(_));
+            own && item.widget().is_some_and(|w| within(&w))
+        });
+        let menu = || {
+            let menu = self.primary.borrow().clone()?;
+            let button = menu.first_child().and_downcast()?;
+            within(menu.upcast_ref()).then_some(ItemWidget::Button(button))
+        };
+        item.cloned().or_else(menu)
+    }
+
+    /// The toolbar's buttons and the primary menu's, each with the control it
+    /// belongs to.
+    pub(super) fn buttons(&self) -> Vec<(gtk4::Widget, gtk4::Button)> {
+        let items = self.items.borrow();
+        let own = items.iter().filter_map(|(_, item)| match item {
+            ItemWidget::Button(button) => Some((button.clone().upcast(), button.clone())),
+            ItemWidget::Toggle(button) => Some((button.clone().upcast(), button.clone().upcast())),
+            _ => None,
+        });
+        let menu = self.primary.borrow().clone();
+        let menu = menu.and_then(|menu| {
+            let button = menu.first_child().and_downcast()?;
+            Some((menu.upcast(), button))
+        });
+        own.chain(menu).collect()
+    }
+
     /// The primary menu button, when it is shown.
     pub(crate) fn primary_menu(&self) -> Option<gtk4::MenuButton> {
         self.primary.borrow().clone()
@@ -754,6 +789,17 @@ pub(crate) fn restore_item(shared: &Shared, window: WindowId, item: ToolbarItemI
     if let Some((data, _)) = data {
         set_item_state(shared, window, item, data.enabled, data.checked);
     }
+}
+
+/// The widget of toolbar item `item`, if it has one of its own.
+pub(crate) fn item_widget(
+    shared: &Shared,
+    window: WindowId,
+    item: ToolbarItemId,
+) -> Option<gtk4::Widget> {
+    let state = shared.state.borrow();
+    let (_, widget) = state.windows.get(&window)?.chrome.item(item)?;
+    widget.widget()
 }
 
 /// `SetToolbarItemState`: update one item in place (an id not in the

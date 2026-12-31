@@ -991,7 +991,7 @@ fn the_app_answers_a_grouped_undo_once_it_is_done() {
 }
 
 /// The first view in `root` that is a `T`.
-fn inside<T: objc2::DowncastTarget>(root: &NSView) -> Option<Retained<T>> {
+pub(super) fn inside<T: objc2::DowncastTarget>(root: &NSView) -> Option<Retained<T>> {
     let mut views = vec![root.retain()];
     while let Some(view) = views.pop() {
         match view.downcast::<T>() {

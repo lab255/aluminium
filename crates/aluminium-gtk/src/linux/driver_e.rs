@@ -432,6 +432,13 @@ impl GtkTestDriver {
         super::apply(&self.shared, batch);
     }
 
+    /// [`apply_mutations`](Self::apply_mutations), from inside the app's own
+    /// handlers.
+    pub fn mutator(&self) -> impl Fn(Vec<aluminium_core::protocol::Mutation>) + 'static {
+        let shared = self.shared.clone();
+        move |batch| super::apply(&shared, batch)
+    }
+
     // ---- services ---------------------------------------------------------
 
     /// Stop stubbing the clipboard and URL opening: from now on they reach

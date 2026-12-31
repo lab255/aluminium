@@ -85,7 +85,7 @@ struct Xlib {
 ///
 /// # Safety
 /// `F` must be the symbol's real signature.
-unsafe fn symbol<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
+pub(super) unsafe fn symbol<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
     assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
     // SAFETY: a valid handle and a NUL-terminated name.
     let ptr = unsafe { dlsym(lib, name.as_ptr()) };

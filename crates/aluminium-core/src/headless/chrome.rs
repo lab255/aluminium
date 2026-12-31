@@ -390,6 +390,8 @@ impl HeadlessUi {
                     // the window's widget, which is told it lost it.
                     if let Some(old) = self.focused.filter(|id| self.window_of(*id) == window) {
                         self.focused = None;
+                        // (The batch may have shown a modal surface.)
+                        self.end_inputs();
                         self.event(Event::FocusChanged {
                             id: old,
                             focused: false,
