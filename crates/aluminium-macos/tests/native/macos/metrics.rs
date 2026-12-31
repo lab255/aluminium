@@ -13,7 +13,7 @@ use objc2::sel;
 use objc2_app_kit::{NSFont, NSFontSetChangedNotification, NSView};
 use objc2_foundation::NSNotificationCenter;
 
-use super::common::{driver, find_text, only};
+use super::common::{driver, find_text, macos_major, only};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -233,9 +233,15 @@ fn a_switch_fits_on_first_display_and_when_only_the_size_changes() {
         let metrics = driver.control_metrics(WidgetKind::Switch, size);
         assert_eq!(metrics.default_width, Some(fit.width.ceil() as f32));
         assert_eq!(metrics.default_height, Some(fit.height.ceil() as f32));
+        // The headless reference has macOS 26's sizes; before it a switch is
+        // smaller.
         let reference = DefaultMetrics.control_metrics(WidgetKind::Switch, size);
-        assert_eq!(metrics.default_width, reference.default_width);
-        assert_eq!(metrics.default_height, reference.default_height);
+        let (w, h) = (metrics.default_width, metrics.default_height);
+        if macos_major() >= 26 {
+            assert_eq!((w, h), (reference.default_width, reference.default_height));
+        } else {
+            assert!(w < reference.default_width, "{size:?}: {w:?}");
+        }
     };
     check(&driver, ControlSize::Small);
     for size in [ControlSize::Large, ControlSize::Regular, ControlSize::Small] {
