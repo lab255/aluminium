@@ -4,8 +4,13 @@
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::{HeuristicMeasurer, WidgetId, WidgetKind};
+use aluminium_core::{
+    Appearance, ControlMetrics, ControlSize, DefaultMetrics, HeuristicMeasurer, PlatformMetrics,
+    Rgba, SystemColor, TextStyle, WidgetId, WidgetKind,
+};
 use aluminium_macos::MacosTestDriver;
+
+use std::rc::Rc;
 
 use super::common::{assert_matches_headless, find_text, only, SETTLE};
 
@@ -111,6 +116,27 @@ impl Pair {
     }
 }
 
+/// The reference's metrics with the native core's switches: AppKit draws a
+/// switch at one size only, and macOS 15's is not macOS 26's.
+struct Switches(Rc<dyn PlatformMetrics>);
+
+impl PlatformMetrics for Switches {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        match kind {
+            WidgetKind::Switch => self.0.control_metrics(kind, size),
+            _ => DefaultMetrics.control_metrics(kind, size),
+        }
+    }
+
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}
+
 fn driver_snapshots_match_headless_for_a_scripted_form() {
     // Both sides measure text with the same heuristic, so the core computes
     // identical frames and the comparison isolates what the backend does
@@ -118,7 +144,7 @@ fn driver_snapshots_match_headless_for_a_scripted_form() {
     // controls in `measure`.)
     let mut native = MacosTestDriver::with_measurer(form(), HeuristicMeasurer).expect("driver");
     native.pump(SETTLE);
-    let headless = HeadlessUi::new(form());
+    let headless = HeadlessUi::with_metrics(form(), Switches(native.core().metrics()));
     assert_matches_headless(&native, &headless, "initial");
     let mut pair = Pair { native, headless };
 
