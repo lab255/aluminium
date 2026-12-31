@@ -772,9 +772,9 @@ function missed(m, number, surely) {
 /**
  * Who else keeps nodes (`__renderer.watch`), if anybody does:
  * - `sent(ops, number)`: this batch goes now;
- * - `refused({ error, batch, node, ofRecord, name, unnamed })`: see `rejected`.
+ * - `refused({ error, batch, node, ofRecord, name, unnamed, say })`: see `rejected`.
  *   `ofRecord`: it was for a record alone, which is made good here. `unnamed`:
- *   see `isUnnamed`. Whether the app need not hear of it;
+ *   see `isUnnamed`. Whether the app need not hear of it, or will: `say()` tells it;
  * - `has(id)`: whether the node `id` is one component's;
  * - `busy()`: what is queued is half of a change, and waits for the rest.
  */
@@ -3835,11 +3835,11 @@ function rejected({ error, batch, op: at, node, request, lost, stale = [], name 
     else news = true;
     if (again) m.said = why;
   }
-  if (batch && error !== 'Quitting' && outsider?.refused({ error, batch: batch.number, node, ofRecord: OF_RECORDS.includes(name) && stale.includes(node), name, unnamed: at === 0 || isUnnamed(error, node ?? null, name) })) return;
-  if (heard && !news) return;
   const what = nodes.get(node)?.view.spec?.name;
   const place = batch ? ` (${name ? `${name}, ` : ''}op ${at} of batch ${batch.number}${what ? `, ui.${what}` : ''}${lost ? `, and ${lost} for it` : ''})` : '';
-  report('the core refused an op (a bug in aluminium)', why + place);
+  const say = () => (!heard || news) && report('the core refused an op (a bug in aluminium)', why + place);
+  if (batch && error !== 'Quitting' && outsider?.refused({ error, batch: batch.number, node, ofRecord: OF_RECORDS.includes(name) && stale.includes(node), name, unnamed: at === 0 || isUnnamed(error, node ?? null, name), say })) return;
+  say();
 }
 
 /** The windows that the core did not close, as the one to follow them did not
@@ -3945,12 +3945,13 @@ export const __renderer = Object.freeze({
    * list, `cells` renders the views in its rows: `accessory(item)` gives what one
    * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
    * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
-   * that is there. `host.settled(cells, isRow, ask)` hears that rows changed: by
+   * that is there. `host.settled(cells, isRow, ask, later)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says
    * that its row is still of the last item, as this one could not be shown.
    * `ask()` gives a number: `host.answered` runs with that one, or a higher one,
    * once the core has had all that was queued, and what it says to that has arrived.
+   * `later(then)` runs `then` with the next one asked for, or when the list goes.
    */
   component(kind, props, cells) {
     try {
