@@ -19,7 +19,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::cells::CellWidth;
@@ -30,6 +30,10 @@ use aluminium_core::protocol::{CursorShape, Event, Underline, WidgetId, WidgetKi
 use super::super::driver::Win32TestDriver;
 use super::super::tests::{nth, serial, start, SETTLE};
 use super::driver::VkPress;
+
+#[path = "../../../../aluminium-core/tests/common/held_lock.rs"]
+mod held_lock;
+use held_lock::{Answers, Writer};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -1016,18 +1020,12 @@ fn timed<T>(query: impl FnOnce() -> T) -> (T, Duration) {
     (out, started.elapsed())
 }
 
-/// The median and the worst of `times`.
-fn median_worst(times: &mut [Duration]) -> (Duration, Duration) {
-    times.sort();
-    (times[times.len() / 2], *times.last().unwrap())
-}
-
 /// §6.8's sequence at the history's default maximum (10,000 lines) under a
 /// 24-row screen of 200-column lines, while a writer on another thread
-/// holds the grid's lock for 200 ms: the document range, a range moved to
+/// holds the grid's lock: the document range, a range moved to
 /// the last line and its text, the length of the whole text, `Select` and
 /// the selection it makes. Five rounds, each the first queries of a newly
-/// published text: each query's median under 20 ms and worst under 60 ms.
+/// published text: see [`held_lock`] for the rule.
 #[test]
 fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     let _serial = serial();
@@ -1082,29 +1080,15 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     assert_eq!(whole.chars().count(), lines * 201 - 1, "the whole text");
     drop(whole);
     let sender = handle.sender();
-    let mut times: std::collections::BTreeMap<&str, Vec<Duration>> = Default::default();
+    let mut answers = Answers::default();
     let mut report: Vec<(&str, Duration)> = Vec::new();
     for round in 0..5 {
         handle.update(|f| write(f, &mut written, 1));
         driver.pump(SETTLE);
         let last_text = line_text(written - 1);
-        let s = sender.clone();
-        let (locked, wait) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            s.update(|f| {
-                locked.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(200));
-                f.put(0, 0, "late", CellStyle::new());
-            });
-        });
-        wait.recv().unwrap();
-        let held = Instant::now();
-        let mut keep = |what: &'static str, took: Duration| {
-            times.entry(what).or_default().push(took);
-        };
-        let (document, took) = timed(|| c.document());
-        keep("DocumentRange", took);
-        let (last, took) = timed(|| {
+        let writer = Writer::hold(sender.clone(), 0, 0);
+        let document = answers.time("DocumentRange", 1, || c.document());
+        let last = answers.time("move to the last line", 1, || {
             // SAFETY: calls on live ranges.
             unsafe {
                 let range = document.Clone().unwrap();
@@ -1119,22 +1103,13 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
                 range
             }
         });
-        keep("move to the last line", took);
-        let (text, took) = timed(|| range_text(&last));
-        keep("GetText of the last line", took);
+        let text = answers.time("GetText of the last line", 1, || range_text(&last));
         assert_eq!(text, last_text);
         // SAFETY: a call on a live range.
-        let (_, took) = timed(|| unsafe { last.Select().unwrap() });
-        keep("Select", took);
-        let (rects, took) = timed(|| rectangles(&last));
-        keep("GetBoundingRectangles", took);
+        answers.time("Select", 1, || unsafe { last.Select().unwrap() });
+        let rects = answers.time("GetBoundingRectangles", 1, || rectangles(&last));
         assert_eq!(rects.len(), 1);
-        assert!(
-            held.elapsed() < Duration::from_millis(200),
-            "round {round} ran while the lock was held ({:?})",
-            held.elapsed()
-        );
-        writer.join().unwrap();
+        writer.let_go(&format!("a query of round {round}"));
         // The whole text (2 MB) is a copy as long as the history:
         // reported, not held to the budget (as GTK reports its 2 MB over
         // D-Bus).
@@ -1146,8 +1121,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         assert!(count > 2_000_000);
         // The selection the core made from `Select`.
         driver.pump(SHORT);
-        let (selection, took) = timed(|| c.selection());
-        keep("GetSelection", took);
+        let selection = answers.time("GetSelection", 1, || c.selection());
         assert_eq!(
             selection,
             std::slice::from_ref(&last_text),
@@ -1157,19 +1131,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     for (what, took) in &report {
         println!("a11y, full history, {what}: {:.2} ms", ms(*took));
     }
-    let mut failures = Vec::new();
-    for (what, times) in &mut times {
-        let (median, worst) = median_worst(times);
-        println!(
-            "a11y, full history, {what}: median {:.2} ms, worst {:.2} ms of 5 rounds",
-            ms(median),
-            ms(worst)
-        );
-        if median >= Duration::from_millis(20) || worst >= Duration::from_millis(60) {
-            failures.push(format!("{what}: median {median:?}, worst {worst:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{failures:?}");
+    answers.check(Duration::from_millis(60));
     drop(c);
 }
 

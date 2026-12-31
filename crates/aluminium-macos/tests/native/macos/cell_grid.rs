@@ -13,9 +13,7 @@
 //! and a cancel button, and a button with a ⌘⇧V shortcut).
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -32,7 +30,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, footprint, make_key, only, SETTLE};
-use super::table::thread_cpu;
+
+#[path = "../../../../aluminium-core/tests/common/held_lock.rs"]
+mod held_lock;
+use held_lock::{Answers, Writer};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -671,48 +672,6 @@ fn write_lines(f: &mut GridFrame<'_>, from: &mut u64, count: u64) {
     }
 }
 
-/// How long a [`Writer`] holds the lock for a reader that never answers.
-/// Only a failing test waits this long.
-const WRITER_GIVES_UP: Duration = Duration::from_secs(30);
-
-/// A writer on another thread that holds a grid's lock until it is told to
-/// let go. What answers before that did not wait for the lock, however slow
-/// the machine is.
-struct Writer {
-    let_go: mpsc::Sender<()>,
-    thread: std::thread::JoinHandle<bool>,
-}
-
-impl Writer {
-    /// Returns once the writer has the lock. It puts "late" at `at` as it
-    /// lets go.
-    fn hold(sender: CellGridSender, at: (u16, u16)) -> Writer {
-        let (locked, wait) = mpsc::channel();
-        let (let_go, told) = mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let mut in_time = false;
-            sender.update(|f| {
-                locked.send(()).unwrap();
-                in_time = told.recv_timeout(WRITER_GIVES_UP).is_ok();
-                f.put(at.0, at.1, "late", CellStyle::new());
-            });
-            in_time
-        });
-        wait.recv().unwrap();
-        Writer { let_go, thread }
-    }
-
-    /// Tell the writer to let go. Fails if it no longer had the lock: then
-    /// a reader waited for it until it gave up.
-    fn let_go(self, what: &str) {
-        let _ = self.let_go.send(());
-        assert!(
-            self.thread.join().unwrap(),
-            "{what} waited for the writer's lock"
-        );
-    }
-}
-
 /// The AppKit sequence of §6.8 — the value, the insertion point's line,
 /// the string of that line, then setting the selected range — while a
 /// writer on another thread holds the grid's lock until all have answered:
@@ -730,7 +689,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     driver.run_for(SETTLE);
     let view = driver.input_view(id).expect("the grid's view");
 
-    let writer = Writer::hold(sender, (0, 30));
+    let writer = Writer::hold(sender, 0, 30);
 
     let timed = |what: &str, f: &mut dyn FnMut()| {
         let start = Instant::now();
@@ -802,11 +761,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
 /// AXNumberOfCharacters and AXStringForRange each answer within §6.8's
 /// 20 ms while a writer holds the lock, timed as the first query of a
 /// newly published text (which builds the accessibility text) among
-/// others. That none waits for the writer is proved by order, not by time:
-/// the writer lets go only after the answers are there ([`Writer`]). Five
-/// rounds: each query's median is within 20 ms by the clock. Its worst is
-/// within 60 ms of this thread's CPU time, as a busy runner can stop the
-/// thread for longer than that (67 ms once, among 2 ms reads). The very
+/// others, in five rounds: see [`held_lock`] for the rule. The very
 /// first query, which makes the history's text, is timed apart.
 fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     let handle = CellGridHandle::new();
@@ -853,17 +808,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     let view = driver.input_view(id).expect("the grid's view");
     let sender = handle.sender();
 
-    // Each query's times: by the clock, and in this thread's CPU time.
-    let mut rounds: BTreeMap<&str, (Vec<Duration>, Vec<Duration>)> = BTreeMap::new();
-    let mut timed = |what: &'static str, f: &mut dyn FnMut()| {
-        let (start, cpu) = (Instant::now(), thread_cpu());
-        f();
-        let (took, cpu) = (start.elapsed(), thread_cpu() - cpu);
-        println!("a11y, full history, {what}: {took:?}, CPU {cpu:?}");
-        let (clock, work) = rounds.entry(what).or_default();
-        clock.push(took);
-        work.push(cpu);
-    };
+    let mut answers = Answers::default();
     let mut length = 0usize;
     // The first query of a history nobody has read makes its lines' text
     // (the core makes each block of 256 lines once, when first asked):
@@ -871,7 +816,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     // build; a debug build only reports it (the core's text making is
     // unoptimised there, ~1 s).
     let first = {
-        let writer = Writer::hold(sender.clone(), (0, 0));
+        let writer = Writer::hold(sender.clone(), 0, 0);
         let start = Instant::now();
         let _: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
         let took = start.elapsed();
@@ -892,10 +837,10 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         let queries: Vec<&str> = (0..3).map(|i| queries_of[(round + i) % 3]).collect();
         handle.update(|f| write(f, 1));
         driver.run_for(SETTLE);
-        let writer = Writer::hold(sender.clone(), (0, 0));
+        let writer = Writer::hold(sender.clone(), 0, 0);
         for query in &queries {
             match *query {
-                "value" => timed("value", &mut || {
+                "value" => answers.time("value", 1, || {
                     let v: Option<Retained<AnyObject>> =
                         unsafe { msg_send![&*view, accessibilityValue] };
                     let v = v
@@ -903,11 +848,11 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
                         .expect("a value");
                     length = v.length();
                 }),
-                "count" => timed("number of characters", &mut || {
+                "count" => answers.time("number of characters", 1, || {
                     let n: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
                     length = n as usize;
                 }),
-                _ => timed("string for range", &mut || {
+                _ => answers.time("string for range", 1, || {
                     // 200 characters from the middle of the history.
                     let range = NSRange::new(length / 2, 200);
                     let s: Option<Retained<NSString>> =
@@ -921,21 +866,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     // 10,000 lines of history and 24 on screen, 200 characters and a
     // `\n` each, but the last.
     assert_eq!(length, 10_024 * 201 - 1, "the whole text's length");
-    println!("a11y, full history, 5 rounds: {rounds:?}");
-    for (what, (took, work)) in &rounds {
-        let mut sorted = took.clone();
-        sorted.sort();
-        let median = sorted[sorted.len() / 2];
-        let worst = *work.iter().max().unwrap();
-        assert!(
-            median < Duration::from_millis(20),
-            "{what}: median {median:?} of {took:?} while the writer held the lock"
-        );
-        assert!(
-            worst < Duration::from_millis(60),
-            "{what}: worst CPU time {worst:?} of {work:?} while the writer held the lock"
-        );
-    }
+    answers.check(Duration::from_millis(60));
 }
 
 /// Appliance's repro (#141): an 84-column grid, `printf '%0100d\n' 7`
