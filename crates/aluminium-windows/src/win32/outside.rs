@@ -29,8 +29,7 @@ use super::widgets::get_window_text;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, EM_GETLIMITTEXT, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETMODIFY, EM_SETSEL,
-    TBM_SETPOS,
+    BST_CHECKED, EM_GETLIMITTEXT, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL, TBM_SETPOS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, SendMessageW, BM_CLICK, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_ERR,
@@ -208,8 +207,6 @@ pub(super) unsafe fn write(
         }
         send(hwnd, EM_SETSEL, 0, -1);
         send(hwnd, EM_REPLACESEL, 1, text.as_ptr() as isize);
-        // A number is committed only if it was modified.
-        send(hwnd, EM_SETMODIFY, 1, 0);
     }
     shared.suppress.set(shared.suppress.get() - hold);
     // SAFETY: a plain query of a live window.

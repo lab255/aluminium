@@ -104,9 +104,11 @@ fn a_text_from_outside_is_whole() {
     changes(&mut on.driver);
     for text in ["one\ntwo", "one\r\nthree"] {
         send_text(hwnd, WM_SETTEXT, 0, text);
-        assert_eq!(texts(&mut on.driver), [text.replace("\r\n", "\n")]);
+        let plain = text.replace("\r\n", "\n");
+        // An `EDIT` breaks a line only at both.
+        assert_eq!(on.text(), plain.replace('\n', "\r\n"));
+        assert_eq!(texts(&mut on.driver), [plain]);
     }
-    assert_eq!(on.text(), "one\r\nthree");
     let long = "word ".repeat(20_000);
     send_text(hwnd, WM_SETTEXT, 0, &long);
     changes(&mut on.driver);
@@ -255,11 +257,13 @@ fn a_state_from_outside_is_told_once() {
     for (kind, value) in [(WidgetKind::Checkbox, on), (WidgetKind::Switch, off)] {
         let what = format!("{kind:?}");
         let check = hwnd(&driver, kind, 0);
+        send(check, BM_SETCHECK, 2, 0);
+        never(&mut driver, &format!("{what}: neither on nor off"));
+        assert_eq!(send(check, BM_GETCHECK, 0, 0), 0, "{what}: a third state");
         send(check, BM_SETCHECK, 1, 0);
         once(&mut driver, &what);
         assert!(value.get_untracked(), "{what}");
         send(check, BM_SETCHECK, 1, 0);
-        send(check, BM_SETCHECK, 2, 0);
         never(&mut driver, &format!("{what}: no change"));
         assert_eq!(send(check, BM_GETCHECK, 0, 0), 1, "{what}");
         // The user's own press sets it by the same message.
