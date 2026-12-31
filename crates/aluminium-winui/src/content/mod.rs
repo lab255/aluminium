@@ -143,7 +143,6 @@ impl WinUiContent {
             measurer,
             _runtime: runtime,
         });
-        content.shell.count_dialogs();
         let geometry = Geometry(content.me.clone());
         content.shell.core().set_native_geometry(geometry);
         Ok(content)

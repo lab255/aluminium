@@ -525,14 +525,8 @@ impl Shell {
         self.shared.came.note(window, toolbar);
     }
 
-    /// An alert or a file dialog that the app asks for is as good as a modal
-    /// surface from now on: what the user did before it is not done after it.
-    pub fn count_dialogs(&self) {
-        self.shared.came.with_dialogs.set(true);
-    }
-
     /// Whether a modal surface came to `window` since `began`, gone again or
-    /// not, or a dialog ([`Shell::count_dialogs`]).
+    /// not, or an alert or a file dialog that blocks it.
     pub fn came_since(&self, began: Began, window: WindowId) -> bool {
         began.is_over(&self.shared, window)
     }

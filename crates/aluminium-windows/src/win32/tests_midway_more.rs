@@ -12,8 +12,10 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, Mutation, PointerPhase, WidgetId, WidgetKind, WindowId,
+    AlertBehavior, AlertButton, AlertOptions, ButtonRole, Event, Key, Modifiers, Mutation,
+    PointerPhase, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::show_alert;
 
 use super::content::Win32Content;
 use super::driver_front::bring_to_front;
@@ -306,6 +308,53 @@ fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
         assert_eq!(closed.get(), 1, "the slider told its value");
         assert_eq!(clicks.get(), if opens { 1 } else { 2 }, "opens: {opens}");
         assert!(on.modals_are_gone());
+    }
+}
+
+/// Two clicks wait in the queue, and at the first the app asks for an alert.
+/// The second was made before it, so it is late if the alert blocks the window,
+/// and the app hears of no click behind an alert that is not on screen yet.
+#[test]
+fn a_click_in_the_queue_is_late_when_the_app_asks_for_an_alert() {
+    let _serial = serial();
+    for (behavior, heard) in [
+        (AlertBehavior::Block, 1),
+        (AlertBehavior::BlockApp, 1),
+        (AlertBehavior::NonBlocking, 2),
+    ] {
+        let clicks = Rc::new(Cell::new(0));
+        let answers = Rc::new(Cell::new(0));
+        let (clicked, answered) = (clicks.clone(), answers.clone());
+        let mut on = midway(move || {
+            let (clicked, answered) = (clicked.clone(), answered.clone());
+            let click = move || {
+                clicked.set(clicked.get() + 1);
+                let answered = answered.clone();
+                let options = AlertOptions::new("Erase it?")
+                    .button(AlertButton::new("OK").role(ButtonRole::Default))
+                    .behavior(behavior);
+                show_alert(options, move |_| answered.set(answered.get() + 1));
+            };
+            Button::new("Erase").on_click(click).into()
+        });
+        let button = nth(&on.driver, WidgetKind::Button, 0);
+        for _ in 0..heard {
+            on.driver.respond_to_next_alert(Some(0));
+        }
+        let shared = on.driver.session().shared.clone();
+        for _ in 0..2 {
+            super::dispatch::push(&shared, Event::Clicked { id: button });
+        }
+        super::dispatch::pump(&shared.shell.shared);
+        on.driver.pump(SETTLE * 4);
+        assert_eq!(clicks.get(), heard, "{behavior:?}");
+        assert_eq!(answers.get(), heard, "{behavior:?}");
+        // After it a click counts again.
+        on.driver.respond_to_next_alert(Some(0));
+        on.driver.perform(button, NativeAction::Click);
+        on.driver.pump(SETTLE * 4);
+        assert_eq!(clicks.get(), heard + 1, "{behavior:?}, after it");
+        assert!(on.driver.take_error().is_none());
     }
 }
 

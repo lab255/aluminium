@@ -1209,11 +1209,6 @@ fn a_dialog_counts_from_when_the_app_asks_for_it() {
         (&|| file(DialogPresentation::Sheet), [true, false]),
         (&|| file(DialogPresentation::Modal), [true, true]),
     ];
-    // Only for a content that wants it.
-    for (ask, _) in &every {
-        assert_eq!(over(*ask), [false; 2]);
-    }
-    shell.count_dialogs();
     for (n, (ask, want)) in every.iter().enumerate() {
         assert_eq!(over(*ask), *want, "{n}");
     }
