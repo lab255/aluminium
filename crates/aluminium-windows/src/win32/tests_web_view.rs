@@ -266,9 +266,32 @@ impl Page {
             f();
         }));
         let button = nth(&self.driver, WidgetKind::Button, 0);
-        self.driver.perform(button, NativeAction::Click);
-        self.driver.pump(Duration::from_millis(50));
+        let real = REAL.with(|r| r.get());
+        if real > 0 {
+            let hwnd = self.driver.hwnd(button).unwrap();
+            super::driver_widgets::logging(hwnd, || {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP};
+                super::tests_drawn_menus::mouse_event(MOUSEEVENTF_LEFTDOWN, 0);
+                // A quick click, and one held as long as a finger holds it.
+                if real % 2 == 0 {
+                    let until = std::time::Instant::now() + Duration::from_millis(60);
+                    while std::time::Instant::now() < until {
+                        self.driver.pump(Duration::from_millis(5));
+                    }
+                }
+                super::tests_drawn_menus::mouse_event(MOUSEEVENTF_LEFTUP, 0);
+                let until = std::time::Instant::now() + Duration::from_millis(200);
+                while !ran.get() && std::time::Instant::now() < until {
+                    self.driver.pump(Duration::from_millis(5));
+                }
+            });
+            REAL.with(|r| r.set(real + 1));
+        } else {
+            self.driver.perform(button, NativeAction::Click);
+            self.driver.pump(Duration::from_millis(50));
+        }
         if !ran.get() {
+            eprintln!("LOST {}", if real > 0 { "real" } else { "driver" });
             super::driver_widgets::PRESS.with(|p| {
                 for line in p.borrow().iter() {
                     eprintln!("PRESS {line}");
@@ -2502,15 +2525,23 @@ mod starts {
     }
 }
 
-#[test]
-fn proof_a_press_after_a_download() {
+
+thread_local! {
+    /// Above zero: presses are the system's own mouse input.
+    static REAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn proof(real: bool) {
     use bridge_tests::{Browser, Site};
     use std::io::Write;
     let _serial = serial();
     if !runtime() {
         return;
     }
-    for _ in 0..40 {
+    for answer in [
+        "HTTP/1.1 204 No Content",
+        "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"aluminium-test.txt\"\r\nContent-Type: application/octet-stream\r\nContent-Length: 0",
+    ] {
         let mut p = open(Some(Rc::new(|_| true)));
         let shared = p.driver.session().shared.clone();
         super::web_view::devtools(&shared, p.id, "Page.setDownloadBehavior", r#"{"behavior":"deny"}"#);
@@ -2519,12 +2550,179 @@ fn proof_a_press_after_a_download() {
         p.load(second.url("empty"));
         let mut response = second.request(&mut p, "empty");
         p.post("waiting");
-        write!(response, "HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"aluminium-test.txt\"\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        if real {
+            // As a user has it: the window in front, the pointer on the button.
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, SetCursorPos, GA_ROOT};
+            let hwnd = p.driver.hwnd(nth(&p.driver, WidgetKind::Button, 0)).unwrap();
+            let mut r = RECT::default();
+            unsafe {
+                super::driver_front::bring_to_front(GetAncestor(hwnd, GA_ROOT));
+                GetWindowRect(hwnd, &mut r).unwrap();
+                SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2).unwrap();
+            }
+            p.driver.pump(Duration::from_millis(50));
+            REAL.with(|r| r.set(1));
+        }
+        write!(response, "{answer}\r\nConnection: close\r\n\r\n").unwrap();
         drop(response);
         let id = p.id;
         assert!(p.driver.pump_until(WAIT, |d| d.web_view_idle(id)));
-        for _ in 0..12 {
+        // At once, as the test does, and for the half second after.
+        for _ in 0..8 {
             p.post("after");
+            p.driver.pump(Duration::from_millis(20));
         }
+        REAL.with(|r| r.set(0));
     }
+}
+
+#[test]
+fn an_own_load_proof_00_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_01_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_02_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_03_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_04_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_05_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_06_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_07_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_08_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_09_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_10_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_11_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_12_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_13_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_14_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_15_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_16_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_17_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_18_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_19_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_20_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_21_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_22_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_23_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_24_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_25_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_26_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_27_real() {
+    proof(true);
+}
+
+#[test]
+fn an_own_load_proof_28_driver() {
+    proof(false);
+}
+
+#[test]
+fn an_own_load_proof_29_real() {
+    proof(true);
 }

@@ -200,16 +200,9 @@ impl Win32TestDriver {
         let _press = super::focus::PointerPress::enter(shared, true);
         // SAFETY: BM_CLICK synthesizes a press and release on a live
         // button, which notifies its parent with BN_CLICKED.
-        PRESS.with(|p| p.borrow_mut().clear());
-        note(format!("before: {}", where_all()));
-        unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
-            let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, logged as *const () as isize);
-            OLD.with(|o| o.set(old));
+        logging(hwnd, || unsafe {
             SendMessageW(hwnd, BM_CLICK, None, None);
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
-        }
-        note(format!("after: {}", where_all()));
+        });
         super::dispatch::pump(&shared.shell.shared);
     }
 
@@ -508,4 +501,18 @@ unsafe extern "system" fn logged(
     let r = windows::Win32::UI::WindowsAndMessaging::CallWindowProcW(std::mem::transmute(old), hwnd, msg, w, l);
     note(format!("< {msg:#06x} = {:#x} capture {:?}", r.0, GetCapture()));
     r
+}
+
+/// Run `f`, writing down what `hwnd` is told meanwhile.
+pub(super) fn logging(hwnd: HWND, f: impl FnOnce()) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+    PRESS.with(|p| p.borrow_mut().clear());
+    note(format!("before: {}", where_all()));
+    unsafe {
+        let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, logged as *const () as isize);
+        OLD.with(|o| o.set(old));
+        f();
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old);
+    }
+    note(format!("after: {}", where_all()));
 }
