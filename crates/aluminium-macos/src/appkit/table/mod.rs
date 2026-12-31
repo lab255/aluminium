@@ -1259,6 +1259,14 @@ pub(super) fn column_resized(view: &AluTableView, notification: &NSNotification)
         .and_then(|c| c.downcast::<NSTableColumn>().ok());
     let Some(column) = column else { return };
     let Some(id) = column_id(&column) else { return };
+    if shared.refuse_change(view) {
+        // AppKit follows the drag to its end all the same.
+        let model = view.inner().state.model.clone();
+        if let Some(model) = model {
+            sync_columns(view, &model);
+        }
+        return;
+    }
     shared.dispatch(Event::ColumnResized {
         id: view.id(),
         column: id,

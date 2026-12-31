@@ -704,6 +704,17 @@ consumes it ends dispatch. "Plain" means no modifiers.
    paste the clipboard answers once the dialog is up. The app's own changes
    go through, and a number typed before the dialog came is taken. (On
    Win32 assistive technology still writes there.)
+   One input can do two things: a step takes the number that was typed first,
+   a click selects a row and then activates it, a press takes the focus from a
+   field, which commits, and then clicks. Ask again before each event: when
+   the app's answer to the first shows a dialog, the second does not come.
+   (A row of a list the core composes selects and activates in one event,
+   before the app shows anything.) A press or a drag that began before the
+   dialog ends as it comes: a surface's and a cell grid's with `Cancel`, a
+   native control's (a button, a slider, a split view's divider, a column's
+   edge or place) without a further event, showing what the app last heard.
+   On macOS a scroll bar that is being dragged follows the pointer to the
+   release: AppKit owns that drag, and it changes nothing of the app's.
    The toolbar is behind the dialog too, GTK's primary menu included:
    nothing in it takes a click, a key or an assistive tool's press, on any
    platform, whatever `enabled` the app gives its items meanwhile. macOS and
@@ -1879,6 +1890,10 @@ that widget until the `Up` of the same button:
   takes the pointer away (the window loses key status, a system gesture
   begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
   last reported position, and end the capture. No `Up` follows.
+* If a modal surface (`Prop::Modal`) comes over the capturing widget, its
+  capture ends in the same way, in the batch that shows the surface. The
+  release reports nothing, not even once the surface has gone. A cell grid's
+  drag ends so too. See "Modal surfaces" for what a native control does.
 * If the capturing widget is destroyed, end the capture silently.
 * A `Clickable(true)` surface still reports `Clicked` when a primary press
   that started on it ends over it, after the `Up`. A press that was

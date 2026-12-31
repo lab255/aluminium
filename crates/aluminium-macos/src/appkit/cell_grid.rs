@@ -405,6 +405,8 @@ pub(super) struct GridState {
     input: bool,
     option_as_meta: bool,
     enabled: bool,
+    /// The button that is down, and where the pointer was last reported.
+    held: Option<(PointerButton, (f32, f32))>,
     /// The input method's marked text, and the caret in it (characters).
     marked: Option<(String, usize)>,
     /// Set while `interpretKeyEvents:` runs: the command the text system
@@ -452,6 +454,7 @@ impl Default for GridState {
             input: false,
             option_as_meta: false,
             enabled: true,
+            held: None,
             marked: None,
             command: None,
             in_text_system: false,
@@ -1096,16 +1099,34 @@ impl CellView {
             1 => PointerButton::Secondary,
             _ => PointerButton::Middle,
         };
-        let held = matches!(
-            phase,
-            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up
-        );
+        let at = (point.x as f32, point.y as f32);
+        {
+            let mut st = self.st();
+            let held = st.held.map(|(button, _)| button);
+            match phase {
+                PointerPhase::Down if held.is_none() => st.held = Some((button, at)),
+                PointerPhase::Down => {}
+                // The rest of a drag that is over.
+                _ if held.is_none() => return,
+                PointerPhase::Up if held == Some(button) => st.held = None,
+                _ => st.held = held.map(|held| (held, at)),
+            }
+        }
         let click_count = u32::try_from(event.clickCount()).unwrap_or(1).max(1);
-        let pointer = PointerEvent::new(self.id(), phase, point.x as f32, point.y as f32)
-            .button(held.then_some(button))
+        let pointer = PointerEvent::new(self.id(), phase, at.0, at.1)
+            .button(Some(button))
             .modifiers(modifiers_of(event.modifierFlags()))
             .click_count(click_count);
         self.send(Event::Pointer(pointer));
+    }
+
+    /// The drag is over, and no release comes.
+    fn cancel_press(&self) {
+        let held = self.st().held.take();
+        if let Some((button, (x, y))) = held {
+            let over = PointerEvent::new(self.id(), PointerPhase::Cancel, x, y);
+            self.send(Event::Pointer(over.button(Some(button))));
+        }
     }
 
     fn menu_key(&self, c: char) {
@@ -2531,6 +2552,27 @@ impl Shared {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// End the drags in the grids that a modal surface has come over.
+    pub(super) fn end_covered_cells(self: &Rc<Self>) {
+        if !self.may_have_modal() {
+            return;
+        }
+        let held: Vec<(WidgetId, Retained<CellView>)> = {
+            let st = self.state.borrow();
+            let grids = st.widgets.iter().filter_map(|(id, e)| match &e.widget {
+                NativeWidget::CellGrid(grid) => Some((*id, grid.view.clone())),
+                _ => None,
+            });
+            grids.filter(|(_, view)| view.st().held.is_some()).collect()
+        };
+        let in_reach = self.not_covered(held.iter().map(|(id, _)| *id).collect());
+        for (id, view) in held {
+            if !in_reach.contains(&id) {
+                view.cancel_press();
+            }
         }
     }
 

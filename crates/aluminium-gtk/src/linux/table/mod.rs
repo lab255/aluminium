@@ -956,6 +956,12 @@ impl Table {
                 .zip(&model.columns)
                 .all(|((id, _), spec)| *id == spec.id);
         let columns: Vec<(ColumnId, gtk4::ColumnViewColumn)> = if same_ids {
+            // GTK moves a column the user drops: back, unless the model did.
+            for (at, (_, column)) in (0u32..).zip(&existing) {
+                if view.columns().item(at).as_ref() != Some(column.upcast_ref()) {
+                    view.insert_column(at, column);
+                }
+            }
             existing
         } else {
             for (_, column) in &existing {
@@ -1938,11 +1944,10 @@ impl Table {
     }
 
     /// The user dragged a column to another place.
-    fn native_columns_moved(&self) {
+    fn native_columns_moved(self: &Rc<Self>) {
         if self.pushing.get() {
             return;
         }
-        let Some(shared) = self.shared() else { return };
         let moved = {
             let view = self.view.borrow();
             let Some(v) = view.as_ref() else { return };
@@ -1960,17 +1965,24 @@ impl Table {
                 (to != i).then_some((*id, to as u32))
             })
         };
-        if let Some((column, to)) = moved {
-            self.inner.borrow_mut().pending.columns = true;
+        let Some((column, to)) = moved else { return };
+        // Once GTK is done: the answer builds the columns anew, and it is in
+        // the middle of moving one.
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(table) = weak.upgrade() else { return };
+            let Some(shared) = table.shared() else { return };
+            table.inner.borrow_mut().pending.columns = true;
             super::dispatch(
                 &shared,
                 Event::ColumnMoved {
-                    id: self.id,
+                    id: table.id,
                     column,
                     to,
                 },
             );
-        }
+            table.flush();
+        });
     }
 
     /// A context menu opened from the table: when it closes, the focus

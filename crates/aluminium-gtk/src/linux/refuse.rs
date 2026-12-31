@@ -143,7 +143,9 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::RowSelectionChanged { id, .. }
         | Event::RowsActivated { id, .. }
         | Event::RowMenuRequested { id, .. }
-        | Event::SortRequested { id, .. } => widget_refused(shared, id),
+        | Event::SortRequested { id, .. }
+        // (What ends such a drag puts it down where it is.)
+        | Event::ColumnMoved { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
         | Event::SelectionChanged { id, .. }

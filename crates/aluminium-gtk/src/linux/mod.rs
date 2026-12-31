@@ -187,6 +187,8 @@ pub(crate) struct Shared {
     syncing_focus: Cell<bool>,
     /// What lost GTK's focus to a modal surface over it, by window.
     set_aside: RefCell<Vec<behind::SetAside>>,
+    /// The pointer button, or finger, that is down.
+    held: pointer::Held,
     /// The tray host's xdg-activation token for the tray click or menu
     /// choice being handled, while its handler runs, until a window uses it
     /// (see `status_item::with_token`, `focus::bring_to_front`).
@@ -642,6 +644,7 @@ impl Shared {
             ring_searches: Cell::new(0),
             syncing_focus: Cell::new(false),
             set_aside: RefCell::default(),
+            held: pointer::Held::default(),
             activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
@@ -878,11 +881,15 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
-    if shared.sheets.borrow().any() || shared.any_disabled.get() || behind::has_modals(shared) {
+    let modals = behind::has_modals(shared);
+    if shared.sheets.borrow().any() || shared.any_disabled.get() || modals {
         refuse::sync(shared);
     }
 
     run_after_batch(shared);
+    if modals {
+        pointer::end_covered(shared);
+    }
     table::after_batch(shared);
     number::measure_changed(shared);
     // Exactly one completion per request, even when its window closed.

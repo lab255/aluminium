@@ -1397,17 +1397,18 @@ impl HeadlessUi {
         for (id, opening) in closed {
             self.event(Event::ContextMenuClosed { id, opening });
         }
-        // A press on a widget that is now hidden or gone ends without a
-        // click.
+        // A press on a widget that is now hidden or gone, or behind a modal
+        // surface, ends without a click.
         if self
             .press_target
-            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_hidden(id))
+            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_out_of_reach(id))
         {
             self.press_target = None;
+            self.press_row = None;
         }
-        // A capture whose widget became hidden ends with `Cancel`.
+        // So does a capture, with `Cancel`.
         if let Some(capture) = self.capture {
-            if self.is_hidden(capture.widget) {
+            if self.is_out_of_reach(capture.widget) {
                 self.capture = None;
                 let (x, y) = capture.last;
                 self.event(Event::Pointer(
@@ -2237,6 +2238,21 @@ impl HeadlessUi {
             .into_iter()
             .rev()
             .find(|id| self.widgets[id].chrome.modal && !self.is_hidden(*id))
+    }
+
+    /// Whether the user cannot do anything to `id`: it is hidden, or behind
+    /// its window's topmost modal surface.
+    fn is_out_of_reach(&self, id: WidgetId) -> bool {
+        if self.is_hidden(id) {
+            return true;
+        }
+        let window = self.window_of(id);
+        let Some(modal) = self.topmost_modal(window) else {
+            return false;
+        };
+        let order = self.widgets_in_order(window);
+        let before = order.iter().take_while(|other| **other != modal);
+        before.into_iter().any(|other| *other == id)
     }
 
     /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]

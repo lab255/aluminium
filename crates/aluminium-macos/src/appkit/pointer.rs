@@ -17,7 +17,8 @@
 //! * a hover `Move` (an `NSEventTypeMouseMoved`, which AppKit sends only
 //!   while no button is down) goes to the hit widget if it has `HOVER`.
 //! * the capture is cancelled when its window resigns key, or when the
-//!   capturing widget is hidden (checked after each batch), and ends
+//!   capturing widget is hidden or a modal surface (`Prop::Modal`) comes
+//!   over it (checked after each batch), and ends
 //!   silently when it is destroyed. A clickable surface's press is dropped
 //!   in the same cases, so it never reports `Clicked`.
 //!
@@ -307,15 +308,22 @@ impl Shared {
     }
 
     /// After a batch: a destroyed capturing widget ends the capture
-    /// silently; a hidden one cancels it. A hidden or destroyed pressed
-    /// surface loses its press.
+    /// silently; a hidden one cancels it, and one a modal surface has come
+    /// over. Such a pressed surface loses its press.
     pub(super) fn check_pointer(self: &Rc<Self>) {
+        let held = {
+            let st = self.state.borrow();
+            let capture = st.pointer_capture.map(|c| c.id);
+            capture.into_iter().chain(st.pressed_surface).collect()
+        };
+        let in_reach = self.not_covered(Vec::clone(&held));
+        let covered = |id| held.contains(&id) && !in_reach.contains(&id);
         let (capture, pressed) = {
             let st = self.state.borrow();
             let state_of = |id: WidgetId| match st.widgets.get(&id) {
                 None => Some(false),
                 Some(entry) if entry.view().isHiddenOrHasHiddenAncestor() => Some(true),
-                Some(_) => None,
+                Some(_) => covered(id).then_some(true),
             };
             (
                 st.pointer_capture.and_then(|c| state_of(c.id)),
@@ -330,6 +338,7 @@ impl Shared {
             Some(true) => self.cancel_pointer(),
             None => {}
         }
+        self.end_covered_cells();
     }
 
     /// `window` resigned key: the system took the pointer away from it.

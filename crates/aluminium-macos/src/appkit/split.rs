@@ -431,6 +431,11 @@ impl AluSplitView {
                 )
             };
             let Some(event) = next else { break };
+            // A modal surface may have come over it: the drag is over.
+            let shared = self.ivars().shared.upgrade();
+            if shared.is_none_or(|shared| shared.refuse_change(self)) {
+                break;
+            }
             let x = self.convertPoint_fromView(event.locationInWindow(), None).x as f32 - grab;
             if let Some(panes) = self.dragged(divider, x) {
                 self.report(panes);

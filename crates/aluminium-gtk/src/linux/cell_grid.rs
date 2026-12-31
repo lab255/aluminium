@@ -410,6 +410,8 @@ pub(crate) struct GridState {
     last_press: Option<(u32, f64, f64, u32, u32)>,
     /// The button a press is held with, and its click count.
     pressed: Option<(u32, u32)>,
+    /// Where the pointer was last reported.
+    pointer_at: (f64, f64),
     /// The bar's hide timer.
     bar_timer: Option<glib::SourceId>,
 }
@@ -444,6 +446,7 @@ impl Default for GridState {
             a11y: None,
             last_press: None,
             pressed: None,
+            pointer_at: (0.0, 0.0),
             bar_timer: None,
         }
     }
@@ -1145,12 +1148,22 @@ impl CellView {
                 glib::Propagation::Stop
             }
             gdk::EventType::GrabBroken => {
-                if self.st().pressed.take().is_some() {
-                    self.send_pointer(PointerPhase::Cancel, (0.0, 0.0), None, mods, 1);
-                }
+                self.cancel_press();
                 glib::Propagation::Proceed
             }
             _ => glib::Propagation::Proceed,
+        }
+    }
+
+    /// The drag is over, and no release comes.
+    fn cancel_press(&self) {
+        let (pressed, at) = {
+            let mut st = self.st();
+            (st.pressed.take(), st.pointer_at)
+        };
+        if let Some((button, _)) = pressed {
+            let button = protocol_button(button);
+            self.send_pointer(PointerPhase::Cancel, at, button, Modifiers::NONE, 1);
         }
     }
 
@@ -1190,6 +1203,7 @@ impl CellView {
         modifiers: Modifiers,
         clicks: u32,
     ) {
+        self.st().pointer_at = (x, y);
         let event = PointerEvent::new(self.id(), phase, x as f32, y as f32)
             .button(button)
             .modifiers(modifiers)
@@ -2559,6 +2573,26 @@ pub(super) fn focused_view(shared: &Shared, window: WindowId) -> Option<CellView
             .is_some_and(super::focus::can_take_focus)
     };
     entry_ok.then_some(view)
+}
+
+/// End the drags in the grids that are behind a modal surface.
+pub(super) fn end_covered(shared: &Rc<Shared>) {
+    let pressed: Vec<CellView> = {
+        let state = shared.state.borrow();
+        let grids = state.widgets.values().filter_map(|e| match &e.native {
+            Native::CellGrid(grid) => Some(&grid.view),
+            _ => None,
+        });
+        grids
+            .filter(|view| view.st().pressed.is_some())
+            .cloned()
+            .collect()
+    };
+    for view in pressed {
+        if super::behind::is_covered(shared, view.upcast_ref()) {
+            view.cancel_press();
+        }
+    }
 }
 
 /// A key press while cell grid `view` of `window` has the focus (see the

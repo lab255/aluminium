@@ -28,6 +28,11 @@
 //!   distance settings, as `GtkGestureClick` counts `n_press`; the `Up`
 //!   repeats its press's count.
 //!
+//! A modal surface (`Prop::Modal`) that comes over what is pressed or dragged
+//! ends that, whoever handles it ([`end_covered`]): the capture reports
+//! `Cancel`, and GTK's own gestures (a button's, a slider's, a scroll bar's,
+//! a column's edge) are over as on a broken grab.
+//!
 //! A widget with an empty mask has no controller; a clickable surface then
 //! keeps its `GtkGestureClick` (see `props::set_clickable`). With a mask,
 //! this controller reports its `Clicked` instead, under the same capture
@@ -557,6 +562,78 @@ fn taker(
     })
 }
 
+/// What the pointer holds down, whoever handles it.
+#[derive(Default)]
+pub(super) struct Held {
+    /// The widget GTK sent the press to, and the button (0: a finger).
+    pressed: RefCell<Option<(glib::WeakRef<gtk4::Widget>, u32)>>,
+    /// The press a window handles.
+    handed: RefCell<Option<HandedOn>>,
+}
+
+impl Held {
+    /// `event` of `window`, before anything handles it.
+    fn watch(&self, window: &gtk4::Widget, event: &gdk::Event) {
+        let button = event.downcast_ref::<gdk::ButtonEvent>();
+        let button = button.map_or(0, |event| event.button());
+        match event.event_type() {
+            gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => {
+                let on = PointerState::position(window, event)
+                    .and_then(|(x, y)| window.pick(x, y, gtk4::PickFlags::DEFAULT));
+                let mut pressed = self.pressed.borrow_mut();
+                if let Some(on) = on.filter(|_| pressed.is_none()) {
+                    *pressed = Some((on.downgrade(), button));
+                }
+            }
+            gdk::EventType::ButtonRelease
+            | gdk::EventType::TouchEnd
+            | gdk::EventType::TouchCancel
+            | gdk::EventType::GrabBroken => {
+                let ends = |(_, held): &mut (_, u32)| button == 0 || *held == button;
+                self.pressed.borrow_mut().take_if(ends);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A modal surface may have come over what is pressed or dragged: that ends.
+pub(super) fn end_covered(shared: &Rc<Shared>) {
+    let covered = |widget: &gtk4::Widget| super::behind::is_covered(shared, widget);
+    let mut captured = captures(shared, covered);
+    let mut handed = shared.held.handed.borrow_mut();
+    captured.extend(handed.take_if(|on| covered(&on.root)).map(|on| on.state));
+    drop(handed);
+    for state in captured {
+        state.cancel_now();
+    }
+    super::cell_grid::end_covered(shared);
+    let pressed = shared
+        .held
+        .pressed
+        .borrow()
+        .as_ref()
+        .map(|(on, _)| on.clone());
+    let pressed = pressed.and_then(|on| on.upgrade()).filter(covered);
+    let Some(pressed) = pressed else { return };
+    shared.held.pressed.replace(None);
+    // Before the next event, and not inside the signal of a gesture.
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        let around = std::iter::successors(Some(pressed.clone()), |w| w.parent());
+        for widget in around.take_while(|w| !w.is::<gtk4::Window>()) {
+            let controllers = widget.observe_controllers();
+            let all = (0..controllers.n_items()).filter_map(|n| controllers.item(n));
+            let gestures: Vec<_> = all
+                .filter_map(|c| c.downcast::<gtk4::Gesture>().ok())
+                .collect();
+            for gesture in gestures.iter().filter(|gesture| gesture.is_active()) {
+                gesture.reset();
+            }
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 /// A press the window handles for a surface or shape GTK did not send it to.
 struct HandedOn {
     root: gtk4::Widget,
@@ -614,11 +691,12 @@ pub(crate) fn watch_window(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow
     let controller = gtk4::EventControllerLegacy::new();
     controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let weak = Rc::downgrade(shared);
-    let handed: RefCell<Option<HandedOn>> = RefCell::new(None);
     controller.connect_event(move |controller, event| {
         let (Some(shared), Some(window)) = (weak.upgrade(), controller.widget()) else {
             return glib::Propagation::Proceed;
         };
+        shared.held.watch(&window, event);
+        let handed = &shared.held.handed;
         let current = handed.take();
         // (Hidden or gone, its capture is over: `PointerState::cancel_later`.)
         if let Some(on) = current.filter(|on| on.state.capture.get().is_some()) {
@@ -694,26 +772,24 @@ pub(crate) fn set_sensitive(widget: &impl IsA<gtk4::Widget>, sensitive: bool) {
 /// End every capture held by a widget inside `window` with `Cancel`: what
 /// a broken grab does, and the test driver's `pointer_cancel`.
 pub(crate) fn cancel_captures_in(shared: &Shared, window: &gtk4::Widget) {
-    let captured: Vec<Rc<PointerState>> = shared
-        .state
-        .borrow()
-        .widgets
-        .values()
-        .filter_map(|entry| entry.pointer.as_ref())
-        .filter(|pointer| {
-            pointer.captured()
-                && pointer
-                    .widget
-                    .root()
-                    .as_ref()
-                    .map(|r| r.upcast_ref::<gtk4::Widget>())
-                    == Some(window)
-        })
-        .map(|pointer| pointer.state.clone())
-        .collect();
-    for state in captured {
+    let inside = |widget: &gtk4::Widget| widget.root().is_some_and(|root| root == *window);
+    for state in captures(shared, inside) {
         state.cancel_now();
     }
+}
+
+/// The captures of the widgets that are `among` those asked for.
+fn captures(shared: &Shared, among: impl Fn(&gtk4::Widget) -> bool) -> Vec<Rc<PointerState>> {
+    let captured: Vec<_> = {
+        let state = shared.state.borrow();
+        let all = state.widgets.values().filter_map(|e| e.pointer.as_ref());
+        let captured = all.filter(|pointer| pointer.captured());
+        captured
+            .map(|pointer| (pointer.widget.clone(), pointer.state.clone()))
+            .collect()
+    };
+    let captured = captured.into_iter().filter(|(widget, _)| among(widget));
+    captured.map(|(_, state)| state).collect()
 }
 
 /// The CSS cursor name for `kind`; `None` is the platform's default.

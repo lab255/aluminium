@@ -560,6 +560,42 @@ fn hiding_the_capturing_widget_cancels_the_capture() {
     assert_eq!(events.borrow().len(), 2, "no Up after Cancel");
 }
 
+/// A dialog comes over what is pressed: that is over, and no click.
+#[test]
+fn a_dialog_over_the_capturing_widget_cancels_the_capture() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let events: Pointer = Rc::default();
+    let clicks = signal(0);
+    let e = events.clone();
+    let mut ui = app(move || {
+        let e = e.clone();
+        Surface::new()
+            .width(100.0)
+            .height(100.0)
+            .test_id("pad")
+            .on_click(move || clicks.update(|n| *n += 1))
+            .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, move |ev| {
+                e.borrow_mut().push(ev);
+                if ev.phase == PointerPhase::Move {
+                    show_modal_overlay(OverlayPlacement::Center, || Text::new("Notice").into());
+                }
+            })
+            .into()
+    });
+    let f = ui.absolute_frame(ui.find_by_test_id("pad").unwrap());
+    let w = WindowId(1);
+    ui.pointer_down(w, f.x + 1.0, f.y + 1.0, PointerButton::Primary);
+    ui.pointer_move(w, f.x + 5.0, f.y + 5.0);
+    assert_eq!(ui.pointer_capture(), None);
+    ui.pointer_move(w, f.x + 9.0, f.y + 9.0);
+    ui.pointer_up(w, f.x + 9.0, f.y + 9.0, PointerButton::Primary);
+    assert_eq!(
+        phases(&events),
+        [PointerPhase::Down, PointerPhase::Move, PointerPhase::Cancel]
+    );
+    assert_eq!(clicks.get_untracked(), 0);
+}
+
 #[test]
 fn destroying_the_capturing_widget_ends_the_capture_silently() {
     let events: Pointer = Rc::default();
