@@ -13,7 +13,9 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, Mutation, WidgetId, WidgetKind};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+use aluminium_core::AccessibilityAction as Action;
 
+use super::asked::What;
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::{search_id, W};
@@ -37,6 +39,15 @@ pub(super) fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize 
     // SAFETY: a message to a live window of this thread; what it points at
     // outlives the call.
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))) }.0
+}
+
+/// The message that `hwnd` is asked for `what` comes to it. It was accepted
+/// just now, as if nothing had been in the way.
+pub(super) fn asked(driver: &Win32TestDriver, hwnd: HWND, what: What) {
+    let shared = &driver.session().shared;
+    let id = super::asked::widget_at(shared, hwnd).expect("a widget");
+    let number = super::asked::accept(shared, id, what);
+    send(hwnd, super::window::asked_message(), number, 0);
 }
 
 pub(super) fn send_text(hwnd: HWND, msg: u32, wparam: usize, text: &str) -> isize {
@@ -482,13 +493,10 @@ fn drawn_controls_refuse_assistive_technology() {
     };
     let set = move |_: &mut Win32TestDriver| volume.get_untracked().to_string();
     under.refused("a range", value, set);
-    // As the provider sends it, by another program.
+    // By the message alone: asked for in time, or never.
     // SAFETY: a plain property of a live object.
     let rail = unsafe { element(root, Some("Volume")).CurrentNativeWindowHandle() }.unwrap();
-    let message = move |_: &mut Win32TestDriver| {
-        let msg = super::window::set_value_message();
-        send(rail, msg, 3.0f64.to_bits() as usize, 0);
-    };
+    let message = move |driver: &mut Win32TestDriver| asked(driver, rail, What::Value(3.0));
     under.refused("a range by its message", message, set);
     let answered = answers.clone();
     let select = move |_: &mut Win32TestDriver| {
@@ -541,17 +549,12 @@ fn a_composed_list_keeps_its_selection() {
     }
     let disabled = Some(UIA_E_ELEMENTNOTENABLED);
     assert_eq!(*answers.borrow(), [disabled, None, disabled, None]);
-    // As the provider sends them, by another program.
+    // By the message alone.
     let two = element(root, Some("Row 2"));
     // SAFETY: a plain property of a live object.
     let two = unsafe { two.CurrentNativeWindowHandle() }.unwrap();
-    for message in [
-        super::window::action_message(),
-        super::window::invoke_message(),
-    ] {
-        let act = move |_: &mut Win32TestDriver| {
-            send(two, message, 0, 0);
-        };
+    for action in [Action::Select, Action::Press] {
+        let act = move |driver: &mut Win32TestDriver| asked(driver, two, What::Action(action));
         under.refused("its message", act, shown);
     }
 }

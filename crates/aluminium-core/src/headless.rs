@@ -271,8 +271,8 @@ impl FakeWidget {
     /// Whether this is a presentational surface: an explicit
     /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
     /// value, help or test identifier) and nothing the user can do with it (not
-    /// clickable, focusable or reporting pointer events). Assistive
-    /// technology skips it and sees its content in its place.
+    /// clickable, focusable, reporting pointer events or offering an
+    /// accessible action). Assistive technology skips it and sees its content in its place.
     pub fn is_presentational(&self) -> bool {
         self.kind == WidgetKind::Surface
             && self.a11y_role == Some(AccessibilityRole::Group)
@@ -283,6 +283,7 @@ impl FakeWidget {
             && !self.clickable
             && !self.focusable
             && self.pointer_events.is_empty()
+            && self.wave6.actions.is_empty()
     }
 
     /// Whether the user operates this widget: an interactive role, or a

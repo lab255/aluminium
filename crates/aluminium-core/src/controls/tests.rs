@@ -1465,6 +1465,25 @@ fn a_group_with_accessibility_metadata_is_not_presentational() {
     assert!(tree.contains("\n  text \"chrome\""), "{tree}");
 }
 
+/// Nor is a group that assistive technology may do something with: it could
+/// not be found there to do it.
+#[test]
+fn a_group_with_accessible_actions_is_not_presentational() {
+    use crate::view::Surface;
+    use crate::AccessibilityActions as Actions;
+    for (actions, there) in [(Actions::PRESS, true), (Actions::NONE, false)] {
+        let ui = ui(move || {
+            Surface::new()
+                .a11y_role(AccessibilityRole::Group)
+                .a11y_actions(move || actions, |_| {})
+                .child(Text::new("inside"))
+                .into()
+        });
+        let tree = ui.a11y_tree();
+        assert_eq!(tree.contains("  group"), there, "{actions:?}: {tree}");
+    }
+}
+
 // ---- Review round 2 ----
 
 /// An unbound search field's query lives as long as its editor: a rebuild

@@ -21,6 +21,7 @@ use crate::controls::Model;
 use crate::protocol::{
     AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize, Icon,
     Key, Modifiers, PointerButton, PointerEvent, PointerPhase, Prop, RowActivation, Truncation,
+    WidgetId,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::rows::click;
@@ -1244,16 +1245,15 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// Assistive technology asked for `action` on the row `key`, which offers
     /// it now: it is there and enabled, or the core would not have handed
     /// this on. Selecting leaves the keyboard focus where it is, as in a
-    /// native table; a press is a click that activates, focus included.
-    fn assist(&self, key: &K, action: AccessibilityAction) {
+    /// native table; a press is a click that activates, focus included: like
+    /// that it does nothing before the list has the focus, and what loses it
+    /// was heard.
+    fn assist(&self, key: &K, action: AccessibilityAction, row: WidgetId) {
         match action {
             AccessibilityAction::Press => {
-                self.focus.focus();
-                match self.mode() {
-                    SelectionMode::None => self.cursor.set(Some(key.clone())),
-                    _ => self.select_only(key),
+                if !crate::runtime::press_after_focus(row, &self.focus) {
+                    self.assistive_press(key);
                 }
-                self.activate(vec![key.clone()]);
             }
             AccessibilityAction::Select => self.select_only(key),
             AccessibilityAction::AddToSelection if !self.is_selected_now(key) => self.toggle(key),
@@ -1262,6 +1262,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
             _ => {}
         }
+    }
+
+    fn assistive_press(&self, key: &K) {
+        match self.mode() {
+            SelectionMode::None => self.cursor.set(Some(key.clone())),
+            _ => self.select_only(key),
+        }
+        self.activate(vec![key.clone()]);
     }
 
     /// The press before is over, or was taken away with no release: it is no
@@ -2927,8 +2935,12 @@ fn assistive<K: Eq + Hash + Clone + 'static>(
     let (acting, key) = (state.clone(), key.clone());
     let el = surface.el_mut();
     el.handlers.hear_assistive(move |asked| match asked {
-        Assistive::Act(action) => {
-            acting.assist(&key, action);
+        Assistive::Act(action, row) => {
+            acting.assist(&key, action, row);
+            true
+        }
+        Assistive::Press => {
+            acting.assistive_press(&key);
             true
         }
         _ => false,

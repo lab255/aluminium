@@ -2455,7 +2455,7 @@ rest and paint only a focus border. The core sets it once, when the
 chrome is built, and before the editor is created, so a backend that
 decides the frame at creation (Win32) can read it from its own record
 of the parent. The chrome is presentational (an unnamed group with no
-behaviour). A native editor in any other surface (a dialog panel, a
+behaviour or accessible action). A native editor in any other surface (a dialog panel, a
 card, a group) keeps its frame.
 
 **Borderless text.** `Prop::Borderless(true)` on a `TextInput`,
@@ -3152,15 +3152,34 @@ selected is the app's next `AccessibilitySelected`. It needs the
   `on_activate`, no press; no selection, no select. A disabled row has none.
   Bits and actions a peer does not know are ignored, and never read as a press.
 * **A press runs as a click does**, the focus included, since it may open
-  something. Where the surface is clickable too, an offered press is the action
+  something. As a click has a press and a release, it has two turns: the first
+  asks for the focus; the row is selected and activated in a later one, once
+  what lost the focus has told what it had not told yet (a field commits its
+  value) and the app has answered that. Then all is asked again, and a dialog
+  that came in between ends the press, gone again or not. What is asked for
+  meanwhile comes after it. With the focus in the list already there is one
+  turn. The core does this for its drawn lists; the backend sends the event at
+  once. Where the surface is clickable too, an offered press is the action
   and not `Clicked`; where it is not offered, a press is `Clicked` as before.
 * **Selecting leaves the keyboard focus where it is**, as the native table of
   each system does. In UI Automation, `SetFocus` is a call of its own.
-* **Refused, with no event:** a disabled surface, and one behind a dialog or a
-  blocking alert.
+* **While the pointer holds a press in the window, a press does nothing:** the
+  first input has it, as with two pointers. The core knows of the presses that
+  are reported to it. Selecting still works.
+* **Refused, with no event:** a disabled surface, one that does not show, and
+  one behind a dialog or a blocking alert.
 * **A late action** is checked by the core again: what the surface offers no
-  more does nothing. A row's widget id is never used for another row, and the
-  list's handler is told the key of the row that was asked.
+  more, or what does not show any more, does nothing. A row's widget id is never
+  used for another row, and the list's handler is told the key of the row that
+  was asked.
+* **A backend that does not send it at once** (Win32 posts it to the surface's
+  window) keeps what it accepted, for which widget, and when: the action or the
+  plain click. A press withdrawn meanwhile is nothing, never a click; another
+  widget with the same window gets nothing; and a dialog that came since ends
+  it, gone again or not. What is offered is always sent, whatever the surface
+  shows: an earlier request may be on its way still.
+* **It is interaction:** an unnamed group that offers something is not
+  presentational, and stays in the accessibility tree.
 * **AppKit:** `accessibilityPerformPress`, and `AXSelected`, which can be set
   while a selection is offered. The attribute is of that row alone: with
   `EXTEND` setting it adds the row and clearing it takes the row away; without,
@@ -3168,7 +3187,10 @@ selected is the app's next `AccessibilitySelected`. It needs the
   one alone in a list of several in one step.
 * **Win32:** `Invoke` and `SelectionItem`. `AddToSelection` and
   `RemoveFromSelection` without `EXTEND` are `UIA_E_INVALIDOPERATION`, unless
-  the row is so already; what is refused is `UIA_E_ELEMENTNOTENABLED`. A
+  the row is so already, and so is `Invoke` where there is nothing to press any
+  more; what is refused is `UIA_E_ELEMENTNOTENABLED`. A pattern a client kept is
+  asked again at each use: with the surface gone, or a role this does not
+  serve, it is `UIA_E_ELEMENTNOTAVAILABLE`. A
   changed `AccessibilitySelected` raises the `SelectionItem` events. This holds
   for the roles `Group`, `Button` and `ListItem`, and none; another role keeps
   its control's own patterns, and its press is the MSAA default action.

@@ -204,14 +204,6 @@ pub(super) fn handle_surface_message(
     if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
         return Some(result);
     }
-    let clickable = || {
-        let st = shared.state.borrow();
-        st.content
-            .widget_ids
-            .get(&key(hwnd))
-            .and_then(|id| st.content.widgets.get(&id.0))
-            .is_some_and(|w| w.clickable)
-    };
     if msg == WM_GETOBJECT {
         if let Some(result) = super::uia_choice::get_object(shared, hwnd, wparam, lparam) {
             return Some(result);
@@ -232,34 +224,8 @@ pub(super) fn handle_surface_message(
     if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
     }
-    if msg == super::window::set_value_message() {
-        // A range surface's UIA SetValue (`uia_provider.rs`).
-        if may_change(shared, hwnd) {
-            super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
-        }
-        return Some(LRESULT(0));
-    }
-    if msg == super::window::action_message() {
-        super::uia_actions::act(shared, hwnd, Some(wparam.0));
-        return Some(LRESULT(0));
-    }
-    // A press it offers is that action, and no click.
-    if msg == super::window::invoke_message() && super::uia_actions::act(shared, hwnd, None) {
-        return Some(LRESULT(0));
-    }
-    if msg == super::window::invoke_message() {
-        // The default action of a clickable surface's accessible object
-        // (UIA Invoke): one Clicked, if it can still be pressed.
-        let id = shared
-            .state
-            .borrow()
-            .content
-            .widget_ids
-            .get(&key(hwnd))
-            .copied();
-        if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
-            shared.shell.deliver_now(Event::Clicked { id });
-        }
+    if msg == super::window::asked_message() {
+        super::asked::arrived(shared, hwnd, wparam.0);
         return Some(LRESULT(0));
     }
     match msg {

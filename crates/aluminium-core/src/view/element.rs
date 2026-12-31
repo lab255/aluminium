@@ -126,8 +126,14 @@ pub(crate) struct Handlers {
 pub(crate) enum Assistive {
     /// Set the value of its `AccessibilityRange`.
     Adjust(f64),
-    /// Do one of its `AccessibilityActions`.
-    Act(crate::protocol::AccessibilityAction),
+    /// Do one of its `AccessibilityActions`. The surface itself, for a press
+    /// that waits for the focus (`runtime::press_after_focus`).
+    Act(
+        crate::protocol::AccessibilityAction,
+        crate::protocol::WidgetId,
+    ),
+    /// That press, now that the focus is there.
+    Press,
 }
 
 impl Handlers {

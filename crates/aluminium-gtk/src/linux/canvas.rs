@@ -952,6 +952,11 @@ impl Canvas {
         }
     }
 
+    /// Whether assistive technology may do anything with it that way.
+    pub(crate) fn offers_actions(&self) -> bool {
+        !self.imp().actions.get().is_empty()
+    }
+
     fn sync_press_action(&self) {
         let offered = self.imp().actions.get().offers(AccessibilityAction::Press);
         let clicked = self.imp().on_press.borrow().is_some();

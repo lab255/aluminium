@@ -142,10 +142,13 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
             Prop::AccessibilitySelected(on) => {
                 chosen = std::mem::replace(&mut a.selected, on) != on
             }
-            // Read when it is asked for (`uia_actions.rs`).
+            // Read when it is asked for (`uia_actions.rs`), but one that
+            // offers something is not presentational.
             Prop::AccessibilityActions(actions) => {
-                a.actions = actions;
-                return;
+                let was = std::mem::replace(&mut a.actions, actions);
+                if was.is_empty() == actions.is_empty() {
+                    return;
+                }
             }
             Prop::AccessibilityRequired(on) => a.required = on,
             Prop::Enabled(on) => a.themed.enabled = on,
@@ -369,10 +372,11 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
         && !w.clickable
         && !w.focusable
         && w.pointer_mask.is_empty()
+        && w.a11y.actions.is_empty()
 }
 
 /// Re-annotate widget `id` from its stored props (also after `Clickable`,
-/// `Focusable` or `PointerEvents` changes, which decide a surface's
+/// `Focusable`, `PointerEvents` or `AccessibilityActions` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {

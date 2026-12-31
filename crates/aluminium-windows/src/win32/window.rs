@@ -182,7 +182,7 @@ pub(super) fn refuse_untold(
             // Nonzero: the arrows' control does not move.
             Some((code == UDN_DELTAPOS).then_some(LRESULT(1)))
         }
-        _ if [set_value_message(), invoke_message(), action_message()].contains(&msg) => done,
+        _ if msg == asked_message() => done,
         _ => None,
     }
 }
@@ -250,42 +250,13 @@ pub(super) fn still_so(hwnd: HWND, msg: u32) -> bool {
     }
 }
 
-/// The message a range provider posts to its slider's window to set its
-/// value (`WPARAM`: the value's `f64` bits).
-pub(super) fn set_value_message() -> u32 {
+/// The private message that a surface is asked for something by assistive
+/// technology; `asked.rs` says what its `WPARAM` is.
+pub(super) fn asked_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     *ID.get_or_init(|| {
         // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.RangeSetValue")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
-/// The private message UI Automation's `SelectionItem` posts to a surface;
-/// `uia_actions.rs` says what its `WPARAM` is.
-pub(super) fn action_message() -> u32 {
-    static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceAction")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
-/// The private message a pressed surface posts to itself.
-pub(super) fn invoke_message() -> u32 {
-    static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceInvoke")) };
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceAsked")) };
         if id == 0 {
             WM_NULL
         } else {

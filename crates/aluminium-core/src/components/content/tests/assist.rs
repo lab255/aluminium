@@ -8,15 +8,15 @@ use crate::components::content::{
 use crate::headless::HeadlessUi;
 use crate::protocol::{
     AccessibilityAction as Action, AccessibilityActions as Actions, AccessibilityRange,
-    Capabilities, Event, Prop,
+    Capabilities, Event, Mutation, PointerEvent, PointerPhase, Prop, WidgetId,
 };
 use crate::reactive::{signal, Signal};
 use crate::theme::Theme;
 use crate::view::{
     show_modal_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Surface,
-    Text, View,
+    Text, TextInput, View,
 };
-use crate::{App, Window};
+use crate::{App, FocusHandle, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -354,5 +354,329 @@ fn a_disabled_surface_does_nothing() {
         ui.flush();
         ui.deliver(Event::AccessibilityAction { id, action });
         assert_eq!(heard.get(), times, "{enabled}");
+    }
+}
+
+/// What the app does as a field that lost the focus commits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Commit {
+    Only,
+    /// It opens a dialog.
+    Opens,
+    /// The dialog is gone by the time the list could go on.
+    Flashes,
+    /// The row leaves.
+    Removes,
+    Disables,
+    Hides,
+    /// The list activates no more.
+    Withdraws,
+    /// Another field gets the focus.
+    FocusesOther,
+}
+
+/// A press moves the focus first, so the field that loses it commits and the
+/// app answers that, before anything is selected or activated: the activation
+/// reads the new value. Then all is asked again.
+#[test]
+fn a_press_comes_after_what_loses_the_focus() {
+    use Commit::*;
+    for table in [false, true] {
+        for commit in [
+            Only,
+            Opens,
+            Flashes,
+            Removes,
+            Disables,
+            Hides,
+            Withdraws,
+            FocusesOther,
+        ] {
+            let case = format!("table: {table}, {commit:?}");
+            let (committed, one) = (signal(1), signal(None));
+            let (items, off) = (signal(vec![1u32, 2]), signal(0u32));
+            let (hidden, listens) = (signal(false), signal(true));
+            let log: Rc<RefCell<Vec<(u32, i32)>>> = Rc::default();
+            let (other, activated) = (FocusHandle::new(), log.clone());
+            let app = App::new().window(Window::new("t", move || {
+                let to = other.clone();
+                let lost = move |has: bool| {
+                    if has {
+                        return;
+                    }
+                    committed.set(7);
+                    let over = || Text::new("Over").into();
+                    match commit {
+                        Only => {}
+                        Opens | Flashes => {
+                            SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)))
+                        }
+                        Removes => items.set(vec![1]),
+                        Disables => off.set(2),
+                        Hides => hidden.set(true),
+                        Withdraws => listens.set(false),
+                        FocusesOther => to.focus(),
+                    }
+                };
+                let log = activated.clone();
+                let activate = move |keys: Vec<u32>| {
+                    log.borrow_mut().push((keys[0], committed.get_untracked()));
+                };
+                let now: Rc<dyn Fn() -> bool> = Rc::new(move || listens.get());
+                let list: View = if table {
+                    Table::new(move || items.get(), |n: &u32| *n)
+                        .column(TableColumn::new("n", "N", |n: &u32| {
+                            Cell::text(n.to_string())
+                        }))
+                        .disabled(move |n| *n == off.get())
+                        .selection(one)
+                        .on_activate(activate)
+                        .activates_while(now)
+                        .into()
+                } else {
+                    let row = move |n: &u32| {
+                        let n = *n;
+                        ListRow::new(n.to_string()).disabled(off.get() == n)
+                    };
+                    List::new(move || items.get(), |n| *n, row)
+                        .build_rows(BuildRows::All)
+                        .selection(one)
+                        .on_activate(activate)
+                        .activates_while(now)
+                        .into()
+                };
+                Column::new()
+                    .child(TextInput::new().test_id("field").on_focus(lost))
+                    .child(TextInput::new().focus_handle(&other))
+                    .child(Column::new().child(list).hidden(move || hidden.get()))
+                    .into()
+            }));
+            let capabilities = Capabilities {
+                tables: false,
+                ..crate::headless::headless_capabilities()
+            };
+            let mut ui = HeadlessUi::with_capabilities(app, capabilities);
+            let is =
+                |w: &crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("field");
+            let field = *ui.widgets.iter().find(|(_, w)| is(w)).expect("it").0;
+            ui.focus(field);
+            let id = row_widget(&ui, "2");
+            if commit == Flashes {
+                // Between the two reports, as a backend may have them.
+                let core = ui.core().clone();
+                let action = Action::Press;
+                let list = list_widget(&ui);
+                core.handle_event(Event::AccessibilityAction { id, action });
+                let lost = Event::FocusChanged {
+                    id: field,
+                    focused: false,
+                };
+                core.handle_event(lost);
+                SHOWN.take().expect("it is shown").close();
+                core.flush();
+                let focused = true;
+                core.handle_event(Event::FocusChanged { id: list, focused });
+            } else {
+                ui.perform_accessibility(id, Action::Press).unwrap();
+            }
+            if commit == FocusesOther {
+                assert!(log.borrow().is_empty(), "{case}: the list has no focus");
+                ui.advance_timers(250);
+            }
+            let done = [Only, FocusesOther].contains(&commit);
+            let expected: &[(u32, i32)] = if done { &[(2, 7)] } else { &[] };
+            assert_eq!(*log.borrow(), expected, "{case}");
+            assert_eq!(one.get(), done.then_some(2), "{case}");
+            // It is over: nothing comes of it later.
+            drop(SHOWN.take());
+            ui.advance_timers(1000);
+            assert_eq!(*log.borrow(), expected, "{case}: later");
+        }
+    }
+}
+
+/// The list and its rows, and the core by itself: what it is told, and what
+/// it answers, without a backend that does as it asks at once.
+fn told(
+    ui: &HeadlessUi,
+) -> (
+    crate::runtime::UiCore,
+    WidgetId,
+    impl Fn(&str) -> WidgetId + '_,
+) {
+    (ui.core().clone(), list_widget(ui), |t| row_widget(ui, t))
+}
+
+/// With the focus on the list there is nothing to wait for.
+#[test]
+fn a_press_in_the_focused_list_is_done_at_once() {
+    let (one, log) = (signal(None), Activated::default());
+    let mut ui = rows(
+        false,
+        signal(vec![1, 2]),
+        Selection::Single(one),
+        Some(log.clone()),
+    );
+    let list = list_widget(&ui);
+    ui.focus(list);
+    let (core, _, row) = told(&ui);
+    let action = Action::Press;
+    let sent = core.handle_event(Event::AccessibilityAction {
+        id: row("2"),
+        action,
+    });
+    assert_eq!(*log.borrow(), [[2]]);
+    let asks = |m: &Mutation| matches!(m, Mutation::Focus { .. } | Mutation::StartTimer { .. });
+    assert!(!sent.iter().any(asks), "{sent:?}");
+}
+
+/// What is asked for while a press waits for the focus comes after it, in
+/// order; a second press goes on at once then.
+#[test]
+fn what_follows_a_press_waits_for_it() {
+    let (one, log) = (signal(None), Activated::default());
+    let ui = rows(
+        false,
+        signal(vec![1, 2, 4]),
+        Selection::Single(one),
+        Some(log.clone()),
+    );
+    let (core, list, row) = told(&ui);
+    let ask = |title, action| {
+        let id = row(title);
+        core.handle_event(Event::AccessibilityAction { id, action })
+    };
+    let sent = ask("1", Action::Press);
+    assert!(sent.contains(&Mutation::Focus { id: list }), "{sent:?}");
+    ask("2", Action::Press);
+    ask("4", Action::Select);
+    assert_eq!((one.get(), log.borrow().len()), (None, 0));
+    let (id, focused) = (list, true);
+    let sent = core.handle_event(Event::FocusChanged { id, focused });
+    assert_eq!(
+        (one.get(), &*log.borrow()),
+        (Some(4), &vec![vec![1], vec![2]])
+    );
+    let stops = |m: &Mutation| matches!(m, Mutation::StopTimer { .. });
+    assert!(sent.iter().any(stops), "{sent:?}");
+}
+
+/// A dialog that comes meanwhile ends what waits, though it is gone again as
+/// the focus comes.
+#[test]
+fn a_dialog_ends_what_waits_for_a_press() {
+    for comes in [false, true] {
+        let (one, log) = (signal(None), Activated::default());
+        let activated = log.clone();
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            let open = Button::new("Open").on_click(|| {
+                let over = || Text::new("Over").into();
+                SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+            });
+            let log = activated.clone();
+            let row = |n: &u32| ListRow::new(n.to_string());
+            let list = List::new(|| vec![1u32, 2], |n| *n, row)
+                .build_rows(BuildRows::All)
+                .selection(one)
+                .on_activate(move |keys| log.borrow_mut().push(keys));
+            Column::new().child(open).child(list).into()
+        })));
+        let (core, list, row) = told(&ui);
+        for (title, action) in [("1", Action::Press), ("2", Action::Select)] {
+            let id = row(title);
+            core.handle_event(Event::AccessibilityAction { id, action });
+        }
+        if comes {
+            let id = ui.only(crate::protocol::WidgetKind::Button);
+            core.handle_event(Event::Clicked { id });
+            SHOWN.take().expect("it is shown").close();
+            core.flush();
+        }
+        let (id, focused) = (list, true);
+        core.handle_event(Event::FocusChanged { id, focused });
+        let expected = if comes { (None, 0) } else { (Some(2), 1) };
+        assert_eq!((one.get(), log.borrow().len()), expected, "{comes}");
+    }
+}
+
+/// While the pointer holds a press in the window it is the only one: an
+/// assistive press does nothing, on any row. Selecting is no press.
+#[test]
+fn a_press_does_nothing_while_the_pointer_holds_one() {
+    let (one, log) = (signal(None), Activated::default());
+    let ui = rows(
+        false,
+        signal(vec![1, 2]),
+        Selection::Single(one),
+        Some(log.clone()),
+    );
+    let (core, list, row) = told(&ui);
+    let (id, focused) = (list, true);
+    core.handle_event(Event::FocusChanged { id, focused });
+    let ask = |title, action| {
+        let id = row(title);
+        core.handle_event(Event::AccessibilityAction { id, action });
+    };
+    let at = |title, phase| {
+        let event = PointerEvent::new(row(title), phase, 5.0, 5.0);
+        let event = event.button(Some(crate::protocol::PointerButton::Primary));
+        core.handle_event(Event::Pointer(event.click_count(1)));
+    };
+    for ends in [PointerPhase::Up, PointerPhase::Cancel] {
+        log.borrow_mut().clear();
+        at("1", PointerPhase::Down);
+        assert_eq!(one.get(), Some(1));
+        for title in ["1", "2"] {
+            ask(title, Action::Press);
+            assert_eq!((one.get(), log.borrow().len()), (Some(1), 0), "{title}");
+        }
+        ask("2", Action::Select);
+        assert_eq!(one.get(), Some(2), "selecting still works");
+        at("1", ends);
+        ask("2", Action::Press);
+        assert_eq!(*log.borrow(), [[2]], "after {ends:?}");
+    }
+}
+
+/// A press held on what is gone since holds nothing.
+#[test]
+fn a_press_on_what_is_gone_is_over() {
+    let (items, log) = (signal(vec![1, 2]), Activated::default());
+    let ui = rows(false, items, Selection::None, Some(log.clone()));
+    let (core, list, row) = told(&ui);
+    let (gone, id) = (row("2"), row("1"));
+    core.handle_event(Event::FocusChanged {
+        id: list,
+        focused: true,
+    });
+    let down = PointerEvent::new(gone, PointerPhase::Down, 5.0, 5.0);
+    core.handle_event(Event::Pointer(down));
+    items.set(vec![1]);
+    core.flush();
+    let action = Action::Press;
+    core.handle_event(Event::AccessibilityAction { id, action });
+    assert_eq!(*log.borrow(), [[1]]);
+}
+
+/// Hidden with what it is in, a row does nothing, also for a backend that
+/// still asks.
+#[test]
+fn a_hidden_row_does_nothing() {
+    let (hidden, one) = (signal(false), signal(None));
+    let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        let row = |n: &u32| ListRow::new(n.to_string());
+        let list = List::new(|| vec![1u32, 2], |n| *n, row).build_rows(BuildRows::All);
+        let around = Column::new().child(list.selection(one));
+        Column::new()
+            .child(around.hidden(move || hidden.get()))
+            .into()
+    })));
+    let (core, _, row) = told(&ui);
+    let (id, action) = (row("2"), Action::Select);
+    for (off, then) in [(true, None), (false, Some(2))] {
+        hidden.set(off);
+        core.flush();
+        core.handle_event(Event::AccessibilityAction { id, action });
+        assert_eq!(one.get(), then, "hidden: {off}");
     }
 }

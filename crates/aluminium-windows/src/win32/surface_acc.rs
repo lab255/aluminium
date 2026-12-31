@@ -12,8 +12,8 @@
 //! Automation offers no Invoke pattern for it. For a clickable surface the
 //! window answers `WM_GETOBJECT` with this wrapper instead: every property
 //! comes from the standard object (and the annotations in `a11y.rs` still
-//! apply on top), and the default action "Press" posts
-//! [`invoke_message`] to the window, which reports one `Clicked`. UI
+//! apply on top), and the default action "Press" asks the window for one
+//! `Clicked`, or for the press the surface offers (`asked.rs`). UI
 //! Automation's MSAA proxy turns a push button with a default action into
 //! the Invoke pattern, so `IInvokeProvider::Invoke` reaches the same path.
 //! The action is posted, not run, because Invoke must return before the
@@ -32,7 +32,6 @@ use aluminium_core::protocol::{AccessibilityAction, Mutation, Prop, WidgetId, Wi
 use super::state::WidgetData;
 use super::text::get_window_text;
 use super::util::key;
-use super::window::invoke_message;
 use super::Win32Content;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
@@ -46,8 +45,8 @@ use windows::Win32::UI::Accessibility::{
     LresultFromObject, NotifyWinEvent, UiaClientsAreListening,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, GetWindowLongW, PostMessageW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE,
-    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
+    GetWindow, GetWindowLongW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE, GW_CHILD,
+    GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
 };
 
 /// Whether surface `hwnd` answers with an object of its own: it can be
@@ -448,15 +447,11 @@ impl IAccessible_Impl for DrawnControl_Impl {
             // SAFETY: as above.
             return unsafe { self.inner.accDoDefaultAction(varchild) };
         }
-        // SAFETY: posting to the surface's window (a stale handle fails).
-        unsafe {
-            PostMessageW(
-                Some(HWND(self.hwnd as *mut _)),
-                invoke_message(),
-                WPARAM(0),
-                LPARAM(0),
-            )
-        }
+        let hwnd = self.hwnd;
+        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
+            super::asked::press(shared, HWND(hwnd as *mut _))
+        })
+        .ok_or_else(super::uia_provider::gone)?
     }
     fn put_accName(&self, varchild: &VARIANT, szname: &BSTR) -> windows::core::Result<()> {
         unsafe { self.inner.put_accName(varchild, szname) }

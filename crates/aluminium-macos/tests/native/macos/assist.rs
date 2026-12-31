@@ -3,10 +3,13 @@
 //! set.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 use aluminium_core::components::content::{BuildRows, List, ListRow, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::AccessibilityRole;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
@@ -38,6 +41,14 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("assist::what_is_behind_refuses", what_is_behind_refuses),
     ("assist::what_is_offered_follows", what_is_offered_follows),
+    (
+        "assist::a_press_comes_after_the_commit",
+        a_press_comes_after_the_commit,
+    ),
+    (
+        "assist::a_group_that_offers_is_an_element",
+        a_group_that_offers_is_an_element,
+    ),
 ];
 
 thread_local! {
@@ -246,4 +257,71 @@ fn what_is_offered_follows() {
         driver.perform_accessibility(id, Action::Press).unwrap();
         assert_eq!(HEARD.take(), [heard], "{actions:?}");
     }
+}
+
+/// A field commits what was typed as it loses the focus, and the app may
+/// answer that with a dialog: a press of a row comes after both.
+fn a_press_comes_after_the_commit() {
+    for opens in [false, true] {
+        let value = signal(1.0);
+        let read: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let reads = read.clone();
+        let mut driver = boot(move || {
+            let field = NumberInput::new(0.0, 100.0)
+                .value(move || value.get())
+                .on_change(move |to| {
+                    value.set(to);
+                    let over = || Text::new("Over").into();
+                    if opens {
+                        SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+                    }
+                });
+            let reads = reads.clone();
+            let list = rows(move |list| {
+                let reads = reads.clone();
+                list.on_activate(move |_| reads.borrow_mut().push(value.get_untracked()))
+            });
+            Column::new().child(field).child(list).into()
+        });
+        let window = make_key(&mut driver, WindowId(1));
+        let field = driver.input_view(only(&driver, WidgetKind::NumberInput));
+        // (That selects what it holds.)
+        window.makeFirstResponder(Some(&field.expect("its field")));
+        super::focus::press(&mut driver, &window, "7", 26, super::focus::PLAIN);
+        assert_eq!(value.get_untracked(), 1.0, "it is typed, not committed");
+        assert!(view(&driver, "Row 1").accessibilityPerformPress());
+        driver.run_for(Duration::from_millis(500));
+        assert_eq!(value.get_untracked(), 7.0, "a dialog: {opens}");
+        let expected: &[f64] = if opens { &[] } else { &[7.0] };
+        assert_eq!(*read.borrow(), expected, "a dialog: {opens}");
+        assert_eq!(SHOWN.take().is_some(), opens);
+    }
+}
+
+/// A group that only offers an action is something: its text does not stand in
+/// its place.
+fn a_group_that_offers_is_an_element() {
+    let driver = boot(|| {
+        let group = |actions, inside: &str| {
+            Surface::new()
+                .a11y_role(AccessibilityRole::Group)
+                .a11y_actions(move || actions, |_| {})
+                .child(Text::new(inside.to_string()))
+        };
+        let offers = group(Actions::PRESS, "offers");
+        Column::new()
+            .child(offers)
+            .child(group(Actions::NONE, "nothing"))
+            .into()
+    });
+    let surface = |id: &WidgetId| {
+        let shown = driver.snapshot(*id);
+        shown.is_some_and(|s| s.kind == WidgetKind::Surface)
+    };
+    let surfaces = driver.widget_ids().into_iter().filter(surface);
+    let there: Vec<bool> = surfaces
+        .map(|id| driver.view(id).expect("its view").isAccessibilityElement())
+        .collect();
+    assert_eq!(there, [true, false], "{}", driver.a11y_tree());
+    assert_eq!(driver.a11y_tree().matches("  group").count(), 1);
 }

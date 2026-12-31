@@ -5,11 +5,14 @@ use crate::harness::{self, Case};
 use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::Event;
+use aluminium_core::protocol::{AccessibilityRole, Event, WidgetKind};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
-use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions, WidgetId};
+use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
+use aluminium_core::{WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
+use gtk4::prelude::*;
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub const CASES: &[Case] = &[
@@ -23,6 +26,14 @@ pub const CASES: &[Case] = &[
     ),
     ("assist_what_is_behind_refuses", what_is_behind_refuses),
     ("assist_what_is_offered_follows", what_is_offered_follows),
+    (
+        "assist_a_press_comes_after_the_commit",
+        a_press_comes_after_the_commit,
+    ),
+    (
+        "assist_a_group_that_offers_is_not_left_out",
+        a_group_that_offers_is_not_left_out,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -98,7 +109,7 @@ fn a_row_is_selected_and_pressed() {
     }
     let mut d = boot(|| {
         let (selected, heard) = (signal(None), signal(0));
-        let list = rows(move |list| activates(list.selection(selected)));
+        let list = rows(move |list| activates(list.selection(selected).label("list")));
         let said = Text::dynamic(move || format!("{:?}, {}", selected.get(), heard.get()));
         let field = TextInput::new().a11y_label("Field");
         Column::new().child(field).child(said).child(list).into()
@@ -117,7 +128,9 @@ fn a_row_is_selected_and_pressed() {
     d.pump(SETTLE);
     assert!(find(&d, "Some(1), 0").is_some(), "it is selected");
     assert_eq!(ACTIVATED.take(), [[1]]);
-    assert_ne!(d.focused(), Some(field), "the list has the focus");
+    let focused = d.focused().expect("something has the focus");
+    let label = d.snapshot(focused).and_then(|s| s.a11y_label);
+    assert_eq!(label.as_deref(), Some("list"), "the list has it");
 }
 
 /// Behind a dialog a row does nothing, and it does again once that has gone.
@@ -199,4 +212,77 @@ fn what_is_offered_follows() {
         let all: Vec<_> = d.events().into_iter().filter_map(of_it).collect();
         assert_eq!(all, [heard], "{actions:?}");
     }
+}
+
+/// A field commits what was typed as it loses the focus, and the app may
+/// answer that with a dialog: a press of a row comes after both.
+fn a_press_comes_after_the_commit() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    for opens in [false, true] {
+        let value = signal(1.0);
+        let read: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let reads = read.clone();
+        let mut d = boot(move || {
+            let field = NumberInput::new(0.0, 10.0)
+                .value(move || value.get())
+                .on_change(move |to| {
+                    value.set(to);
+                    let over = || Text::new("Over").into();
+                    if opens {
+                        SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+                    }
+                });
+            let reads = reads.clone();
+            let list = rows(move |list| {
+                let reads = reads.clone();
+                list.on_activate(move |_| reads.borrow_mut().push(value.get_untracked()))
+            });
+            Column::new().child(field).child(list).into()
+        });
+        let mut all = d.widgets().into_iter();
+        let field = all.find(|(_, k)| *k == WidgetKind::NumberInput).unwrap().0;
+        d.perform(field, NativeAction::Focus);
+        d.pump(SETTLE);
+        let spin = d.native_widget(field).expect("its widget");
+        let spin = super::behind::find(&spin, &|w| w.is::<gtk4::SpinButton>());
+        let spin = spin.and_then(|w| w.downcast::<gtk4::SpinButton>().ok());
+        spin.expect("a spin button").select_region(0, -1);
+        d.type_text(WindowId(1), "7");
+        d.pump(SETTLE);
+        assert_eq!(value.get_untracked(), 1.0, "it is typed, not committed");
+        d.perform_accessibility(named(&d, "Row 1"), Action::Press)
+            .unwrap();
+        d.pump(Duration::from_millis(500));
+        assert_eq!(value.get_untracked(), 7.0, "a dialog: {opens}");
+        let expected: &[f64] = if opens { &[] } else { &[7.0] };
+        assert_eq!(*read.borrow(), expected, "a dialog: {opens}");
+        assert_eq!(SHOWN.take().is_some(), opens);
+    }
+}
+
+/// A group that only offers an action is something: its text does not stand in
+/// its place.
+fn a_group_that_offers_is_not_left_out() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let d = boot(|| {
+        let group = |actions, inside: &str| {
+            Surface::new()
+                .a11y_role(AccessibilityRole::Group)
+                .a11y_actions(move || actions, |_| {})
+                .child(Text::new(inside.to_string()))
+        };
+        let offers = group(Actions::PRESS, "offers");
+        Column::new()
+            .child(offers)
+            .child(group(Actions::NONE, "nothing"))
+            .into()
+    });
+    let tree = d.a11y_tree().expect("AT-SPI");
+    assert_eq!(tree.matches("  group").count(), 1, "{tree}");
+    let offers = tree.find("offers").expect("its text");
+    assert!(tree.find("  group").expect("the group") < offers, "{tree}");
 }

@@ -8,15 +8,20 @@ use std::time::Duration;
 use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetKind};
+use aluminium_core::protocol::{
+    AccessibilityRole, Event, Key, Modifiers, Mutation, Prop, WidgetId, WidgetKind,
+};
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
 
+use super::asked::What;
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::W;
-use super::tests_refused_changes::{element, send};
+use super::tests_midway::{midway, Answer};
+use super::tests_refused_changes::{asked, element, pattern, send};
+use super::uia_actions::{provider, provider_of, RAISED};
 
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::*;
@@ -115,7 +120,12 @@ fn a_row_is_selected_and_pressed() {
     driver.pump(SETTLE);
     assert_eq!(selected.get_untracked(), Some(1));
     assert_eq!(ACTIVATED.take(), [[1]]);
-    assert_ne!(driver.focused(), Some(field), "the list has the focus");
+    let focused = driver.focused().expect("something has the focus");
+    let role = {
+        let st = driver.session().shared.state.borrow();
+        st.content.widgets[&focused.0].a11y.role
+    };
+    assert_eq!(role, Some(AccessibilityRole::List), "the list has it");
 }
 
 #[test]
@@ -223,17 +233,240 @@ fn what_is_offered_follows() {
     // SAFETY: as above.
     let refused = refusal(unsafe { its.Select() });
     assert_eq!(refused, Some(UIA_E_INVALIDOPERATION));
-    // What was posted while it was offered arrives.
-    let posted = || send(hwnd, super::window::action_message(), 0, 0);
-    posted();
+    // By the time the message comes, too.
+    let select = What::Action(Action::Select);
+    asked(&driver, hwnd, select);
     assert_eq!(heard(&mut driver), []);
     offer(&mut driver, Actions::SELECT);
-    posted();
+    asked(&driver, hwnd, select);
     let action = Action::Select;
     assert_eq!(
         heard(&mut driver),
         [Event::AccessibilityAction { id, action }]
     );
+}
+
+/// The surface of `role` that offers `actions`, alone in its window.
+fn own(role: Option<AccessibilityRole>, clickable: bool, actions: Actions) -> Win32TestDriver {
+    boot(move || {
+        let mut own = Surface::new().height(40.0).focusable(true);
+        if let Some(role) = role {
+            own = own.a11y_role(role);
+        }
+        if clickable {
+            own = own.on_click(|| {});
+        }
+        own.a11y_label("Own")
+            .a11y_help("What it is")
+            .test_id("own")
+            .a11y_required(true)
+            .a11y_actions(move || actions, |_| {})
+            .into()
+    })
+}
+
+/// The provider stands for the window's proxy, so it says what that would.
+#[test]
+fn a_surface_that_offers_says_what_it_is() {
+    let _serial = serial();
+    use AccessibilityRole::{Button, Group};
+    for (role, clickable, kind) in [
+        (None, false, UIA_GroupControlTypeId),
+        (None, true, UIA_ButtonControlTypeId),
+        (Some(Group), true, UIA_GroupControlTypeId),
+        (Some(Button), false, UIA_ButtonControlTypeId),
+    ] {
+        let mut driver = own(role, clickable, Actions::PRESS | Actions::SELECT);
+        let id = nth(&driver, WidgetKind::Surface, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        let what = format!("{role:?}, clickable: {clickable}");
+        let its = element(hwnd, None);
+        // SAFETY: plain calls on live objects (here and below).
+        unsafe {
+            assert_eq!(its.CurrentControlType(), Ok(kind), "{what}");
+            assert_eq!(its.CurrentName().unwrap().to_string(), "Own", "{what}");
+            let help = its.CurrentHelpText().unwrap().to_string();
+            assert_eq!(help, "What it is", "{what}");
+            assert_eq!(its.CurrentAutomationId().unwrap().to_string(), "own");
+            assert!(its.CurrentIsRequiredForForm().unwrap().as_bool(), "{what}");
+            assert!(its.CurrentIsEnabled().unwrap().as_bool(), "{what}");
+            let focusable = its.CurrentIsKeyboardFocusable().unwrap();
+            assert!(focusable.as_bool(), "{what}");
+            assert!(its.CurrentIsControlElement().unwrap().as_bool(), "{what}");
+            assert!(its.CurrentIsContentElement().unwrap().as_bool(), "{what}");
+        }
+        // It is selected while it offers no selection: it says so, and is
+        // not selected or taken away.
+        let offers =
+            |on| Prop::AccessibilityActions(if on { Actions::SELECT } else { Actions::PRESS });
+        let set = |driver: &mut Win32TestDriver, prop| {
+            self::set(driver, id, prop);
+            driver.pump(SETTLE);
+            driver.take_events();
+        };
+        set(&mut driver, offers(false));
+        set(&mut driver, Prop::AccessibilitySelected(true));
+        let selected = item(&element(hwnd, None)).expect("it is selected");
+        unsafe {
+            assert!(selected.CurrentIsSelected().unwrap().as_bool(), "{what}");
+            let invalid = Some(UIA_E_INVALIDOPERATION);
+            assert_eq!(refusal(selected.Select()), invalid, "{what}");
+            assert_eq!(refusal(selected.RemoveFromSelection()), invalid, "{what}");
+        }
+        // Disabled, it does nothing, whoever asks.
+        set(&mut driver, offers(true));
+        set(&mut driver, Prop::Enabled(false));
+        let off = element(hwnd, None);
+        unsafe {
+            assert!(!off.CurrentIsEnabled().unwrap().as_bool(), "{what}");
+            let focusable = off.CurrentIsKeyboardFocusable().unwrap();
+            assert!(!focusable.as_bool(), "{what}");
+            let refused = refusal(selected.Select());
+            assert_eq!(refused, Some(UIA_E_ELEMENTNOTENABLED), "{what}");
+        }
+        asked(&driver, hwnd, What::Action(Action::Select));
+        driver.pump(SETTLE);
+        let events = driver.take_events();
+        let asked = |e: &Event| matches!(e, Event::AccessibilityAction { .. });
+        assert!(!events.iter().any(asked), "{what}: {events:?}");
+        set(&mut driver, Prop::AccessibilityHidden(true));
+        let hidden = element(hwnd, None);
+        unsafe {
+            assert!(!hidden.CurrentIsControlElement().unwrap().as_bool());
+            assert!(!hidden.CurrentIsContentElement().unwrap().as_bool());
+        }
+    }
+}
+
+/// A role with a provider or a proxy of its own is pressed as well: a heading
+/// by `Invoke`, a check box by its default action.
+#[test]
+fn another_role_is_pressed() {
+    let _serial = serial();
+    use AccessibilityRole::{Checkbox, Heading};
+    for role in [Heading, Checkbox] {
+        let mut driver = own(Some(role), false, Actions::PRESS);
+        let id = nth(&driver, WidgetKind::Surface, 0);
+        let its = element(driver.hwnd(id).unwrap(), None);
+        driver.take_events();
+        // SAFETY: plain calls on a live object.
+        let done = unsafe {
+            if role == Heading {
+                invoke(&its).expect("it can be pressed").Invoke()
+            } else {
+                let legacy = UIA_LegacyIAccessiblePatternId;
+                pattern::<IUIAutomationLegacyIAccessiblePattern>(&its, legacy).DoDefaultAction()
+            }
+        };
+        done.expect("it is taken");
+        driver.pump(SETTLE);
+        let mut events = driver.take_events();
+        events.retain(|e| matches!(e, Event::Clicked { .. } | Event::AccessibilityAction { .. }));
+        let action = Action::Press;
+        assert_eq!(
+            events,
+            [Event::AccessibilityAction { id, action }],
+            "{role:?}"
+        );
+    }
+}
+
+/// Asked for while the app answers another event, and that answer opens a
+/// dialog: the action does not come, also if the dialog is gone at once.
+#[test]
+fn an_action_does_not_come_after_the_dialog() {
+    let _serial = serial();
+    for answer in Answer::ALL {
+        let heard = std::rc::Rc::new(Cell::new(0));
+        type Ask = Box<dyn Fn()>;
+        let ask: std::rc::Rc<RefCell<Option<Ask>>> = Default::default();
+        let (hears, asks) = (heard.clone(), ask.clone());
+        let mut on = midway(move || {
+            let (hears, asks) = (hears.clone(), asks.clone());
+            let own = Surface::new()
+                .height(40.0)
+                .a11y_actions(|| Actions::SELECT, move |_| hears.set(hears.get() + 1));
+            let go = Button::new("Go").on_click(move || {
+                asks.borrow().as_ref().expect("a row")();
+                answer.give();
+            });
+            Column::new().child(own).child(go).into()
+        });
+        let (shared, hwnd) = (
+            on.driver.session().shared.clone(),
+            on.hwnd(WidgetKind::Surface, 0),
+        );
+        let id = nth(&on.driver, WidgetKind::Surface, 0);
+        ask.replace(Some(Box::new(move || {
+            // Its message is there before the app has given its answer.
+            let what = What::Action(Action::Select);
+            let number = super::asked::accept(&shared, id, what);
+            send(hwnd, super::window::asked_message(), number, 0);
+        })));
+        let go = nth(&on.driver, WidgetKind::Button, 0);
+        on.driver.perform(go, NativeAction::Click);
+        on.driver.run_for(Duration::from_millis(50));
+        answer.was_given(&on, "a surface");
+        assert_eq!(heard.get(), u32::from(!answer.comes()), "{answer:?}");
+    }
+}
+
+/// `SelectionItem.IsSelected` changes are told, with what it is now.
+#[test]
+fn a_changed_selected_state_is_told() {
+    #[windows::core::implement(IUIAutomationPropertyChangedEventHandler)]
+    struct States(Arc<Mutex<Vec<bool>>>);
+    impl IUIAutomationPropertyChangedEventHandler_Impl for States_Impl {
+        fn HandlePropertyChangedEvent(
+            &self,
+            _: windows::core::Ref<IUIAutomationElement>,
+            property: UIA_PROPERTY_ID,
+            new: &windows::Win32::System::Variant::VARIANT,
+        ) -> Result<()> {
+            assert_eq!(property, UIA_SelectionItemIsSelectedPropertyId);
+            self.0.lock().unwrap().push(bool::try_from(new)?);
+            Ok(())
+        }
+    }
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let selected = signal(None);
+    let mut driver = boot(move || rows(move |list| list.selection(selected)));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let handler: IUIAutomationPropertyChangedEventHandler = States(told.clone()).into();
+    // SAFETY: COM calls on live objects of this thread, removed below.
+    let automation: IUIAutomation = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let row = automation.ElementFromHandle(window_of(&driver, "Row 1"));
+        automation
+            .AddPropertyChangedEventHandlerNativeArray(
+                &row.expect("its element"),
+                TreeScope_Element,
+                None,
+                &handler,
+                &[UIA_SelectionItemIsSelectedPropertyId],
+            )
+            .expect("listen");
+        automation
+    };
+    let ui = driver.core().handle();
+    RAISED.take();
+    for (row, now) in [(1, true), (2, false)] {
+        ui.setter(&selected).set(Some(row));
+        driver.run_for(Duration::from_millis(300));
+        let mut heard = std::mem::take(&mut *told.lock().unwrap());
+        // UI Automation may tell a listener of the same process twice.
+        heard.dedup();
+        assert_eq!(heard, [now], "row {row}");
+        // Once for each of the two rows that changed, and the event with it.
+        let state = UIA_SelectionItemIsSelectedPropertyId.0;
+        let raised = RAISED.take();
+        let states = raised.iter().filter(|id| **id == state).count();
+        assert_eq!(states, row as usize, "row {row}: {raised:?}");
+    }
+    // SAFETY: as above.
+    let _ = unsafe { automation.RemoveAllEventHandlers() };
 }
 
 /// Whoever listens is told which row is selected now, and which is added and
@@ -299,6 +532,7 @@ fn a_changed_selection_is_told() {
     ];
     for (n, (change, event)) in steps.into_iter().enumerate() {
         told.lock().unwrap().clear();
+        RAISED.take();
         change();
         driver.run_for(Duration::from_millis(300));
         let mut heard = std::mem::take(&mut *told.lock().unwrap());
@@ -306,7 +540,326 @@ fn a_changed_selection_is_told() {
         heard.dedup();
         let expected: Vec<i32> = event.iter().map(|e| e.0).collect();
         assert_eq!(heard, expected, "step {n}");
+        // Each once. The second takes the selection from one row for another,
+        // which is told too.
+        let state = UIA_SelectionItemIsSelectedPropertyId.0;
+        let mut raised = RAISED.take();
+        raised.sort();
+        let mut expected = vec![state; if n == 1 { 2 } else { 1 }];
+        expected.push(event.unwrap_or(events[0]).0);
+        expected.sort();
+        assert_eq!(raised, expected, "step {n}");
     }
     // SAFETY: as above.
     let _ = unsafe { automation.RemoveAllEventHandlers() };
+}
+
+/// `item` of the surface `hwnd`, as UI Automation has it: called at once, and
+/// nothing is delivered in between.
+fn kept<T: Interface>(driver: &Win32TestDriver, hwnd: HWND, pattern: UIA_PATTERN_ID) -> T {
+    let its = provider(&driver.session().shared, hwnd).expect("its provider");
+    // SAFETY: a plain call on a live object.
+    unsafe { its.GetPatternProvider(pattern) }
+        .and_then(|pattern| pattern.cast())
+        .expect("the pattern")
+}
+
+fn set(driver: &mut Win32TestDriver, id: WidgetId, prop: Prop) {
+    let set = Mutation::SetProp { id, prop };
+    driver.apply_mutations(vec![set]).expect("it is applied");
+}
+
+/// What came of what was asked for.
+fn came(driver: &mut Win32TestDriver) -> Vec<Event> {
+    driver.pump(SETTLE);
+    let mut events = driver.take_events();
+    events.retain(|e| matches!(e, Event::Clicked { .. } | Event::AccessibilityAction { .. }));
+    events
+}
+
+/// A row is added and taken away again, or the other way round, before the
+/// app hears of the first: both are done.
+#[test]
+fn two_things_asked_for_at_once_are_both_done() {
+    let _serial = serial();
+    for before in [vec![], vec![1]] {
+        let (selected, was) = (signal(before.clone()), !before.is_empty());
+        let mut driver = boot(move || rows(move |list| list.multi_selection(selected)));
+        let row = window_of(&driver, "Row 1");
+        let its: ISelectionItemProvider = kept(&driver, row, UIA_SelectionItemPatternId);
+        // SAFETY: plain calls on a live object.
+        unsafe {
+            let done = if was {
+                its.RemoveFromSelection()
+                    .and_then(|()| its.AddToSelection())
+            } else {
+                its.AddToSelection()
+                    .and_then(|()| its.RemoveFromSelection())
+            };
+            done.expect("both are taken");
+        }
+        driver.pump(SETTLE);
+        assert_eq!(selected.get_untracked(), before);
+    }
+}
+
+/// What was accepted comes, or nothing: a press that is withdrawn meanwhile is
+/// no click, and a click is none that is offered since. Asked for after that,
+/// the surface has a click or nothing to press.
+#[test]
+fn what_was_accepted_comes_or_nothing() {
+    let _serial = serial();
+    let invalid = Some(UIA_E_INVALIDOPERATION);
+    for role in [None, Some(AccessibilityRole::Heading)] {
+        for clickable in [true, false] {
+            let what = format!("{role:?}, clickable: {clickable}");
+            let mut driver = own(role, clickable, Actions::PRESS);
+            let id = nth(&driver, WidgetKind::Surface, 0);
+            let hwnd = driver.hwnd(id).unwrap();
+            let press: IInvokeProvider = if role.is_none() {
+                kept(&driver, hwnd, UIA_InvokePatternId)
+            } else {
+                let shared = &driver.session().shared;
+                let role = super::uia_provider::Role::Heading;
+                let its = super::uia_provider::provider(shared, hwnd, role);
+                // SAFETY: a plain call on a live object (here and below).
+                let its = unsafe { its.GetPatternProvider(UIA_InvokePatternId) };
+                its.and_then(|its| its.cast()).expect("the pattern")
+            };
+            came(&mut driver);
+            unsafe { press.Invoke() }.expect("it is taken");
+            set(&mut driver, id, Prop::AccessibilityActions(Actions::NONE));
+            assert_eq!(came(&mut driver), [], "{what}");
+            let after = refusal(unsafe { press.Invoke() });
+            assert_eq!(after, if clickable { None } else { invalid }, "{what}");
+            set(&mut driver, id, Prop::AccessibilityActions(Actions::PRESS));
+            let click = [Event::Clicked { id }];
+            let expected: &[Event] = if clickable { &click } else { &[] };
+            assert_eq!(came(&mut driver), expected, "{what}");
+        }
+    }
+}
+
+/// The window of a surface with `within` in it, and another beside it.
+fn beside(actions: Actions) -> (Win32TestDriver, [WidgetId; 3]) {
+    let driver = boot(move || {
+        let own = |name: &str| {
+            Surface::new()
+                .height(40.0)
+                .on_click(|| {})
+                .a11y_label(name.to_string())
+                .a11y_actions(move || actions, |_| {})
+        };
+        let inside = Surface::new().child(own("One"));
+        Column::new().child(inside).child(own("Two")).into()
+    });
+    let named = |name: &str| {
+        let hwnd = window_of(&driver, name);
+        super::asked::widget_at(&driver.session().shared, hwnd).unwrap()
+    };
+    let (one, two) = (named("One"), named("Two"));
+    let around = {
+        let st = driver.session().shared.state.borrow();
+        st.content.widgets[&one.0].parent.container().unwrap()
+    };
+    (driver, [around, one, two])
+}
+
+/// What was asked for before a dialog came is not done after it, though the
+/// dialog is gone by the time the message arrives.
+#[test]
+fn a_dialog_that_came_and_went_makes_it_late() {
+    let _serial = serial();
+    let (mut driver, [_, one, two]) = beside(Actions::PRESS | Actions::SELECT);
+    let hwnd = driver.hwnd(one).unwrap();
+    for dialog in [true, false] {
+        for what in [What::Action(Action::Select), What::Click, What::Value(1.0)] {
+            driver.pump(SETTLE);
+            driver.take_events();
+            let shared = driver.session().shared.clone();
+            super::asked::ask(&shared, hwnd, one, what).expect("it is taken");
+            if what == What::Value(1.0) {
+                let range = aluminium_core::protocol::AccessibilityRange::new(2.0, 0.0, 5.0, 1.0);
+                let role = Prop::AccessibilityRole(AccessibilityRole::SpinButton);
+                set(&mut driver, one, role);
+                set(
+                    &mut driver,
+                    one,
+                    Prop::AccessibilityRange(Some(Box::new(range))),
+                );
+            }
+            if dialog {
+                set(&mut driver, two, Prop::Modal(true));
+                set(&mut driver, two, Prop::Modal(false));
+            }
+            driver.pump(SETTLE);
+            let events = driver.take_events();
+            let done = |e: &Event| {
+                matches!(
+                    e,
+                    Event::Clicked { .. }
+                        | Event::AccessibilityAction { .. }
+                        | Event::AccessibilityAdjusted { .. }
+                )
+            };
+            let done = events.iter().filter(|e| done(e)).count();
+            assert_eq!(done, usize::from(!dialog), "{what:?}, {dialog}: {events:?}");
+        }
+    }
+}
+
+/// What does not show is refused, and so is what was asked for before it was
+/// hidden.
+#[test]
+fn what_is_hidden_is_refused() {
+    let _serial = serial();
+    let (mut driver, [around, one, _]) = beside(Actions::PRESS | Actions::SELECT);
+    let hwnd = driver.hwnd(one).unwrap();
+    let its: ISelectionItemProvider = kept(&driver, hwnd, UIA_SelectionItemPatternId);
+    let press: IInvokeProvider = kept(&driver, hwnd, UIA_InvokePatternId);
+    for hidden in [around, one] {
+        came(&mut driver);
+        // SAFETY: plain calls on live objects (here and below).
+        unsafe { its.Select().and_then(|()| press.Invoke()) }.expect("they are taken");
+        set(&mut driver, hidden, Prop::Hidden(true));
+        assert_eq!(came(&mut driver), []);
+        let off = Some(UIA_E_ELEMENTNOTENABLED);
+        assert_eq!(refusal(unsafe { its.Select() }), off);
+        assert_eq!(refusal(unsafe { press.Invoke() }), off);
+        set(&mut driver, hidden, Prop::Hidden(false));
+        unsafe { its.Select() }.expect("it is taken");
+        let action = Action::Select;
+        assert_eq!(
+            came(&mut driver),
+            [Event::AccessibilityAction { id: one, action }]
+        );
+    }
+}
+
+/// Windows gives a window that is gone to another: the provider of the first
+/// does nothing to the second, and neither does what was asked of the first.
+#[test]
+fn another_widget_with_the_window_gets_nothing() {
+    let _serial = serial();
+    let (mut driver, [_, one, two]) = beside(Actions::PRESS | Actions::SELECT);
+    let shared = driver.session().shared.clone();
+    let hwnd = driver.hwnd(two).unwrap();
+    came(&mut driver);
+    let gone = provider_of(&shared, hwnd, one);
+    let refused = Some(UIA_E_ELEMENTNOTAVAILABLE);
+    // SAFETY: plain calls on a live object.
+    unsafe {
+        assert_eq!(
+            refusal(gone.GetPatternProvider(UIA_InvokePatternId).map(drop)),
+            refused
+        );
+        let its: ISelectionItemProvider = gone.cast().unwrap();
+        assert_eq!(refusal(its.Select()), refused);
+        let press: IInvokeProvider = gone.cast().unwrap();
+        assert_eq!(refusal(press.Invoke()), refused);
+    }
+    let what = What::Action(Action::Select);
+    assert_eq!(
+        refusal(super::asked::ask(&shared, hwnd, one, what)),
+        refused
+    );
+    let number = super::asked::accept(&shared, one, what);
+    send(hwnd, super::window::asked_message(), number, 0);
+    // Nor a number that is nobody's.
+    send(hwnd, super::window::asked_message(), number + 1, 0);
+    assert_eq!(came(&mut driver), []);
+    // The same of its own is done.
+    asked(&driver, hwnd, what);
+    assert_eq!(came(&mut driver).len(), 1);
+}
+
+/// With a role of another provider, one that a client kept does no more.
+#[test]
+fn a_role_it_does_not_serve_ends_a_kept_pattern() {
+    let _serial = serial();
+    let (mut driver, [_, one, _]) = beside(Actions::PRESS | Actions::SELECT);
+    let hwnd = driver.hwnd(one).unwrap();
+    let its: ISelectionItemProvider = kept(&driver, hwnd, UIA_SelectionItemPatternId);
+    set(
+        &mut driver,
+        one,
+        Prop::AccessibilityRole(AccessibilityRole::Slider),
+    );
+    came(&mut driver);
+    // SAFETY: a plain call on a live object.
+    let refused = refusal(unsafe { its.Select() });
+    assert_eq!(refused, Some(UIA_E_ELEMENTNOTAVAILABLE));
+    assert_eq!(came(&mut driver), []);
+}
+
+/// A group that only offers an action is something: its text does not stand in
+/// its place.
+#[test]
+fn a_group_that_offers_is_not_left_out() {
+    let _serial = serial();
+    let mut driver = boot(|| {
+        Surface::new()
+            .height(40.0)
+            .a11y_role(AccessibilityRole::Group)
+            .a11y_actions(|| Actions::PRESS, |_| {})
+            .child(Text::new("Inside"))
+            .into()
+    });
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    for (actions, there) in [
+        (Actions::PRESS, true),
+        (Actions::NONE, false),
+        (Actions::SELECT, true),
+    ] {
+        set(&mut driver, id, Prop::AccessibilityActions(actions));
+        driver.pump(SETTLE);
+        // SAFETY: a plain property of a live object.
+        let shown = unsafe { element(hwnd, None).CurrentIsControlElement() }.unwrap();
+        assert_eq!(shown.as_bool(), there, "{actions:?}");
+    }
+}
+
+/// A field commits what was typed as it loses the focus, and the app may
+/// answer that with a dialog: a press of a row comes after both.
+#[test]
+fn a_press_comes_after_the_commit() {
+    let _serial = serial();
+    for answer in Answer::ALL {
+        let value = signal(1.0);
+        let read: std::rc::Rc<RefCell<Vec<f64>>> = Default::default();
+        let reads = read.clone();
+        let mut on = midway(move || {
+            let reads = reads.clone();
+            let number = NumberInput::new(0.0, 10.0)
+                .value(move || value.get())
+                .on_change(move |to| {
+                    value.set(to);
+                    answer.give();
+                });
+            let list = rows(move |list| {
+                let reads = reads.clone();
+                list.on_activate(move |_| reads.borrow_mut().push(value.get_untracked()))
+            });
+            Column::new().child(number).child(list).into()
+        });
+        let field = nth(&on.driver, WidgetKind::NumberInput, 0);
+        let hwnd = on.driver.hwnd(field).unwrap();
+        on.driver.perform(field, NativeAction::Focus);
+        on.driver.pump(SETTLE);
+        send(hwnd, windows::Win32::UI::Controls::EM_SETSEL, 0, -1);
+        on.driver
+            .key_press(W, Key::Character('7'), Modifiers::NONE)
+            .unwrap();
+        assert_eq!(value.get_untracked(), 1.0, "it is typed, not committed");
+        let row = window_of(&on.driver, "Row 1");
+        let press: IInvokeProvider = kept(&on.driver, row, UIA_InvokePatternId);
+        // SAFETY: a plain call on a live object.
+        unsafe { press.Invoke() }.expect("it is taken");
+        on.driver.run_for(Duration::from_millis(500));
+        answer.was_given(&on, "a press");
+        assert_eq!(value.get_untracked(), 7.0, "{answer:?}");
+        let expected: &[f64] = if answer.comes() { &[] } else { &[7.0] };
+        assert_eq!(*read.borrow(), expected, "{answer:?}");
+    }
 }

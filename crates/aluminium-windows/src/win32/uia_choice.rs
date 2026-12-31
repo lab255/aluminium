@@ -48,7 +48,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 /// The group `hwnd` of a session: plain data, so any thread may hold it;
 /// each call reads the widget on the UI thread ([`on_ui`]).
@@ -477,15 +477,7 @@ impl ISelectionItemProvider_Impl for Item_Impl {
             let part = *c.parts.get(index).ok_or_else(gone)?;
             // As invoking a clickable surface does: one click, from the
             // part's own message handling.
-            // SAFETY: posting to a live window.
-            unsafe {
-                PostMessageW(
-                    Some(HWND(part as *mut _)),
-                    super::window::invoke_message(),
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            }
+            super::asked::press(shared, HWND(part as *mut _))
         })?
     }
 

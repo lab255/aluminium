@@ -102,6 +102,14 @@ impl UiCore {
         }
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         self.run_abandoned_effects();
+        if let Event::Pointer(event) = &event {
+            self.note_held(event);
+        }
+        // What a press waits for (`assist.rs`), for when it was handled.
+        let turn = match event {
+            Event::FocusChanged { .. } | Event::Tick { .. } => Some(event.clone()),
+            _ => None,
+        };
         // The legacy text event is a committed edit.
         // The legacy file-dialog event is a result with at most one path.
         let event = match event {
@@ -149,6 +157,10 @@ impl UiCore {
                 let _current_window = CurrentWindowGuard::enter(window);
                 let _ = self.route_to_owner(id, event);
             }
+            if let Some(event) = turn {
+                let _current_core = CurrentCoreGuard::enter(&self.inner);
+                self.press_goes_on(&event);
+            }
             self.drain_queue();
             return self.finish();
         }
@@ -188,6 +200,9 @@ impl UiCore {
             }
             _ => self.route(event),
         };
+        if let Some(event) = turn {
+            self.press_goes_on(&event);
+        }
         // Work posted through `UiHandle`s runs after every event, not only
         // after `Wake`: a backend whose waker fires late (or not at all)
         // must not strand posts while timers and input keep it busy. Same
@@ -375,18 +390,7 @@ impl UiCore {
                     self.route_to_owner(id, event)
                 }
             }
-            Event::AccessibilityAction { id, action } => {
-                // Any assistive client may ask for anything, and late.
-                if self.inner.borrow().tree.offers(id, action) {
-                    self.call(
-                        id,
-                        |h| h.on_assistive.clone(),
-                        |f| f(Assistive::Act(action)),
-                    )
-                } else {
-                    Flow::Finish
-                }
-            }
+            Event::AccessibilityAction { id, action } => self.assistive(id, action),
             // A picker the core built has a handler, as a drawn control has;
             // any other is its owner's.
             Event::DateChanged { id, value } if self.handles(id, |h| h.picker().is_some()) => {

@@ -1041,9 +1041,8 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         (middle.left + middle.right) / 2,
         (middle.top + middle.bottom) / 2,
     );
-    let range = super::window::set_value_message();
-    let invoke = super::window::invoke_message();
-    let act = || {
+    let pad_id = super::asked::widget_at(&shared, pad).unwrap();
+    let act = |asked: [usize; 2]| {
         // SAFETY: a plain query of a live window.
         let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();
         // The combo box has its choice made before it reports it.
@@ -1068,8 +1067,14 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         send(pad, WM_NCHITTEST, 0, over);
         send(pad, WM_LBUTTONDOWN, 1, at(5, 5));
         send(pad, WM_LBUTTONUP, 0, at(5, 5));
-        send(pad, range, 0, 0);
-        send(pad, invoke, 0, 0);
+        for number in asked {
+            send(pad, super::window::asked_message(), number, 0);
+        }
+    };
+    // What a client asked of the pad, whose message is on its way.
+    let asked = || {
+        use super::asked::What;
+        [What::Value(0.0), What::Click].map(|what| super::asked::accept(&shared, pad_id, what))
     };
     // A press gives a button the focus first, which is no change of this kind.
     for first in [erase, check, rows[1]] {
@@ -1088,8 +1093,9 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     }
     let before = shown();
     {
+        let asked = asked();
         let _held = shared.state.borrow_mut();
-        act();
+        act(asked);
     }
     assert_eq!(capture(), HWND::default());
     let told = changes(&mut on.driver);
@@ -1097,7 +1103,7 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     let error = on.driver.take_error();
     assert!(error.is_none(), "{error:?}");
     assert_eq!(shown(), before);
-    act();
+    act(asked());
     assert!(!changes(&mut on.driver).is_empty());
     assert_ne!(shown(), before);
 }

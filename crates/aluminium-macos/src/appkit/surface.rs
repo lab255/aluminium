@@ -725,7 +725,8 @@ impl SurfaceView {
 
     /// Whether this is a presentational surface: an explicit `Group` role,
     /// no accessible name, help or test identifier, and nothing the user
-    /// can do with it (not clickable or focusable, no pointer events):
+    /// can do with it (not clickable or focusable, no pointer events, no
+    /// accessible action):
     /// themed chrome around a native editor. Assistive technology skips it
     /// and sees its content in its place, as in the headless tree.
     pub(super) fn is_presentational(&self) -> bool {
@@ -739,6 +740,7 @@ impl SurfaceView {
             && !ivars.clickable.get()
             && !ivars.focusable.get()
             && ivars.pointer.get().is_empty()
+            && ivars.actions.get().is_empty()
             && ivars.control.borrow().text.is_empty()
     }
 

@@ -349,7 +349,7 @@ impl Surface {
         let el = self.el_mut();
         el.push_dynamic(Prop::AccessibilityActions, actions);
         el.handlers.hear_assistive(move |asked| match asked {
-            Assistive::Act(action) => {
+            Assistive::Act(action, _) => {
                 on_action(action);
                 true
             }

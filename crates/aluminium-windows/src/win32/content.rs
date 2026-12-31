@@ -67,6 +67,8 @@ pub(super) struct Win32Content {
     pub(super) transactions: RefCell<super::transactions::Transactions>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// What assistive technology asked for and has not come yet (`asked.rs`).
+    pub(super) requests: super::asked::Requests,
     /// Those that were shown as the last batch ended (`set_aside.rs`).
     pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
     /// The widget whose press the app did not hear of, as a dialog came over
@@ -156,6 +158,7 @@ impl Win32Content {
             set_aside: Default::default(),
             modals_shown: Default::default(),
             unheard_press: Default::default(),
+            requests: Default::default(),
             focus_seen: Default::default(),
             list_focus: Default::default(),
             ring_window: Default::default(),

@@ -33,9 +33,9 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole, Event, WidgetId};
 
 use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
+use super::asked::{widget_at, What};
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::util::{key, text_variant};
-use super::window::set_value_message;
 use super::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR, PCWSTR};
@@ -56,7 +56,6 @@ use windows::Win32::UI::Accessibility::{
     UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
 };
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// The heading provider. It holds plain data; each call reads the widget
 /// on the UI thread (`ui_thread.rs`), whichever thread COM calls it on.
@@ -193,17 +192,12 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
 
 impl IInvokeProvider_Impl for HeadingProvider_Impl {
     fn Invoke(&self) -> Result<()> {
-        // As the clickable surface's MSAA default action: one Clicked,
-        // delivered through the surface's own message handling.
-        // SAFETY: posting to the heading's window.
-        unsafe {
-            PostMessageW(
-                Some(self.hwnd()),
-                super::window::invoke_message(),
-                WPARAM(0),
-                LPARAM(0),
-            )
-        }
+        // As the clickable surface's MSAA default action.
+        let hwnd = self.hwnd;
+        on_ui(self.session, self.hwnd(), move |shared| {
+            super::asked::press(shared, HWND(hwnd as *mut _))
+        })
+        .ok_or_else(gone)?
     }
 }
 
@@ -499,15 +493,13 @@ impl RangeProvider {
         if !value.is_finite() || value < r.min || value > r.max {
             return Err(windows::Win32::Foundation::E_INVALIDARG.into());
         }
-        // SAFETY: posting to the surface's window.
-        unsafe {
-            PostMessageW(
-                Some(self.hwnd()),
-                set_value_message(),
-                WPARAM(value.to_bits() as usize),
-                LPARAM(0),
-            )
-        }
+        let hwnd = self.hwnd;
+        on_ui(self.session, self.hwnd(), move |shared| {
+            let hwnd = HWND(hwnd as *mut _);
+            let id = widget_at(shared, hwnd).ok_or_else(gone)?;
+            super::asked::ask(shared, hwnd, id, What::Value(value))
+        })
+        .ok_or_else(gone)?
     }
 }
 
