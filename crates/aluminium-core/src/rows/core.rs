@@ -83,6 +83,13 @@ pub enum Out {
         cell: CellKey,
         index: u32,
     },
+    /// Build the hosted content of `cell`, which is in row `index`, again and
+    /// match it with what the cell shows: what is still there keeps its
+    /// widgets. After the row's `PutRows`, as for a mount.
+    Refresh {
+        cell: CellKey,
+        index: u32,
+    },
     /// End the hosted content of `cell`: before the release or edit that
     /// ends its row, which comes after.
     Unmount(CellKey),
@@ -797,9 +804,23 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// Rebuild `rows` (built rows) and send those whose content differs.
     /// Where their items changed (`items`), rows with hosted cells are sent
     /// too, and their cells built again: what a cell's builder captured is
-    /// not in the row to compare. A pinned row keeps its cells. A row
+    /// not in the row to compare. A cell stays, with the controls that are
+    /// still in it. A pinned row's is left alone until it is not. A row
     /// named twice (two updates in one batch) is built once.
     fn refresh(&mut self, rows: &[u32], items: bool, source: &dyn RowSource, out: &mut Vec<Out>) {
+        self.refresh_as(rows, items, false, source, out);
+    }
+
+    /// [`Self::refresh`], of rows that may be of something else now
+    /// (`other`): then the cells do not stay.
+    fn refresh_as(
+        &mut self,
+        rows: &[u32],
+        items: bool,
+        other: bool,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) {
         let mut put = Vec::new();
         let mut seen = HashSet::new();
         for &index in rows {
@@ -825,7 +846,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
         }
         if !put.is_empty() {
-            self.emit_put(put, out);
+            self.emit_put(put, other, out);
         }
     }
 
@@ -955,18 +976,27 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .into_iter()
             .map(|(i, id)| self.make_row(i, id, source))
             .collect();
-        self.emit_put(made, out);
+        self.emit_put(made, false, out);
     }
 
-    fn emit_put(&mut self, mut rows: Vec<TableRow>, out: &mut Vec<Out>) {
+    /// Put `rows`. The cells with a view that a row has already stay, and
+    /// what is in them is built again, unless the row is pinned; where the
+    /// rows are of something else (`other`), they are other cells.
+    fn emit_put(&mut self, mut rows: Vec<TableRow>, other: bool, out: &mut Vec<Out>) {
         let id = self.id();
-        // A row whose hosted content is built anew: the old goes first.
+        // What is built, after the rows; what goes does so first.
         let mut mounts = Vec::new();
         for row in &mut rows {
             let fresh = !self.held.contains_key(&row.id);
             if !fresh && !self.pinned(row.id) {
                 let old = self.hosts.remove(&row.id).unwrap_or_default();
-                if !old.is_empty() {
+                let columns = &self.columns;
+                let (kept, gone): (Vec<_>, Vec<_>) = old.into_iter().partition(|key| {
+                    let i = columns.iter().position(|c| *c == key.column);
+                    let cell = i.and_then(|i| row.cells.get(i));
+                    !other && cell.is_some_and(|c| c.hosted.is_some())
+                });
+                if !(kept.is_empty() && gone.is_empty()) {
                     // Its new views are measured as they are mounted: until
                     // then those still in it need what they did.
                     if let Some(grown) = self.grown.get_mut(&row.id) {
@@ -983,20 +1013,28 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                     }
                     self.hosted_widgets.retain(|_, r| *r != row.id);
                 }
-                out.extend(old.into_iter().map(Out::Unmount));
+                out.extend(gone.into_iter().map(Out::Unmount));
+                mounts.extend(kept.iter().map(|&cell| Out::Refresh {
+                    cell,
+                    index: row.index,
+                }));
+                if !kept.is_empty() {
+                    self.hosts.insert(row.id, kept);
+                }
             }
             self.held.insert(row.id, row.index);
             self.heights.set(row.index, row.height);
-            if self.hosts.contains_key(&row.id) {
-                self.stamp_mounts(row);
-            } else {
-                // The cells with a view, by the column they are in.
+            if !self.pinned(row.id) || !self.hosts.contains_key(&row.id) {
+                // The cells that get a view, by the column they are in.
+                let there = self.hosts.get(&row.id);
+                let has = |c: &ColumnId| there.is_some_and(|t| t.iter().any(|k| k.column == *c));
                 let hosted: Vec<(usize, ColumnId)> = row
                     .cells
                     .iter()
                     .enumerate()
                     .filter(|(_, c)| c.hosted.is_some())
                     .filter_map(|(i, _)| Some((i, *self.columns.get(i)?)))
+                    .filter(|(_, column)| !has(column))
                     .collect();
                 if !hosted.is_empty() {
                     self.next_mount += 1;
@@ -1008,19 +1046,18 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                         }
                         cells.push(CellKey::new(id, row.id, column, mount));
                     }
-                    mounts.extend(cells.iter().map(|c| (*c, row.index)));
-                    self.hosts.insert(row.id, cells);
+                    mounts.extend(cells.iter().map(|&cell| Out::Mount {
+                        cell,
+                        index: row.index,
+                    }));
+                    self.hosts.entry(row.id).or_default().extend(cells);
                 }
             }
             self.sent.insert(row.id, row.clone());
         }
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows { id, rows }));
-        out.extend(
-            mounts
-                .into_iter()
-                .map(|(cell, index)| Out::Mount { cell, index }),
-        );
+        out.extend(mounts);
     }
 
     /// End the hosted content of `rows` (before the edit or release that
@@ -1300,7 +1337,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .filter_map(|id| self.held.get(id).copied())
             .collect();
         rows.sort_unstable();
-        self.refresh(&rows, true, source, out);
+        self.refresh_as(&rows, true, true, source, out);
         self.release_excess(out);
     }
 
@@ -1588,7 +1625,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .map(|(i, id)| self.make_row(i, id, source))
             .collect();
         if !made.is_empty() {
-            self.emit_put(made, out);
+            self.emit_put(made, false, out);
         }
     }
 
@@ -2030,5 +2067,115 @@ mod tests {
         };
         let (few, many) = (best(100), best(40_000));
         assert!(many < few * 40, "{many:?} for 40,000 rows, {few:?} for 100");
+    }
+
+    /// Rows with a view in the columns of `hosted`, and a text that changes.
+    struct Hosting {
+        text: std::cell::Cell<u32>,
+        hosted: std::cell::RefCell<Vec<usize>>,
+    }
+
+    impl RowSource for Hosting {
+        fn build(&self, _index: u32, _id: RowId) -> RowContent {
+            let cell = |i: usize| {
+                let mut cell = TableCell::text(self.text.get().to_string());
+                let fill = HostedPlacement::Fill;
+                let there = self.hosted.borrow().contains(&i);
+                cell.hosted = there.then(|| HostedCell::new(0, 0.0, 0.0, fill));
+                cell
+            };
+            RowContent {
+                cells: vec![cell(0), cell(1)],
+                ..Source.build(0, RowId(0))
+            }
+        }
+
+        fn info(&self, index: u32) -> Info {
+            Source.info(index)
+        }
+
+        fn identifier(&self, _index: u32) -> String {
+            String::new()
+        }
+    }
+
+    /// A row put again names the cells it had, whose views are built again
+    /// in them. A view that goes ends its cell, one that comes has a new one,
+    /// and rows of something else have none of those there were.
+    #[test]
+    fn a_changed_row_keeps_its_cells() {
+        const ID: WidgetId = WidgetId(1);
+        let (a, b) = (ColumnId(1), ColumnId(2));
+        let source = Hosting {
+            text: std::cell::Cell::new(0),
+            hosted: std::cell::RefCell::new(vec![0]),
+        };
+        let mut core: RowsCore<u32> =
+            RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+        core.set_columns(vec![a, b], &source, &mut Vec::new());
+        core.mount(ID, vec![7], false, &source, &mut Vec::new());
+        let event = Event::RowsVisible {
+            id: ID,
+            revision: core.revision(),
+            rows: RowRange::new(0, 1).unwrap(),
+        };
+        core.event(&event, &source, &mut Vec::new());
+        let row = core.keys().id(0).unwrap();
+        let cell = |column, mount| CellKey::new(ID, row, column, mount);
+        // What a change of the row does, in order: the mounts it is put
+        // with, and what becomes of its cells.
+        let change = |core: &mut RowsCore<u32>, hosted: &[usize], other: bool| {
+            source.text.set(source.text.get() + 1);
+            source.hosted.replace(hosted.to_vec());
+            let mut out = Vec::new();
+            match other {
+                true => {
+                    core.pin(row, Pin::Focus, true, &mut out);
+                    core.of_another(&source, &mut out);
+                }
+                false => drop(core.rows_changed(&[row], true, &source, &mut out)),
+            }
+            let mounts = |rows: &[TableRow]| {
+                let cells = rows[0].cells.iter();
+                cells.map(|c| c.hosted.map(|h| h.mount)).collect::<Vec<_>>()
+            };
+            let mut put = Vec::new();
+            out.retain(|o| match o {
+                Out::Mutation(Mutation::PutRows { rows, .. }) => {
+                    put.push(mounts(rows));
+                    false
+                }
+                _ => true,
+            });
+            (put, out)
+        };
+        let mounted = |column, mount| Out::Mount {
+            cell: cell(column, mount),
+            index: 0,
+        };
+        let refreshed = |column, mount| Out::Refresh {
+            cell: cell(column, mount),
+            index: 0,
+        };
+        let gone = |column, mount| Out::Unmount(cell(column, mount));
+        assert_eq!(
+            change(&mut core, &[0], false),
+            (vec![vec![Some(1), None]], vec![refreshed(a, 1)])
+        );
+        assert_eq!(
+            change(&mut core, &[0, 1], false),
+            (
+                vec![vec![Some(1), Some(2)]],
+                vec![refreshed(a, 1), mounted(b, 2)]
+            )
+        );
+        assert_eq!(
+            change(&mut core, &[1], false),
+            (vec![vec![None, Some(2)]], vec![gone(a, 1), refreshed(b, 2)])
+        );
+        assert_eq!(
+            change(&mut core, &[1], true),
+            (vec![vec![None, Some(3)]], vec![gone(b, 2), mounted(b, 3)])
+        );
     }
 }
