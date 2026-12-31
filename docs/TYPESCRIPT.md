@@ -1389,11 +1389,6 @@ empty project and uses them there. The workflow "npm release"
 tag, builds all six platforms, does the same with the tarballs on each, and
 leaves them as an artifact. It has no step that publishes.
 
-The macOS libraries have the linker's ad hoc signature and no developer's. Node
-loads such an addon: its own build allows libraries of others. An app that you
-ship to other people as a download is another matter: sign and notarise it as a
-whole, with the library in it.
-
 On Windows, `alu.exe` embeds an application manifest declaring Windows 8
 and later (`crates/alu/alu.manifest`). An app with its own executable should
 do the same; see `crates/aluminium-windows/README.md`.
