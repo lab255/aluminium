@@ -1,7 +1,7 @@
 // The app keeps the refs of what is gone: of a window, and of dialogs.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, createPortal, Dialog, Group, LogView, run, Text, TextInput, VStack } from '@able.online/aluminium-react';
-import { collected, offer } from './tools.mjs';
+import { offer, untilCollected } from './tools.mjs';
 
 const settled = () => new Promise((done) => setTimeout(done, 5));
 /** What each `Leaf` was given, and its handles while the app keeps them. */
@@ -62,11 +62,13 @@ offer({
   portal: () => api.setInto(kept[1]),
   drop: () => void ((kept = []), (root = null)),
   dropRoot: () => void (root = null),
-  async alive() {
-    for (let i = 0; i < 3; i++) {
-      await settled();
-      collected();
-    }
-    return { models: alive(models), handles: alive(handles), root: window.deref() !== undefined };
+  /** What there is still, once at most so many `models` and `handles` are left and no root. */
+  async alive(most) {
+    const now = () => ({ models: alive(models), handles: alive(handles), root: window.deref() !== undefined });
+    await untilCollected(() => {
+      const { models, handles, root } = now();
+      return models <= most.models && handles <= most.handles && !root;
+    });
+    return now();
   },
 });
