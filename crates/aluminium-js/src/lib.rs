@@ -31,6 +31,8 @@
 #[cfg(feature = "dev")]
 mod dev;
 mod engine;
+#[cfg(feature = "react")]
+mod react;
 mod sourcemap;
 mod transpile;
 

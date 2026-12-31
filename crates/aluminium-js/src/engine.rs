@@ -46,8 +46,10 @@
 
 #[cfg(feature = "dev")]
 use crate::dev::{self, Dev};
+#[cfg(feature = "react")]
+use crate::react;
 use crate::sourcemap;
-use crate::transpile::{is_typescript, transpile_mapped};
+use crate::transpile::{is_compiled, transpile_mapped};
 use aluminium_capi::platform::CapabilityWatch;
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::tree::{AppEvent, Op};
@@ -827,7 +829,7 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
         self.set_entry_dir(&canonical);
         let name = canonical.to_string_lossy().into_owned();
-        let code = if is_typescript(&canonical) {
+        let code = if is_compiled(&canonical) {
             let (code, map) = transpile_mapped(&source, &canonical)?;
             sourcemap::register(self.raw_ctx.as_ptr() as usize, &name, map);
             code
@@ -1394,7 +1396,7 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
 
 /// Resolves the built-in modules (`"aluminium"`, or [`PACKAGE`], and the files
 /// it imports relatively) plus relative and absolute file imports. Relative specifiers resolve against the importing module's
-/// directory, trying the name as written, then with `.ts`, then `.js`.
+/// directory, trying the name as written, then as [`resolve_with_extensions`] does.
 #[derive(Default)]
 struct AluResolver {
     #[cfg(feature = "dev")]
@@ -1412,6 +1414,21 @@ impl Resolver for AluResolver {
         let module = module_name(name);
         if builtin(&module).is_some() {
             return Ok(module.into_owned());
+        }
+        #[cfg(feature = "react")]
+        {
+            // The app's own modules get a `react` in dev mode whose contexts
+            // stay after a reload.
+            #[cfg(feature = "dev")]
+            let own = |dev: &Rc<Dev>| dev.is_of_version(base);
+            #[cfg(feature = "dev")]
+            let name = match &self.dev {
+                Some(dev) if name == "react" && own(dev) => react::DEV_REACT,
+                _ => name,
+            };
+            if let Some(found) = react::resolve(base, name) {
+                return found.map_err(|why| JsError::new_resolving_message(base, name, why));
+            }
         }
         #[cfg(feature = "dev")]
         if let Some(dev) = &self.dev {
@@ -1459,30 +1476,32 @@ impl Resolver for AluResolver {
             return Err(JsError::new_resolving_message(
                 base,
                 name,
-                format!("only '{PACKAGE}' and relative './…' or '../…' imports are supported"),
+                format!(
+                    "only {} and relative './…' or '../…' imports are supported",
+                    packages()
+                ),
             ));
         };
         resolve_with_extensions(&candidate).ok_or_else(|| {
             JsError::new_resolving_message(
                 base,
                 name,
-                "file not found (tried the path as written, then with .ts and .js)",
+                "file not found (tried the path as written, then with .ts, .js, .tsx and .jsx)",
             )
         })
     }
 }
 
-/// Try `path`, `path.ts`, `path.js`; return the canonical path of the first
-/// existing regular file.
+/// Try `path`, then with `.ts`, `.js`, `.tsx` and `.jsx` if it has no
+/// extension; return the canonical path of the first existing regular file.
 fn resolve_with_extensions(path: &Path) -> Option<String> {
     let mut candidates = vec![path.to_path_buf()];
     if path.extension().is_none() {
-        let mut ts = path.as_os_str().to_owned();
-        ts.push(".ts");
-        candidates.push(PathBuf::from(ts));
-        let mut js = path.as_os_str().to_owned();
-        js.push(".js");
-        candidates.push(PathBuf::from(js));
+        candidates.extend([".ts", ".js", ".tsx", ".jsx"].map(|end| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(end);
+            PathBuf::from(name)
+        }));
     }
     for candidate in candidates {
         if candidate.is_file() {
@@ -1500,6 +1519,14 @@ fn module_name(name: &str) -> Cow<'_, str> {
         Some(file) if file.is_empty() || file.starts_with('/') => format!("aluminium{file}").into(),
         _ => name.into(),
     }
+}
+
+/// The packages an app can import, for an error.
+pub(crate) fn packages() -> String {
+    #[cfg(feature = "react")]
+    return react::known();
+    #[cfg(not(feature = "react"))]
+    format!("'{PACKAGE}'")
 }
 
 /// The source of built-in module `name`, if it is one.
@@ -1528,6 +1555,16 @@ impl Loader for AluLoader {
         if let Some(source) = builtin(name) {
             return Module::declare(ctx.clone(), name, source);
         }
+        #[cfg(feature = "react")]
+        {
+            #[cfg(feature = "dev")]
+            let dev = self.dev.is_some();
+            #[cfg(not(feature = "dev"))]
+            let dev = false;
+            if let Some(source) = react::source(name, dev) {
+                return Module::declare(ctx.clone(), name, source);
+            }
+        }
         #[cfg(feature = "dev")]
         if let Some(dev) = &self.dev {
             if let Some((_, source)) = dev::BUILTINS.iter().find(|(n, _)| *n == name) {
@@ -1540,7 +1577,7 @@ impl Loader for AluLoader {
         let path = Path::new(name);
         let source = std::fs::read_to_string(path)
             .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
-        let code = if is_typescript(path) {
+        let code = if is_compiled(path) {
             let (code, map) = transpile_mapped(&source, path)
                 .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
             sourcemap::register(ctx.as_raw().as_ptr() as usize, name, map);

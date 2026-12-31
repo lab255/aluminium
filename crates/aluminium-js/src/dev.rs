@@ -14,9 +14,9 @@
 //! before any other script runs, and hands out the events that were still to
 //! be handled.
 
-use crate::engine::{js_error_message, on_engine, Engine, ScriptApp, PACKAGE};
+use crate::engine::{js_error_message, on_engine, Engine, ScriptApp};
 use crate::sourcemap;
-use crate::transpile::{is_typescript, transpile_mapped, transpile_source};
+use crate::transpile::{is_compiled, transpile_for, transpile_source};
 use aluminium_capi::dev::{AppLink, DevError, DevSession, ErrorKind, Place};
 use aluminium_core::AluError;
 use rquickjs::prelude::{Func, This};
@@ -252,6 +252,12 @@ impl Dev {
         Some((path, mark.parse().ok()?))
     }
 
+    /// Whether `name` is a module of a version, which has a mark.
+    #[cfg(feature = "react")]
+    pub fn is_of_version(&self, name: &str) -> bool {
+        self.module(name).is_some()
+    }
+
     /// The name of the module `name` in the module `base`; `None` if that is
     /// not a module of a version.
     pub fn resolve(&self, base: &str, name: &str) -> Option<rquickjs::Result<String>> {
@@ -278,7 +284,8 @@ impl Dev {
                 .unwrap_or_else(|e| DevError::new(ErrorKind::Engine, e.to_string(), version));
             if !relative {
                 error.message = format!(
-                    "cannot find the package '{name}': on QuickJS an app imports '{PACKAGE}' and files of its own"
+                    "cannot find the package '{name}': on QuickJS an app imports {} and files of its own",
+                    crate::engine::packages()
                 );
             }
             let message = error.message.clone();
@@ -300,8 +307,12 @@ impl Dev {
         let file = Path::new(&path);
         // JavaScript runs as it is written, but is read here first: this
         // says better what is wrong with it.
-        let code = if is_typescript(file) {
-            transpile_mapped(source, file).map(|(code, map)| {
+        #[cfg(feature = "react")]
+        let refresh = crate::react::refresh(&path, mark, source);
+        #[cfg(not(feature = "react"))]
+        let refresh = None;
+        let code = if is_compiled(file) || refresh.is_some() {
+            transpile_for(source, file, refresh.as_ref()).map(|(code, map)| {
                 sourcemap::register(owner, name, map);
                 code
             })

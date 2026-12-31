@@ -61,8 +61,8 @@
     "scheduler": "0.28.0"
   },
   "peerDependencies": {
-    "@types/react": "~19.3.0",
     "@able.online/aluminium": "0.1.0",
+    "@types/react": "~19.3.0",
     "oxc-transform": "~0.165.1",
     "react": "~19.3.0"
   },
@@ -75,9 +75,10 @@
     }
   },
   "devDependencies": {
+    "@able.online/aluminium": "file:../aluminium-ts",
     "@tanstack/react-query": "5.109.0",
     "@types/react": "19.3.4",
-    "@able.online/aluminium": "file:../aluminium-ts",
+    "esbuild": "0.25.12",
     "jotai": "3.1.1",
     "oxc-transform": "0.165.1",
     "react": "19.3.1",
