@@ -101,8 +101,8 @@ use windows::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, RGN_DIFF, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    EM_SETCUEBANNER, EM_SETSEL, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW,
-    TTM_GETTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    EM_SETCUEBANNER, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTM_GETTEXTW,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -895,15 +895,7 @@ pub(super) fn set_search_text(
 fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
     super::widgets::set_text(shared, edit, text);
     let len = text.encode_utf16().count();
-    // SAFETY: EM_SETSEL raises no EN_CHANGE.
-    unsafe {
-        SendMessageW(
-            edit,
-            EM_SETSEL,
-            Some(WPARAM(len)),
-            Some(LPARAM(len as isize)),
-        );
-    }
+    super::widgets::select_text(shared, edit, len, len);
 }
 
 /// `FocusToolbarItem`: search item `item`'s field takes the keyboard
@@ -2554,7 +2546,11 @@ fn on_focus(shared: &Rc<Shared>, window: WindowId, previous: HWND) {
             return;
         };
         let from_bar = bar.contains(previous);
-        if !previous.0.is_null() && !from_bar {
+        // SAFETY: plain query.
+        let root = unsafe { GetAncestor(bar.hwnd, GA_ROOT) };
+        // The window itself is no place to go back to: it has the focus while
+        // a dialog is over the bar (`set_aside.rs`).
+        if !previous.0.is_null() && !from_bar && previous != root {
             bar.back_to = previous;
         }
         let order = bar.layout.focus_order(&bar.items);
@@ -3407,21 +3403,28 @@ unsafe extern "system" fn field_proc(
             return forward();
         };
         // `try_borrow`: a message sent while the backend holds the state
-        // (a font or text write) is the stock control's alone.
-        let window = shared.state.try_borrow().ok().and_then(|st| {
-            st.windows
+        // (a font or text write) is the stock control's alone. What is not
+        // the backend's own is refused then: it cannot be told whether the
+        // field is behind a dialog.
+        let window = match shared.state.try_borrow() {
+            Ok(st) => st
+                .windows
                 .iter()
                 .find(|(_, w)| {
                     w.bar
                         .as_ref()
                         .is_some_and(|b| b.field_of_edit(hwnd).is_some())
                 })
-                .map(|(id, _)| WindowId(*id))
-        });
+                .map(|(id, _)| WindowId(*id)),
+            Err(_) if super::subclass::refuses(shared, hwnd, msg) => return LRESULT(0),
+            Err(_) => None,
+        };
         let Some(window) = window else {
             return forward();
         };
         match msg {
+            // What another program writes, or assistive technology.
+            _ if super::subclass::refuses(shared, hwnd, msg) => LRESULT(0),
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN

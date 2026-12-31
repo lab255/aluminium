@@ -2,7 +2,7 @@
 // Regenerate: ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated
 //
 // The design-system components, one per composite kind: `import { ui } from
-// 'aluminium'`. Each takes `(props, ...children)`; ui.d.ts documents them.
+// '@able.online/aluminium'`. Each takes `(props, ...children)`; ui.d.ts documents them.
 
 import { component } from './index.js';
 

@@ -24,6 +24,25 @@ regular as well, and a `font_family` counted only together with a size. Each
 now changes what it names, and the theme's rest stays. An app that wants the
 old look sets `font_weight: Some(FontWeight::REGULAR)` in the control's `Style`.
 
+## The npm packages have new names
+
+None of them was ever on npm, so this concerns only projects that use a
+checkout by its path. They get a "not found" until they take the new names.
+
+| Old name | New name |
+| --- | --- |
+| `aluminium` | `@able.online/aluminium` |
+| `@aluminium/react` | `@able.online/aluminium-react` |
+| `@aluminium/node`, `@aluminium/node/dev` | `@able.online/aluminium-node`, `@able.online/aluminium-node/dev` |
+| `@aluminium/bun`, `@aluminium/bun/dev` | `@able.online/aluminium-bun`, `@able.online/aluminium-bun/dev` |
+| `@aluminium/node-<platform>`, `@aluminium/bun-<platform>` | `@able.online/aluminium-node-<platform>`, `@able.online/aluminium-bun-<platform>` |
+
+Change the dependencies in `package.json`, the `paths` of the tsconfig and the
+imports. An app's own `import … from 'aluminium'` still runs under `alu`, Node
+and Bun, but its types are found only under a name that `paths` maps. The
+`@aluminium/*` names are gone. Do not install `aluminium` from npm: it is a
+package of somebody else.
+
 ## The toolbar is behind a dialog
 
 While an in-window dialog (`Dialog`, `show_modal_overlay`) is shown, nothing

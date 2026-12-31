@@ -1,10 +1,10 @@
-// Type definitions for the built-in `aluminium` module.
+// Type definitions for the built-in module, `@able.online/aluminium`.
 //
 // The module itself is embedded in the `alu` binary (see index.js); these
 // declarations exist for editor support and `tsc --noEmit` type checking.
 // Map the module name here in your tsconfig:
 //
-//   "paths": { "aluminium": ["path/to/packages/aluminium-ts/index.d.ts"] }
+//   "paths": { "@able.online/aluminium": ["path/to/packages/aluminium-ts/index.d.ts"] }
 //
 // The module is written once for every host: the views, the reconciler
 // and the signals are JavaScript, and the UI lives in the native core,

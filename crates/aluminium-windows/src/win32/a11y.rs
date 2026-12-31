@@ -48,6 +48,12 @@
 //!
 //! Annotation needs COM; the backend initializes it (apartment-threaded)
 //! on first use, as it does for WIC.
+//!
+//! The first annotation of a process has to come before its first WebView2:
+//! after one, Windows says that each annotation is set and sets none, for as
+//! long as the process lives. So the service comes with a first annotation
+//! (`annotate_once`), and `web_view.rs` asks for the service before it makes a
+//! web view.
 
 use std::rc::Rc;
 
@@ -58,18 +64,20 @@ use aluminium_core::protocol::{
 use super::state::{A11yData, Shared, State};
 use super::util::session_com;
 
-use windows::core::{GUID, PCWSTR};
+use windows::core::{w, Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServer, IAccPropServices,
-    IsContentElement_Property_GUID, IsControlElement_Property_GUID,
+    AccessibleObjectFromWindow, AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServer,
+    IAccPropServices, IAccessible, IsContentElement_Property_GUID, IsControlElement_Property_GUID,
     IsRequiredForForm_Property_GUID, LiveSetting_Property_GUID, LocalizedControlType_Property_GUID,
     Polite, ANNO_THIS, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE, PROPID_ACC_STATE,
     PROPID_ACC_VALUE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, CHILDID_SELF, OBJID_CLIENT, WINDOW_EX_STYLE, WS_POPUP,
+};
 
 /// MSAA role numbers (oleacc.h), for the roles a widget can be annotated
 /// with.
@@ -117,8 +125,67 @@ fn services(shared: &Shared) -> Option<IAccPropServices> {
     let created: windows::core::Result<IAccPropServices> =
         unsafe { CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) };
     let services = created.ok()?;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| annotate_once(&services));
     *shared.acc_props.borrow_mut() = Some(services.clone());
     Some(services)
+}
+
+/// Before the session's first web view: see the module's documentation.
+pub(super) fn before_a_web_view(shared: &Shared) {
+    let _ = services(shared);
+}
+
+/// The process's first annotation, on a window that is never shown. Says so if
+/// it is lost: then someone else made a web view before.
+fn annotate_once(services: &IAccPropServices) {
+    // SAFETY: a system class, and a window that is gone when this returns.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        );
+        let Ok(hwnd) = hwnd else {
+            return;
+        };
+        set_str(services, hwnd, PROPID_ACC_NAME, Some("first"));
+        if name_of(hwnd).is_ok_and(|name| name != "first") {
+            eprintln!(
+                "aluminium-windows: this process made a WebView2 before Aluminium started. \
+                 Roles, names and states are missing for assistive technology \
+                 (see the crate's documentation)"
+            );
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+/// The name assistive technology reads of `hwnd`, a window of this thread.
+fn name_of(hwnd: HWND) -> windows::core::Result<String> {
+    let mut object: Option<IAccessible> = None;
+    // SAFETY: the object is written as the interface asked for; a COM call on
+    // it.
+    unsafe {
+        AccessibleObjectFromWindow(
+            hwnd,
+            OBJID_CLIENT.0 as u32,
+            &IAccessible::IID,
+            (&raw mut object).cast(),
+        )?;
+        let object = object.ok_or_else(windows::core::Error::empty)?;
+        let name = object.get_accName(&VARIANT::from(CHILDID_SELF as i32))?;
+        Ok(name.to_string())
+    }
 }
 
 /// Whether `prop` is a state this module annotates: `AccessibilitySelected`

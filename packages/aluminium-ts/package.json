@@ -1,5 +1,5 @@
 {
-  "name": "aluminium",
+  "name": "@able.online/aluminium",
   "version": "0.1.0",
   "private": true,
   "description": "TypeScript API for Aluminium apps: builders, reconciler and reactive runtime, emitting tree ops to a host",
@@ -47,6 +47,7 @@
     "host/runner.js",
     "host/runner.d.ts",
     "host/worker.js",
+    "host/names.js",
     "host/platform.js",
     "host/dev.js",
     "host/dev-mode.js",

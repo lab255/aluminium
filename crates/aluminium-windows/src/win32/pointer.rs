@@ -52,6 +52,7 @@ use aluminium_core::protocol::{
 use super::dispatch::dispatch_event;
 use super::focus::can_take_focus;
 use super::order::document_children;
+use super::set_aside::Began;
 use super::state::{Shared, State, WidgetData};
 use super::util::{key, signed_x, signed_y};
 
@@ -86,6 +87,25 @@ pub(super) fn surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // The others may come while the state is borrowed (`procs.rs`,
+    // `refuse_untold`): the focus brings several.
+    let ours = matches!(
+        msg,
+        WM_NCHITTEST
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_MBUTTONUP
+            | WM_CAPTURECHANGED
+            | WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_TIMER
+    );
+    if !ours {
+        return None;
+    }
     let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
     let passive = {
         let st = shared.state.borrow();
@@ -376,6 +396,7 @@ fn press(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    let began = Began::now(shared);
     let focusable = {
         let st = shared.state.borrow();
         st.widgets.get(&id.0)?.focusable && can_take_focus(&st, id)
@@ -386,7 +407,7 @@ fn press(
             let _ = SetFocus(Some(hwnd));
         }
     }
-    take_press(shared, hwnd, id, button, wparam, lparam)
+    take_press(shared, hwnd, id, button, wparam, lparam, began)
 }
 
 /// A press `hwnd` has no use for: if it takes no pointer input at all (only
@@ -402,6 +423,7 @@ fn press_through(
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
+    began: Began,
 ) -> Option<LRESULT> {
     let mut at = [POINT {
         x: signed_x(lparam),
@@ -428,7 +450,7 @@ fn press_through(
         (to, w.hwnd)
     };
     let lparam = from_child(hwnd, target, lparam);
-    take_press(shared, target, to, button, wparam, lparam)
+    take_press(shared, target, to, button, wparam, lparam, began)
 }
 
 /// A press on `hwnd`, which is there for its tooltip or cursor only: sent on
@@ -572,6 +594,7 @@ fn take_press(
     button: PointerButton,
     wparam: WPARAM,
     lparam: LPARAM,
+    began: Began,
 ) -> Option<LRESULT> {
     let (clickable, mask, busy) = {
         let st = shared.state.borrow();
@@ -589,7 +612,10 @@ fn take_press(
     let reports = mask.contains(PointerMask::PRESS);
     let clicks = button == PointerButton::Primary && clickable;
     if !reports && !clicks {
-        return press_through(shared, hwnd, id, button, wparam, lparam);
+        return press_through(shared, hwnd, id, button, wparam, lparam, began);
+    }
+    if !began.goes_on(shared, hwnd) {
+        return Some(LRESULT(0));
     }
     let at = position_of(hwnd, lparam);
     let count = {
@@ -621,12 +647,23 @@ fn take_press(
             0
         }
     };
+    if reports {
+        shared.unheard_press.set(Some(id));
+    }
     // SAFETY: hwnd is live; the capture is released on the button-up.
     unsafe {
         SetCapture(hwnd);
     }
     capture_cursor(shared, id);
-    if reports {
+    // What held the pointer before was told that it does no more, and the app's
+    // answer may have taken it from this one too: then there is no press.
+    let held = reports && {
+        let st = shared.state.borrow();
+        st.widgets
+            .get(&id.0)
+            .is_some_and(|w| w.capture == Some(button))
+    };
+    if held {
         send_pointer(
             shared,
             id,
@@ -636,6 +673,8 @@ fn take_press(
             modifiers_of(wparam),
             count,
         );
+    } else if reports {
+        shared.unheard_press.set(None);
     }
     Some(LRESULT(0))
 }
@@ -651,6 +690,7 @@ fn release(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> bool {
+    let began = Began::now(shared);
     // On the screen: the `Up`'s handler may move the surface.
     let mut point = [POINT {
         x: signed_x(lparam),
@@ -713,7 +753,7 @@ fn release(
             let shown = unsafe {
                 IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut rect).is_ok()
             };
-            shown && contains(&rect, point[0])
+            shown && contains(&rect, point[0]) && began.goes_on(shared, hwnd)
         });
         if clicks {
             dispatch_event(shared, Event::Clicked { id });

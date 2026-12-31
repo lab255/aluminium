@@ -53,7 +53,7 @@ fn ui() -> View {
 <td valign="top">
 
 ```ts
-import { signal, Column, Row, Text, Button, run } from 'aluminium';
+import { signal, Column, Row, Text, Button, run } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);

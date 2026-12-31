@@ -326,7 +326,7 @@ pub fn ui_module() -> String {
     let mut out = format!(
         "{HEADER}//\n\
          // The design-system components, one per composite kind: `import {{ ui }} from\n\
-         // 'aluminium'`. Each takes `(props, ...children)`; ui.d.ts documents them.\n\n\
+         // '@able.online/aluminium'`. Each takes `(props, ...children)`; ui.d.ts documents them.\n\n\
          import {{ component }} from './index.js';\n\n\
          export {{ ThemeScope }} from './index.js';\n\n"
     );
@@ -343,7 +343,7 @@ pub fn ui_module() -> String {
 pub fn ui_types() -> String {
     let mut out = format!(
         "{HEADER}//\n\
-         // The design-system components: `import {{ ui }} from 'aluminium'`. A prop\n\
+         // The design-system components: `import {{ ui }} from '@able.online/aluminium'`. A prop\n\
          // takes a value, or a signal or closure to follow; one documented \"Two-way\"\n\
          // also writes the user's change back to a signal. Children that are `null`,\n\
          // `undefined` or `false` are left out.\n\n\
@@ -362,7 +362,7 @@ pub fn ui_types() -> String {
     out
 }
 
-/// The kinds that `@aluminium/react` has no component for yet: those of rows.
+/// The kinds that `@able.online/aluminium-react` has no component for yet: those of rows.
 const NOT_IN_REACT: [&str; 4] = ["List", "Table", "Sidebar", "CellGrid"];
 
 fn in_react() -> impl Iterator<Item = &'static CompositeSpec> {
@@ -372,7 +372,7 @@ fn in_react() -> impl Iterator<Item = &'static CompositeSpec> {
         .filter(|s| !NOT_IN_REACT.contains(&s.name))
 }
 
-/// `ui.js` of `@aluminium/react`.
+/// `ui.js` of `@able.online/aluminium-react`.
 pub fn react_module() -> String {
     let mut out = format!(
         "{HEADER}//\n\
@@ -385,14 +385,14 @@ pub fn react_module() -> String {
     out
 }
 
-/// `ui.d.ts` of `@aluminium/react`: the props are those of `ui.d.ts` in the
-/// `aluminium` package, made React's by one type (`types.d.ts`).
+/// `ui.d.ts` of `@able.online/aluminium-react`: the props are those of `ui.d.ts` in the
+/// `@able.online/aluminium` package, made React's by one type (`types.d.ts`).
 pub fn react_types() -> String {
     let mut out = format!(
         "{HEADER}//\n\
          // The design-system components for React. Their props are those of the\n\
-         // `aluminium` package, which documents them (`ui.d.ts` there).\n\n\
-         import type {{ ui }} from 'aluminium';\n\
+         // `@able.online/aluminium` package, which documents them (`ui.d.ts` there).\n\n\
+         import type {{ ui }} from '@able.online/aluminium';\n\
          import type {{ Leaf, Parent, TextOf }} from './types.js';\n"
     );
     for spec in in_react() {

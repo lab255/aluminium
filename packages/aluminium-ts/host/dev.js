@@ -10,6 +10,7 @@
 
 import { dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inPackage } from './names.js';
 
 const BUN = typeof Bun !== 'undefined';
 const NODE_MARK = /\?alu-gen=(\d+)$/;
@@ -186,14 +187,12 @@ function bunLoader(loader, nativeBase) {
   const marked = (path, mark) => fileOf(path).replace(/(\.m?[tj]s)$/, `.alu-g${mark}$1`);
   /** What was written out, by the name of the module and the line. */
   const written = new Map();
-  const aluminium = Bun.fileURLToPath(loader.aluminium);
-  const inPackage = (specifier) => Bun.fileURLToPath(new URL(specifier.slice('aluminium/'.length), loader.aluminium));
 
   /** The name to import `specifier` by, in the file `from`. */
   function target(mark, from, specifier, wanted) {
     const version = versionOf(mark);
-    if (specifier === 'aluminium') return aluminium;
-    if (specifier.startsWith('aluminium/')) return inPackage(specifier);
+    const own = inPackage(specifier, loader.aluminium);
+    if (own) return Bun.fileURLToPath(own);
     if (isRelative(specifier)) {
       const { path, file } = resolveIn(loader, version, from, specifier);
       if (path === undefined) return bunPath(file);

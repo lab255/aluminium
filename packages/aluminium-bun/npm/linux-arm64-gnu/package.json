@@ -1,8 +1,8 @@
 {
-  "name": "@aluminium/bun-linux-arm64-gnu",
+  "name": "@able.online/aluminium-bun-linux-arm64-gnu",
   "version": "0.1.0",
   "private": true,
-  "description": "The C ABI library for bun:ffi of @aluminium/bun for linux-arm64-gnu (aarch64-unknown-linux-gnu)",
+  "description": "The C ABI library for bun:ffi of @able.online/aluminium-bun for linux-arm64-gnu (aarch64-unknown-linux-gnu)",
   "license": "MIT",
   "os": [
     "linux"

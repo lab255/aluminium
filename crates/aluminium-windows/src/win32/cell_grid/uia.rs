@@ -255,10 +255,19 @@ impl IValueProvider_Impl for Terminal_Impl {
 /// `UIA_ScrollPatternNoScroll`.
 const NO_SCROLL: f64 = -1.0;
 
+/// Behind a dialog nothing scrolls.
+fn reachable(shared: &Shared, id: WidgetId) -> Result<()> {
+    match super::in_reach(shared, id) {
+        true => Ok(()),
+        false => Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into()),
+    }
+}
+
 impl IScrollProvider_Impl for Terminal_Impl {
     fn Scroll(&self, horizontal: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
         let _ = horizontal;
         self.grid.run(move |shared, id| {
+            reachable(shared, id)?;
             let dpi = super::dpi(shared, id);
             let (value, line, page) = read(shared, id, |g| {
                 let h = g.cell_px(dpi).map_or(1.0, |c| f64::from(c.1));
@@ -285,6 +294,7 @@ impl IScrollProvider_Impl for Terminal_Impl {
             if vertical == NO_SCROLL {
                 return Ok(());
             }
+            reachable(shared, id)?;
             let max = read(shared, id, |g| (g.upper - g.page).max(0.0)).ok_or_else(gone)?;
             super::scroll_to(shared, id, max * vertical.clamp(0.0, 100.0) / 100.0);
             Ok(())
@@ -695,6 +705,10 @@ impl ITextRangeProvider_Impl for Range_Impl {
 
     fn Select(&self) -> Result<()> {
         self.with_text(|shared, id, t, ends| {
+            let hwnd = read(shared, id, |g| g.hwnd);
+            if !hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd)) {
+                return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
+            }
             let (a, b) = ordered(t, ends);
             let (start, end) = (t.point_at(a), t.point_at(b));
             super::send(shared, id, Event::CellSelectRequested { id, start, end });
@@ -713,6 +727,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
     fn ScrollIntoView(&self, align_to_top: BOOL) -> Result<()> {
         let top = align_to_top.as_bool();
         self.with_text(move |shared, id, t, ends| {
+            reachable(shared, id)?;
             let (a, b) = ordered(t, ends);
             let line = t.point_at(if top { a } else { b }).line;
             let dpi = super::dpi(shared, id);
