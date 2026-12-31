@@ -224,7 +224,8 @@ fn notify(hwnd: HWND, msg: u32, wparam: usize) {
 
 /// A state set by a message that tells nobody: the app hears of it once, also
 /// when the client then sends the notification itself; the app's own and one
-/// that changes nothing are not told; a disabled control keeps its state.
+/// that changes nothing are not told; a disabled control keeps its state,
+/// unless the app changes it.
 #[test]
 fn a_state_from_outside_is_told_once() {
     let _serial = serial();
@@ -277,6 +278,10 @@ fn a_state_from_outside_is_told_once() {
         send(check, BM_SETCHECK, 0, 0);
         never(&mut driver, &format!("{what}: disabled"));
         assert_eq!(send(check, BM_GETCHECK, 0, 0), 1, "{what}: disabled");
+        driver.core().handle().setter(&value).set(false);
+        never(&mut driver, &format!("{what}: disabled, the app's"));
+        let state = send(check, BM_GETCHECK, 0, 0);
+        assert_eq!(state, 0, "{what}: disabled, the app's");
     }
     let combo = hwnd(&driver, WidgetKind::Select, 0);
     send(combo, CB_SETCURSEL, 2, 0);
@@ -330,6 +335,11 @@ fn a_state_from_outside_is_told_once() {
         never(&mut driver, "a slider: disabled");
         let at = send(slider, super::TBM_GETPOS, 0, 0);
         assert_eq!(at, (super::SLIDER_TICKS / 2.0) as isize, "slider {n}");
+        driver.core().handle().setter(&value).set(2.0);
+        never(&mut driver, "a slider: disabled, the app's");
+        let at = send(slider, super::TBM_GETPOS, 0, 0);
+        let there = (super::SLIDER_TICKS * 0.2) as isize;
+        assert_eq!(at, there, "slider {n}: disabled, the app's");
     }
     assert!(driver.take_error().is_none());
 }
