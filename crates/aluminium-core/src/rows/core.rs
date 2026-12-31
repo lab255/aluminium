@@ -1701,7 +1701,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// backend works it out: `estimate` (the model's row height) and `gap`
     /// for each row before, corrected by the heights it was given. It costs
     /// the same however many those are, but for the first question after one
-    /// changed (see [`MeasuredHeights`]).
+    /// changed (see `heights.rs`).
     pub fn top_of(&self, index: u32, estimate: f32, gap: f32) -> f64 {
         let known = self.heights.before(index);
         let known = known.height - known.count as f64 * f64::from(estimate);
