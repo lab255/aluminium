@@ -895,6 +895,13 @@ pub(super) fn show_context_menu(
     post_context(shared);
 }
 
+/// Whether the menu that is about to open was asked for by the keyboard.
+#[cfg(test)]
+pub(super) fn opens_by_keyboard(shared: &Shared) -> Option<bool> {
+    let state = shared.menus.borrow();
+    state.pending.as_ref().map(|pending| pending.keyboard)
+}
+
 fn post_context(shared: &Shared) {
     post(shared, context_message(), 0, 0);
 }

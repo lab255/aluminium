@@ -272,7 +272,7 @@ fn each_half_keeps_to_its_side_of_the_line() {
 fn another_crate_cannot_tell_the_core_at_once() {
     let line = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/win32/line.rs");
     let line = tokens(&std::fs::read_to_string(line).expect("the source"));
-    for tells in ["deliver_now", "deliver_queued"] {
+    for tells in ["deliver_now", "deliver_queued", "menu_asked_now"] {
         let at = line.iter().position(|t| t == tells).expect(tells);
         let before = line[..at].join(" ");
         assert!(before.ends_with("pub ( super ) fn"), "{tells} is public");

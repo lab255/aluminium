@@ -64,6 +64,8 @@ pub(super) fn push(shared: &Shared, event: Event) {
 /// What waits in the queue.
 pub(super) enum Queued {
     Event(Began, Event),
+    /// The user asks for a menu, and whether by the keyboard.
+    Menu(Began, Event, bool),
     /// A key, with what is left to do for it ([`Shell::emit_key`](super::line::Shell::emit_key)).
     Key(super::keyboard::Waiting),
 }
@@ -96,6 +98,16 @@ pub(super) fn wake_for_pending(shared: &Shared) {
     if waits && (shared.turn_refused.get() || !shared.pending.borrow().is_empty()) {
         wake_loop(shared);
     }
+}
+
+/// Queue `event`, with which the user asks for a menu, and return.
+pub(super) fn queue_menu(shared: &Shared, event: Event, by_keyboard: bool) {
+    if shared.quit.get() {
+        return;
+    }
+    let queued = Queued::Menu(Began::now(shared), event, by_keyboard);
+    shared.pending.borrow_mut().push_back(queued);
+    wake_for_pending(shared);
 }
 
 /// `event` as the core gets it, now that its turn has come; `None` when there
@@ -165,6 +177,14 @@ pub(super) fn pump(shared: &Rc<Shared>) {
         let batch = if let Some(next) = next {
             let (began, event) = match next {
                 Queued::Event(began, event) => (began, event),
+                Queued::Menu(began, event, by_keyboard) => {
+                    if let Some(event) = when_told(shared, &*content, began, event) {
+                        shared.menus.borrow_mut().by_keyboard = by_keyboard;
+                        tell(shared, event);
+                        shared.menus.borrow_mut().by_keyboard = false;
+                    }
+                    continue;
+                }
                 Queued::Key(key) => {
                     super::keyboard::take_up(shared, &*content, key);
                     continue;

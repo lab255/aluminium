@@ -1413,6 +1413,46 @@ fn a_key_that_waits_stays_its_widgets() {
     assert_eq!(run.content.asked.take(), [first, first]);
 }
 
+/// A menu that is asked for from inside a handler of the content's: the app
+/// hears of it in the next turn, and still how it was asked for.
+#[test]
+fn a_menu_asked_for_from_a_handler_waits_and_knows_the_keyboard() {
+    let _serial = serial();
+    let view = || {
+        let menu = || Menu::new("").item(MenuItem::new("Copy", || {}));
+        Button::new("Go").context_menu(menu).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Menu", view))));
+    let shared = &run.session.shared;
+    let id = run.widget(0);
+    for by_keyboard in [true, false] {
+        let handler = run.content.shell.hold();
+        let event = Event::ContextMenuRequested { id, x: 1.0, y: 1.0 };
+        run.content.shell.menu_asked(event.clone(), by_keyboard);
+        run.content.shell.deliver_queued();
+        assert_eq!(run.events(), [], "told inside the handler");
+        drop(handler);
+        // Told by itself, not with the loop, which would open the menu.
+        run.content.shell.deliver_queued();
+        assert_eq!(run.events(), [event]);
+        let opens = super::menus::opens_by_keyboard(shared);
+        assert_eq!(opens, Some(by_keyboard));
+    }
+}
+
+/// Without a handler around it nothing is told either, until the loop's turn.
+#[test]
+fn a_menu_asked_for_is_not_told_at_once() {
+    let _serial = serial();
+    let run = Run::quiet(keys(Default::default()));
+    let id = run.widget(0);
+    let event = Event::ContextMenuRequested { id, x: 1.0, y: 1.0 };
+    run.content.shell.menu_asked(event.clone(), true);
+    assert_eq!(run.events(), []);
+    run.pump();
+    assert_eq!(run.events(), [event]);
+}
+
 #[test]
 fn a_key_that_waits_ends_with_the_dialog_or_the_window() {
     let _serial = serial();

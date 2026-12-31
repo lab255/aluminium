@@ -496,7 +496,9 @@ impl Shell {
         Some(stub.clipboard.clone().unwrap_or_default())
     }
 
-    /// The core, to ask it. Events go by [`Shell::emit`] and the others.
+    /// The core, to ask it. Events go by [`Shell::emit`] and the others only,
+    /// never by `handle_event`: they would pass by the queue, and what the
+    /// core answers would not be applied.
     pub fn core(&self) -> &UiCore {
         &self.shared.core
     }
@@ -540,12 +542,17 @@ impl Shell {
             || super::drawn_menu_bar::borrows_focus(&self.shared)
     }
 
-    /// The user asks for a menu: `event`, with whether the keyboard did.
+    /// The user asks for a menu: queue `event`, with whether the keyboard did.
     /// The caller has asked [`Shell::blocked`].
     pub fn menu_asked(&self, event: Event, by_keyboard: bool) {
-        self.shared.menus.borrow_mut().by_keyboard = by_keyboard;
-        self.deliver_now(event);
-        self.shared.menus.borrow_mut().by_keyboard = false;
+        super::dispatch::queue_menu(&self.shared, event, by_keyboard);
+    }
+
+    /// The same, and tell the core all that is queued. Not for a content of
+    /// another crate, as [`Shell::deliver_now`]: the app opens its menu in it.
+    pub(super) fn menu_asked_now(&self, event: Event, by_keyboard: bool) {
+        self.menu_asked(event, by_keyboard);
+        self.deliver_queued();
     }
 
     /// Start or stop the clock of the animations ([`Content::tick`]).
