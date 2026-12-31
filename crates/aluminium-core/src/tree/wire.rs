@@ -487,6 +487,8 @@ mod style {
             // A themed control's layout kind is builder-layer state, like
             // the tokens: not encoded.
             control_kind: _,
+            // So is what a view does by default.
+            fills: _,
             // Layout-primitive semantics: alignment rects, grid tracks and
             // cells (version 4).
             semantics,
@@ -547,6 +549,7 @@ mod style {
             wrap: w.wrap,
             text_align: w.text_align,
             control_size: w.control_size,
+            fills: false,
             tokens: from_tokens::<D::Error>(w.tokens)?,
             font_weight: w.font_weight,
             line_height: w.line_height,
@@ -906,6 +909,7 @@ mod tests {
             wrap: true,
             text_align: TextAlign::Center,
             control_size: crate::protocol::ControlSize::Small,
+            fills: false,
             // Not encoded (see `serialize`).
             tokens: None,
             font_weight: None,
