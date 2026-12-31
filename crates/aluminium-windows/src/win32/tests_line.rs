@@ -1003,6 +1003,17 @@ fn the_toolbar_takes_nothing_while_the_content_cannot_tell() {
     assert!(!shell.blocked(W));
 }
 
+/// The first annotation comes before a web view of any content's.
+#[test]
+fn a_content_with_a_web_view_has_the_annotations_first() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let there = || run.session.shared.kit.acc_props.borrow().is_some();
+    assert!(!there(), "nothing here is annotated yet");
+    run.content.shell.before_a_web_view();
+    assert!(there());
+}
+
 #[test]
 fn the_clock_runs_while_the_content_wants_it() {
     let _serial = serial();

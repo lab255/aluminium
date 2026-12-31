@@ -631,6 +631,7 @@ fn ensure_environment(shared: &Rc<Win32Content>) {
     }
     // WebView2 needs a single-threaded apartment on this thread.
     super::util::session_com(&shared.kit);
+    shared.shell.before_a_web_view();
     let weak = Rc::downgrade(shared);
     let handler =
         CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {

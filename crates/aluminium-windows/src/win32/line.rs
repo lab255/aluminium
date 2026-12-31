@@ -513,6 +513,13 @@ impl Shell {
         super::drawn_menu::page_focused(&self.shared);
     }
 
+    /// The content is about to make a web view. Every content calls this
+    /// before its first WebView2: Windows drops all annotations of a process
+    /// whose first one comes after it, the shell's too (`annotate.rs`).
+    pub fn before_a_web_view(&self) {
+        let _ = super::annotate::services(&self.shared.kit);
+    }
+
     /// Window `window`, if it is there and can be looked at now.
     pub fn view(&self, window: WindowId) -> Option<View> {
         let st = self.shared.state.try_borrow().ok()?;

@@ -132,6 +132,8 @@ mod tests_alert_suppression;
 #[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
+mod tests_annotations;
+#[cfg(test)]
 mod tests_announcements;
 #[cfg(test)]
 mod tests_appearance;
