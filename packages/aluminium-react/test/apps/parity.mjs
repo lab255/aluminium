@@ -8,8 +8,8 @@ import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;
-// A list is of data: rows.test.mjs.
-const kinds = schema.composites.filter((c) => c.name in kit && c.name !== 'List');
+// Lists and tables are of data: rows.test.mjs and table.test.mjs.
+const kinds = schema.composites.filter((c) => c.name in kit && !['List', 'Table'].includes(c.name));
 
 // Those that are builders there, with two values of each prop. `anew`: one that
 // cannot be taken back.
@@ -72,6 +72,8 @@ const SPECIAL = {
   'Sidebar footer': [[{ key: 'f', title: 'F' }], [{ key: 'g', title: 'G' }]],
   'Sidebar selected': ['a', 'b'],
   'Icon icon': ['star', 'heart'],
+  // A grid that nobody types in is read-only by itself.
+  'CellGrid mode': ['readOnly', 'interactive'],
   'Grid columns': [['1fr', '2fr'], ['1fr']],
 };
 /** Two values of a prop, and what the kind needs beside. */
@@ -81,6 +83,8 @@ function values(kind, p) {
   if (p.name === 'disabledDates') return [['2026-01-02'], ['2026-01-03', '2026-01-04']];
   if (p.name === 'disabledWeekdays') return [['Saturday'], ['Sunday']];
   if (p.name === 'icon') return ['star', 'heart'];
+  if (p.name === 'shortcut') return ['primary+s', 'ctrl+shift+F5'];
+  if (p.name === 'fontFamily') return ['mono', 'Inter'];
   switch (p.type) {
     case 'Bool': return [p.default !== true, p.default === true];
     case 'Int': return [1, 2];
@@ -89,6 +93,7 @@ function values(kind, p) {
     case 'Enum': return p.names.filter((n) => n !== p.default).map(camel).slice(0, 2);
     case 'Color': return ['#112233', { system: 'accent' }];
     case 'Length': return [12, 24];
+    case 'Insets': return [['related', 8], { top: 4, left: 'control' }];
     case 'TextList': return [['x', 'y', 'z'], ['x']];
     case 'Record': return [{ min: 100 }, { min: 200, max: 300 }];
     default: throw new Error(`${kind.name} ${p.name}: no values for a ${p.type}`);
@@ -208,6 +213,8 @@ offer({
     const value = pair[second ? 1 : 0];
     if (kind.make) return plain(__coverage.render(built(kind, prop === null ? given : { ...given, [prop]: value })));
     if (prop !== null) given[prop] = followed ? signal(value) : value;
+    // It may be written through a ref later: from the start it hears what its handle needs.
+    if (name === 'CellGrid') given.handle = ui.CellGrid.handle();
     return plain(__coverage.render(ui[name](given, ...(kids(kind) ? [ui.Text({ text: 'child' })] : []))));
   },
   plain,

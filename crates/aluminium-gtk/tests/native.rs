@@ -27,6 +27,9 @@ mod apps;
 #[path = "native/behind.rs"]
 mod behind;
 #[cfg(target_os = "linux")]
+#[path = "native/behind_again.rs"]
+mod behind_again;
+#[cfg(target_os = "linux")]
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
@@ -111,6 +114,7 @@ fn main() {
                 vocabulary::CASES,
                 review::CASES,
                 behind::CASES,
+                behind_again::CASES,
                 composition::CASES,
                 conformance::CASES,
                 primitives::CASES,

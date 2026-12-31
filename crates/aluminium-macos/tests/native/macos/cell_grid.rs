@@ -13,9 +13,7 @@
 //! and a cancel button, and a button with a ⌘⇧V shortcut).
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -32,6 +30,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, footprint, make_key, only, SETTLE};
+
+#[path = "../../../../aluminium-core/tests/common/held_lock.rs"]
+mod held_lock;
+use held_lock::{Answers, LockHolder};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -672,9 +674,9 @@ fn write_lines(f: &mut GridFrame<'_>, from: &mut u64, count: u64) {
 
 /// The AppKit sequence of §6.8 — the value, the insertion point's line,
 /// the string of that line, then setting the selected range — while a
-/// writer on another thread holds the grid's lock for 200 ms: each answer
-/// comes within 20 ms, from the published text, and setting the range
-/// changes the core's selection.
+/// writer on another thread holds the grid's lock until all have answered:
+/// each answer comes within 20 ms, from the published text, and setting the
+/// range changes the core's selection.
 fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     let sender = Rc::new(RefCell::new(None));
     let handle = Rc::new(RefCell::new(None));
@@ -687,16 +689,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     driver.run_for(SETTLE);
     let view = driver.input_view(id).expect("the grid's view");
 
-    let (locked, wait) = mpsc::channel();
-    let writer = std::thread::spawn(move || {
-        sender.update(|f| {
-            locked.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(200));
-            f.put(0, 30, "late", CellStyle::new());
-        });
-    });
-    wait.recv().unwrap();
-    let held = Instant::now();
+    let writer = LockHolder::hold(sender, 0, 30);
 
     let timed = |what: &str, f: &mut dyn FnMut()| {
         let start = Instant::now();
@@ -756,11 +749,7 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
         let range = NSRange::new(range.location, 3);
         let _: () = unsafe { msg_send![&*view, setAccessibilitySelectedTextRange: range] };
     });
-    assert!(
-        held.elapsed() < Duration::from_millis(200),
-        "the sequence ran while the lock was held"
-    );
-    writer.join().unwrap();
+    writer.let_go("the sequence");
     driver.run_for(SETTLE);
     assert_eq!(handle.selected_text().as_deref(), Some("L18"));
     let selected: NSRange = unsafe { msg_send![&*view, accessibilitySelectedTextRange] };
@@ -772,10 +761,8 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
 /// AXNumberOfCharacters and AXStringForRange each answer within §6.8's
 /// 20 ms while a writer holds the lock, timed as the first query of a
 /// newly published text (which builds the accessibility text) among
-/// others. Five rounds: each query's median is within 20 ms and its worst
-/// within 60 ms, so one runner spike (22.9 ms once, among 2 ms reads) does
-/// not fail it but a real regression does. The very first query, which
-/// makes the history's text, is timed apart.
+/// others, in five rounds: see [`held_lock`] for the rule. The very
+/// first query, which makes the history's text, is timed apart.
 fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     let handle = CellGridHandle::new();
     let grid = handle.clone();
@@ -821,14 +808,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     let view = driver.input_view(id).expect("the grid's view");
     let sender = handle.sender();
 
-    let mut rounds: BTreeMap<&str, Vec<Duration>> = BTreeMap::new();
-    let mut timed = |what: &'static str, f: &mut dyn FnMut()| {
-        let start = Instant::now();
-        f();
-        let took = start.elapsed();
-        println!("a11y, full history, {what}: {took:?}");
-        rounds.entry(what).or_default().push(took);
-    };
+    let mut answers = Answers::default();
     let mut length = 0usize;
     // The first query of a history nobody has read makes its lines' text
     // (the core makes each block of 256 lines once, when first asked):
@@ -836,20 +816,11 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     // build; a debug build only reports it (the core's text making is
     // unoptimised there, ~1 s).
     let first = {
-        let s1 = sender.clone();
-        let (locked, wait) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            s1.update(|f| {
-                locked.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(300));
-                f.put(0, 0, "late", CellStyle::new());
-            });
-        });
-        wait.recv().unwrap();
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         let start = Instant::now();
         let _: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
         let took = start.elapsed();
-        writer.join().unwrap();
+        writer.let_go("the first query");
         took
     };
     println!("a11y, full history, first query ever (makes the history's text): {first:?}");
@@ -866,20 +837,10 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         let queries: Vec<&str> = (0..3).map(|i| queries_of[(round + i) % 3]).collect();
         handle.update(|f| write(f, 1));
         driver.run_for(SETTLE);
-        let s2 = sender.clone();
-        let (locked, wait) = mpsc::channel();
-        let writer = std::thread::spawn(move || {
-            s2.update(|f| {
-                locked.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(300));
-                f.put(0, 0, "late", CellStyle::new());
-            });
-        });
-        wait.recv().unwrap();
-        let held = Instant::now();
+        let writer = LockHolder::hold(sender.clone(), 0, 0);
         for query in &queries {
             match *query {
-                "value" => timed("value", &mut || {
+                "value" => answers.time("value", 1, || {
                     let v: Option<Retained<AnyObject>> =
                         unsafe { msg_send![&*view, accessibilityValue] };
                     let v = v
@@ -887,11 +848,11 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
                         .expect("a value");
                     length = v.length();
                 }),
-                "count" => timed("number of characters", &mut || {
+                "count" => answers.time("number of characters", 1, || {
                     let n: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
                     length = n as usize;
                 }),
-                _ => timed("string for range", &mut || {
+                _ => answers.time("string for range", 1, || {
                     // 200 characters from the middle of the history.
                     let range = NSRange::new(length / 2, 200);
                     let s: Option<Retained<NSString>> =
@@ -900,29 +861,12 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
                 }),
             }
         }
-        assert!(
-            held.elapsed() < Duration::from_millis(300),
-            "round {round} ran while the lock was held"
-        );
-        writer.join().unwrap();
+        writer.let_go(&format!("a query of round {round}"));
     }
     // 10,000 lines of history and 24 on screen, 200 characters and a
     // `\n` each, but the last.
     assert_eq!(length, 10_024 * 201 - 1, "the whole text's length");
-    println!("a11y, full history, 5 rounds: {rounds:?}");
-    for (what, took) in &rounds {
-        let mut sorted = took.clone();
-        sorted.sort();
-        let (median, worst) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
-        assert!(
-            median < Duration::from_millis(20),
-            "{what}: median {median:?} of {took:?} while the writer held the lock"
-        );
-        assert!(
-            worst < Duration::from_millis(60),
-            "{what}: worst {worst:?} of {took:?} while the writer held the lock"
-        );
-    }
+    answers.check(Duration::from_millis(60));
 }
 
 /// Appliance's repro (#141): an 84-column grid, `printf '%0100d\n' 7`

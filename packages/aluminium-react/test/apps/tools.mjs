@@ -24,6 +24,7 @@ __coverage.watchReports((context, error) => reported.push(`${context}: ${error?.
 
 /** Every batch, as JSON: first that of the first frame. */
 const sent = [];
+let made = 0; // the highest node of the batches that were forgotten
 const refusals = [];
 let inject = null; // { skip, at, times, lose, op }
 let injected = null;
@@ -120,12 +121,14 @@ export async function untilCollected(done, ms = 5000) {
   } while (!done() && performance.now() < end);
 }
 
+/** The highest number that a node was made with. */
+const highest = () => sent.reduce((top, b) => Math.max(top, ...[...b.matchAll(/"CreateNode":\{"id":(\d+)/g)].map((m) => +m[1])), made);
+
 /** Ask the core itself which nodes it has, against those that the binding has:
  *  `lost` are only here, `leaked` only there. It removes the leaked. */
 async function audit() {
   const here = __coverage.nodes();
-  const made = sent.flatMap((b) => [...b.matchAll(/"CreateNode":\{"id":(\d+)/g)].map((m) => +m[1]));
-  const top = Math.max(0, ...here.keys(), ...made);
+  const top = Math.max(0, ...here.keys(), highest());
   const others = Array.from({ length: top }, (_, i) => i + 1).filter((id) => !here.has(id));
   const { send } = globalThis[Symbol.for('aluminium.host')];
   const unknown = new Set();
@@ -173,6 +176,11 @@ const api = {
   garble: () => void (garbled = true),
   /** The batch that was refused, without the op put in it; or null. */
   injected: () => injected,
+  /** Keep nothing of what was sent, in a test of what else is kept. */
+  forgetSent() {
+    made = highest();
+    sent.length = 0;
+  },
   mark: () => sent.length,
   since: (mark) => sent.slice(mark).map((b) => JSON.parse(b)),
   refusals: () => refusals,

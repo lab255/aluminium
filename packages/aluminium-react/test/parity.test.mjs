@@ -2,9 +2,9 @@
 // package sends for the same, and for a change only what changed.
 import { assert, open, sound, test } from './kit.mjs';
 
-test('every kind is there, but those whose rows come later', async () => {
+test('every kind is there', async () => {
   const s = await open('parity.mjs');
-  assert.deepEqual((await s.app('missing')).sort(), ['CellGrid', 'Table']);
+  assert.deepEqual(await s.app('missing'), []);
 });
 
 /** The ops for the thing itself: without its insertion where the test puts it. */

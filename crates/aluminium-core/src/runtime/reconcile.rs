@@ -632,7 +632,14 @@ fn patch_element(
                 .widget(key)
                 .and_then(|id| inner.handlers.get(&id));
             let model_changed = edited.and_then(|h| h.picker_model()) != el.handlers.picker_model();
+            // An editor's frame is decided as its widget is made (Win32's
+            // `WS_BORDER`), so one that loses it is a new one too.
+            let borderless = Prop::Borderless(true);
+            let unframed = is_editable(el.kind)
+                && el.props.contains(&borderless)
+                && !inner.tree.own_props(key).any(|p| *p == borderless);
             missing
+                || unframed
                 || panes_changed
                 || model_changed
                 || (is_editable(el.kind)

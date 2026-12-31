@@ -842,7 +842,7 @@ impl FrameEmitter<'_> {
 #[cfg(test)]
 mod relax_tests {
     use super::*;
-    use crate::style::Style;
+    use crate::style::{Dim, Style};
     use crate::tree::NodeId;
 
     /// The relaxation's memo answers for the bound it was walked with: a
@@ -898,5 +898,39 @@ mod relax_tests {
         assert_eq!(min(&tree), auto, "unbounded: its minimum back");
         walk(&mut tree, true);
         assert_eq!(min(&tree), relaxed, "bounded again: relaxed");
+    }
+
+    /// A height in points does not shrink in a scroll view. A slotted node
+    /// is taken out of one and placed elsewhere: it shrinks there as it did.
+    #[test]
+    fn a_height_shrinks_again_out_of_a_scroll_view() {
+        let mut tree = Tree::new();
+        let node = |tree: &mut Tree, id: u64, kind: ElementKind, height: Dim| {
+            let style = Style {
+                height,
+                ..Default::default()
+            };
+            tree.create(NodeId(id), kind, &style, Vec::new(), false, 0)
+                .expect("create")
+        };
+        let scroll = node(&mut tree, 1, ElementKind::Scroll, Dim::Auto);
+        let column = node(&mut tree, 2, ElementKind::Column, Dim::Auto);
+        let block = node(&mut tree, 3, ElementKind::Column, Dim::Px(500.0));
+        let shrink = |tree: &Tree| {
+            let style = tree.taffy.style(tree.nodes[block].taffy);
+            style.expect("style").flex_shrink
+        };
+        for _ in 0..2 {
+            tree.insert(scroll, block, None);
+            assert_eq!(shrink(&tree), 0.0);
+            tree.detach(block);
+            tree.insert(column, block, None);
+            assert_eq!(shrink(&tree), 1.0);
+            tree.detach(block);
+        }
+        // Of its own accord it may shrink again too.
+        tree.insert(scroll, block, None);
+        tree.set_style(block, ElementKind::Column, &Style::default());
+        assert_eq!(shrink(&tree), 1.0);
     }
 }

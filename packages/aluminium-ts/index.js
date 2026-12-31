@@ -52,7 +52,7 @@ import {
 import { schema } from './schema.js';
 import * as shell from './shell.js';
 import { heldCells } from './rows.js';
-import { cellInput, isNodeTimer, nodeTimer } from './cells.js';
+import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
 import * as ui from './ui.js';
@@ -266,6 +266,26 @@ function themeLength(v) {
   );
 }
 
+/** A length for every edge, for each, or `[horizontal, vertical]`: an array
+ *  is always the pair, whose lengths can be `[name, factor]`. */
+function themeInsets(v, what) {
+  if (Array.isArray(v)) {
+    if (v.length !== 2) throw new ViewError(`${what}: an array is [horizontal, vertical], got ${JSON.stringify(v)}`);
+    const [horizontal, vertical] = v;
+    v = { left: horizontal, top: vertical, right: horizontal, bottom: vertical };
+  }
+  if (typeof v !== 'object') return { Length: themeLength(v) };
+  const edges = Object.entries(v).filter(([, length]) => length !== undefined && length !== null);
+  return {
+    Record: edges.map(([edge, length]) => {
+      if (!EDGES.includes(edge)) throw new ViewError(`${what} has no edge '${edge}': expected ${EDGES.join(', ')}`);
+      return [edge, { Length: themeLength(length) }];
+    }),
+  };
+}
+
+const EDGES = ['left', 'top', 'right', 'bottom'];
+
 function num(v, what) {
   if (typeof v !== 'number' || Number.isNaN(v)) throw new ViewError(`${what} must be a number, got ${JSON.stringify(v)}`);
   return v;
@@ -291,11 +311,28 @@ const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
 /** The bit of the platform's main modifier: Command on a Mac, or Control. */
 const primary = () => (host().platform === 'macos' ? MODIFIER_BITS.meta : MODIFIER_BITS.control);
 
+/** Without the spaces, tabs and line ends around it: no other white space
+ *  goes from a shortcut (`trim()` would take more than the core does). */
+const trimKeys = (text) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+
+/** A key by the core's rule (`tree/composite/keys.rs`), with its tables. */
 function wireKey(key) {
-  if (typeof key === 'string' && [...key].length === 1) return { Character: key };
-  const f = /^[fF](\d{1,2})$/.exec(String(key));
-  if (f) return { F: Number(f[1]) };
-  return wireEnum('Key', key, 'key');
+  const given = String(key);
+  const name = trimKeys(given);
+  if (given !== '' && name === '') return 'Space';
+  const text = name.toLowerCase();
+  if ([...name].length === 1) {
+    // As the core has it: in its small form, the first character of a longer one.
+    if (!/[\s\p{Cc}]/u.test(name)) return { Character: [...text][0] };
+  }
+  const f = /^f(\d+)$/.exec(text);
+  if (f && +f[1] >= 1 && +f[1] <= schema.shortcuts.functionKeys) return { F: +f[1] };
+  const bare = text.replace(/-/g, '');
+  if (Object.hasOwn(schema.shortcuts.keys, bare)) return schema.shortcuts.keys[bare];
+  const names = variantsOf('Key').filter((n) => n !== 'Character' && n !== 'F').map((n) => `'${apiName(n)}'`);
+  throw new ViewError(
+    `invalid key ${JSON.stringify(key)}: expected a character, 'plus', 'F1' to 'F${schema.shortcuts.functionKeys}' or one of ${names.join(', ')}`,
+  );
 }
 
 function modifierBits(mods) {
@@ -2119,6 +2156,12 @@ function wireValue(p, v, what) {
         throw new ViewError(`${what}: unknown icon ${JSON.stringify(v)} (the names are ui.IconName)`);
       }
       if (DATED.has(p.name)) checkDate(v, what);
+      if (p.name === 'shortcut') shell.shortcut(v); // throws for one that is none
+      if (p.name === 'fontFamily' && typeof v === 'object') {
+        // In quotes it is the app's, also one called as the platform's are.
+        if (typeof v.named !== 'string' || v.named.trim() === '') throw new ViewError(`${what}: a family needs a name`);
+        return { Text: `"${v.named}"` };
+      }
       return { Text: String(v) };
     case 'Enum': {
       const name = p.names.find((n) => apiName(n) === v);
@@ -2133,8 +2176,11 @@ function wireValue(p, v, what) {
       return { Color: themeColor(v) };
     case 'Length':
       return { Length: themeLength(v) };
+    case 'Insets':
+      return themeInsets(v, what);
     case 'TextList':
       if (p.name === 'disabledDates') for (const day of list(v, what)) checkDate(day, what);
+      if (p.name === 'passThrough') for (const keys of list(v, what)) shell.shortcut(keys);
       return { List: list(v, what).map((t) => ({ Text: String(t) })) };
     case 'IntList':
       return { List: list(v, what).map((n) => wireValue({ type: 'Int' }, n, what)) };
@@ -2305,6 +2351,7 @@ class Handle {
     this._waiting = [];
     this._asked = 0; // for the keyboard: which request it was, or 0
     this._over = false; // whether no component will have it any more
+    this._stays = false; // whether it is of one component only, until that is over
   }
   /** Give the component's control the keyboard. */
   focus() {
@@ -3980,7 +4027,7 @@ const sameMaps = (a, b) => a.size === b.size && [...a].every(([name, value]) => 
 
 /** Whether something of `view` is followed, and needs a scope that ends with it. */
 const isFollowed = (view) =>
-  view.adapter !== null || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
+  view.rows !== undefined || view.menu !== undefined || isReactive(view.theme) || [view.values, view.client, view.layout].some((map) => [...map.values()].some(isReactive));
 
 /** Whether the select or picker `now`, which was `before`, is of something else (see `patch`). */
 function isOther(before, now) {
@@ -4009,9 +4056,10 @@ export const __renderer = Object.freeze({
   has: (kind) => kind in ui || Object.hasOwn(BUILDERS, kind),
   /**
    * The component `kind` with `props`, checked. Its children are not given. Of a
-   * list, `cells` renders the views in its rows: `accessory(item)` gives what one
-   * shows, or nothing, and `host.show(entry, id)` the view that holds it, once the
-   * row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
+   * list or a table, `cells` renders the views in its rows: `views` has, by slot (0
+   * for a list's accessory, else the column's id), the function of the item that
+   * gives what one shows, or nothing. `host.show(entry, id, slot)` gives the view that
+   * holds it, once the row is on screen. `host.whenFilled(id, attach)` is to call `attach` when all of
    * that is there. `host.settled(cells, isRow, ask, later)` hears that rows changed: by
    * then `isRow(entry, id)` says which are still there, `entry.item` is what one is
    * of, `entry.made` counts how often that may have changed, and `entry.failed` says
@@ -4019,11 +4067,14 @@ export const __renderer = Object.freeze({
    * `ask()` gives a number: `host.answered` runs with that one, or a higher one,
    * once the core has had all that was queued, and what it says to that has arrived.
    * `later(then)` runs `then` with the next one asked for, or when the list goes.
-   * `cells.rowsAre(isRow)` hears that other rows may be there, before the batch with
-   * them goes and before the selection is read: `isRow(key)` says of a key.
+   * `cells.rowsAre(isRow)` hears that other rows may be there, or enabled, before the
+   * batch with them goes and before the selection is read: `isRow(key)` says whether
+   * the core takes a key as selected.
    */
   component(kind, props, cells) {
     try {
+      // Its handle comes later, if it has one. What it may be told of is settled when it is shown.
+      if (kind === 'CellGrid') return tellsHandle(ui.CellGrid(props));
       if (cells === undefined) return new Component(specOf(kind), props, []);
       const view = ui[kind](props);
       view.rows.props.cells = cells;
@@ -4050,7 +4101,9 @@ export const __renderer = Object.freeze({
     }
   },
   /** Whether the node `m` can go on as `view`, which is of its kind. */
-  fits: patchable,
+  fits: (m, view) =>
+    // A grid of `component` has listened from the start, so it may take keys from any time on.
+    (view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view),
   /**
    * The node `m` shows `view` from now on: only what differs is written, and
    * the props named in `again`. It is of the same thing as before, unless a
@@ -4081,7 +4134,7 @@ export const __renderer = Object.freeze({
     };
     // Something followed came or went: all that is followed is followed anew.
     const anew =
-      all || view.adapter !== null || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
+      all || view.rows !== undefined || !sameMenu || differs('values') || differs('client') || (!sameLayout && old.layout.size + view.layout.size > 0)
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
@@ -4144,8 +4197,9 @@ export const __renderer = Object.freeze({
     m.view.handle = m.handle = handle;
     handle._attach(m);
   },
-  /** A handle for a component of the `kind`, with what that adds. */
-  makeHandle: (kind) => ui[kind]?.handle?.() ?? component(kind).handle(),
+  /** A handle for a component of the `kind`, with what that adds. It is that one's,
+   *  whichever node shows it, until `endHandle`. */
+  makeHandle: (kind) => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true }),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */
@@ -4161,6 +4215,8 @@ export const __renderer = Object.freeze({
   beforeFlush,
   /** The name of the breakpoint of a window that is `width` wide. */
   breakpoint: breakpointOf,
+  /** Whether the app runs in dev mode. */
+  inDevMode: () => dev !== null,
   report,
 });
 
@@ -4255,6 +4311,7 @@ export const __internals = {
   wireButtons,
   wireEnum,
   wireKey,
+  trimKeys,
   unowned,
   windowOf,
   windowOptions,

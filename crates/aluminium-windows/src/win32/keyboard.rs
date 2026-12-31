@@ -203,6 +203,11 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
+    /// What there is to tell with the key.
+    pub(super) fn event(&self) -> Option<&Event> {
+        self.event.as_ref()
+    }
+
     pub(super) fn now(
         shared: &Shared,
         (window, widget): (WindowId, WidgetId),
@@ -240,6 +245,10 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
         st.shell.windows.get(&window.0).map(|w| w.hwnd)
     };
     if root().is_none() {
+        if let Some(event) = event {
+            // Its widget went with the window.
+            let _ = shared.untold.borrow_mut().taken(&event, false);
+        }
         return;
     }
     let event = event.and_then(|event| when_told(shared, content, before.began, event));

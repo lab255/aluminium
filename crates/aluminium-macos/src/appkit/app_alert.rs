@@ -591,14 +591,17 @@ impl Shared {
     }
 
     /// As an alert goes up and after each batch under it, or with a modal
-    /// surface over something: what a refused action restores.
+    /// surface over something: what a refused action restores. Also what is
+    /// pressed, when that press is over: the surface may have gone again.
     pub(super) fn remember_control_values(&self) {
         let mut blocked = BlockedValues::default();
         let mut others = Vec::new();
         let modal = self.may_have_modal();
+        let mut pressed = self.widgets_of_presses_over();
+        pressed.extend(self.forgotten.borrow().iter().copied());
         {
             let st = self.state.borrow();
-            if modal || st.app_alert.is_some() || !st.sheets_up.is_empty() {
+            if modal || !pressed.is_empty() || st.app_alert.is_some() || !st.sheets_up.is_empty() {
                 for (&id, entry) in &st.widgets {
                     let value = control_value(&entry.widget);
                     let text = super::text::native_text(&entry.widget);
@@ -615,6 +618,9 @@ impl Shared {
             }
         }
         for id in self.not_covered(others) {
+            if pressed.contains(&id) {
+                continue;
+            }
             blocked.values.remove(&id);
             blocked.texts.remove(&id);
         }

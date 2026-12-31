@@ -2,12 +2,12 @@
 //! its themed composite, decided at mount.
 
 use super::{resolve_tier_for, ControlKind, ControlNeeds, Tier};
-use crate::protocol::{Capabilities, Prop};
+use crate::protocol::{Capabilities, Figures, FontFamily, FontWeight, Prop};
 use crate::style::Style;
 use crate::theme::{use_control_style, ControlStyle};
 use crate::view::{
-    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedControl, ScopedView, View,
-    ViewNode,
+    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedControl, ScopedView, Text,
+    View, ViewNode,
 };
 use std::cell::Cell;
 use std::mem::{discriminant, Discriminant};
@@ -532,6 +532,59 @@ pub(super) fn reader<T: Clone + 'static>(value: Reactive<T>) -> Rc<dyn Fn() -> T
     }
 }
 
+/// What the app set of a control's font, each part on its own: the theme's
+/// stands for the rest.
+#[derive(Clone, Default)]
+pub(super) struct Font {
+    size: Option<f32>,
+    weight: Option<FontWeight>,
+    /// In the order they were given: a backend shows the last it has.
+    families: Vec<FontFamily>,
+    figures: Option<Figures>,
+}
+
+impl Font {
+    fn of(el: &Element) -> Self {
+        let style = &el.style;
+        let mut families: Vec<FontFamily> = el
+            .props
+            .iter()
+            .filter_map(|p| match p {
+                Prop::FontFamily(family) => Some(*family),
+                _ => None,
+            })
+            .collect();
+        // From `.style(..)`, where the system's means none was given.
+        if families.is_empty() && style.font_family != FontFamily::System {
+            families.push(style.font_family);
+        }
+        Font {
+            size: style.font_size,
+            weight: style
+                .font_weight
+                .or_else(|| style.bold.then_some(FontWeight::BOLD)),
+            families,
+            figures: el.props.iter().rev().find_map(|p| match p {
+                Prop::Figures(figures) => Some(*figures),
+                _ => None,
+            }),
+        }
+    }
+
+    /// `text`, in a role of the theme's, with this in place of the role's.
+    pub fn over(&self, mut text: Text) -> Text {
+        if let Some(size) = self.size {
+            text = text.font_size(size);
+        }
+        text = match self.weight {
+            Some(FontWeight::BOLD) => text.bold(),
+            Some(weight) => text.weight(weight),
+            None => text,
+        };
+        text.themed_font(&self.families, self.figures)
+    }
+}
+
 /// The parts of a control's element the themed composite carries over to
 /// its outer surface unchanged: layout, visibility and focus behaviour,
 /// focus and hover handlers, the context menu, and the props every widget
@@ -539,6 +592,8 @@ pub(super) fn reader<T: Clone + 'static>(value: Reactive<T>) -> Rc<dyn Fn() -> T
 /// cursor and so on).
 pub(super) struct Common {
     pub style: Style,
+    /// What the app set of the control's font.
+    pub font: Font,
     pub interaction: Interaction,
     pub on_focus: Option<Rc<dyn Fn(bool)>>,
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
@@ -579,8 +634,10 @@ impl Common {
             .into_iter()
             .partition(|d| carried.contains(&d.kind()));
         el.dyn_props = rest;
+        let font = Font::of(el);
         let handlers: &mut Handlers = &mut el.handlers;
         Common {
+            font,
             style: std::mem::take(&mut el.style),
             interaction: std::mem::take(&mut el.interaction),
             on_focus: handlers.on_focus.take(),

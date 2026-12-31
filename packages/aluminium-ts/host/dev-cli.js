@@ -137,7 +137,7 @@ async function runApp(name, given, client, { run, open, devMode }) {
     const save = new Promise((resolve) => (saved = resolve));
     code = given.headless ? await runHeadless(open, file, dev) : await run(file, { dev });
     // An app that never started has not ended either: wait for a save.
-    if (code !== NEVER_RAN && !(code === 1 && (await neverRan(dev)))) break;
+    if (code !== 1 || !(await dev.failedToStart())) break;
     if (given.bench > 0) break;
     await save;
   }
@@ -149,24 +149,14 @@ async function runApp(name, given, client, { run, open, devMode }) {
   return failed || code !== 0 ? 1 : 0;
 }
 
-const NEVER_RAN = -1;
-
-async function neverRan(dev) {
-  const client = dev.client({ rights: ['read'] });
-  try {
-    return (await client.status()).digest === null;
-  } finally {
-    client.close();
-  }
-}
-
 /** Run on the headless backend until the app quits. */
 async function runHeadless(open, file, dev) {
   let session;
   try {
     session = await open(file, { dev });
-  } catch {
-    return NEVER_RAN; // The session says why.
+  } catch (e) {
+    if (!(await dev.failedToStart())) process.stderr.write(`alu: ${e.message}\n`);
+    return 1;
   }
   while (!session.command({ cmd: 'quit?' })) await new Promise((done) => setTimeout(done, 5));
   await session.close();

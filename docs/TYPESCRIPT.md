@@ -197,12 +197,13 @@ widgets that have text, plus `bold`, `color`, `wrap`, `textAlign` on
 `symbol`, `tint`, `role`, `buttonStyle`, `controlSize`, `keyEquivalent`,
 `fontFamily`, `figures`, `lineLimit`, `truncation`, `selectable`, …), the visual layer
 on `Surface` (`background`, `borderColor`, `borderWidth`, `cornerRadius`,
-`cornerRadii`, `material`, and `clickable`, `hoverable`, `onClick`), what
-every drawn view has (`tooltip`, `opacity`, `shadow`, `cursor`, `focusable`,
-`pointerEvents`, `contextMenu`, `accessibilityLabel`/`Help`/`Role`/`Hidden`,
-`testId`), `hidden` on every view, and handlers (`onClick`, `onInput`,
-`onSubmit`, `onToggle`, `onChange`, `onSelect`, `onHover`, `onFocus`,
-`onKeyDown`) all chain and return `this`. `Column`, `Row` and `Dyn` are
+`cornerRadii`, `material`, `shadow`, and `clickable`, `hoverable`,
+`focusable`, `onClick`, `onHover`, `onKeyDown`), `opacity` and
+`pointerEvents` on a `Surface` and a `Shape`, what every drawn view has
+(`tooltip`, `cursor`, `accessibilityLabel`/`Help`/`Role`/`Hidden`,
+`testId`, `contextMenu`), `hidden` on every view, and handlers
+(`onClick`, `onInput`, `onSubmit`, `onToggle`, `onChange`, `onSelect`, and
+`onFocus` on what takes the keyboard) all chain and return `this`. `Column`, `Row` and `Dyn` are
 layout only, as in the Rust API: the platform draws nothing for them, so
 they take layout methods and `hidden` but no handlers or visual props (the
 runtime throws); wrap one in a `Surface` to make it clickable or styled. Colours are `'#rrggbb'`, `'#rrggbbaa'` or a semantic
@@ -342,6 +343,42 @@ mounts its content again, and an editor in it starts anew: keep the scope and
 change its `controlSize` (`REACTIVITY.md`, "What is still mounted again").
 In a form with its labels above the controls, a text field you give no
 `width` is as wide as the form.
+
+**The font, the pointer, the space.** The components that show text take
+`fontSize`, `fontFamily` (`'system'`, `'mono'`, `'monoDigits'` or a family the
+app registered, as `{ named: 'Mono' }` when a built-in one has its name) and
+`figures` (`'monoDigits'` has tabular ones whatever `figures` says); a `ui.Text` also `lineHeight`, a multiple. Each
+wins over the theme, the role and the control's size, whatever the order, and
+the others stay the theme's: a size alone keeps the theme's family and weight.
+Without the prop the theme's is back. `cursor` is the pointer over a control.
+The space inside a stack or a grid is its `padding`: a length for every edge,
+`[horizontal, vertical]`, or `{ left, top, right, bottom }`.
+
+```ts
+import { run, signal, ui } from '@able.online/aluminium';
+
+run({ title: 'Snippet' }, () => {
+  const code = signal('let x = 1');
+  return ui.VStack({ padding: ['windowMargin', 12] },
+    ui.TextInput({ text: code, borderless: true, fontFamily: 'mono', onFocus: (on) => console.log(on) }),
+    ui.Button({ label: 'Save', shortcut: 'primary+s', onInvoke: () => console.log(code.peek()) }));
+});
+```
+
+`shortcut` is written as for a [command](#commands-menus-and-dialogs), and
+presses the button while its window is active; a text that names no key is an
+error. `borderless` takes the frame
+and the background off a `ui.TextInput` or `ui.SecureInput`.
+
+**The keyboard and the menu.** `ui.Button`, `ui.Checkbox`, `ui.Switch`,
+`ui.Slider`, `ui.NumberInput`, `ui.Select`, `ui.RadioGroup`, `ui.TextInput`,
+`ui.SecureInput`, `ui.SearchField` and `ui.Surface` have `onFocus(on)`. The
+other components the user can tab to do not have it: `ui.Segmented`, the date,
+time and colour pickers, the lists, the tables and `ui.CellGrid`, whose
+`onInput` tells of the focus. What
+does not have an editing menu of the platform's own takes a `contextMenu`:
+`ui.Text`, `ui.Button`, the toggles, the choices, `ui.Slider`,
+`ui.ProgressBar`, `ui.Divider`, `ui.Surface`, the lists and the grid.
 
 **Slots.** The main slot is the children after the props. Any other slot is
 a prop holding a view: `ui.Banner({ …, action: ui.Button(…) })`. `null`,
@@ -1555,6 +1592,9 @@ Within `ui`:
 * `ui.WebView`, `ui.LogView` and the pure containers take only `hidden` of
   the widget props.
 * The parts of `ui.Select`'s and the pickers' popups have no `testId`.
-* `ui.TextInput` has no `borderless`, and `ui.Button` no shortcut. A button
-  for a command is a `ui.Button` that calls `invokeCommand`: its title, icon
+* A given `fontSize`, `fontFamily`, `figures`, `cursor` or `shortcut` that is
+  taken away again, and a change of `borderless`, mount the control's native
+  widget anew, as those have no value that means "the platform's". A field that
+  the user is in loses the keyboard then: change the value, do not take it away.
+* A button for a command is a `ui.Button` that calls `invokeCommand`: its title, icon
   and `enabled` are the app's to keep the same.

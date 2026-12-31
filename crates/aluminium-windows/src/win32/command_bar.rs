@@ -119,8 +119,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETDLGCODE, WM_GETOBJECT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SETFONT, WM_UPDATEUISTATE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_UPDATEUISTATE,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The bar's window class.
@@ -3516,6 +3516,23 @@ unsafe extern "system" fn field_proc(
         match msg {
             // What another program writes, or assistive technology.
             _ if field_refuses(shared, hwnd, msg) => LRESULT(0),
+            // The same, let through (`outside_text.rs`).
+            WM_SETTEXT if shared.kit.suppress.get() == 0 => {
+                let mut composing = false;
+                set_field_ime(shared, window, hwnd, |f| {
+                    composing = std::mem::replace(&mut f.composing, false);
+                });
+                // SAFETY: the message's own parameter.
+                unsafe { super::outside_text::write(&shared.kit, hwnd, lparam, false, composing) };
+                if composing {
+                    // It ended with this text, which the user chose.
+                    set_field_ime(shared, window, hwnd, |f| {
+                        (f.composing, f.ime_result) = (true, true);
+                    });
+                    end_field_composition(shared, window, hwnd);
+                }
+                LRESULT(1)
+            }
             // Behind a modal surface a click does not reach the field.
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
             | WM_MBUTTONDOWN

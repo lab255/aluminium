@@ -2236,6 +2236,23 @@ impl MacosTestDriver {
         self.shared.toolbar_delegate(window)?.native_item(item)
     }
 
+    /// Press in the colour panel where the colour of well `id` is (or, not
+    /// `down`, let go there): it gives no colour.
+    pub fn press_color_panel(&self, id: WidgetId, down: bool) {
+        let state = self.shared.state.borrow();
+        let well = state.widgets.get(&id).and_then(|e| match &e.widget {
+            NativeWidget::ColorWell(well) => Some(well.clone()),
+            _ => None,
+        });
+        drop(state);
+        well.expect("a colour well").press_panel(down);
+    }
+
+    /// How many of the pointer's presses the backend holds a record of.
+    pub fn presses_held(&self) -> usize {
+        self.shared.presses_held()
+    }
+
     /// The toolbar model items `window`'s toolbar shows, with their
     /// current state.
     pub fn toolbar_model(

@@ -50,6 +50,7 @@ const FLOOR: &[&str] = &[
     "locale",
     "metrics",
     "modals",
+    "outside_text",
     "palette",
     "placeholder",
     "state",
