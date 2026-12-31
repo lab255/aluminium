@@ -35,9 +35,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_F5, VK_F6, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsWindow,
-    PostMessageW, SendMessageW, SetWindowPos, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, IsWindow, PostMessageW, SendMessageW, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWL_STYLE, HMENU, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_SHOWNA, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_DPICHANGED, WM_KEYDOWN, WM_NULL, WS_CHILD, WS_POPUP, WS_VISIBLE,
 };
 
@@ -98,6 +99,8 @@ struct Answers {
     declined: bool,
     /// A popup of its own, and the window it belongs to.
     popup: Option<(HWND, WindowId)>,
+    /// It gives the focus back itself.
+    gives_back: bool,
     /// Emitted at the next mutation it applies.
     in_apply: Option<Event>,
     /// Told in the next idle turn, and queued in it.
@@ -142,6 +145,7 @@ impl Recorder {
                 not_now: false,
                 declined: false,
                 popup: None,
+                gives_back: false,
                 in_apply: None,
                 in_idle: None,
                 drops: "none",
@@ -367,6 +371,17 @@ impl Content for Recorder {
 
     fn holds(&self, _window: WindowId) -> bool {
         false
+    }
+
+    fn give_back(&self, window: WindowId) -> bool {
+        let gives = self.answers.borrow().gives_back;
+        if gives {
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = SetFocus(Some(self.window(window)));
+            }
+        }
+        gives
     }
 
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
@@ -716,6 +731,38 @@ fn the_content_hears_of_the_window() {
     assert_eq!(set(WindowAppearance::Dark), ["appearance 1 dark: true"]);
     assert_eq!(set(WindowAppearance::Dark), [""; 0]);
     assert_eq!(set(WindowAppearance::Light), ["appearance 1 dark: false"]);
+}
+
+#[test]
+fn a_window_that_is_active_again_has_its_focus_back() {
+    let _serial = serial();
+    let run = Run::quiet(counter());
+    let root = run.root();
+    let child = run.content.window(W);
+    // A content with a window that never "shows" gives it back itself; what
+    // the shell remembers has to show.
+    for (shows, gives_back, has_it) in [
+        (true, false, child),
+        (false, false, root),
+        (false, true, child),
+    ] {
+        run.content.answers.borrow_mut().gives_back = gives_back;
+        // SAFETY: plain messages to, and changes of, live windows of this
+        // thread.
+        let after = unsafe {
+            let _ = ShowWindow(child, SW_SHOWNA);
+            let _ = SetFocus(Some(child));
+            if !shows {
+                let style = GetWindowLongPtrW(child, GWL_STYLE) & !(WS_VISIBLE.0 as isize);
+                SetWindowLongPtrW(child, GWL_STYLE, style);
+            }
+            SendMessageW(root, WM_ACTIVATE, Some(WPARAM(WA_INACTIVE as usize)), None);
+            let _ = SetFocus(Some(root));
+            SendMessageW(root, WM_ACTIVATE, Some(WPARAM(WA_ACTIVE as usize)), None);
+            GetFocus()
+        };
+        assert_eq!(after, has_it, "shows: {shows}, gives back: {gives_back}");
+    }
 }
 
 #[test]
