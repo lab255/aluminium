@@ -338,6 +338,9 @@ impl Picker {
         let Some(value) = value else {
             self.unsent.set(None);
             self.close_popup();
+            if !self.optional {
+                self.show(now());
+            }
             return;
         };
         if own == Some(value) {
@@ -575,7 +578,10 @@ impl Picker {
     fn revert(&self) {
         self.unsent.set(None);
         let kept = untrack(|| (self.source)());
-        self.show(kept.unwrap_or_else(|| self.entry.with_untracked(Entry::whole)));
+        self.show(kept.unwrap_or_else(|| match self.optional {
+            true => self.entry.with_untracked(Entry::whole),
+            false => now(),
+        }));
     }
 
     /// The day of an empty picker's button: today, within the limits, or

@@ -6,7 +6,8 @@ engine and drives the exact same core as a Rust app: same node tree, same
 flexbox layout, same [backend protocol](BACKEND_CONTRACT.md), same native
 widgets. Signals, views and the reconciler are JavaScript; the UI they
 build lives in the core (see [Architecture](#architecture-tree-ops)). The
-same app, unchanged, also runs on [Node and Bun](#node-and-bun). This
+same app, unchanged, also runs on [Node and Bun](#node-and-bun), where an app may also be
+written [with React](REACT.md). This
 document covers the TS runtime, the `alu` CLI and the Node and Bun hosts;
 for signals
 and dynamic views see [REACTIVITY.md](REACTIVITY.md), for layout and styling

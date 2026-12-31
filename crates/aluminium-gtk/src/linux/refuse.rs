@@ -32,8 +32,10 @@
 //! A control **behind a modal surface** (an in-window dialog, the contract's
 //! "Modal surfaces") refuses them too, at the moment of the change: text a
 //! clipboard answers with once the dialog is up comes as late. The scrim
-//! keeps the pointer from it and `keys.rs` the keyboard. The toolbar's
-//! buttons are not under the scrim, and do what a click on them does.
+//! keeps the pointer from it and `keys.rs` the keyboard. The toolbar is under
+//! no scrim, and behind the dialog all the same: its items refuse a click as
+//! well, and are shown insensitive (`chrome::sync_covered`), with the primary
+//! menu. The window's own buttons work.
 //!
 //! [`may_change`] is the one rule for all of these.
 //!
@@ -113,6 +115,15 @@ fn disabled_cell(shared: &Shared, id: WidgetId) -> bool {
     )
 }
 
+/// Whether input to the toolbar of `window` is refused ([`may_change`]).
+fn toolbar_refused(shared: &Shared, window: WindowId) -> bool {
+    let header = {
+        let state = shared.state.borrow();
+        state.windows.get(&window).map(|w| w.chrome.header())
+    };
+    header.is_some_and(|header| !may_change(shared, &header, || false))
+}
+
 /// Whether something blocks `window`.
 pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
     let native = {
@@ -139,7 +150,7 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::DateChanged { id, .. }
         | Event::ColorChanged { id, .. } => settle(shared, id, widget_refused(shared, id)),
         Event::ToolbarAction { window, item } => {
-            let refused = window_blocked(shared, window);
+            let refused = toolbar_refused(shared, window);
             if refused {
                 // A toggle flipped itself.
                 super::chrome::restore_item(shared, window, item);

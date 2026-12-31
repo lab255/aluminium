@@ -151,6 +151,8 @@ the contract's invariants on every batch.
   mappings.
 * [docs/TYPESCRIPT.md](docs/TYPESCRIPT.md) — the TS runtime, `alu` CLI, and
   editor setup.
+* [docs/REACT.md](docs/REACT.md) — React components on native widgets, on Node
+  and Bun.
 * [docs/WINUI.md](docs/WINUI.md) — packaging WinUI's runtime beside an app
   (the backend that will use it is not released).
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
