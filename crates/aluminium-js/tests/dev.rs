@@ -346,7 +346,7 @@ macro_rules! sessions {
     ($($name:ident)*) => { $(#[test] fn $name() { play(stringify!($name)); })* };
 }
 
-sessions! { state failures signals keep requests windows session handles identity ends restore mixed ambiguous columns owners claims pinned rights leaks names outside tsx }
+sessions! { state failures signals keep requests windows session handles identity ends restore mixed ambiguous columns owners claims pinned rights leaks names outside handover tsx }
 
 fn failures_app(options: Value) -> App {
     let project = Project::new(&[]);

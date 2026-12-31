@@ -840,12 +840,13 @@ export function ask(what, by, win, make, settle) {
 
 /**
  * Dev mode: the code that `gone` names was replaced. What it asked for is
- * settled without an answer, and its dialogs close. How many there were.
+ * settled without an answer, and its dialogs close, but for one that `stays`.
+ * How many there were.
  */
 export function endRequests(gone) {
   const ended = { requests: 0, dialogs: 0 };
   for (const [id, request] of [...requests]) {
-    if (!gone(request.by)) continue;
+    if (request.stays || !gone(request.by)) continue;
     if (request.dialog) {
       ended.dialogs++;
       I.emit({ CloseDialog: { id } });
@@ -987,8 +988,11 @@ class DialogHandle {
   }
 }
 
-/** Show a dialog around a view of the app's own, with `actions` below it. */
-export function showDialog(options) {
+/**
+ * Show a dialog around a view of the app's own, with `actions` below it.
+ * `stays`, for who else keeps nodes: see `endRequests`.
+ */
+export function showDialog(options, stays) {
   if (!options || typeof options.title !== 'string') throw new TypeError('showDialog(): title is required and must be a string');
   if (typeof options.content !== 'function') throw new TypeError('showDialog(): content must be a function returning a view');
   const wire = checked('showDialog', () => {
@@ -1010,7 +1014,7 @@ export function showDialog(options) {
   const make = (id) => {
     // Now, and not when it was asked for: in dev mode the window has the
     // scope of the code that asks once that code runs.
-    scope = win.scope.run(() => createScope());
+    scope = I.contentScope(win).run(() => createScope());
     try {
       content = I.buildApart(scope, win, () => I.mountDetached(I.slotView(options.content(dialog)), win));
     } catch (e) {
@@ -1026,13 +1030,14 @@ export function showDialog(options) {
     requests.get(id).dialog = true;
     return { ShowDialog: { id, window: win.id, dialog: wire, content: content.id } };
   };
-  ask('showDialog()', options.window?._by, win, make, (action, refused) => {
+  const asked = ask('showDialog()', options.window?._by, win, make, (action, refused) => {
     // The core removes the content with the dialog, if there was one.
     if (content && refused) I.remove(content);
     else if (content) I.forget(content);
     if (scope) I.dispose(scope, 'a dialog');
     dialog._settle(action);
   });
+  if (stays === true && requests.has(asked)) requests.get(asked).stays = true;
   return dialog;
 }
 

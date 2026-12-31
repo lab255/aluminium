@@ -5,6 +5,7 @@ MIT licence below.
 
 * react (https://react.dev)
 * react-reconciler
+* react-refresh
 * scheduler
 
 MIT License

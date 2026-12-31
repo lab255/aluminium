@@ -68,7 +68,7 @@ npm install --save-dev oxc-transform@~0.165.1
 `alu-node` finds it and compiles each file as it is loaded, with the automatic
 JSX runtime of React; errors name the places in your file. It does not check
 types. An app that is compiled to `.js` before does not need it. Neither does
-one on Bun.
+one on Bun, except in [dev mode](#dev-mode).
 
 The compiler options that matter, for the editor and for `tsc`:
 
@@ -422,6 +422,60 @@ while rendering.
 React's own come from `react`. `flushSync(f)` is this package's: it runs `f`
 and renders what that changes before it returns.
 
+## Dev mode
+
+```sh
+npm install --save-dev oxc-transform@~0.165.1   # on Node and on Bun
+npx alu-node dev app.tsx                        # or: bunx alu-bun dev app.tsx
+```
+
+Save a file, and the open windows show it. [Dev mode](TYPESCRIPT.md#dev-mode)
+is that of the signals API, with the same options, results and errors, and React's
+Fast Refresh in it: a component goes on with the new code and keeps its state.
+Bun needs the compiler too, but only here: it marks the components and hooks in
+each file. Without it dev mode stops at the first file of a React app and
+says what to install.
+
+**What stays:** the state and refs of a component (`useState`, `useReducer`,
+`useRef`), the controls with their focus, typed text, selection and scroll
+position, and an open `<Dialog>`. Signals keep their values by the rules of dev
+mode.
+
+**What begins anew:**
+
+* **A component whose hooks changed**: another one, another order, or another
+  name or initial value of a `useState`. The same goes for a change in a hook of yours that
+  it calls. What is around it goes on, and the result names it under `remounted`.
+* **A component that got another name or moved to another file.**
+* **Class components, `lazy` ones, and a default export without a name**
+  (`export default () => …`), with all that is in them. Give the function a
+  name, and it goes on. The result does not name these.
+* **What a module makes at its top level**: a Zustand store, a `QueryClient`, a
+  Jotai store. All of the app's modules run again at each save. Make it in
+  [`keep`](TYPESCRIPT.md#what-is-kept), and it stays:
+  `const useNotes = keep('notes', () => create(…))`. A context needs nothing: it
+  stays the same one while the line that makes it does.
+* **Everything, under `NODE_ENV=production`**: that build of React has no Fast
+  Refresh.
+
+**All effects run again at each save**, whatever their dependencies: first the
+clean-ups of the old code, then the effects of the new one. This is different
+from Vite, which runs only the effects of the components in the files that
+changed. Here every module runs again, and no old code goes on. A connection that
+is opened in an effect is closed and opened at each save; if it is to live longer,
+make it in `keep`.
+
+**A version that throws is not shown.** Before a save counts, React renders the
+whole app with the new code once and throws the result away: no effect runs
+and no control changes. If that throws, the version before runs on with its state,
+and the error is printed with its place in your file. This render starts
+with new state. So an error that comes only with the state there is now
+(`items[3].name`, with four items added by hand) is found when the window
+is already on the new code: the window is empty then, unless an error boundary
+shows something, and the error is printed. The next good save brings the window
+back, but its state is lost. With `--strict` dev mode goes back to the version
+before by itself, also with new state.
+
 ## What of npm works
 
 What needs only React works. The tests run Jotai, Zustand and TanStack Query
@@ -443,10 +497,7 @@ There is no `window` and no `document`.
 * **A text area, images and shapes.** In the signals API these are builders
   (`TextArea()`, `Image()`, `Shape()`), not `ui` components, and have no
   component here yet.
-* **`alu run`**, and with it apps in one file without Node or Bun.
-* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
-  refuse an app that calls this package's `run`. Start a React app with
-  `alu-node run` or `alu-bun run`, and again after a change.
+* **`alu run` and `alu dev`**, and with them apps in one file without Node or Bun.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each
