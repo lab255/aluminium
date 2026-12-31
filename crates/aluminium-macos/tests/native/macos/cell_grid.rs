@@ -715,9 +715,9 @@ impl Writer {
 
 /// The AppKit sequence of §6.8 — the value, the insertion point's line,
 /// the string of that line, then setting the selected range — while a
-/// writer on another thread holds the grid's lock for 200 ms: each answer
-/// comes within 20 ms, from the published text, and setting the range
-/// changes the core's selection.
+/// writer on another thread holds the grid's lock until all have answered:
+/// each answer comes within 20 ms, from the published text, and setting the
+/// range changes the core's selection.
 fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     let sender = Rc::new(RefCell::new(None));
     let handle = Rc::new(RefCell::new(None));
