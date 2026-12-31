@@ -1798,7 +1798,7 @@ fn a_signal_takes_a_font_away_and_a_family_goes_by_its_own_name() {
            ui.Button({ label: 'none', onInvoke: () => { size.set(null); family.set(null); } })));",
     );
     let font = |ui: &ScriptUi, text| {
-        let w = ui.widget(labelled(ui, text));
+        let w = ui.widgets.values().find(|w| w.text == text).unwrap();
         (w.font_size, w.font_family)
     };
     let plain = font(&ui, "plain");
