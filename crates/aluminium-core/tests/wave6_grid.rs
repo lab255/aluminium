@@ -446,6 +446,58 @@ fn the_font_is_the_body_size_unless_set() {
 /// The backend draws what the core measured: the font family is sent,
 /// and paint 0 carries the terminal background the colours were solved
 /// against.
+/// Built again with other options and its widget kept: an idle grid, whose
+/// frame timer has stopped, takes them up without waiting for a write.
+#[test]
+fn an_idle_grid_built_again_takes_its_new_options() {
+    let size = signal(13.0f32);
+    let handle = CellGridHandle::new();
+    let sizes: Rc<RefCell<Vec<GridDimensions>>> = Rc::default();
+    let mut ui = {
+        let (handle, sizes) = (handle.clone(), sizes.clone());
+        HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    let (handle, sizes) = (handle.clone(), sizes.clone());
+                    Dyn::new(move || {
+                        let sizes = sizes.clone();
+                        CellGrid::new(&handle)
+                            .font_size(size.get())
+                            .on_resize(move |s| sizes.borrow_mut().push(s))
+                            .into()
+                    })
+                    .into()
+                })
+                .size(640.0, 480.0),
+            ),
+        )
+    };
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..4 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    handle.sender().update(|f| {
+        f.put(0, 0, "on", CellStyle::new());
+    });
+    settle(&mut ui);
+    let id = ui.only(WidgetKind::CellGrid);
+    let before = *sizes.borrow().last().expect("a size");
+
+    size.set(26.0);
+    settle(&mut ui);
+    assert_eq!(ui.only(WidgetKind::CellGrid), id, "the widget is kept");
+    let after = *sizes.borrow().last().unwrap();
+    assert!(
+        after.columns < before.columns && after.rows < before.rows,
+        "{before:?} became {after:?}"
+    );
+    let metrics = ui.grid(id).metrics.expect("cell metrics sent");
+    assert_eq!(metrics.font_size, 26.0);
+}
+
 #[test]
 fn the_backend_gets_the_font_family_and_the_background() {
     let g = G::new(|grid| grid);
