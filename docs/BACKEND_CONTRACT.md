@@ -3222,7 +3222,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 26: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 28: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3272,7 +3272,9 @@ because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
 and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 (W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
 `Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
-say more; backends see none of it.
+say more; backends see none of it. Version 27 (KB-4) adds
+`Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
+(WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
 A message with any other version is refused
 with a version error.
 

@@ -508,7 +508,7 @@ fn build(grid: CellGrid) -> View {
     el.push_static_prop(Prop::OptionAsMeta(options.option_key == OptionKey::Meta));
     el.push_static_prop(Prop::PointerEvents(PointerMask::ALL));
     match options.size {
-        GridSize::Fit => el.style.fills = true,
+        GridSize::Fit => el.style.fills = crate::style::Fills::Rest,
         GridSize::Fixed { columns, rows } => {
             // Whole cells at the window's scale, which cells round to:
             // measured again when the pump finds another scale.
@@ -591,7 +591,7 @@ fn fallback(mut el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) 
     });
     let mut scroll = Scroll::new(column);
     scroll.el_mut().style = el.style;
-    scroll.el_mut().style.fills = true;
+    scroll.el_mut().style.fills = crate::style::Fills::Rest;
     // Bound so writers wake the UI, which fills the labels.
     scroll.el_mut().interaction.focus_handle = el.interaction.focus_handle.take();
     scroll.el_mut().interaction.hidden = el.interaction.hidden.take();

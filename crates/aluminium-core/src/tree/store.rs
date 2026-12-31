@@ -8,7 +8,7 @@ use crate::protocol::{
     FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
     Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
-use crate::style::Style;
+use crate::style::{Fills, Style};
 use crate::view::ElementKind;
 use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
@@ -241,12 +241,14 @@ pub(crate) fn outer_field(style: &Style) -> Option<&'static str> {
         min_height,
         max_width,
         max_height,
-        flex_grow,
         flex_shrink,
         flex_basis,
         margin,
         align_self
     );
+    if style.grow_said().is_some() {
+        return Some("flex_grow");
+    }
     let token = style.tokens.as_ref().is_some_and(|t| t.margin.is_some());
     token.then_some("margin")
 }
@@ -278,12 +280,14 @@ pub(crate) fn outer_layout(own: &mut Style, client: &Style) {
         min_height,
         max_width,
         max_height,
-        flex_grow,
         flex_shrink,
         flex_basis,
         margin,
         align_self
     );
+    if let Some(grow) = client.grow_said() {
+        own.say_grow(Some(grow));
+    }
 }
 
 /// The prop of `kind`'s variant in `props`.
@@ -2158,7 +2162,7 @@ impl Tree {
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut style, &node.style, parent_is_row);
         }
-        if node.style.fills {
+        if node.style.fills != Fills::No {
             layout::fill_rest(&mut style, &node.style, self.lies_in_a_row(key));
         }
         // Visibility is not part of the style: keep a hidden node hidden.
@@ -2188,7 +2192,7 @@ impl Tree {
         while self.hosts_transparently(shown) {
             shown = self.nodes[shown].children[0];
         }
-        if self.nodes[shown].style.fills {
+        if self.nodes[shown].style.fills != Fills::No {
             self.refresh_layout_style(shown);
             self.refresh_transparent_parent(shown);
         }

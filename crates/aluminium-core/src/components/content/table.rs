@@ -2169,7 +2169,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
             }
         });
     }
-    el.style.flex_grow = 1.0;
+    el.style.fills = crate::style::Fills::Rest;
     el.style.flex_shrink = 1.0;
     el.style.min_height = crate::style::Dim::Px(0.0);
     el.style.min_width = crate::style::Dim::Px(0.0);
@@ -3644,7 +3644,8 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     if let Some(h) = handle {
         list = list.handle(&h);
     }
-    let mut column = crate::view::Column::new().grow().min_height(0.0);
+    let mut column = crate::view::Column::new().min_height(0.0);
+    crate::view::ElementBuilder::el_mut(&mut column).style.fills = crate::style::Fills::Rest;
     if header {
         let titles: Vec<(String, String)> = columns
             .iter()
