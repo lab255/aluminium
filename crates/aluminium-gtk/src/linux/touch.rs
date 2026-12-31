@@ -117,6 +117,8 @@ pub(super) struct Finger {
     shared: Weak<Shared>,
     window: glib::WeakRef<gtk4::Widget>,
     on: On,
+    /// Of that.
+    id: WidgetId,
     /// All it does, from before the press is reported.
     input: Rc<Input>,
     step: Cell<Step>,
@@ -246,7 +248,7 @@ impl Finger {
             self.on.cancel(&self.input);
         }
         if let Some(shared) = self.shared.upgrade() {
-            shared.held.give(&self.input);
+            shared.held.give(&self.input, self.id);
         }
     }
 
@@ -258,9 +260,10 @@ impl Finger {
             let all = (0..controllers.n_items()).filter_map(|n| controllers.item(n));
             for gesture in all.filter_map(|c| c.downcast::<gtk4::Gesture>().ok()) {
                 let weak = Rc::downgrade(self);
-                let id = gesture.connect_sequence_state_changed(move |_, sequence, state| {
+                let id = gesture.connect_sequence_state_changed(move |gesture, sequence, state| {
                     let its = |finger: &Rc<Finger>| {
-                        sequence.is_some_and(|s| finger.input.is_by(By::finger(s)))
+                        let by = By::of_gesture(gesture, sequence);
+                        by.is_some_and(|by| finger.input.is_by(by))
                     };
                     let claimed = state == gtk4::EventSequenceState::Claimed;
                     if let Some(finger) = weak.upgrade().filter(|f| claimed && its(f)) {
@@ -317,21 +320,25 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
         ) {
             return glib::Propagation::Proceed;
         }
-        let by = By::finger(&event.event_sequence());
+        let by = By::of(event);
         match kind {
             T::TouchBegin => {
-                // None is down any more if this is the first there is. (One
-                // that lifts over a menu it opened is not seen to.)
+                // No other of its seat is down any more if this is the first
+                // there is. (One that lifts over a menu it opened is not seen
+                // to.)
                 let touch = event.downcast_ref::<gdk::TouchEvent>();
                 let alone = touch.is_some_and(|touch| touch.is_emulating_pointer());
-                if alone {
-                    for before in shared.fingers.take() {
-                        before.taken();
-                    }
+                let gone: Vec<_> = {
+                    let mut fingers = shared.fingers.borrow_mut();
+                    let gone = |f: &mut Rc<Finger>| f.input.is_gone(by, alone);
+                    fingers.extract_if(.., gone).collect()
+                };
+                for before in gone {
+                    before.taken();
                 }
                 let first = on_window(&shared, &window);
                 let mut unheard = shared.unheard.take();
-                unheard.retain(|(_, other)| !alone && *other != by);
+                unheard.retain(|(_, other)| !other.is_gone(by, alone));
                 if !begin(&shared, &window, event, first.as_deref()) {
                     // GTK's gestures end as a second finger, or one beside the
                     // mouse, comes on their widget.
@@ -371,12 +378,16 @@ fn on_window(shared: &Shared, window: &gtk4::Widget) -> Option<Rc<Finger>> {
     fingers.iter().find(its).cloned()
 }
 
-/// Whether what the finger on `widget`'s window was on has gone, been disabled
-/// or the like meanwhile: no menu comes of it either.
-pub(super) fn is_ended(shared: &Shared, widget: &gtk4::Widget) -> bool {
-    let window = widget.root().map(|root| root.upcast::<gtk4::Widget>());
-    let finger = window.and_then(|window| on_window(shared, &window));
-    finger.is_some_and(|finger| finger.input.is_ended())
+/// Whether what the finger that `gesture` follows was on has gone, been
+/// disabled or the like meanwhile: no menu comes of it either.
+pub(super) fn is_ended(shared: &Shared, gesture: &gtk4::GestureLongPress) -> bool {
+    let sequence = gesture.current_sequence();
+    let Some(by) = By::of_gesture(gesture, sequence.as_ref()) else {
+        return false;
+    };
+    let fingers = shared.fingers.borrow();
+    let its = fingers.iter().find(|finger| finger.input.is_by(by));
+    its.is_some_and(|finger| finger.input.is_ended(finger.id))
 }
 
 /// The system takes the finger `by` on `window` away: that one, and no other.
@@ -491,6 +502,7 @@ fn begin(
     let finger = Rc::new(Finger {
         shared: Rc::downgrade(shared),
         window: window.downgrade(),
+        id,
         input,
         step: Cell::new(step),
         start: (at, event.time(), modifiers(event.modifier_state())),

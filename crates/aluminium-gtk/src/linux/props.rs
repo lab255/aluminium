@@ -1052,8 +1052,8 @@ fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 let inner = gesture
                     .widget()
                     .is_some_and(|w| inner_context_menu(&w, x, y));
-                let on = weak.upgrade().zip(gesture.widget());
-                let over = on.is_some_and(|(shared, w)| super::touch::is_ended(&shared, &w));
+                let shared = weak.upgrade();
+                let over = shared.is_some_and(|s| super::touch::is_ended(&s, gesture));
                 if inner || over {
                     gesture.set_state(gtk4::EventSequenceState::Denied);
                     return;
@@ -1144,9 +1144,9 @@ fn set_clickable(
             let over = ended.clone();
             gesture.connect_end(move |_, _| {
                 let its = input.take();
-                over.set(its.as_ref().is_some_and(|its| !its.may_click()));
+                over.set(its.as_ref().is_some_and(|its| !its.may_click(id)));
                 if let (Some(shared), Some(its)) = (weak.upgrade(), its) {
-                    shared.held.give(&its);
+                    shared.held.give(&its, id);
                 }
             });
             let weak = Rc::downgrade(shared);

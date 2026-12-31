@@ -1974,6 +1974,9 @@ that widget until the `Up` of the same button:
   applied, also if that batch undoes it again. (`Clickable(false)` leaves a
   press that is reported to its `Up`, and no `Clicked` follows it, whatever
   `Clickable` is by then.)
+  (Not yet everywhere: on AppKit and in `HeadlessUi`, `Clicked` still comes
+  where `Clickable` is off and on again before the release, and there and on
+  Win32 a press whose `PRESS` is taken out ends with its `Up`.)
 * If a modal surface (`Prop::Modal`) comes over the capturing widget, its
   capture ends in the same way, in the batch that shows the surface. The
   release reports nothing, not even once the surface has gone. A cell grid's
@@ -2015,7 +2018,9 @@ composes) follows one rule. A native control handles its own.
   While it is on such a widget, another on a native control *inside* that
   widget does nothing either, and the platform's gestures hear nothing of it:
   a second finger there would end the first one's long press. On a control
-  elsewhere in the window it works as always.
+  elsewhere in the window it works as always, its long press too.
+* Where the system has several seats, a finger is its seat's: what one seat's
+  fingers do ends nothing of another's.
 * A window that closes takes its fingers and its press with it.
 
 GTK sends fingers as events of their own, and the backend follows this rule

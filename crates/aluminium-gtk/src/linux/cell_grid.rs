@@ -1233,7 +1233,7 @@ impl CellView {
             st.press = None;
         }
         if let Some(shared) = self.shared() {
-            shared.held.give(input);
+            shared.held.give(input, self.id());
         }
         Some(pressed)
     }
