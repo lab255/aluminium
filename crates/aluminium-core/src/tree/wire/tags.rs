@@ -3879,7 +3879,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            27, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            28, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(

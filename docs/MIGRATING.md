@@ -19,7 +19,7 @@ ui.List({ ...props, height: 100, grow: 1 })
 `.flex_grow(0.0)` does in Rust. A view that is all of a window's content still
 has the window's height, whatever height it says, and so has a `CellGrid`.
 
-With wire NEXT the grow factor of a `Style` is optional. A client in another
+With wire 28 the grow factor of a `Style` is optional. A client in another
 language says nothing of it by leaving `flex_grow` out or with `null`; 0, which
 said nothing before, now means that the view does not fill. A `Scroll` node of
 which the client says nothing fills too: `flex_grow: 1` is no longer needed. In

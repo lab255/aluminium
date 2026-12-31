@@ -69,7 +69,7 @@ fn native_paths_are_tagged_on_the_wire() {
     ])
     .unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "1b030001610102 61ff02026180b003".replace(' ', ""));
+    assert_eq!(hex, "1c030001610102 61ff02026180b003".replace(' ', ""));
 }
 
 /// A client that writes JSON says nothing of the grow factor by leaving it out,

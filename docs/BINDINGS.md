@@ -797,7 +797,7 @@ errors (`BadBatch`, `BadRecord`, `Unreadable`, `WindowKept`), and what `Rejected
 says beside the error. A kind with a record takes no plain `subject` any more.
 Version 27 (KB-4) adds the prop `ModalToolbar` of a `Surface`, and `toolbar` at the
 end of a dialog's spec: whether the window's toolbar works behind the dialog.
-Version NEXT makes `flex_grow` of a `Style` optional: a view that fills its space
+Version 28 makes `flex_grow` of a `Style` optional: a view that fills its space
 does so where it is absent, and 0 is said.
 
 ## Dev mode
