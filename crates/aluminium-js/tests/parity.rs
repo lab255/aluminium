@@ -93,6 +93,10 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
         "only show_modal_overlay sets it (builder-layer overlays)",
     ),
     ("ModalToolbar", "showDialog has it (`toolbar`)"),
+    (
+        "AccessibilityActions",
+        "the rows of ui.List and ui.Table have it by themselves",
+    ),
     // WS-2C2: set by `controls::field` on a themed text field's chrome, a
     // builder-layer composite, until the controls move below the seam.
     ("FieldChrome", "only the builder-layer field chrome sets it"),

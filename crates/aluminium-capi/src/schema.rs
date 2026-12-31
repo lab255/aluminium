@@ -130,6 +130,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         ScrollBars,
         aluminium_core::TextTabKey,
         aluminium_core::ModalToolbar,
+        aluminium_core::AccessibilityAction,
         WebViewFailureReason,
         aluminium_core::DownloadAnswer,
         aluminium_core::WebDownloadState,

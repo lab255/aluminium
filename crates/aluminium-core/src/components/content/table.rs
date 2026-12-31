@@ -2551,6 +2551,8 @@ pub struct Table<T: 'static, K: 'static> {
     sort_mode: SortMode,
     selection: Selection<K>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    /// [`super::list::List::activates_while`].
+    activates: Option<Rc<dyn Fn() -> bool>>,
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     empty: Option<Slot>,
     build_rows: Option<BuildRows>,
@@ -2603,6 +2605,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
             sort_mode: SortMode::Builtin,
             selection: Selection::None,
             on_activate: None,
+            activates: None,
             context_menu: None,
             empty: None,
             build_rows: None,
@@ -2663,6 +2666,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
     /// enabled rows: their keys in list order.
     pub fn on_activate(mut self, f: impl Fn(Vec<K>) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
+        self
+    }
+
+    /// [`super::list::List::activates_while`].
+    pub(crate) fn activates_while(mut self, f: Rc<dyn Fn() -> bool>) -> Self {
+        self.activates = Some(f);
         self
     }
 
@@ -3486,6 +3495,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         sort_mode,
         selection,
         on_activate,
+        activates,
         context_menu,
         empty,
         disabled,
@@ -3628,6 +3638,9 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     };
     if let Some(f) = on_activate {
         list = list.on_activate(move |keys| f(keys));
+    }
+    if let Some(now) = activates {
+        list = list.activates_while(now);
     }
     list = list
         .activation(activation)
@@ -4442,7 +4455,8 @@ fn record_table(c: &Composite) -> View {
         .insertion(rows.insertion.unwrap_or_default())
         .type_select(rows.type_select)
         .handle(&rows.handle)
-        .on_activate(c.emitter_with(NodeEventKind::Activated));
+        .on_activate(c.emitter_with(NodeEventKind::Activated))
+        .activates_while(c.hears_activation());
     for column in columns {
         table = table.column(column);
     }

@@ -797,6 +797,8 @@ errors (`BadBatch`, `BadRecord`, `Unreadable`, `WindowKept`), and what `Rejected
 says beside the error. A kind with a record takes no plain `subject` any more.
 Version 27 (KB-4) adds the prop `ModalToolbar` of a `Surface`, and `toolbar` at the
 end of a dialog's spec: whether the window's toolbar works behind the dialog.
+Version 29 (ROW-1) adds the prop `AccessibilityActions` of a `Surface`: what assistive
+technology may do with it. The rows of a list have it by themselves.
 
 ## Dev mode
 

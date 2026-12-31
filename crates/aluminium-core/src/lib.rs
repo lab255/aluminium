@@ -359,7 +359,7 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar,
+        AccessibilityAction, AccessibilityActions, ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar,
         NavigationKind, NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane,
         StandardMenuBar, SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure,
         WebViewFailureReason, WindowInsets, WindowStyle,
