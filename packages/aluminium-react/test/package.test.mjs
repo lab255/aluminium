@@ -85,6 +85,24 @@ for (const query of ['', '&actions']) {
   });
 }
 
+test('a dialog says what the toolbar does as it opens, and not again', async () => {
+  const opened = async (s) => {
+    const mark = await s.app('mark');
+    await s.act(click('Ask'));
+    return (await s.app('since', mark)).flat().filter((op) => op.ShowDialog).map(({ ShowDialog }) => ShowDialog.dialog.toolbar);
+  };
+  const s = await scene('dialogs&toolbar=active');
+  assert.deepEqual(await opened(s), ['Active']);
+  const mark = await s.app('mark');
+  await s.app('toolbar', 'blocked');
+  assert.deepEqual((await s.app('since', mark)).flat(), []);
+  await s.act(click('Close it'));
+  await until(s, () => !texts(s).includes('Details'), 'it closes');
+  assert.deepEqual(await opened(s), ['Blocked']);
+  await sound(s);
+  assert.deepEqual(await opened(await scene('dialogs')), ['Blocked'], 'unless it is said');
+});
+
 test('a dialog goes with the component that shows it, and is there from the first frame', async () => {
   const s = await scene('dialogs&open');
   assert.ok(texts(s).includes('Details'));

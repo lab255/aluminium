@@ -1,16 +1,18 @@
-// The text area, images and shapes: `views.mjs?scene=<name>`.
-import { createElement as h, StrictMode, useRef, useState } from 'react';
+// The text area, images, shapes, boxes, scroll views and spacers: `views.mjs?scene=<name>`.
+import { Activity, createElement as h, StrictMode, Suspense, use, useRef, useState } from 'react';
 import { __coverage } from '@able.online/aluminium';
 import * as ui from '@able.online/aluminium-react';
 import { log, offer, params, turn, untilCollected } from './tools.mjs';
 
 const { flushSync, run, signal } = ui;
-const { Image, Shape, TextArea } = ui;
+const { Box, createPortal, Image, Scroll, Shape, Spacer, TextArea } = ui;
 const api = {};
 const LINE = { viewBox: [8, 8], d: 'M 0 0 L 8 8' };
 const text = signal('of a signal');
 const seen = [];
 const saw = (handle) => void (handle && seen.push(new WeakRef(handle)));
+
+const Waits = ({ on }) => h(ui.TextInput, { a11yLabel: 'Kept', defaultText: on ? use(on) : 'first' });
 
 const scenes = {
   // Every op that they have. The font goes at the second step: that is another control.
@@ -45,6 +47,50 @@ const scenes = {
     api.next = () => setN((n) => n + 1);
     return h(ui.VStack, null, h(TextArea, { text: 'x', fontFamily: { named: 'Some Font' }, onInput: () => n }), h(Shape, { path: { ...LINE }, gradient: { stops: [[0, '#ffffff'], [1, '#000000']] }, onPointer: () => n }));
   },
+  // Boxes in each other that change with what is in them.
+  boxes() {
+    const [n, setN] = useState(0);
+    const [note, setNote] = useState('note');
+    api.next = () => setN((n) => n + 1);
+    api.state = () => note;
+    const odd = n % 2 === 1;
+    const field = h(ui.TextInput, { key: 'field', a11yLabel: 'Field', text: note, onInput: setNote });
+    return h(Box, { a11yLabel: 'Outer', background: odd ? '#112233' : '#445566', padding: odd ? undefined : 8, gap: 4 + n, cornerRadius: odd ? { topLeft: 4 } : 6, onInvoke: odd ? () => {} : undefined },
+      odd ? [h(ui.Text, { key: 'new' }, 'new'), field] : [field, h(Box, { key: 'old', a11yLabel: 'Old' }, 'old')],
+      h(Spacer, { size: odd ? 10 : undefined }),
+      h(Scroll, { a11yLabel: 'View', scrollBars: odd ? 'classic' : undefined }, h(Box, { key: odd, a11yLabel: `In it ${n}`, height: 600 }, h(ui.Text, null, `at ${n}`))));
+  },
+  // What a box tells of, and what a ref does.
+  box() {
+    const [n, setN] = useState(0);
+    const [given, setGiven] = useState({});
+    const box = useRef(null);
+    api.next = () => setN((n) => n + 1);
+    api.give = (props) => setGiven(props);
+    api.focus = () => box.current.focus();
+    const tells = (what) => (value) => log.push([what, value, n]);
+    const handlers = { onInvoke: () => log.push(['invoke', n]), onPointer: tells('pointer'), onHover: tells('hover'), onFocus: tells('focus'), onKeyDown: tells('key'), onAdjust: tells('adjust') };
+    return h(ui.VStack, null,
+      h(ui.TextInput, { a11yLabel: 'Before', autoFocus: true }),
+      h(Box, { ref: box, a11yLabel: 'Box', a11yRole: 'slider', a11yRange: { value: n, min: 0, max: 9 }, ...(params.has('bare') ? {} : handlers), ...given, ...(given.onInvoke && { onInvoke: handlers.onInvoke }) }, h(ui.TextInput, { a11yLabel: 'Inside', defaultText: 'mine' })));
+  },
+  // One view in a scroll view: another one, one that waits, one that is hidden.
+  scroll() {
+    const [n, setN] = useState(0);
+    const [waits, setWaits] = useState(null);
+    const [there, setThere] = useState(true);
+    const [portal, setPortal] = useState(null);
+    api.next = () => setN((n) => n + 1);
+    api.suspend = () => setWaits(new Promise((done) => (api.resolve = () => done('done'))));
+    api.show = (on) => setThere(on);
+    const what = params.get('what');
+    return h(ui.VStack, null,
+      h(Scroll, { a11yLabel: 'View', grow: params.has('sized') ? false : undefined, height: params.has('sized') ? 100 : undefined },
+        what === 'suspense' ? h(Suspense, { fallback: h(ui.Text, null, 'waits') }, h(Waits, { on: waits })) : what === 'activity' ? h(Activity, { mode: there ? 'visible' : 'hidden' }, h(Box, { a11yLabel: 'In it' }, 'here')) : h(ui.Text, { key: n }, `at ${n}`)),
+      h(Box, { ref: setPortal, a11yLabel: 'Host' }, h(ui.Text, null, 'own')),
+      portal && createPortal(h(ui.Text, null, `through ${n}`), { in: portal, slot: 'content' }),
+      h(ui.HStack, { width: '100%' }, h(ui.Text, null, 'left'), h(Activity, { mode: there ? 'visible' : 'hidden' }, h(Spacer)), h(ui.Text, null, 'right')));
+  },
   // Many that come and go.
   churn() {
     const [n, setN] = useState(0);
@@ -56,7 +102,7 @@ const scenes = {
     };
     const onPointer = () => {};
     seen.push(new WeakRef(onPointer));
-    return h(ui.VStack, { key: n }, h(TextArea, { ref: saw, text }), h(TextArea, { ref: saw, defaultText: 'x' }), h(Image, { ref: saw, src: 'none.png' }), h(Shape, { ref: saw, path: LINE, onPointer }));
+    return h(ui.VStack, { key: n }, h(TextArea, { ref: saw, text }), h(TextArea, { ref: saw, defaultText: 'x' }), h(Image, { ref: saw, src: 'none.png' }), h(Shape, { ref: saw, path: LINE, onPointer }), h(Scroll, { ref: saw }, h(Box, { ref: saw, onInvoke: onPointer, contextMenu: [{ title: 'One', onInvoke: onPointer }] }, h(Spacer, { size: 4 }), 'text')));
   },
 };
 
@@ -81,7 +127,7 @@ class Refuses extends Component {
 }
 
 const scene = params.get('scene');
-const root = run({ title: scene, width: 500, height: 600 }, h(StrictMode, null, h(scenes[scene])));
+const root = run({ title: scene, width: 500, height: 600 }, h(StrictMode, null, scenes[scene] ? h(scenes[scene]) : h(Box, { a11yLabel: 'Fills' }, h(Spacer), 'below')));
 offer({
   unmount: () => root.render(null),
   /** How many of the generations' handlers and handles are still there, once those that can go went. */
@@ -95,5 +141,5 @@ offer({
   tell(id, kind) {
     __coverage.dispatch([{ Node: { id, seq: 0, subject: 0, kind } }]);
   },
-  ...Object.fromEntries(['next', 'state', 'focus', 'text', 'renders'].map((name) => [name, (...args) => api[name](...args)])),
+  ...Object.fromEntries(['next', 'state', 'focus', 'text', 'renders', 'give', 'suspend', 'resolve', 'show'].map((name) => [name, (...args) => api[name](...args)])),
 });

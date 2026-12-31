@@ -268,6 +268,8 @@ export type ControlSize = 'small' | 'regular' | 'large';
  * How a scroll view or text area shows its scroll bars: the platform's
  * (`auto`, Fluent's overlay bars on Windows), thin bars over the content
  * (`overlay`), or a classic bar in a gutter of its own (`classic`).
+ * Only Windows can draw both of these. On macOS and GNOME the user's system
+ * setting decides, and a line in the log says that the prop was ignored.
  */
 export type ScrollBars = 'auto' | 'overlay' | 'classic';
 

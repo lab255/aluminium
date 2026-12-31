@@ -119,6 +119,7 @@ jobs:
       selftest: ${{ steps.plan.outputs.selftest }}
       captures: ${{ steps.plan.outputs.captures }}
       winui: ${{ steps.plan.outputs.winui }}
+      winui_content: ${{ steps.plan.outputs.winui_content }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -923,7 +924,8 @@ jobs:
           retention-days: 14
 
   # The programs that `check` built, on the oldest macOS that GitHub has: they
-  # start, headless and with real windows. Builds nothing.
+  # start, headless and with real windows, and the conformance scenarios pass
+  # there. Builds nothing.
   macos-oldest:
     name: oldest macOS (macos-15)
     needs: [plan, check]
@@ -943,6 +945,11 @@ jobs:
           name: examples-macOS
           path: bin
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-macOS
+          path: conformance-bin
+
       - name: alu runs an app headless
         run: |
           sw_vers
@@ -954,6 +961,21 @@ jobs:
         env:
           ALUMINIUM_SMOKE_MS: "1500"
         run: .github/scripts/run-examples.sh native bin
+
+      # Controls differ between macOS 15 and 26 (a switch is 42x25, not 54x24)
+      # and so does when AppKit tracks the mouse. As in `native`, the Dock
+      # would make the runner's screen too low for a 640 pt window.
+      - name: Run the conformance scenarios natively
+        if: ${{ !cancelled() }}
+        env:
+          ALUMINIUM_CONFORMANCE: native
+        run: |
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 1000
+          killall Dock || true
+          sleep 2
+          chmod +x conformance-bin/conformance
+          conformance-bin/conformance
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
@@ -1292,11 +1314,59 @@ jobs:
         shell: bash
         run: rm -rf target
 
+  # The preview's lints, unit tests and docs are in `check` and `test`; this is
+  # what needs WinUI's files and a desktop. No cache and no artifact here:
+  # `target` has Microsoft's files.
+  winui-content:
+    name: WinUI content
+    needs: plan
+    if: needs.plan.outputs.winui_content == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Runner self-test
+        shell: bash
+        run: .github/scripts/test-run-winui-content.sh
+      - name: Build the programs
+        shell: bash
+        run: |
+          cargo build --locked -p aluminium-winui-sdk -p aluminium-winui \
+            --bins --example content_probe --example kinds_probe
+      - name: Put them beside WinUI's files, with its manifest
+        shell: bash
+        run: |
+          stage=target/winui-content
+          target/debug/winui-sdk.exe stage "$stage" x64 en-us
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          for name in content_probe kinds_probe; do
+            cp "target/debug/examples/$name.exe" "$stage/"
+            MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo \
+              -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' \
+              "-outputresource:target\\winui-content\\$name.exe;1"
+          done
+      - name: Minimise the runner's own windows
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+      - name: Let the programs come to the front
+        shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1
+      - name: Run the cases
+        shell: bash
+        env:
+          RUST_BACKTRACE: 1
+        run: .github/scripts/run-winui-content.sh target/winui-content
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target
+
   # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]
+    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui, winui-content]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
