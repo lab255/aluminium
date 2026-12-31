@@ -51,7 +51,7 @@ import {
 } from './reactive.js';
 import { schema } from './schema.js';
 import * as shell from './shell.js';
-import { heldCells } from './rows.js';
+import { firstRows, heldCells } from './rows.js';
 import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
@@ -122,6 +122,13 @@ function buildApart(scope, win, build) {
     heldBack = outer;
   }
 }
+
+/**
+ * The scope of what is shown in `win`. In dev mode what somebody else keeps
+ * there (`__renderer.outside`) has one of its own: the window gets new code,
+ * and that content goes on.
+ */
+const contentScope = (win) => win.kept ?? win.scope;
 
 /** In dev mode: whose a handle is that is made now. */
 const maker = (handle) => (dev === null ? null : dev.asking(undefined, handle));
@@ -1125,6 +1132,7 @@ function moveWindow(win, options) {
   const { width, height } = windowOptions(options);
   win.size.set({ width, height });
   win.rootNode = null;
+  win.kept = undefined;
   win.toolbar = undefined;
   return was;
 }
@@ -1135,6 +1143,7 @@ function disposeWindow(win) {
   windows.delete(win.id);
   shell.settleRequests((request) => request.win === win);
   if (win.rootNode) forget(win.rootNode);
+  if (win.kept) dispose(win.kept, 'a window');
   dispose(win.scope, 'a window');
   if (dev !== null) dev.closed(win);
 }
@@ -3077,7 +3086,10 @@ function mountDetached(view, win, content) {
   if (view instanceof Component) kind = view.spec.name === 'CellGrid' ? 'CellGrid' : view.spec.plain ?? { Composite: view.spec.tag };
   emit({ CreateNode: { id, kind } });
   configure(m, view, win, true, content);
-  if (view.outside) view.outside.open(id, win);
+  if (view.outside) {
+    if (dev !== null) win.kept ??= __detached(createReactiveScope);
+    contentScope(win).run(() => view.outside.open(id, win));
+  }
   return m;
 }
 
@@ -4056,12 +4068,23 @@ const NOBODYS = new Set();
 /** Their `id` is no node's. */
 const ABOUT_REQUESTS = new Set(['ShowAlert', 'ShowFileDialog', 'ShowDialog', 'CloseDialog', 'StartTimer', 'StopTimer', 'Batch']);
 
+/** What `make` gives belongs to no version of the app's code. */
+const nobodys = (make) => (dev === null ? make() : dev.kept(make));
+
 /** @internal */
 export const __renderer = Object.freeze({
   /**
    * A view whose children somebody else keeps: a column. `content.open(id, win)`
    * runs when the node `id` is made, before it is shown, and `content.close()`
    * when it goes, with all that is in it: nothing in it is to be removed then.
+   *
+   * What dev mode asks of the content that a new version gives a window:
+   * `settle()` does what it still has to do, before the new version is tried;
+   * `trial(win)` throws if it could not be shown, and shows nothing;
+   * `follows(content)`: whether it can go on in the place of `content`;
+   * `take(content, anew)` has it do that, with nothing that it has by then if
+   * `anew`; and `shown(mark)` shows all that was taken, by the code with that
+   * mark, and says what did not go on.
    */
   outside: (content) => Object.assign(new V('column'), { outside: content }),
   /** Whether there is a component `kind`. */
@@ -4095,13 +4118,22 @@ export const __renderer = Object.freeze({
       throw e instanceof ViewError ? new TypeError(e.message) : e;
     }
   },
+  /** The items of the first `n` rows of the list or table `view` in `win`: throws
+   *  what making these rows throws. */
+  firstRows(view, win, n) {
+    try {
+      return firstRows(view, win, n);
+    } catch (e) {
+      throw e instanceof ViewError ? new TypeError(e.message) : e;
+    }
+  },
   /** Make the node of `view`, detached. If that fails, there is none. `users`:
    *  the two-way props that only have a first value. */
   mount(view, win, users) {
     const id = nextNode;
-    const scope = isFollowed(view) ? win.scope.run(() => createReactiveScope()) : null;
+    const scope = isFollowed(view) ? contentScope(win).run(() => createReactiveScope()) : null;
     try {
-      const m = buildApart(scope ?? win.scope, win, () => mountDetached(view, win, NOT_OURS));
+      const m = buildApart(scope ?? contentScope(win), win, () => mountDetached(view, win, NOT_OURS));
       m.outsideScope = scope;
       m.users = users;
       return m;
@@ -4150,7 +4182,7 @@ export const __renderer = Object.freeze({
       || (old.theme !== view.theme && (isReactive(old.theme) || isReactive(view.theme)));
     if (anew) {
       if (m.outsideScope) dispose(m.outsideScope, 'a view');
-      m.outsideScope = isFollowed(view) ? m.win.scope.run(() => createReactiveScope()) : null;
+      m.outsideScope = isFollowed(view) ? contentScope(m.win).run(() => createReactiveScope()) : null;
     }
     const other = isOther(old, view);
     const kept = (part, name) => {
@@ -4165,7 +4197,7 @@ export const __renderer = Object.freeze({
       if (all && !(part === 'values' && record.has(name))) return false;
       return !again?.has(name) && old[part].has(name) && saysTheSame(old[part].get(name), value);
     };
-    buildApart(m.outsideScope ?? m.win.scope, m.win, () => configure(m, view, m.win, false, { ...NOT_OURS, kept, another: () => other }));
+    buildApart(m.outsideScope ?? contentScope(m.win), m.win, () => configure(m, view, m.win, false, { ...NOT_OURS, kept, another: () => other }));
     if (!all) return;
     emit({ Listen: { id: m.id, events: m.mask } });
     // Nor may what was taken back have arrived.
@@ -4210,8 +4242,8 @@ export const __renderer = Object.freeze({
     handle._attach(m);
   },
   /** A handle for a component of the `kind`, with what that adds. It is that one's,
-   *  whichever node shows it, until `endHandle`. */
-  makeHandle: (kind) => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true }),
+   *  whichever node shows it and whichever code runs, until `endHandle`. */
+  makeHandle: (kind) => nobodys(() => Object.assign(ui[kind]?.handle?.() ?? component(kind).handle(), { _stays: true })),
   /** The component of `handle` is gone for good: a call on it does nothing. */
   endHandle: (handle) => handle._end(),
   /** A view that fills its window, as the only one in it does. */
@@ -4227,8 +4259,16 @@ export const __renderer = Object.freeze({
   beforeFlush,
   /** The name of the breakpoint of a window that is `width` wide. */
   breakpoint: breakpointOf,
+  /** `showDialog`, for a dialog that is a part of what is shown: it stays when dev mode replaces the code. */
+  showDialog: (options) => nobodys(() => shell.showDialog(options, true)),
   /** Whether the app runs in dev mode. */
   inDevMode: () => dev !== null,
+  /**
+   * What `make` gives. In dev mode it is the object of the version before, where
+   * the same lines of the app made one. `swap(object)` is then to give it what is
+   * new, and called again to take that back: the new version may fail yet.
+   */
+  lasting: (make, swap) => (dev === null ? make() : dev.lasting(make, swap)),
   report,
 });
 
@@ -4249,6 +4289,9 @@ export const __internals = {
   beforeFlush,
   buildApart,
   buildRoot,
+  /** Whether who else keeps nodes renders now. */
+  rendering: () => !!outsider?.busy(),
+  contentScope,
   claims,
   busyWindow,
   capabilities,

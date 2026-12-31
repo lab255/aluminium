@@ -166,6 +166,16 @@ mod app_exit {
     }
 }
 
+/// Run tests that no scenario can say, one after another. The parent prints a
+/// line for each that has passed: `ran <the call>`.
+#[cfg(target_os = "ios")]
+macro_rules! run_each {
+    ($($test:expr;)*) => {$(
+        $test;
+        crate::ran(stringify!($test));
+    )*};
+}
+
 /// What the scenarios cannot say about a page's dialogs in UIKit.
 #[cfg(target_os = "ios")]
 #[path = "support/ios_page_dialogs.rs"]
@@ -378,6 +388,9 @@ const OUTCOME: &str = "@@conformance-outcome";
 /// What the test app reports last, while it exits with this status: `simctl
 /// launch` ends with 0 however the app ends.
 const EXIT: &str = "@@conformance-exit ";
+/// A line the test app reports for each test it ran besides its scenario, with
+/// the test's name.
+const RAN: &str = "@@conformance-ran ";
 /// Set in the test app: the file on the Mac its report goes to, not stdout.
 /// `simctl` stops reading an app's output in the middle of a long message, and
 /// the app then waits for it for ever.
@@ -397,6 +410,12 @@ fn report(text: &str) {
     if let Err(e) = file.and_then(|mut file| writeln!(file, "{text}")) {
         eprintln!("cannot write the report: {e}");
     }
+}
+
+/// Tell the parent that the test `name` has passed.
+#[cfg(target_os = "ios")]
+fn ran(name: &str) {
+    report(&format!("{RAN}{name}"));
 }
 
 fn run_all() -> i32 {
@@ -724,6 +743,10 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     } else {
         stdout
     };
+    NOTES.with_borrow_mut(|notes| {
+        let ran = stdout.lines().filter_map(|l| l.strip_prefix(RAN));
+        notes.extend(ran.map(|name| format!("ran {name}")));
+    });
     // The app's own exit status: none if it ended in any other way.
     let (stdout, code) = match stdout.rsplit_once(EXIT) {
         Some((before, after)) if simulator => (
@@ -911,17 +934,18 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
         .join()
         .unwrap()
         .unwrap();
-        let mut ran = None;
+        let mut thread = None;
         driver.driver.pump_until(Duration::from_secs(10), |_| {
-            ran = rx.try_recv().ok();
-            ran.is_some()
+            thread = rx.try_recv().ok();
+            thread.is_some()
         });
-        if ran != Some(std::thread::current().id()) {
+        if thread != Some(std::thread::current().id()) {
             return Err(Failure::process(
                 "idle wake",
                 "worker post did not run on the UI thread",
             ));
         }
+        ran("idle wake");
     }
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
@@ -955,6 +979,7 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
             Some(after),
             "key repeated after release"
         );
+        ran("a held key repeats until its release");
     }
     #[cfg(target_os = "ios")]
     if scenario.name == "window-focus" && result.is_ok() {
@@ -972,6 +997,7 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
             .unwrap();
         driver.try_perform(button, NativeAction::Focus).unwrap();
         assert_eq!(driver.key_window_title().as_deref(), Some("Focus"));
+        ran("a focus in a window behind makes it the key window");
     }
     drop(target);
     #[cfg(target_os = "ios")]

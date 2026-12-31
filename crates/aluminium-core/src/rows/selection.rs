@@ -609,27 +609,33 @@ impl SelectionModel {
     }
 }
 
-/// `ranges` without the rows `enabled` refuses.
+/// `ranges` without the rows `enabled` refuses. It is asked once for each row,
+/// in order.
+///
+/// A run's start and its end have a loop each. In one loop for both, the branch
+/// on `enabled` turns with every row where every second one is disabled, and
+/// the speed of that hung on where the code happened to lie: on a Zen 5, the
+/// same code moved by 16 bytes took 200 instead of 450 µs for 100,000 rows.
 fn enabled_only(ranges: Vec<RowRange>, enabled: &mut dyn FnMut(u32) -> bool) -> Vec<RowRange> {
     let mut out = Vec::new();
     for r in ranges {
-        let mut start: Option<u32> = None;
         let end = r.first as u64 + r.count as u64;
         let mut i = r.first as u64;
-        while i < end {
-            let ok = enabled(i as u32);
-            match (ok, start) {
-                (true, None) => start = Some(i as u32),
-                (false, Some(s)) => {
-                    out.push(range(s, i as u32 - s));
-                    start = None;
-                }
-                _ => {}
+        loop {
+            while i < end && !enabled(i as u32) {
+                i += 1;
             }
+            if i >= end {
+                break;
+            }
+            let start = i;
             i += 1;
-        }
-        if let Some(s) = start {
-            out.push(range(s, (end - s as u64) as u32));
+            while i < end && enabled(i as u32) {
+                i += 1;
+            }
+            out.push(range(start as u32, (i - start) as u32));
+            // The row at `i` has been asked, or is the end.
+            i += 1;
         }
     }
     normalize(out)

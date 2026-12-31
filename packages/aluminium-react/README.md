@@ -37,6 +37,9 @@ npm install --save-dev oxc-transform@~0.165.1   # Node reads no JSX itself
 npx alu-node run app.tsx
 ```
 
+With `dev` in the place of `run`, each save shows in the open window, and
+components keep their state (Fast Refresh). That needs `oxc-transform` on Bun too.
+
 `tsconfig.json` needs `"jsx": "react-jsx"`, and `"module": "NodeNext"`.
 
 ## React's version

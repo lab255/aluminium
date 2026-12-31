@@ -1,0 +1,14 @@
+[
+  { "name": "the content goes on in its node, and the old code ends in there", "do": [
+    {"check": "text", "is": "one, saves: 0, 1 of one"},
+    {"apply": {"edit": {"app.ts": [["= 'one'", "= 'two'"], ["value = 1", "value = 2"]]}}, "is": {"outcome": "applied", "lost": {"remounted": []}, "warnings": []}},
+    {"check": "text", "is": "two, saves: 1, 2 of one"},
+    {"check": "noText", "is": "one, saves: 0, 1 of one"},
+    {"check": "titles", "is": ["ended by one — dev"]}] },
+  { "name": "what cannot be shown is refused with its place, and leaves nothing behind", "do": [
+    {"apply": {"edit": {"app.ts": [["= 'one'", "= 'bad'"], ["value = 1", "value = 7"], ["cannot = ''", "cannot = 'no'"]]}}, "is": {"outcome": "failed", "reason": "root", "errors": [{"message": "no 7", "at": {"path": "app.ts", "line": 32}}]}},
+    {"check": "text", "is": "two, saves: 1, 2 of one"}] },
+  { "name": "what did not go on is named, and the line that makes something is what it is known by", "do": [
+    {"apply": {"edit": {"app.ts": [["= 'one'", "= 'three'"], ["any = seam.lasting(", "any =  seam.lasting("]]}}, "is": {"outcome": "applied", "lost": {"remounted": ["<Part>"]}}},
+    {"check": "text", "is": "three, saves: 2, 1 of three"}] }
+]

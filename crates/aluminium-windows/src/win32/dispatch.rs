@@ -118,19 +118,25 @@ pub(super) fn queue_menu(shared: &Shared, event: Event, by_keyboard: bool) {
 /// is nothing to tell any more. What came over the toolbar in the meantime
 /// ends what the user did there before.
 ///
-/// A value of the user's has kept what the core wrote to the control from it
-/// (`batch.rs`): the control shows what it has to before the core goes on.
+/// A value or a text of the user's has kept what the core wrote to the control
+/// from it (`batch.rs`): the control shows what it has to, and an edit says
+/// that a write was discarded, before the core goes on.
 pub(super) fn when_told(
     shared: &Rc<Shared>,
     content: &dyn Content,
     began: Began,
     event: Event,
 ) -> Option<Event> {
-    let is_value = event.user_value().is_some();
-    let queued = is_value.then(|| event.clone());
-    let event = as_told(shared, content, began, event);
+    let queued = event.is_users().then(|| event.clone());
+    let mut event = as_told(shared, content, began, event);
     if let Some(queued) = queued {
-        let shows = shared.untold.borrow_mut().taken(&queued, event.is_some());
+        let shows = {
+            let mut untold = shared.untold.borrow_mut();
+            match &mut event {
+                Some(event) => untold.told(event),
+                None => untold.dropped(&queued),
+            }
+        };
         if let Some(shows) = shows {
             apply(shared, vec![shows]);
         }

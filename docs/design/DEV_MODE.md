@@ -268,6 +268,7 @@ is what the user wants); the result lists them under `ignored`.
 | Timers | the old generation's are stopped | their callbacks are old code. See §3.6 for timers that belong to a kept resource |
 | Pending alerts, file dialogs | the old promise resolves `null`; the native panel stays until the user answers, and the answer is dropped | no op ends them; D7 adds one |
 | Dialogs (`showDialog`) | closed | their content was built by a handler that cannot run again |
+| React content: state, controls, `<Dialog>` | stays; effects run again | React's root outlives the version (`outside` in `packages/aluminium-ts/index.js`) and renders the new code in the place of the old, after a trial render that shows nothing. [REACT.md](../REACT.md#dev-mode) |
 | Toasts | stay; an action of an old toast does nothing | |
 | Hosted cells (views in rows) | built again | the records are new objects, and a cell belongs to its record **[R]** |
 | List and table: selection, scroll | stay **[A]** | selection is by key; whether sending `items` again resets anything is the first thing D1 tests |

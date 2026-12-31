@@ -603,7 +603,6 @@ fn end_composition(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
         if !was {
             return;
         }
-        w.end_queued = true;
         (w.held_text.take(), w.kind, committed)
     };
     let mut text = get_window_text(hwnd);

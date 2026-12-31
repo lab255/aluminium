@@ -1167,6 +1167,8 @@ time is given up on every host; `dev` then waits for the next save.
   and toolbar, not its size and place: those are the user's.
 - **Timers, pending alerts, open dialogs, and callbacks** of the old code end.
   A promise of a pending alert or file dialog gives `null`.
+- **A React app** keeps the state of its components, and its open `<Dialog>`s:
+  see [REACT.md](REACT.md#dev-mode).
 - **Code of a version that was replaced, or never started, does nothing to the
   windows.** After an `await` it may go on, but its titles, dialogs, commands,
   focus moves and grid updates are left out, and one line on the console says

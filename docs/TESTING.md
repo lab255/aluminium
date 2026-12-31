@@ -75,7 +75,6 @@ stage a library that has it:
 cargo build -p aluminium-node && cp target/debug/libaluminium_node.dylib target/debug/plain.node
 cargo build -p aluminium-node --features native-driver
 npm ci --prefix packages/aluminium-react
-npm run build:examples --prefix packages/aluminium-react
 ALUMINIUM_NODE_ADDON=$PWD/target/debug/plain.node \
 ALUMINIUM_NATIVE_DRIVER=target/debug/libaluminium_node.dylib \
   node packages/aluminium-react/test/native.mjs
@@ -327,6 +326,10 @@ writes, and judges it against `expected-fail/ios.txt` like any other
 platform's. Under the driver a window has the size the app asks for, without safe area or keyboard,
 so that frames compare; those rules, and real touches, are the UI test's
 (`examples/ipad-rs/test-simulator.sh`). CI does not run it.
+
+What no scenario can say of UIKit runs in the app after one, from a
+`run_each!` list (`tests/support/ios_*.rs`). Under its scenario the log has a
+line for each of these tests that passed: `ran answers()`.
 
 The harness runs one extra self-test on iOS 27 and later. It launches a
 copy of the app without `UIApplicationSceneManifest`. On iOS 17 through 26
