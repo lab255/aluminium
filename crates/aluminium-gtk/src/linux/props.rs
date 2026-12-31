@@ -188,6 +188,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         },
         Prop::Enabled(enabled) => {
             entry.state.disabled = !enabled;
+            if !enabled {
+                pointer::end_on(shared, id);
+            }
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
@@ -563,7 +566,11 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             })
         }),
         Prop::PointerEvents(mask) => {
-            entry.state.pointer_mask = mask;
+            let was = std::mem::replace(&mut entry.state.pointer_mask, mask);
+            let pressed = was.contains(PointerMask::PRESS) && !mask.contains(PointerMask::PRESS);
+            if pressed || !was.is_empty() && mask.is_empty() {
+                pointer::end_on(shared, id);
+            }
             refresh_pointer(shared, id, entry);
         }
         Prop::Cursor(cursor) => {
@@ -584,6 +591,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         }
         Prop::Clickable(on) => {
             entry.state.clickable = on;
+            if !on {
+                match entry.state.pointer_mask.contains(PointerMask::PRESS) {
+                    true => pointer::unclick(shared, id),
+                    false => pointer::end_on(shared, id),
+                }
+            }
             refresh_pointer(shared, id, entry);
         }
         Prop::Hoverable(on) => {
@@ -1039,7 +1052,9 @@ fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 let inner = gesture
                     .widget()
                     .is_some_and(|w| inner_context_menu(&w, x, y));
-                if inner {
+                let on = weak.upgrade().zip(gesture.widget());
+                let over = on.is_some_and(|(shared, w)| super::touch::is_ended(&shared, &w));
+                if inner || over {
                     gesture.set_state(gtk4::EventSequenceState::Denied);
                     return;
                 }
@@ -1102,20 +1117,35 @@ fn set_clickable(
             // A finger's tap comes from `touch.rs`, and while a finger presses
             // something in the window the mouse does not.
             let input: Rc<std::cell::RefCell<Option<_>>> = Rc::default();
+            // That press ended before: GTK tells of the release last.
+            let ended = Rc::new(std::cell::Cell::new(false));
             let (weak, pressed) = (Rc::downgrade(shared), input.clone());
             gesture.connect_begin(move |gesture, finger| {
                 let on = weak.upgrade().zip(gesture.widget());
-                let its = on.map(|(shared, widget)| (shared.held.input(&widget), shared));
-                match its.filter(|(its, shared)| finger.is_none() && shared.held.take(its)) {
-                    Some((its, _)) => drop(pressed.replace(Some(its))),
+                let its = on.filter(|_| finger.is_none()).and_then(|(shared, on)| {
+                    let its = shared.held.input(&on);
+                    pointer::take(&shared, &its, id, &on, pointer::Of::Clicks).then_some(its)
+                });
+                match its {
+                    Some(its) => drop(pressed.replace(Some(its))),
                     None => {
                         gesture.set_state(gtk4::EventSequenceState::Denied);
+                        // It is still the finger's for GTK, which would let
+                        // the mouse press nothing here till that lifts.
+                        let gesture = gesture.clone();
+                        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                            gesture.reset();
+                            glib::ControlFlow::Break
+                        });
                     }
                 }
             });
             let weak = Rc::downgrade(shared);
+            let over = ended.clone();
             gesture.connect_end(move |_, _| {
-                if let (Some(shared), Some(its)) = (weak.upgrade(), input.take()) {
+                let its = input.take();
+                over.set(its.as_ref().is_some_and(|its| !its.may_click()));
+                if let (Some(shared), Some(its)) = (weak.upgrade(), its) {
                     shared.held.give(&its);
                 }
             });
@@ -1127,7 +1157,7 @@ fn set_clickable(
                         && x < f64::from(widget.width())
                         && y < f64::from(widget.height())
                 });
-                if inside {
+                if inside && !ended.get() {
                     if let Some(shared) = weak.upgrade() {
                         dispatch(&shared, Event::Clicked { id });
                     }

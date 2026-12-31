@@ -636,6 +636,23 @@ impl GtkTestDriver {
         deliver(&WidgetExt::display(&gtk_window));
     }
 
+    /// What the backend still has of fingers and presses, by kind: nothing
+    /// once all have let go.
+    pub fn still_pressed(&self) -> Vec<&'static str> {
+        let shared = &self.shared;
+        let presses = shared.held.pressed_count();
+        let all = [
+            ("finger", shared.fingers.borrow().len()),
+            ("unheard finger", shared.unheard.borrow().len()),
+            ("press", presses),
+            ("down", shared.held.down_count()),
+            ("slider", super::table::dragged_sliders(shared)),
+        ];
+        let all = all.into_iter();
+        all.flat_map(|(kind, count)| std::iter::repeat_n(kind, count))
+            .collect()
+    }
+
     /// Whether widget `id` holds a pointer capture.
     pub fn captured(&self, id: WidgetId) -> bool {
         self.shared

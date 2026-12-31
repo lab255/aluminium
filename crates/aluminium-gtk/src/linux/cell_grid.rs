@@ -112,7 +112,7 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 
 use super::native::Native;
-use super::pointer::Input;
+use super::pointer::{Input, Of};
 use super::{dispatch, Shared, WidgetEntry};
 
 /// How many presented frames a grid keeps for the test driver before the
@@ -1109,43 +1109,38 @@ impl CellView {
                 let Some(at) = self.viewport_point(event) else {
                     return glib::Propagation::Proceed;
                 };
-                let Some(input) = self.shared().map(|s| s.held.input(self.upcast_ref())) else {
+                let shared = self.shared();
+                let input = shared.map(|s| s.held.input_of(self.upcast_ref(), event));
+                let Some(input) = input else {
                     return glib::Propagation::Proceed;
                 };
                 self.press(at, button, event.time(), mods, input);
                 glib::Propagation::Stop
             }
             gdk::EventType::MotionNotify => {
-                if !self.has_the_mouse() {
+                let Some(input) = self.mouse() else {
                     return glib::Propagation::Proceed;
-                }
+                };
                 let Some(at) = self.viewport_point(event) else {
                     return glib::Propagation::Proceed;
                 };
-                self.moved(at, mods);
+                self.moved(&input, at, mods);
                 glib::Propagation::Stop
             }
             gdk::EventType::ButtonRelease => {
-                let Some(button) = event.downcast_ref::<gdk::ButtonEvent>().map(|e| e.button())
-                else {
+                let Some(input) = self.mouse() else {
                     return glib::Propagation::Proceed;
                 };
-                if !self.has_the_mouse() {
-                    return glib::Propagation::Proceed;
+                // (Another button's changes nothing.)
+                if input.is_of(event) {
+                    let at = self.viewport_point(event).unwrap_or((0.0, 0.0));
+                    self.release(&input, at, mods);
                 }
-                let Some((held, _)) = self.st().pressed else {
-                    return glib::Propagation::Proceed;
-                };
-                if held != button {
-                    return glib::Propagation::Stop;
-                }
-                let at = self.viewport_point(event).unwrap_or((0.0, 0.0));
-                self.release(at, mods);
                 glib::Propagation::Stop
             }
             gdk::EventType::GrabBroken => {
-                if self.has_the_mouse() {
-                    self.cancel_press();
+                if let Some(input) = self.mouse() {
+                    self.cancel_press(&input);
                 }
                 glib::Propagation::Proceed
             }
@@ -1153,14 +1148,22 @@ impl CellView {
         }
     }
 
-    /// Whether the mouse pressed it, and not a finger.
-    fn has_the_mouse(&self) -> bool {
+    /// What the mouse pressed it with, unless a finger did.
+    fn mouse(&self) -> Option<Rc<Input>> {
+        let input = self.st().press.clone();
+        input.filter(|input| !input.is_a_finger())
+    }
+
+    /// What was pressed, if `input` did that.
+    fn pressed_by(&self, input: &Rc<Input>) -> Option<(u32, u32)> {
         let st = self.st();
-        st.pressed.is_some() && !st.press.as_ref().is_some_and(|input| input.is_a_finger())
+        let its = st.press.as_ref().is_some_and(|p| Rc::ptr_eq(p, input));
+        st.pressed.filter(|_| its)
     }
 
     /// A press by `button`, or by a finger as the primary one (`touch.rs`),
-    /// at `at` of the viewport, unless there is a press in the window.
+    /// at `at` of the viewport. `false`: it is none, as there is another in
+    /// the window or this one is over.
     pub(super) fn press(
         &self,
         (x, y): (f64, f64),
@@ -1168,70 +1171,71 @@ impl CellView {
         time: u32,
         mods: Modifiers,
         input: Rc<Input>,
-    ) {
-        if !self.shared().is_some_and(|shared| shared.held.take(&input)) {
-            return;
+    ) -> bool {
+        let of = Of::Cells(self.clone());
+        let free = |shared| super::pointer::take(&shared, &input, self.id(), self.upcast_ref(), of);
+        if !self.shared().is_some_and(free) {
+            return false;
         }
         let clicks = self.count_click(time, x, y, button);
         {
             let mut st = self.st();
             st.pressed = Some((button, clicks));
-            st.press = Some(input);
+            st.press = Some(input.clone());
             st.reported = false;
         }
         // What loses the focus may tell the app something, and that may show
         // a dialog, which ends the press.
         self.grab_focus();
-        if self.st().pressed.is_none() {
-            return;
+        if self.pressed_by(&input).is_none() {
+            return false;
         }
         self.st().reported = true;
         let button = protocol_button(button);
         self.send_pointer(PointerPhase::Down, (x, y), button, mods, clicks);
+        true
     }
 
-    /// What was pressed moved to `at`.
-    pub(super) fn moved(&self, at: (f64, f64), mods: Modifiers) {
-        let pressed = self.st().pressed;
-        if let Some((button, clicks)) = pressed {
+    /// What `input` pressed moved to `at`.
+    pub(super) fn moved(&self, input: &Rc<Input>, at: (f64, f64), mods: Modifiers) {
+        if let Some((button, clicks)) = self.pressed_by(input) {
             let button = protocol_button(button);
             self.send_pointer(PointerPhase::Move, at, button, mods, clicks);
         }
     }
 
-    /// What was pressed was let go, at `at`.
-    pub(super) fn release(&self, at: (f64, f64), mods: Modifiers) {
-        let (pressed, input) = {
-            let mut st = self.st();
-            (st.pressed.take(), st.press.take())
-        };
-        self.let_go(input);
-        if let Some((button, clicks)) = pressed {
+    /// What `input` pressed was let go, at `at`.
+    pub(super) fn release(&self, input: &Rc<Input>, at: (f64, f64), mods: Modifiers) {
+        if let Some((button, clicks)) = self.let_go(input) {
             let button = protocol_button(button);
             self.send_pointer(PointerPhase::Up, at, button, mods, clicks);
         }
     }
 
-    /// The drag is over, and no release comes.
-    pub(super) fn cancel_press(&self) {
-        let (pressed, at, input) = {
-            let mut st = self.st();
-            let pressed = st.pressed.take();
-            let pressed = pressed.filter(|_| st.reported);
-            (pressed, st.pointer_at, st.press.take())
+    /// The drag of `input` is over, and no release comes.
+    pub(super) fn cancel_press(&self, input: &Rc<Input>) {
+        let (reported, at) = {
+            let st = self.st();
+            (st.reported, st.pointer_at)
         };
-        self.let_go(input);
-        if let Some((button, _)) = pressed {
+        if let Some((button, _)) = self.let_go(input).filter(|_| reported) {
             let button = protocol_button(button);
             self.send_pointer(PointerPhase::Cancel, at, button, Modifiers::NONE, 1);
         }
     }
 
-    /// `input` presses nothing here any more.
-    fn let_go(&self, input: Option<Rc<Input>>) {
-        if let (Some(shared), Some(input)) = (self.shared(), input) {
-            shared.held.give(&input);
+    /// `input` presses nothing here any more: what it had pressed.
+    pub(super) fn let_go(&self, input: &Rc<Input>) -> Option<(u32, u32)> {
+        let pressed = self.pressed_by(input)?;
+        {
+            let mut st = self.st();
+            st.pressed = None;
+            st.press = None;
         }
+        if let Some(shared) = self.shared() {
+            shared.held.give(input);
+        }
+        Some(pressed)
     }
 
     /// Whether it takes presses.
@@ -2645,25 +2649,6 @@ pub(super) fn focused_view(shared: &Shared, window: WindowId) -> Option<CellView
             .is_some_and(super::focus::can_take_focus)
     };
     entry_ok.then_some(view)
-}
-
-/// End the drags in the grids whose press is over.
-pub(super) fn end_presses(shared: &Rc<Shared>) {
-    let over = |view: &CellView| {
-        let st = view.st();
-        st.pressed.is_some() && st.press.as_ref().is_some_and(|input| input.is_over())
-    };
-    let pressed: Vec<CellView> = {
-        let state = shared.state.borrow();
-        let grids = state.widgets.values().filter_map(|e| match &e.native {
-            Native::CellGrid(grid) => Some(&grid.view),
-            _ => None,
-        });
-        grids.filter(|view| over(view)).cloned().collect()
-    };
-    for view in pressed {
-        view.cancel_press();
-    }
 }
 
 /// A key press while cell grid `view` of `window` has the focus (see the

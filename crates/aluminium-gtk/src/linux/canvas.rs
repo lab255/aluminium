@@ -265,7 +265,6 @@ mod imp {
         /// Disabled while it stays sensitive, to keep the keyboard (a
         /// focusable surface: a calendar's day the arrows reach).
         pub(super) disabled: Cell<bool>,
-        pub(super) times_disabled: Cell<u32>,
         /// A modal surface (`Prop::Modal`): Tab goes round inside it.
         pub(super) modal: Cell<bool>,
         /// The focus ring on this surface, and the surface with the focus
@@ -635,16 +634,7 @@ impl Canvas {
     /// Mark the canvas disabled to assistive technology, whatever its
     /// sensitivity ([`super::a11y::sync_disabled`]).
     pub(crate) fn set_disabled(&self, disabled: bool) {
-        let imp = self.imp();
-        if disabled && !imp.disabled.replace(disabled) {
-            imp.times_disabled.set(imp.times_disabled.get() + 1);
-        }
-        imp.disabled.set(disabled);
-    }
-
-    /// How often it was disabled, for who waits and asks later.
-    pub(crate) fn times_disabled(&self) -> u32 {
-        self.imp().times_disabled.get()
+        self.imp().disabled.set(disabled);
     }
 
     /// Focus its first stop, or its last one backwards. `false` with none.

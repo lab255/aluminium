@@ -13,8 +13,10 @@
 //!   (`props::set_context_menu`), and is no press.
 //!
 //! Only the first finger counts, until it lifts, whatever became of its press.
-//! And there is one press at a time in a window (`pointer::Held::take`): while
-//! the mouse has one, a finger does nothing, and the other way round.
+//! And there is one press at a time in a window (`pointer::take`): while the
+//! mouse has one, a finger does nothing. A finger has the window from the
+//! moment it comes down, also while its press waits, until it lifts, something
+//! takes it, or its press ends (`pointer::end`, for the mouse too).
 //!
 //! The window sees each event of a finger first and finds what the press is
 //! for, as for a mouse's. GTK then settles which of the gestures on the way to
@@ -26,7 +28,7 @@
 
 use super::cell_grid::CellView;
 use super::native::Native;
-use super::pointer::{around, beneath, modifiers, By, HandedOn, Input, PointerState, Taker};
+use super::pointer::{around, beneath, modifiers, By, HandedOn, Input, Of, PointerState, Taker};
 use super::Shared;
 use aluminium_core::protocol::{Modifiers, WidgetId};
 use gtk4::prelude::*;
@@ -57,32 +59,32 @@ impl On {
         }
     }
 
-    fn press(&self, at: (f64, f64), time: u32, mods: Modifiers, input: Rc<Input>) {
+    fn press(&self, at: (f64, f64), time: u32, mods: Modifiers, input: Rc<Input>) -> bool {
         let button = gdk::BUTTON_PRIMARY;
         match self {
-            On::Pointer(on) => on.state.press(at, button, time, mods, input),
+            On::Pointer(on) => on.state.press(&on.root, at, button, time, mods, input),
             On::Cells(view) => view.press(at, button, time, mods, input),
         }
     }
 
-    fn moved(&self, at: (f64, f64), mods: Modifiers) {
+    fn moved(&self, input: &Rc<Input>, at: (f64, f64), mods: Modifiers) {
         match self {
-            On::Pointer(on) => on.state.moved(at, mods),
-            On::Cells(view) => view.moved(at, mods),
+            On::Pointer(on) => on.state.moved(input, at, mods),
+            On::Cells(view) => view.moved(input, at, mods),
         }
     }
 
-    fn release(&self, at: (f64, f64), mods: Modifiers) {
+    fn release(&self, input: &Rc<Input>, at: (f64, f64), mods: Modifiers) {
         match self {
-            On::Pointer(on) => on.state.release(&on.root, Some(at), mods),
-            On::Cells(view) => view.release(at, mods),
+            On::Pointer(on) => on.state.release(input, &on.root, Some(at), mods),
+            On::Cells(view) => view.release(input, at, mods),
         }
     }
 
-    fn cancel(&self) {
+    fn cancel(&self, input: &Rc<Input>) {
         match self {
-            On::Pointer(on) => on.state.cancel_now(),
-            On::Cells(view) => view.cancel_press(),
+            On::Pointer(on) => on.state.cancel(input),
+            On::Cells(view) => view.cancel_press(input),
         }
     }
 
@@ -93,10 +95,11 @@ impl On {
         }
     }
 
-    /// How often it was disabled while it stayed sensitive for GTK.
-    fn times_disabled(&self) -> u32 {
-        let canvas = self.root().downcast_ref::<super::canvas::Canvas>();
-        canvas.map_or(0, |canvas| canvas.times_disabled())
+    fn of(&self) -> Of {
+        match self {
+            On::Pointer(on) => Of::Surface(on.state.clone()),
+            On::Cells(view) => Of::Cells(view.clone()),
+        }
     }
 }
 
@@ -114,7 +117,6 @@ pub(super) struct Finger {
     shared: Weak<Shared>,
     window: glib::WeakRef<gtk4::Widget>,
     on: On,
-    id: WidgetId,
     /// All it does, from before the press is reported.
     input: Rc<Input>,
     step: Cell<Step>,
@@ -122,8 +124,6 @@ pub(super) struct Finger {
     start: ((f64, f64), u32, Modifiers),
     /// Where it came down on the window's surface.
     origin: (f64, f64),
-    /// How often what it is on had been disabled then.
-    times_disabled: u32,
     /// Something it is on can scroll.
     scrolls: bool,
     /// It has moved far enough to be a drag.
@@ -132,7 +132,7 @@ pub(super) struct Finger {
     hold: Cell<Option<glib::SourceId>>,
     /// Its last event, until GTK is done with that.
     last: RefCell<Option<gdk::Event>>,
-    /// What tells of a claim, and of the widget going.
+    /// What tells of a claim.
     signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
 }
 
@@ -140,27 +140,11 @@ impl Finger {
     /// The press it stands for, where it came down.
     fn press(&self) {
         self.stop_waiting();
-        if !self.may_press() {
-            self.step.set(Step::Over);
-            return;
-        }
         let (at, time, mods) = self.start;
-        self.step.set(Step::Pressed);
-        self.on.press(at, time, mods, self.input.clone());
-    }
-
-    /// Whether what it is on still takes the press. (That it was hidden or
-    /// insensitive meanwhile has ended the finger: [`gone`](Self::gone).)
-    fn may_press(&self) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
-            return false;
-        };
-        let state = shared.state.borrow();
-        let takes = state.widgets.get(&self.id).is_some_and(|entry| {
-            let is_grid = matches!(entry.native, Native::CellGrid(_));
-            is_grid || entry.state.clickable || !entry.state.pointer_mask.is_empty()
-        });
-        takes && !self.input.is_over() && self.on.times_disabled() == self.times_disabled
+        self.step.set(Step::Over);
+        if self.on.press(at, time, mods, self.input.clone()) {
+            self.step.set(Step::Pressed);
+        }
     }
 
     /// Press once it has been held still for a while.
@@ -239,7 +223,8 @@ impl Finger {
             self.press();
         }
         if let Some(at) = self.on.position(event) {
-            self.on.moved(at, modifiers(event.modifier_state()));
+            self.on
+                .moved(&self.input, at, modifiers(event.modifier_state()));
         }
     }
 
@@ -249,7 +234,8 @@ impl Finger {
         }
         if self.step.replace(Step::Over) == Step::Pressed {
             let at = self.on.position(last).unwrap_or(self.start.0);
-            self.on.release(at, modifiers(last.modifier_state()));
+            self.on
+                .release(&self.input, at, modifiers(last.modifier_state()));
         }
     }
 
@@ -257,36 +243,14 @@ impl Finger {
     fn taken(&self) {
         self.stop_waiting();
         if self.step.replace(Step::Over) == Step::Pressed {
-            self.on.cancel();
+            self.on.cancel(&self.input);
+        }
+        if let Some(shared) = self.shared.upgrade() {
+            shared.held.give(&self.input);
         }
     }
 
-    /// What it is on was hidden or disabled, or is being destroyed: nothing
-    /// comes of it any more, also if that is back by the time it lifts. A
-    /// press that was told of ends once the batch is applied, unless there is
-    /// nothing left to tell.
-    fn gone(self: &Rc<Self>) {
-        self.stop_waiting();
-        if self.step.replace(Step::Over) != Step::Pressed {
-            return;
-        }
-        let Some(shared) = self.shared.upgrade() else {
-            return;
-        };
-        let finger = self.clone();
-        let cancel = move |shared: &Rc<Shared>| {
-            let there = shared.state.borrow().widgets.contains_key(&finger.id);
-            if there {
-                finger.on.cancel();
-            }
-        };
-        shared.after_batch.borrow_mut().push(Box::new(cancel));
-        if !shared.suppress.get() {
-            super::run_after_batch(&shared);
-        }
-    }
-
-    /// Hear of what ends it before it lifts, where it is on `picked`.
+    /// Hear of what takes it before it lifts, where it is on `picked`.
     fn watch(self: &Rc<Self>, picked: &gtk4::Widget) {
         let mut signals = self.signals.borrow_mut();
         for widget in around(picked) {
@@ -305,22 +269,6 @@ impl Finger {
                 });
                 signals.push((gesture.upcast(), id));
             }
-        }
-        let root = self.on.root();
-        let weak = Rc::downgrade(self);
-        let hidden = root.connect_unmap(move |_| {
-            if let Some(finger) = weak.upgrade() {
-                finger.gone();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        let disabled = root.connect_state_flags_changed(move |root, _| {
-            if let Some(finger) = weak.upgrade().filter(|_| !root.is_sensitive()) {
-                finger.gone();
-            }
-        });
-        for id in [hidden, disabled] {
-            signals.push((root.clone().upcast(), id));
         }
     }
 
@@ -373,21 +321,21 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
         match kind {
             T::TouchBegin => {
                 // None is down any more if this is the first there is. (One
-                // whose window went away under it is not seen to lift.)
+                // that lifts over a menu it opened is not seen to.)
                 let touch = event.downcast_ref::<gdk::TouchEvent>();
                 let alone = touch.is_some_and(|touch| touch.is_emulating_pointer());
-                let first = first.filter(|_| on_window(&shared, &window).is_some());
-                if let Some(before) = first.as_ref().filter(|_| alone) {
-                    before.taken();
-                    before.forget();
+                if alone {
+                    for before in shared.fingers.take() {
+                        before.taken();
+                    }
                 }
-                let first = first.filter(|_| !alone);
+                let first = on_window(&shared, &window);
                 let mut unheard = shared.unheard.take();
-                unheard.retain(|other| !alone && *other != by);
-                if !begin(&shared, &window, event, first.is_some()) {
+                unheard.retain(|(_, other)| !alone && *other != by);
+                if !begin(&shared, &window, event, first.as_deref()) {
                     // GTK's gestures end as a second finger, or one beside the
                     // mouse, comes on their widget.
-                    unheard.push(by);
+                    unheard.push((window.downgrade(), by));
                 }
                 shared.unheard.replace(unheard);
             }
@@ -400,9 +348,14 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
         }
         // All of it or nothing: a finger that lifts and never came down has
         // GTK's long press forget where its own is.
-        let unheard = shared.unheard.borrow().contains(&by);
+        let unheard = shared
+            .unheard
+            .borrow()
+            .iter()
+            .any(|(_, other)| *other == by);
         if matches!(kind, T::TouchEnd | T::TouchCancel) {
-            shared.unheard.borrow_mut().retain(|other| *other != by);
+            let mut unheard = shared.unheard.borrow_mut();
+            unheard.retain(|(_, other)| *other != by);
         }
         match unheard {
             true => glib::Propagation::Stop,
@@ -418,12 +371,32 @@ fn on_window(shared: &Shared, window: &gtk4::Widget) -> Option<Rc<Finger>> {
     fingers.iter().find(its).cloned()
 }
 
+/// Whether what the finger on `widget`'s window was on has gone, been disabled
+/// or the like meanwhile: no menu comes of it either.
+pub(super) fn is_ended(shared: &Shared, widget: &gtk4::Widget) -> bool {
+    let window = widget.root().map(|root| root.upcast::<gtk4::Widget>());
+    let finger = window.and_then(|window| on_window(shared, &window));
+    finger.is_some_and(|finger| finger.input.is_ended())
+}
+
 /// The system takes the finger `by` on `window` away: that one, and no other.
 pub(super) fn cancelled(shared: &Rc<Shared>, window: &gtk4::Widget, by: By) {
     if let Some(finger) = on_window(shared, window).filter(|finger| finger.input.is_by(by)) {
         finger.taken();
         finger.forget();
     }
+}
+
+/// `window` goes, and with it the fingers on it.
+pub(super) fn forget_window(shared: &Shared, window: &gtk4::Widget) {
+    let its = |of: &glib::WeakRef<gtk4::Widget>| of.upgrade().is_none_or(|of| of == *window);
+    let gone: Vec<_> = {
+        let mut fingers = shared.fingers.borrow_mut();
+        let gone = fingers.extract_if(.., |finger| its(&finger.window));
+        gone.collect()
+    };
+    drop(gone);
+    shared.unheard.borrow_mut().retain(|(of, _)| !its(of));
 }
 
 /// What the finger of `event` is on, and the widget GTK sends it to.
@@ -484,35 +457,44 @@ fn scrolls(widget: &gtk4::Widget) -> bool {
         })
 }
 
-/// A finger comes down on `window`, where another is already (`second`) or not.
-/// `false`: it would press something, and does nothing.
-fn begin(shared: &Rc<Shared>, window: &gtk4::Widget, event: &gdk::Event, second: bool) -> bool {
+/// A finger comes down on `window`, where the `first` is down already or not.
+/// `false`: it would press something, or a control in what the first is on, and
+/// does nothing.
+fn begin(
+    shared: &Rc<Shared>,
+    window: &gtk4::Widget,
+    event: &gdk::Event,
+    first: Option<&Finger>,
+) -> bool {
     let Some((on, id, picked)) = target(shared, window, event) else {
-        return true;
+        // GTK's gestures on what the first is on see this one too.
+        return !first.is_some_and(|first| {
+            let at = PointerState::position(window, event);
+            let picked = at.and_then(|(x, y)| window.pick(x, y, gtk4::PickFlags::DEFAULT));
+            picked.is_some_and(|picked| around(&picked).any(|w| w == *first.on.root()))
+        });
     };
     let Some(at) = on.position(event) else {
         return true;
     };
-    if second {
+    if first.is_some() {
         return false;
     }
     let menu = around(&picked).any(|w| super::props::has_context_menu(&w));
-    let input = shared.held.input(&picked);
+    let input = shared.held.input_of(&picked, event);
     // One that comes while the mouse has pressed something is none, also if it
     // is there longer.
-    let step = match shared.held.is_taken(&input) {
-        true => Step::Over,
-        false => Step::Waiting,
+    let step = match super::pointer::take(shared, &input, id, on.root(), on.of()) {
+        true => Step::Waiting,
+        false => Step::Over,
     };
     let finger = Rc::new(Finger {
         shared: Rc::downgrade(shared),
         window: window.downgrade(),
-        id,
         input,
         step: Cell::new(step),
         start: (at, event.time(), modifiers(event.modifier_state())),
         origin: event.position().unwrap_or_default(),
-        times_disabled: on.times_disabled(),
         scrolls: scrolls(&picked),
         on,
         dragging: Cell::new(false),
