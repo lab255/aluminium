@@ -221,6 +221,9 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// `Prop::ModalToolbar` (`Blocked`, the default, or `Active`) is new, and
 /// [`DialogSpec`] ends with `toolbar`.
 ///
+/// Version 28 (wave 7, WS-7M): a [`Style`]'s grow factor is optional. Without
+/// one a view that fills its space does so; 0 is said, and keeps it from that.
+///
 /// Version 31 (wave 7, WS-7M): `Event::WebDownloadsMissed`,
 /// `NodeEventKind::DownloadsMissed` and `EventMask::DOWNLOADS_MISSED`, which is
 /// in `EventMask::ALL`, are new.

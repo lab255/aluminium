@@ -500,16 +500,18 @@ export interface CommonProps {
 
 /** How a component is placed in what holds it. */
 export interface LayoutProps {
-  width?: Dynamic<Size>;
-  height?: Dynamic<Size>;
+  width?: Dynamic<Size | undefined>;
+  height?: Dynamic<Size | undefined>;
   minWidth?: Dynamic<Size>;
   minHeight?: Dynamic<Size>;
   maxWidth?: Dynamic<Size>;
   maxHeight?: Dynamic<Size>;
   /** Space around it. */
   margin?: Dynamic<Edges>;
-  /** Its share of the space left along the stack (`true` for 1). */
-  grow?: Dynamic<number | boolean>;
+  /** Its share of the space left along the stack (`true` for 1). A view that
+   *  fills its space by default (a list, a table, a web view) does so while this
+   *  and its size along the stack are not given; 0 is given. */
+  grow?: Dynamic<number | boolean | undefined>;
   /** How much it gives way when the stack is too small. */
   shrink?: Dynamic<number>;
   /** Its own alignment across the stack. */

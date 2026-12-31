@@ -3285,8 +3285,9 @@ and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 (W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
 `Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
 say more; backends see none of it. Version 27 (KB-4) adds
-`Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 31
-(WS-7M) adds `Event::WebDownloadsMissed`.
+`Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
+(WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
+Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
 A message with any other version is refused
 with a version error.
 

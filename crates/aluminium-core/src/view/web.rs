@@ -89,7 +89,7 @@ impl WebView {
             };
         }
         let mut el = Box::new(Element::new(ElementKind::WebView));
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.push_reactive(url, Prop::Url);
         Self { el, fallback: None }
     }
@@ -396,7 +396,7 @@ impl LogView {
     pub fn new(handle: &LogHandle) -> Self {
         let native = super::chrome::supports(|c| c.log_view, "log_view", "a log view");
         let mut el = Box::new(Element::new(ElementKind::LogView));
-        el.style.flex_grow = 1.0;
+        el.style.fills = crate::style::Fills::Rest;
         el.interaction.focus_handle = Some(handle.0.focus.clone());
         Self {
             el,

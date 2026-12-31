@@ -1657,7 +1657,7 @@ export interface WireStyle {
   min_height: WireDim;
   max_width: WireDim;
   max_height: WireDim;
-  flex_grow: number;
+  flex_grow: number | null;
   flex_shrink: number;
   flex_basis: WireDim;
   padding: WireEdges;
