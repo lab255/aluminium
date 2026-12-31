@@ -155,9 +155,7 @@ test('dev mode replaces .tsx files with JSX, and its errors have their places', 
       assert.deepEqual([message, at.path, at.line, at.column], ['far', 'app.tsx', 19, onNode ? 15 : 19]);
       const broken = await apply(DEV.replace('title={title}', "/* 😀é */ title={title} title=;"));
       assert.deepEqual([broken.outcome, broken.reason], ['failed', 'load']);
-      // Bun 1.3 counts one too few after the letters before it; 1.5 is right.
-      const column = !onNode && Bun.semver.satisfies(Bun.version, '<1.4') ? 34 : 35;
-      assert.deepEqual([broken.errors[0].kind, broken.errors[0].at.path, broken.errors[0].at.line, broken.errors[0].at.column], ['syntax', 'app.tsx', 8, column]);
+      assert.deepEqual([broken.errors[0].kind, broken.errors[0].at.path, broken.errors[0].at.line, broken.errors[0].at.column], ['syntax', 'app.tsx', 8, 35]);
       const twice = await apply(DEV.replace('run({', 'const shown = 1;\nrun({'));
       assert.deepEqual([twice.errors[0].kind, twice.errors[0].at.line], ['syntax', 12]);
       const missing = await apply(DEV.replace('{ run, ui }', '{ run, nothing, ui }').replace("text: ", 'text: nothing ?? '));

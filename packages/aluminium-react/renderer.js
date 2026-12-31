@@ -861,7 +861,7 @@ function refuseIn(around, kind) {
   throw new TypeError(`<${around}> takes no children${around === 'Text' ? ' but text' : ''}`);
 }
 
-const react = Reconciler(hostConfig);
+export const react = Reconciler(hostConfig);
 
 /** Render what was asked for, and what its effects ask for. */
 export function flush() {
@@ -900,12 +900,19 @@ export class Root {
     this._container.fills = true;
     this._fiber = null;
     this._closed = false;
+    this._count = 0; // how often all of it began anew
   }
   /** Show `element` instead: what is the same in it stays. */
   render(element) {
     if (this._closed) throw new Error('render(): the window of this root is closed');
     this._element = element;
     if (this._fiber !== null) this._show(element);
+  }
+  /** Go on where `old` is, with what that has shown: dev mode replaced the code that made it. */
+  _take(old, anew) {
+    Object.assign(this, { _win: old._win, _container: old._container, _fiber: old._fiber, _count: old._count + (anew ? 1 : 0) });
+    old._win = old._container = old._fiber = null;
+    refresh.take(this._fiber, () => this._queue());
   }
   _open(id, win) {
     this._win = win;
@@ -916,15 +923,21 @@ export class Root {
     this._fiber = react.createContainer(this._container, ConcurrentRoot, null, false, null, '', uncaught, caught, (error) => console.warn(error), null);
     this._show(this._element);
   }
+  _queue(element = this._element) {
+    let shown = element === null ? null : this._around(element, this._win);
+    if (shown !== null && this._count > 0) shown = React.createElement(React.Fragment, { key: `${this._count}` }, shown);
+    react.updateContainerSync(shown, this._fiber, null, null);
+  }
   /** Whole when this returns, its effects too. */
   _show(element) {
-    react.updateContainerSync(element === null ? null : this._around(element, this._win), this._fiber, null, null);
+    this._queue(element);
     // From an effect React does it after the commit that it is in.
     if (react.isAlreadyRendering()) return;
     flush();
     while (react.flushPassiveEffects());
   }
   _close() {
+    if (this._closed) return;
     this._closed = true;
     this._container.close();
     if (this._fiber !== null) this._show(null);
@@ -940,8 +953,84 @@ function withStack(error, stack) {
   return more;
 }
 
-/** What a window of React's shows, for the package's `run`. */
-export const contentOf = (root) => seam.outside({ open: (id, win) => root._open(id, win), close: () => root._close() });
+/** What a window of React's shows, for the package's `run`. In dev mode a new one follows one that is open. */
+export const contentOf = (root) =>
+  seam.outside({
+    root,
+    open: (id, win) => root._open(id, win),
+    close: () => root._close(),
+    follows: ({ root: old }) => old instanceof Root && old._fiber !== null,
+    take: ({ root: old }, anew) => root._take(old, anew),
+    shown: (mark) => refresh.shown(mark),
+    settle: () => refresh?.settle(),
+    trial: (win) => trial(root._around(React.createElement(React.Fragment, null, root._element, React.createElement(Never)), win), win),
+  });
+
+/** Dev mode (refresh.js): what React goes on with after a reload; else `null`. */
+let refresh = null;
+export const refreshWith = (it) => void (refresh = it);
+export const refreshes = () => refresh !== null;
+
+/** In what is only tried out: the window that it is for, and what the rows threw. In
+ *  the tree, as React may render what is shown in the same go. */
+const Trying = React.createContext(null);
+/** How many rows of a list or table are tried: about what a window shows. */
+const ROWS_TRIED = 20;
+/** What the `views` show in the first rows of a list or table that is only tried
+ *  out; else `null`. Nothing is shown then, so the core asks for no row. */
+export function rowsTried(kind, given, views) {
+  const trying = React.use(Trying);
+  if (trying === null) return null;
+  let first;
+  try {
+    first = seam.firstRows(componentOf(kind, given).view, trying.win, ROWS_TRIED);
+  } catch (error) {
+    trying.byRows.add(error);
+    throw error;
+  }
+  const cells = first.map((item, i) => [...views].map(([slot, view]) => React.createElement(TriedCell, { key: `${i} ${slot}`, item, view })));
+  return portalInto(cells, new Container());
+}
+/** Notes what is thrown in it, and throws that on. */
+class TriedCell extends React.Component {
+  static contextType = Trying;
+  state = null;
+  static getDerivedStateFromError = (error) => ({ error });
+  render() {
+    if (this.state === null) return React.createElement(React.Suspense, null, React.createElement(CellOf, this.props));
+    this.context.byRows.add(this.state.error);
+    throw this.state.error;
+  }
+}
+const CellOf = ({ item, view }) => view(item);
+
+const NEVER = new Promise(() => {});
+const Never = () => React.use(NEVER);
+/**
+ * Throw what `element` would throw as it is rendered for the first time. Its last
+ * child is a `Never`, which waits where nothing can be shown meanwhile: React
+ * renders all that is before it, and throws that away. No effect has run and no
+ * ref is set. Only an error is committed, and that shows nothing.
+ *
+ * React has one queue for all roots: what the others still had to do is done by now
+ * (`settle`), or it would be done here, as the new version's.
+ */
+function trial(element, win) {
+  let failed = null;
+  const container = new Container();
+  const root = react.createContainer(container, ConcurrentRoot, null, false, null, '', (error) => (failed ??= { error }), () => {}, () => {}, null);
+  const trying = { win, byRows: new Set() };
+  for (const shown of [React.createElement(Trying, { value: trying }, element), null]) {
+    react.updateContainerSync(shown, root, null, null);
+    flush();
+  }
+  if (failed === null) return;
+  const { error } = failed;
+  if (!trying.byRows.has(error) || !(error instanceof Error)) throw error;
+  const more = new Error(`${error.message} (in a row of a <List> or <Table>, which dev mode tried before any effect ran)`, { cause: error });
+  more.stack = error.stack;
+  throw more;
+}
 
 /** The same for a container alone, whose children a portal gives. */
 export const containerView = (container, closed) =>

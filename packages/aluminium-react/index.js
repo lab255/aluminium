@@ -3,7 +3,7 @@ import { Children, createContext, createElement, Fragment, StrictMode, use, useC
 import * as aluminium from '@able.online/aluminium';
 import { createScope, effect, untrack } from '@able.online/aluminium/reactive.js';
 import { host, ThemeContext } from './host.js';
-import { Container, containerView, contentOf, portalInto, renderAsReactDoes, Root, slotOf } from './renderer.js';
+import { Container, containerView, contentOf, portalInto, refreshes, renderAsReactDoes, Root, slotOf } from './renderer.js';
 import { Text } from './ui.js';
 
 export * from './ui.js';
@@ -53,8 +53,8 @@ function inWindow(element, win) {
 
 /** Declare a window that shows `element`, at the top level of a module. */
 export function run(options, element) {
-  // A new version would start with new state, and one that throws as it renders would empty the window.
-  if (seam.inDevMode()) throw new Error("dev mode does not reload React apps yet: start this one without 'dev'");
+  // On Node and Bun dev mode compiles the app's modules so that they connect it (refresh.js).
+  if (seam.inDevMode() && !refreshes()) throw new Error("dev mode does not reload React apps here yet: start this one without 'dev'");
   const { updates, ...others } = options ?? {};
   if (updates !== undefined && updates !== 'sync' && updates !== 'react') {
     throw new TypeError(`run(): invalid updates ${JSON.stringify(updates)}: expected 'sync' or 'react'`);
@@ -154,7 +154,7 @@ export function Dialog({ title, actions, dismissal, toolbar, onClose, children }
     seam.beforeFlush(container, () => {
       if (!there) return;
       const { title, actions, dismissal, toolbar } = latest.current;
-      dialog = aluminium.showDialog({ title, actions, dismissal, toolbar, window: win.handle, content: () => containerView(container) });
+      dialog = seam.showDialog({ title, actions, dismissal, toolbar, window: win.handle, content: () => containerView(container) });
       dialog.closed.then((action) => {
         if (there) latest.current.onClose?.(action);
       });
