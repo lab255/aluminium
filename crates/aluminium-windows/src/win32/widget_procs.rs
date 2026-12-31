@@ -1022,7 +1022,7 @@ pub(super) fn on_top_level_wheel(
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Scroll && w.window == window)
             // Behind a dialog nothing scrolls.
-            .filter(|(id, _)| !super::keyboard::behind_modal(&st, WidgetId(**id)))
+            .filter(|(id, _)| !super::widget_keys::behind_modal(&st, WidgetId(**id)))
             .map(|(id, w)| (*id, w.hwnd))
             .collect()
     };

@@ -55,7 +55,7 @@
 //!   press on it is released on it (anywhere outside its rectangle, it
 //!   does nothing). Icon-only commands, "…" and a collapsed search show
 //!   their names as tooltips; an item's own tooltip wins.
-//! * **Behind a modal surface** (`keyboard::topmost_modal`) the bar is as
+//! * **Behind a modal surface** (`widget_keys::topmost_modal`) the bar is as
 //!   the content there: no keys, no F6 into it, no clicks, no UI
 //!   Automation actions ([`blocked`], asked by every way in).
 //! * **Accessibility.** `command_bar_uia.rs`: a ToolBar with its items as
@@ -191,7 +191,7 @@ pub(super) struct CommandBar {
     edit_brushes: Vec<(Rgba, HBRUSH)>,
     /// The bar's size in pixels as last placed.
     pub(super) size_px: (i32, i32),
-    /// A modal surface covers the window (`keyboard::topmost_modal`, a
+    /// A modal surface covers the window (`widget_keys::topmost_modal`, a
     /// core dialog): the bar is dimmed by the smoke the drawn alert dims
     /// the window with (R5-W17), its search fields too.
     pub(super) dimmed: bool,
@@ -1531,7 +1531,7 @@ fn sync_scrims(shared: &Shared) {
             .map(|id| {
                 (
                     *id,
-                    super::keyboard::topmost_modal(&st, WindowId(*id)).is_some(),
+                    super::widget_keys::topmost_modal(&st, WindowId(*id)).is_some(),
                 )
             })
             .collect();
@@ -2465,7 +2465,7 @@ fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
 }
 
 /// Whether the bar of window `window` takes no input: a modal surface
-/// covers the window (`keyboard::topmost_modal`, as for the content behind
+/// covers the window (`widget_keys::topmost_modal`, as for the content behind
 /// it), or the window is disabled (an alert drawn in it, a task dialog, a
 /// file dialog: what keeps the content from input, `procs::usable`).
 /// Keyboard, pointer and UI Automation activation, of the bar's items and
@@ -2479,7 +2479,7 @@ pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
             // SAFETY: a plain query on the window's handle.
             !unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
         });
-        disabled || super::keyboard::topmost_modal(&st, window).is_some()
+        disabled || super::widget_keys::topmost_modal(&st, window).is_some()
     })
 }
 
@@ -3305,7 +3305,7 @@ fn tab_out(shared: &Rc<Shared>, window: WindowId, root: HWND, backwards: bool) -
     let Some(bar_hwnd) = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd) else {
         return KeyRoute::Consumed;
     };
-    if let Some(next) = super::keyboard::next_stop(shared, root, bar_hwnd, backwards) {
+    if let Some(next) = super::widget_keys::next_stop(shared, root, bar_hwnd, backwards) {
         // SAFETY: a live window of this thread.
         let _ = unsafe { SetFocus(Some(next)) };
     }
@@ -3352,7 +3352,7 @@ fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
             let target = if usable {
                 Some(back_to)
             } else {
-                super::keyboard::next_stop(shared, root, bar_hwnd, false)
+                super::widget_keys::next_stop(shared, root, bar_hwnd, false)
             };
             match target {
                 Some(target) => {

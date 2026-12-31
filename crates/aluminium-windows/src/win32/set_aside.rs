@@ -29,10 +29,10 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
 
-use super::keyboard::{behind_modal, topmost_modal};
 use super::state::{Shared, State};
 use super::util::key;
 use super::widget_focus::{can_take_focus, focus_owner, focus_window};
+use super::widget_keys::{behind_modal, topmost_modal};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;

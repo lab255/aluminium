@@ -737,7 +737,7 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 shared.state.try_borrow().is_ok_and(|st| {
                     let owner = super::widget_focus::focus_owner(&st, focus);
                     st.shell.window_ids.contains_key(&key(root))
-                        && !owner.is_some_and(|id| super::keyboard::behind_modal(&st, id))
+                        && !owner.is_some_and(|id| super::widget_keys::behind_modal(&st, id))
                 })
             };
             if ours {
@@ -1064,7 +1064,7 @@ pub(super) fn close_out_of_reach(shared: &Shared) {
             let hwnd = st.content.widgets.get(&id.0).map(|w| w.hwnd);
             // SAFETY: plain query on a live window.
             let shows = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
-            shows && !super::keyboard::behind_modal(&st, id)
+            shows && !super::widget_keys::behind_modal(&st, id)
         })
     };
     if let Some(id) = drawn_menu::context_widget(shared).filter(|id| !visible(*id)) {

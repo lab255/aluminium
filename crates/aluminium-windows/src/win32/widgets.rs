@@ -1250,7 +1250,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // The default button has the platform's emphasis, unless a
                 // focused push button holds it, and the accent fill.
-                super::keyboard::sync_default_emphasis(shared);
+                super::widget_keys::sync_default_emphasis(shared);
                 super::button::redraw(shared, id);
             }
         }
@@ -1264,7 +1264,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     true => modals.insert(id.0),
                     false => modals.remove(&id.0),
                 };
-                super::keyboard::sync_default_emphasis(shared);
+                super::widget_keys::sync_default_emphasis(shared);
             }
         }
         // A clickable surface (a themed button) takes one too

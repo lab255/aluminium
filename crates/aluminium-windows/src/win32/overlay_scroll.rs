@@ -464,7 +464,7 @@ pub(super) fn scrolled_by(st: &super::state::State, hwnd: HWND) -> Option<Widget
 /// no input. With the state borrowed that cannot be told: it takes none.
 pub(super) fn covered(shared: &Shared, id: WidgetId) -> bool {
     let state = shared.state.try_borrow();
-    state.map_or(true, |st| super::keyboard::behind_modal(&st, id))
+    state.map_or(true, |st| super::widget_keys::behind_modal(&st, id))
 }
 
 /// Window procedure for indicators.

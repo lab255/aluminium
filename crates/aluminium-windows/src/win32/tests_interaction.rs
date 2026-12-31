@@ -2811,13 +2811,13 @@ fn a_return_that_opens_a_modal_does_not_confirm_it_and_the_field_behind_gets_no_
     let in_dialog = |driver: &Win32TestDriver| {
         let on = driver.focused().expect("something has the focus");
         let st = driver.session().shared.state.borrow();
-        assert!(super::keyboard::topmost_modal(&st, WindowId(1)).is_some());
+        assert!(super::widget_keys::topmost_modal(&st, WindowId(1)).is_some());
         assert_eq!(
             st.content.widgets[&on.0].kind,
             WidgetKind::Button,
             "the focused"
         );
-        !super::keyboard::behind_modal(&st, on)
+        !super::widget_keys::behind_modal(&st, on)
     };
     assert!(in_dialog(&driver), "the dialog has the focus");
     driver.perform(field, NativeAction::Focus);

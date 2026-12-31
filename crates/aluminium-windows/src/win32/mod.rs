@@ -218,6 +218,7 @@ mod uia_scroll;
 mod util;
 mod web_view;
 mod widget_focus;
+mod widget_keys;
 mod widget_look;
 mod widget_procs;
 mod widgets;

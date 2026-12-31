@@ -384,7 +384,7 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     super::behind::refresh(shared);
     super::images::refresh_changed(shared);
     // A modal surface shown or hidden moves the default emphasis.
-    super::keyboard::sync_default_emphasis(shared);
+    super::widget_keys::sync_default_emphasis(shared);
     super::command_bar::raise_bars(shared);
     super::overlay_scroll::update_all(shared);
     super::chrome::raise_captions(shared);

@@ -846,7 +846,7 @@ fn tab_goes_from_one_themed_button_to_the_next() {
             let before = stops[(i + stops.len() - 1) % stops.len()];
             let hwnd = driver.hwnd(*stop).unwrap();
             assert_eq!(
-                super::keyboard::next_stop(&shared, root, hwnd, true),
+                super::widget_keys::next_stop(&shared, root, hwnd, true),
                 driver.hwnd(before),
                 "native {native}, back from {i}"
             );
@@ -952,7 +952,7 @@ fn dialogs_keep_tab(themed: bool, bar: bool) {
     driver.perform(open, NativeAction::Click);
     driver.pump(SETTLE);
     let shared = driver.session().shared.clone();
-    let inside = |id: &WidgetId| !super::keyboard::behind_modal(&shared.state.borrow(), *id);
+    let inside = |id: &WidgetId| !super::widget_keys::behind_modal(&shared.state.borrow(), *id);
     let mut stops = buttons(&driver);
     assert_eq!(stops.len(), 5, "{what}: the page's and two in each dialog");
     stops.retain(inside);

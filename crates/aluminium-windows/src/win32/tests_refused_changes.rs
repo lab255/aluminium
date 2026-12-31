@@ -758,7 +758,7 @@ fn the_wheel_scrolls_in_the_dialog() {
             let scrolls = (st.content.widgets.iter()).filter(|(_, w)| w.kind == WidgetKind::Scroll);
             let mut inner = scrolls
                 .map(|(id, _)| WidgetId(*id))
-                .filter(|id| !super::keyboard::behind_modal(&st, *id));
+                .filter(|id| !super::widget_keys::behind_modal(&st, *id));
             inner.next().expect("the dialog's")
         };
         let hwnd = driver.hwnd(inner).unwrap();

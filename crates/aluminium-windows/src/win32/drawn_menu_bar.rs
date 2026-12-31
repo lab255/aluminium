@@ -600,7 +600,7 @@ pub(super) fn sync_scrims(shared: &Shared) {
             .windows
             .keys()
             .map(|id| {
-                let modal = super::keyboard::topmost_modal(&st, WindowId(*id)).is_some();
+                let modal = super::widget_keys::topmost_modal(&st, WindowId(*id)).is_some();
                 (*id, modal)
             })
             .collect();
