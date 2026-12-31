@@ -295,13 +295,7 @@ pub fn slider_queue() {
         }
         d.until("keys in its loop", || d.since(m).len() >= 5);
         println!("SAID {:?}", d.since(m));
-        d.settle();
-        let (has, shows) = (HAS.load(Ordering::SeqCst), d.value("slider"));
-        // The core takes the later value for what the slider shows, though it
-        // wrote its own after it (card UV-1). When that is mended this says
-        // so, and the line becomes one as the others.
-        let differ = f64::from(has) != shows;
-        check("EXPECTED FAIL, UV-1: they differ", differ, (has, shows));
+        agrees("after keys in its loop");
         // Two programs, each with a value.
         ANSWER.store(true, Ordering::SeqCst);
         let m = d.mark();
