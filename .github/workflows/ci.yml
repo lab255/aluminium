@@ -62,7 +62,7 @@ jobs:
           for ((i = 0; i < LOAD; i++)); do (while :; do :; done) & done
           ok=0 bad=0 SECONDS=0
           while ((SECONDS < 1300)); do
-            if (cd crates/aluminium-windows && ../../bin/windows.exe win32::tests_web_view) >out 2>&1 && ! grep -q "0 passed" out; then
+            if (cd crates/aluminium-windows && ../../bin/windows.exe win32::tests_web_view) >out 2>&1 && ! grep -q "ok[.] 0 passed" out; then
               ok=$((ok + 1))
             else
               bad=$((bad + 1)); echo "=== FAILED run $((ok + bad))"; cat out
