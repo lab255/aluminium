@@ -8,14 +8,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use aluminium_core::components::content::{
-    Activation, Cell as TableCell, Table, TableColumn, TableColumnWidth,
+    Activation, Cell as TableCell, Table, TableColumn, TableColumnWidth, TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     CellPointerAction, Event, Key, Modifiers, PointerPhase, WidgetKind,
 };
-use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
 use super::driver_front::bring_to_front;
@@ -35,10 +35,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PASTE, WM_SETTEXT, WM_VSCROLL,
 };
 
+thread_local! {
+    static NOTICE: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) };
+}
+
 /// The app opens a dialog with a text and nothing that takes the focus.
 fn notice() {
     let content = || Text::new("Notice").into();
-    std::mem::forget(show_modal_overlay(OverlayPlacement::Center, content));
+    let shown = show_modal_overlay(OverlayPlacement::Center, content);
+    std::mem::forget(NOTICE.replace(Some(shown)));
 }
 
 /// A window with `content`, over which the app opens a dialog when `come` is
@@ -75,6 +80,17 @@ impl Midway {
     fn open(&mut self) {
         self.come.set(true);
         self.shown();
+    }
+
+    fn close(&mut self) {
+        NOTICE.take().expect("a dialog").close();
+        self.driver.run_for(Duration::from_millis(50));
+        assert!(self.modals_are_gone());
+    }
+
+    fn modals_are_gone(&self) -> bool {
+        let shared = &self.driver.session().shared;
+        shared.state.borrow().modals.is_empty()
     }
 
     /// Until there is a dialog.
@@ -267,6 +283,21 @@ fn ends(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> Stri
     told
 }
 
+/// [`ends`] for a control that drags by itself: it tells nothing of that.
+#[track_caller]
+fn ends_silently(on: &mut Midway, hwnd: HWND, what: &str, shown: impl Fn(&Midway) -> String) {
+    let before = shown(on);
+    let told = ends(on, hwnd, what, &shown);
+    let of_the_drag = |e: &&Event| {
+        matches!(
+            e,
+            Event::ValueChanged { .. } | Event::ColumnResized { .. } | Event::Clicked { .. }
+        )
+    };
+    assert_eq!(told.iter().find(of_the_drag), None, "{what}");
+    assert_eq!(shown(on), before, "{what}: as the app last heard");
+}
+
 /// How the press ended: the runner's own pointer may have moved before.
 fn ending(events: &[Event]) -> Vec<PointerPhase> {
     let mut all = phases(events);
@@ -318,6 +349,18 @@ fn a_drag_is_cancelled_as_the_dialog_comes() {
     assert_eq!(pointer(&heard), 1, "{heard:?}");
 }
 
+/// The middle of a native slider's thumb.
+fn thumb(slider: HWND) -> (i32, i32) {
+    let mut thumb = RECT::default();
+    const TBM_GETTHUMBRECT: u32 = 0x0400 + 25;
+    send(slider, TBM_GETTHUMBRECT, 0, &raw mut thumb as isize);
+    let middle = |a, b| (a + b) / 2;
+    (
+        middle(thumb.left, thumb.right),
+        middle(thumb.top, thumb.bottom),
+    )
+}
+
 /// Drags of the controls themselves, which stay where they were.
 #[test]
 fn a_controls_own_drag_ends_as_the_dialog_comes() {
@@ -351,25 +394,19 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
     send(table, WM_MOUSEMOVE, 1, at(edge - 20, 8));
     let resized = |e: &Event| matches!(e, Event::ColumnResized { .. });
     assert!(on.driver.take_events().iter().any(resized));
-    ends(&mut on, table, "a column", |on| width(on).to_string());
+    ends_silently(&mut on, table, "a column", |on| width(on).to_string());
 
     // A native slider's thumb.
     let volume = signal(2.0);
     let mut on = midway(move || Slider::new(0.0, 10.0).bind(volume).width(300.0).into());
     let slider = on.hwnd(WidgetKind::Slider, 0);
-    let mut thumb = RECT::default();
-    const TBM_GETTHUMBRECT: u32 = 0x0400 + 25;
-    send(slider, TBM_GETTHUMBRECT, 0, &raw mut thumb as isize);
-    let (x, y) = (
-        (thumb.left + thumb.right) / 2,
-        (thumb.top + thumb.bottom) / 2,
-    );
+    let (x, y) = thumb(slider);
     send(slider, WM_LBUTTONDOWN, 1, at(x, y));
     send(slider, WM_MOUSEMOVE, 1, at(x + 40, y));
     on.driver.pump(SETTLE);
     let before = volume.get_untracked();
     assert!(before > 2.0, "it is dragged: {before}");
-    ends(&mut on, slider, "a slider", |_| {
+    ends_silently(&mut on, slider, "a slider", |_| {
         let at = send(slider, super::TBM_GETPOS, 0, 0);
         format!("{} {at}", volume.get_untracked())
     });
@@ -397,6 +434,132 @@ fn a_controls_own_drag_ends_as_the_dialog_comes() {
     assert_eq!(capture(), bar);
     on.order(super::tests_set_aside::OPEN);
     assert_eq!(capture(), HWND::default());
+}
+
+/// The first change a drag makes has the app open a dialog: the drag makes no
+/// other, and what it moves shows what the app heard. (Win32 has no divider to
+/// drag, and no column changes its place.)
+#[test]
+fn a_drag_whose_change_opens_a_dialog_changes_no_more() {
+    let _serial = serial();
+    // Press at `x`, go on by `steps`, release.
+    let drag = |on: &mut Midway, hwnd: HWND, x: i32, y: i32, steps: [i32; 3]| {
+        send(hwnd, WM_LBUTTONDOWN, 1, at(x, y));
+        assert_eq!(capture(), hwnd);
+        for by in steps {
+            send(hwnd, WM_MOUSEMOVE, 1, at(x + by, y));
+        }
+        on.shown();
+        assert_eq!(capture(), HWND::default());
+        send(hwnd, WM_LBUTTONUP, 0, at(x + steps[2], y));
+        on.driver.run_for(Duration::from_millis(50));
+    };
+
+    // A column's edge.
+    let layout = signal(TableLayout::default());
+    let widths: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let hears = widths.clone();
+    let mut on = midway(move || {
+        let hears = hears.clone();
+        effect(move || {
+            if let Some(width) = layout.with(|l| l.widths.first().map(|w| w.1)) {
+                hears.borrow_mut().push(width);
+                untrack(notice);
+            }
+        });
+        let cell = |i: &u32| TableCell::text(format!("Row {i}"));
+        let name = TableColumn::new("name", "Name", cell);
+        Table::new(|| (0..5u32).collect(), |i: &u32| *i)
+            .label("Rows")
+            .column(
+                name.width(TableColumnWidth::Fixed(100.0.into()))
+                    .resizable(true),
+            )
+            .column(TableColumn::new("more", "More", cell))
+            .layout(layout)
+            .into()
+    });
+    let id = nth(&on.driver, WidgetKind::Table, 0);
+    let table = on.driver.hwnd(id).unwrap();
+    let dpi = super::table::table_dpi(&on.driver.session().shared, id);
+    let edge = crate::logic::to_px(super::table::tests::width_of(&on.driver, id, 0), dpi);
+    drag(&mut on, table, edge, 8, [20, 40, 60]);
+    let shown = super::table::tests::width_of(&on.driver, id, 0);
+    assert_eq!(*widths.borrow(), [shown], "a column");
+
+    // A slider's thumb, with a step and without.
+    for step in [None, Some(1.0)] {
+        let volume = signal(2.0);
+        let heard: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let hears = heard.clone();
+        let mut on = midway(move || {
+            let hears = hears.clone();
+            let slider = Slider::new(0.0, 10.0)
+                .value(move || volume.get())
+                .on_change(move |to| {
+                    volume.set(to);
+                    hears.borrow_mut().push(to);
+                    notice();
+                })
+                .width(300.0);
+            match step {
+                Some(step) => slider.step(step).into(),
+                None => slider.into(),
+            }
+        });
+        let slider = on.hwnd(WidgetKind::Slider, 0);
+        let (x, y) = thumb(slider);
+        drag(&mut on, slider, x, y, [60, 90, 120]);
+        let heard = heard.borrow();
+        assert_eq!(heard.len(), 1, "a slider: {heard:?}");
+        let id = nth(&on.driver, WidgetKind::Slider, 0);
+        let shared = &on.driver.session().shared;
+        let tick = super::widgets::slider_tick(heard[0], 0.0, 10.0) as isize;
+        assert_eq!(send(slider, super::TBM_GETPOS, 0, 0), tick);
+        assert_eq!(shared.state.borrow().widgets[&id.0].value, heard[0]);
+    }
+}
+
+/// A dialog comes by itself and goes while a button is held on something the
+/// user can press: the release after that is no click.
+#[test]
+fn a_press_from_before_clicks_nothing_after() {
+    let _serial = serial();
+    for kind in [
+        WidgetKind::Surface,
+        WidgetKind::Button,
+        WidgetKind::Checkbox,
+    ] {
+        let clicks = Rc::new(Cell::new(0));
+        let counts = clicks.clone();
+        let mut on = midway(move || {
+            let counts = counts.clone();
+            let click = move || counts.set(counts.get() + 1);
+            match kind {
+                WidgetKind::Surface => Surface::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .on_click(click)
+                    .into(),
+                WidgetKind::Button => Button::new("Pad").on_click(click).into(),
+                _ => Checkbox::new("Pad").on_toggle(move |_| click()).into(),
+            }
+        });
+        let hwnd = on.hwnd(kind, 0);
+        send(hwnd, WM_LBUTTONDOWN, 1, at(8, 8));
+        assert_eq!(capture(), hwnd, "{kind:?}");
+        on.open();
+        assert_eq!(capture(), HWND::default(), "{kind:?}");
+        on.close();
+        send(hwnd, WM_MOUSEMOVE, 1, at(9, 8));
+        send(hwnd, WM_LBUTTONUP, 0, at(9, 8));
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(clicks.get(), 0, "{kind:?}");
+        send(hwnd, WM_LBUTTONDOWN, 1, at(8, 8));
+        send(hwnd, WM_LBUTTONUP, 0, at(8, 8));
+        on.driver.run_for(Duration::from_millis(50));
+        assert_eq!(clicks.get(), 1, "{kind:?}: a press of its own");
+    }
 }
 
 /// A press that another program sends to what a dialog is over holds nothing
