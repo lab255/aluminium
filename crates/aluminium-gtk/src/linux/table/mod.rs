@@ -67,6 +67,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use super::canvas::Canvas;
+use super::pointer::Input;
 use super::Shared;
 use cells::{CellView, Paint};
 use layer::HostLayer;
@@ -87,6 +88,21 @@ const FRAME_TIMES_KEPT: usize = 8192;
 /// cannot scroll as far as the model thinks: its estimate of the rows'
 /// height is shorter).
 const PUSH_TRIES: u8 = 6;
+
+/// The column that was dragged to make `shown` of the order `model`, and its
+/// place there: the one without which the two are the same.
+fn dragged_column(model: &[ColumnId], shown: &[ColumnId]) -> Option<(ColumnId, u32)> {
+    if model.len() != shown.len() || model == shown {
+        return None;
+    }
+    model.iter().find_map(|dragged| {
+        let others = |order: &[ColumnId]| -> Vec<ColumnId> {
+            order.iter().copied().filter(|id| id != dragged).collect()
+        };
+        let to = shown.iter().position(|id| id == dragged)?;
+        (others(model) == others(shown)).then_some((*dragged, to as u32))
+    })
+}
 
 /// Every table of a backend, in [`Shared`].
 pub(crate) struct Tables {
@@ -167,7 +183,7 @@ struct Pending {
 }
 
 /// A primary press on a row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Press {
     index: u32,
     /// Which click of a series on this row it is; 0 for none.
@@ -175,6 +191,8 @@ struct Press {
     modifiers: Modifiers,
     /// How far down the table was scrolled, points.
     offset: f64,
+    /// Which button or finger pressed it.
+    input: Rc<Input>,
 }
 
 struct Inner {
@@ -960,6 +978,12 @@ impl Table {
                 .zip(&model.columns)
                 .all(|((id, _), spec)| *id == spec.id);
         let columns: Vec<(ColumnId, gtk4::ColumnViewColumn)> = if same_ids {
+            // GTK moves a column the user drops: back, unless the model did.
+            for (at, (_, column)) in (0u32..).zip(&existing) {
+                if view.columns().item(at).as_ref() != Some(column.upcast_ref()) {
+                    view.insert_column(at, column);
+                }
+            }
             existing
         } else {
             for (_, column) in &existing {
@@ -1618,13 +1642,10 @@ impl Table {
                 }
                 gtk4::gdk::EventType::ButtonRelease => {
                     table.host_released();
-                    let button = event.downcast_ref::<gtk4::gdk::ButtonEvent>();
-                    if button.is_some_and(|e| e.button() == gtk4::gdk::BUTTON_PRIMARY) {
-                        table.released(controller.widget(), event);
-                    }
+                    table.released(controller.widget(), event);
                 }
                 gtk4::gdk::EventType::TouchEnd => table.released(controller.widget(), event),
-                gtk4::gdk::EventType::TouchCancel => table.inner.borrow_mut().held = None,
+                gtk4::gdk::EventType::TouchCancel => drop(table.let_go(event)),
                 _ => {}
             }
             glib::Propagation::Proceed
@@ -1786,9 +1807,10 @@ impl Table {
                 count,
                 modifiers,
                 offset: inner.state.offset(),
+                input: shared.held.input(self.root.upcast_ref()),
             };
             let disabled = inner.state.row(index).is_some_and(|r| !r.enabled);
-            inner.press = Some(press);
+            inner.press = Some(press.clone());
             inner.held = Some(press);
             inner.clicked_lead = Some(index);
             (disabled, inner.state.selects())
@@ -1823,11 +1845,18 @@ impl Table {
         }
     }
 
+    /// The press on a row that `event`, a release, is of: held no more. (GTK
+    /// follows one finger at a time; another comes and goes meanwhile.)
+    fn let_go(&self, event: &gtk4::gdk::Event) -> Option<Press> {
+        let held = &mut self.inner.borrow_mut().held;
+        held.take_if(|press| press.input.is_of(event))
+    }
+
     /// The primary button, or the finger, was let go. On the row that was
     /// pressed it is a click, and activates the row if the model says this
     /// click does.
     fn released(self: &Rc<Self>, widget: Option<gtk4::Widget>, event: &gtk4::gdk::Event) {
-        let Some(press) = self.inner.borrow_mut().held.take() else {
+        let Some(press) = self.let_go(event) else {
             return;
         };
         let row = widget.zip(event.position()).and_then(|(widget, (x, y))| {
@@ -1864,7 +1893,7 @@ impl Table {
             let Some(table) = weak.upgrade() else { return };
             let Some(shared) = table.shared() else { return };
             let stays = table.inner.borrow().state.clicked_now().is_some();
-            if stays {
+            if stays && !press.input.is_over() {
                 super::dispatch(&shared, activation);
             }
         });
@@ -1897,7 +1926,9 @@ impl Table {
             let press = inner.press.take();
             // A change with no press of its own (a drag goes on) leaves the
             // anchor, as GTK leaves its own.
-            let extends = press.is_none_or(|p| p.modifiers.contains(Modifiers::SHIFT));
+            let extends = press
+                .as_ref()
+                .is_none_or(|p| p.modifiers.contains(Modifiers::SHIFT));
             let lead = press
                 .map(|p| p.index)
                 .or(inner.clicked_lead)
@@ -1978,40 +2009,58 @@ impl Table {
         }
     }
 
-    /// The user dragged a column to another place.
-    fn native_columns_moved(&self) {
+    /// The columns, as GTK has them in its view; `None` in a list.
+    fn native_order(&self) -> Option<Vec<ColumnId>> {
+        let view = self.view.borrow();
+        let v = view.as_ref()?;
+        let (shown, ours) = (v.column_view()?.columns(), v.columns.as_ref()?);
+        let shown = (0..shown.n_items()).filter_map(|i| shown.item(i));
+        let id = |shown: glib::Object| {
+            let mut ours = ours.iter();
+            ours.find(|(_, c)| c.upcast_ref::<glib::Object>() == &shown)
+                .map(|(id, _)| *id)
+        };
+        shown.map(id).collect()
+    }
+
+    /// The columns' order in the model.
+    fn model_order(&self) -> Vec<ColumnId> {
+        let inner = self.inner.borrow();
+        let model = inner.state.model.as_ref();
+        model.map_or_else(Vec::new, |m| m.columns.iter().map(|c| c.id).collect())
+    }
+
+    /// The user dragged a column to another place. Whether that counts is
+    /// settled here: a drag that a modal surface ended puts the column down
+    /// where it is, and that does not.
+    fn native_columns_moved(self: &Rc<Self>) {
         if self.pushing.get() {
             return;
         }
         let Some(shared) = self.shared() else { return };
-        let moved = {
-            let view = self.view.borrow();
-            let Some(v) = view.as_ref() else { return };
-            let (Some(cv), Some(cols)) = (v.column_view(), v.columns.as_ref()) else {
-                return;
-            };
-            let order: Vec<gtk4::ColumnViewColumn> = (0..cv.columns().n_items())
-                .filter_map(|i| cv.columns().item(i).and_downcast())
-                .collect();
-            if order.len() != cols.len() {
-                return;
-            }
-            cols.iter().enumerate().find_map(|(i, (id, c))| {
-                let to = order.iter().position(|o| o == c)?;
-                (to != i).then_some((*id, to as u32))
-            })
+        let Some(shown) = self.native_order() else {
+            return;
         };
-        if let Some((column, to)) = moved {
-            self.inner.borrow_mut().pending.columns = true;
-            super::dispatch(
-                &shared,
-                Event::ColumnMoved {
-                    id: self.id,
-                    column,
-                    to,
-                },
-            );
-        }
+        let model = self.model_order();
+        let moved = dragged_column(&model, &shown);
+        let moved = moved.filter(|_| !super::refuse::widget_refused(&shared, self.id));
+        // Once GTK is done: the answer builds the columns anew, and it is in
+        // the middle of moving one.
+        let weak = Rc::downgrade(self);
+        let input = shared.held.input(self.root.upcast_ref());
+        glib::idle_add_local_once(move || {
+            let Some(table) = weak.upgrade() else { return };
+            let Some(shared) = table.shared() else { return };
+            table.inner.borrow_mut().pending.columns = true;
+            let moved = moved.filter(|_| !input.is_over());
+            // Not if the app has other columns by now.
+            let still = table.model_order() == model;
+            if let Some((column, to)) = moved.filter(|_| still) {
+                let id = table.id;
+                super::dispatch(&shared, Event::ColumnMoved { id, column, to });
+            }
+            table.flush();
+        });
     }
 
     /// A context menu opened from the table: when it closes, the focus

@@ -123,6 +123,62 @@ test('a selection that the mode does not allow, and a signal without its row, en
 });
 
 // ---------------------------------------------------------------------------
+// A disabled row of a table: the core refuses its key though the row is there.
+
+/** `onSelect` in table.mjs, since the last call. */
+const heardByTable = async (s) => {
+  const log = (await s.app('log')).filter((l) => l.startsWith('onSelect ')).map((l) => l.replace(/ in render .*/, '').slice(9));
+  await s.app('clearLog');
+  return log;
+};
+for (const how of ['a disabled row of an array', 'a signal that disables']) {
+  test(`${how} is as one that is not there: the app hears once, and it is selected again once enabled`, async () => {
+    for (const several of [false, true]) {
+      for (const onSelect of [undefined, 'hears', 'takes']) {
+        for (const strict of ['', '&strict']) {
+          const bySignal = how !== 'a disabled row of an array';
+          const at = `${several ? 'several' : 'one'}, ${onSelect}${strict}`;
+          const items = (off) => some(1, 2, 3).map((it) => ({ ...it, off: off && it.id === 2 }));
+          const props = { columns: ['name'], items: items(!bySignal), ...(bySignal && { disabled: 'signal' }), ...(several ? { multiSelection: [1, 2] } : { selection: 2 }), onSelect };
+          const s = await open(`table.mjs?props=${encodeURIComponent(JSON.stringify(props))}${strict}`);
+          const disable = (off) => (bySignal ? s.app('lock', off ? 2 : null) : s.app('set', { items: items(off) }));
+          const rest = several ? [0] : [];
+          const see = async (selected, heard, what) => {
+            await quiet(s, `${at}: ${what}`);
+            assert.deepEqual([table(s).selected, await heardByTable(s)], [selected, heard], `${at}: ${what}`);
+          };
+          if (!bySignal) await see(rest, [], 'disabled from the start');
+          await disable(false);
+          await see([...rest, 1], [], 'enabled');
+          await disable(true);
+          await see(rest, onSelect ? [several ? '[1]' : 'null'] : [], 'disabled while selected');
+          await disable(false);
+          await see(onSelect === 'takes' ? rest : [...rest, 1], [], 'enabled again');
+          await sound(s);
+          await s.close();
+        }
+      }
+    }
+  });
+}
+
+test('a first selection waits for its disabled row, and a table selects as a list where a row goes', async () => {
+  const items = (off) => some(1, 2).map((it) => ({ ...it, off: off && it.id === 2 }));
+  const first = await open(`table.mjs?props=${encodeURIComponent(JSON.stringify({ columns: ['name'], items: items(true), defaultSelection: 2 }))}`);
+  await quiet(first, 'disabled');
+  assert.deepEqual(table(first).selected, []);
+  await first.app('set', { items: items(false) });
+  assert.deepEqual(table(first).selected, [1]);
+  const s = await open(`table.mjs?props=${encodeURIComponent(JSON.stringify({ columns: ['name'], items: some(1, 2), selection: 2, onSelect: 'hears' }))}`);
+  await s.app('set', { items: some(1) });
+  await quiet(s, 'it went');
+  assert.deepEqual([table(s).selected, await heardByTable(s)], [[], ['null']]);
+  await s.app('set', { items: some(1, 2) });
+  assert.deepEqual([table(s).selected, await heardByTable(s)], [[1], []]);
+  await sound(s);
+});
+
+// ---------------------------------------------------------------------------
 // Sidebar.
 
 const ALL = [{ key: 'a', title: 'A' }, { key: 'b', title: 'B', section: 'S' }, { key: 'c', title: 'C', section: 'S' }];

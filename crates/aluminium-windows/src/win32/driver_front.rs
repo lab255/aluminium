@@ -9,15 +9,15 @@
 //! front first and names whatever still covers it.
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, GA_ROOT, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+    SetWindowPos, GA_ROOT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
 /// Put top-level window `root` (of this thread) above every other window
@@ -58,6 +58,42 @@ pub(super) fn bring_to_front(root: HWND) {
         let _ = SetForegroundWindow(root);
         if attach {
             let _ = AttachThreadInput(ours, theirs, false);
+        }
+    }
+}
+
+/// Move top-level window `hwnd` so that the frame the user sees lies in its
+/// monitor's work area. One larger than that goes to its top-left corner.
+/// A window that fills the work area (maximised, full screen), or is
+/// minimised or hidden, stays as it is.
+pub(super) fn keep_in_work_area(hwnd: HWND) {
+    // SAFETY: plain queries on a live window of this thread.
+    if unsafe { IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() } {
+        return;
+    }
+    let (frame, work) = super::dispatch::visible_frame(hwnd);
+    let fills = frame.left <= work.left
+        && frame.top <= work.top
+        && frame.right >= work.right
+        && frame.bottom >= work.bottom;
+    let left = (frame.left.min(work.right - (frame.right - frame.left))).max(work.left);
+    let top = (frame.top.min(work.bottom - (frame.bottom - frame.top))).max(work.top);
+    if fills || (left, top) == (frame.left, frame.top) {
+        return;
+    }
+    let mut window = RECT::default();
+    // SAFETY: as above, `window` valid for the write; then a move only.
+    unsafe {
+        if GetWindowRect(hwnd, &mut window).is_ok() {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                window.left + left - frame.left,
+                window.top + top - frame.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }

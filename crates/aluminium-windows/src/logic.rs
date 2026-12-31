@@ -194,7 +194,7 @@ pub(crate) fn radio_row_rects(
 /// keyboard dispatch). Off Apple platforms only: the primary modifier is
 /// Control and there are no Control text bindings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum FocusedKey {
+pub enum FocusedKey {
     /// The control handles the key; nothing else happens.
     Consumed,
     /// The control acts on it (a text input submits on Return, a number
@@ -211,7 +211,7 @@ pub(crate) enum FocusedKey {
 /// How the focused widget of `kind` treats `key` with `modifiers`, per the
 /// contract's keyboard dispatch (and `HeadlessUi::press_key`). Focusable
 /// surfaces are handled separately: they report every key.
-pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> FocusedKey {
+pub fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> FocusedKey {
     use FocusedKey::*;
     let plain = modifiers.is_empty();
     let text_entry = matches!(
@@ -346,10 +346,10 @@ impl ClickCounter {
 /// A push button as keyboard dispatch sees it: visible and enabled ones
 /// only, in document order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct KeyButton {
-    pub(crate) id: WidgetId,
-    pub(crate) equivalent: Option<Shortcut>,
-    pub(crate) role: ButtonRole,
+pub struct KeyButton {
+    pub id: WidgetId,
+    pub equivalent: Option<Shortcut>,
+    pub role: ButtonRole,
 }
 
 /// WCAG relative luminance of an opaque colour.
@@ -437,7 +437,7 @@ pub(crate) fn activated_button(
 }
 
 /// Step 3: the first button whose `KeyEquivalent` is exactly the key.
-pub(crate) fn equivalent_button(
+pub fn equivalent_button(
     buttons: &[KeyButton],
     key: Key,
     modifiers: Modifiers,
@@ -451,11 +451,7 @@ pub(crate) fn equivalent_button(
 
 /// Step 4: plain Return activates the `Default` button, plain Escape the
 /// `Cancel` button.
-pub(crate) fn role_button(
-    buttons: &[KeyButton],
-    key: Key,
-    modifiers: Modifiers,
-) -> Option<WidgetId> {
+pub fn role_button(buttons: &[KeyButton], key: Key, modifiers: Modifiers) -> Option<WidgetId> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,

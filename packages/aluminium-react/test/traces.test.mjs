@@ -19,7 +19,7 @@ test('R1: React takes the keys 42 and "42" for one: a late click runs the other 
 const saved = async (s) => ({ state: await s.app('state'), log: await s.app('log'), field: labelled(s, 'Field').text });
 
 test('1, R2: with a key for the record, a late edit and a late Save change nothing of it', async () => {
-  for (const draft of ['', '&draft']) {
+  for (const draft of ['', '&draft', '&editor=TextArea', '&draft&editor=TextArea']) {
     const s = await open(`lab.mjs?scene=reuse&keyed${draft}`);
     await queued(s, [type('typed for a'), click('Save'), () => s.app('show', 'b')]);
     assert.deepEqual(await saved(s), { state: { a: 'text a', b: 'text b' }, log: [], field: 'text b' });
@@ -44,16 +44,18 @@ test('1, R2: the signals API with no key does the same', async () => {
   assert.deepEqual(await s.app('state'), { a: 'text a', b: 'typed for a' });
 });
 
-test('R3: work of an older edit that ends late is the app\'s newest state, and is shown', async () => {
-  const s = await open('lab.mjs?scene=stale');
-  await s.act(type('a'));
-  await s.act(type('ab'));
-  const mark = await s.app('mark');
-  await s.app('finish', 'A');
-  const [op, ...more] = (await s.app('since', mark)).flat();
-  assert.deepEqual([op.SetText.text, op.SetText.seq, more], ['A', 2, []], 'it carries the newest edit\'s number');
-  assert.equal(labelled(s, 'Field').text, 'A');
-});
+for (const [editor, of] of [['', ''], ['&editor=TextArea', ', in a text area']]) {
+  test(`R3: work of an older edit that ends late is the app's newest state, and is shown${of}`, async () => {
+    const s = await open(`lab.mjs?scene=stale${editor}`);
+    await s.act(type('a'));
+    await s.act(type('ab'));
+    const mark = await s.app('mark');
+    await s.app('finish', 'A');
+    const [op, ...more] = (await s.app('since', mark)).flat();
+    assert.deepEqual([op.SetText?.text, op.SetText?.seq, more], ['A', 2, []], 'it carries the newest edit\'s number');
+    assert.equal(labelled(s, 'Field').text, 'A');
+  });
+}
 
 for (const key of ['', '&keyed']) {
   test(`1, R4: a confirmation that returns after a switch is for the record it was asked for${key ? '' : '; its setState, with no key, is the other\'s'}`, async () => {

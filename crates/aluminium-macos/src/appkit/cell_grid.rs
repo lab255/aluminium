@@ -405,6 +405,8 @@ pub(super) struct GridState {
     input: bool,
     option_as_meta: bool,
     enabled: bool,
+    /// The button that is down, and where the pointer was last reported.
+    held: Option<(PointerButton, (f32, f32))>,
     /// The input method's marked text, and the caret in it (characters).
     marked: Option<(String, usize)>,
     /// Set while `interpretKeyEvents:` runs: the command the text system
@@ -452,6 +454,7 @@ impl Default for GridState {
             input: false,
             option_as_meta: false,
             enabled: true,
+            held: None,
             marked: None,
             command: None,
             in_text_system: false,
@@ -596,11 +599,20 @@ define_class!(
             if let Some(window) = self.window() {
                 window.makeFirstResponder(Some(self));
             }
+            // What lost the focus may have told the app something, and that
+            // may have shown a dialog, which ends the press.
+            if self.shared().is_none_or(|shared| shared.refuse_change(self)) {
+                return;
+            }
             self.pointer(event, PointerPhase::Down);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
+            // The rest of a drag that is over.
+            if self.st().held.is_none() {
+                return;
+            }
             // Dragging past an edge scrolls, natively.
             self.autoscroll(event);
             self.pointer(event, PointerPhase::Move);
@@ -1096,16 +1108,34 @@ impl CellView {
             1 => PointerButton::Secondary,
             _ => PointerButton::Middle,
         };
-        let held = matches!(
-            phase,
-            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up
-        );
+        let at = (point.x as f32, point.y as f32);
+        {
+            let mut st = self.st();
+            let held = st.held.map(|(button, _)| button);
+            match phase {
+                PointerPhase::Down if held.is_none() => st.held = Some((button, at)),
+                PointerPhase::Down => {}
+                // The rest of a drag that is over.
+                _ if held.is_none() => return,
+                PointerPhase::Up if held == Some(button) => st.held = None,
+                _ => st.held = held.map(|held| (held, at)),
+            }
+        }
         let click_count = u32::try_from(event.clickCount()).unwrap_or(1).max(1);
-        let pointer = PointerEvent::new(self.id(), phase, point.x as f32, point.y as f32)
-            .button(held.then_some(button))
+        let pointer = PointerEvent::new(self.id(), phase, at.0, at.1)
+            .button(Some(button))
             .modifiers(modifiers_of(event.modifierFlags()))
             .click_count(click_count);
         self.send(Event::Pointer(pointer));
+    }
+
+    /// The drag is over, and no release comes.
+    fn cancel_press(&self) {
+        let held = self.st().held.take();
+        if let Some((button, (x, y))) = held {
+            let over = PointerEvent::new(self.id(), PointerPhase::Cancel, x, y);
+            self.send(Event::Pointer(over.button(Some(button))));
+        }
     }
 
     fn menu_key(&self, c: char) {
@@ -2531,6 +2561,28 @@ impl Shared {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// End the drags in the grids that a modal surface has come over.
+    pub(super) fn end_covered_cells(self: &Rc<Self>) {
+        if self.widgets_of_presses_over().is_empty() {
+            return;
+        }
+        let held: Vec<Retained<CellView>> = {
+            let st = self.state.borrow();
+            let grids = st.widgets.values().filter_map(|e| match &e.widget {
+                NativeWidget::CellGrid(grid) => Some(grid.view.clone()),
+                _ => None,
+            });
+            let over = |view: &Retained<CellView>| {
+                let held = view.st().held;
+                held.is_some_and(|(button, _)| self.is_press_over(button))
+            };
+            grids.filter(over).collect()
+        };
+        for view in held {
+            view.cancel_press();
         }
     }
 

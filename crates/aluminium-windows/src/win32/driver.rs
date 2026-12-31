@@ -1289,6 +1289,15 @@ impl Win32TestDriver {
             .and_then(|w| w.insets)
     }
 
+    /// Move `window` so that all of it lies in its monitor's work area,
+    /// clear of the taskbar. Nothing happens if it does already, or if it
+    /// fills the work area.
+    pub fn keep_in_work_area(&mut self, window: WindowId) {
+        if let Some(hwnd) = self.window_hwnd(window) {
+            super::driver_front::keep_in_work_area(hwnd);
+        }
+    }
+
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
         self.session
             .shared

@@ -20,20 +20,38 @@ pub trait Browser {
     fn loaded(&mut self, name: &str);
     fn messages(&self) -> Vec<String>;
     fn received(&self) -> Vec<String>;
+    /// Where the browser stands, for the message of a wait that timed out.
+    fn state(&self) -> String {
+        format!("idle {}, failed {}", self.idle(), self.failed())
+    }
 }
 
 #[track_caller]
-fn until(b: &mut impl Browser, mut done: impl FnMut(&mut dyn Browser) -> bool) {
+fn until(b: &mut impl Browser, done: impl FnMut(&mut dyn Browser) -> bool) {
+    if !within(b, done) {
+        panic!("timed out: {}", what_is(b));
+    }
+}
+
+/// Whether `done` holds in time.
+fn within(b: &mut impl Browser, mut done: impl FnMut(&mut dyn Browser) -> bool) -> bool {
     let start = Instant::now();
     while !done(b) {
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "timed out, page sent {:?}, received {:?}",
-            b.messages(),
-            b.received()
-        );
+        if start.elapsed() >= Duration::from_secs(15) {
+            return false;
+        }
         b.pump();
     }
+    true
+}
+
+fn what_is(b: &impl Browser) -> String {
+    format!(
+        "the page sent {:?} and received {:?}; {}",
+        b.messages(),
+        b.received(),
+        b.state()
+    )
 }
 
 pub(super) struct Site(TcpListener);
@@ -51,8 +69,11 @@ impl Site {
 
     #[track_caller]
     pub(super) fn request(&self, b: &mut impl Browser, path: &str) -> TcpStream {
+        let start = Instant::now();
+        // What else came, for the message.
+        let mut others: Vec<String> = Vec::new();
         let mut response = None;
-        until(b, |_| {
+        let came = within(b, |_| {
             let Ok((mut stream, _)) = self.0.accept() else {
                 return false;
             };
@@ -61,10 +82,17 @@ impl Site {
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let mut bytes = [0; 2048];
-            let Ok(n) = stream.read(&mut bytes) else {
-                return false;
+            let n = match stream.read(&mut bytes) {
+                Ok(n) => n,
+                Err(e) => {
+                    others.push(format!("{:?}: no request ({e})", start.elapsed()));
+                    return false;
+                }
             };
             if !bytes[..n].starts_with(format!("GET /{path} ").as_bytes()) {
+                let line = String::from_utf8_lossy(&bytes[..n]);
+                let line = line.lines().next().unwrap_or("closed");
+                others.push(format!("{:?}: {line}", start.elapsed()));
                 let _ = stream.write_all(
                     b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
                 );
@@ -73,6 +101,12 @@ impl Site {
             response = Some(stream);
             true
         });
+        if !came {
+            panic!(
+                "the server got no GET /{path}, only {others:?}: {}",
+                what_is(b)
+            );
+        }
         response.unwrap()
     }
 }

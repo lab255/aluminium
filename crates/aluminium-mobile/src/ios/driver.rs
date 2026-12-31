@@ -529,6 +529,15 @@ impl IosTestDriver {
         }
     }
 
+    /// Do `what` as if the app were handling an event all the while: the core
+    /// hears of what the user does in it afterwards, in order.
+    pub fn while_handling(&mut self, what: impl FnOnce(&mut Self)) {
+        let before = self.shared.dispatching.replace(true);
+        what(self);
+        self.shared.dispatching.set(before);
+        self.shared.pump();
+    }
+
     /// Run `script`, an expression, in web view `id`'s page and return its
     /// value as a string, turning the run loop until WebKit answers.
     ///

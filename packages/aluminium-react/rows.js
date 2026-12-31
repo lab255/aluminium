@@ -1,4 +1,4 @@
-// `List`: rows from data, with React for the views in those on screen.
+// `List` and `Table`: rows from data, with React for the views in those on screen.
 //
 // A row is no component. The `@able.online/aluminium` package compares the items, and tells the
 // core of what changed. Where a row on screen holds a view, that is a portal into
@@ -10,7 +10,7 @@ import { createScope, effect, signal, untrack, __renderer as seam } from '@able.
 import { host, ThemeContext } from './host.js';
 import { CellContainer, CELLS, containerView, handled, portalInto } from './renderer.js';
 
-/** The cells of one list that are on screen.
+/** The cells with a view of one list or table that are on screen.
  *
  *  The core releases a cell when its row leaves the screen, but also when it makes
  *  the row anew: then it asks for the same cell again. It does not say which it is.
@@ -20,9 +20,10 @@ import { CellContainer, CELLS, containerView, handled, portalInto } from './rend
  *  (`answered`). While React hides the list no answer counts: it is asked anew when
  *  the list is shown. A cell whose row is no longer in the data goes at once. */
 class Cells {
-  constructor() {
+  constructor(kind) {
+    this.kind = kind;
     this.shown = new Map(); // by the id that the core asked with
-    this.accessory = undefined; // what gives the elements
+    this.views = new Map(); // what gives the elements, by slot
     this.version = 0;
     this.listeners = new Set();
     this.count = 0;
@@ -35,14 +36,14 @@ class Cells {
     };
     this.now = () => this.version;
   }
-  /** The view for the row `entry`, which came on screen. The core also asks when
+  /** The view in `slot` of the row `entry`, which came on screen. The core also asks when
    *  it gives the row another cell, as when all rows are sent again, and before it
    *  releases what the row had: that is made anew then, of the same components. */
-  show(entry, id) {
+  show(entry, id, slot) {
     let cell = this.shown.get(id);
     if (cell === undefined) {
       // `filled`: React has put in what it shows. `attach`: what waits for that.
-      cell = { key: `${++this.count}`, entry, made: -1, element: null, container: new CellContainer((then) => this.later(then), () => this.ask()), view: null, goes: 0, filled: false, attach: null };
+      cell = { key: `${++this.count}`, entry, slot, made: -1, element: null, container: new CellContainer((then) => this.later(then), () => this.ask()), view: null, goes: 0, filled: false, attach: null };
       this.shown.set(id, cell);
       this.render(cell);
       this.changed();
@@ -86,15 +87,15 @@ class Cells {
   render(cell) {
     cell.made = cell.entry.made;
     try {
-      cell.element = this.accessory(cell.entry.item);
+      cell.element = this.views.get(cell.slot)?.(cell.entry.item);
     } catch (e) {
       // It gave one for this item a moment ago: what is there stays.
-      seam.report('error in the accessory of a <List>', e);
+      seam.report(this.kind === 'List' ? 'error in the accessory of a <List>' : `error in the view of a <${this.kind}>'s column '${cell.slot}'`, e);
     }
   }
   /** The rows changed, or the functions did: with those every row is made again. */
-  settled({ accessory }, isRow, ask, later) {
-    this.accessory = accessory;
+  settled({ views }, isRow, ask, later) {
+    this.views = views;
     this.ask = ask;
     this.later = later;
     let changed = false;
@@ -145,20 +146,21 @@ const valueOf = (kind, keys) => (kind === 'multiSelection' ? keys : (keys[0] ?? 
 /** Whether they are the same rows: the core has a key as text. */
 const sameKeys = (a, b) => a.length === b.length && a.every((key) => b.some((other) => String(other) === String(key)));
 
-/** What is selected in a list, whichever prop says so. In the `@able.online/aluminium` package
+/** What is selected in a list or a table, whichever prop says so. In the `@able.online/aluminium` package
  *  that is a signal: the app's own, or one that is kept here.
  *
- *  That one never has a key whose row is not there. The core refuses such a key and
- *  says so each time it is written, so putting back what the app says would go on
- *  for ever. What the app wishes for is kept beside it, and handed on once its row
- *  is there (`settle`). When a row goes, the core takes its key out by itself, and
- *  the app hears of that once. */
+ *  That one never has a key whose row is not there, nor (in a table) one whose row
+ *  is disabled. The core refuses such a key and says so each time it is written, so
+ *  putting back what the app says would go on for ever. What the app wishes for is
+ *  kept beside it, and handed on once its row is there and enabled (`settle`). When a
+ *  row goes, or is disabled, the core takes its key out by itself, and the app hears
+ *  of that once. */
 class Selection {
   constructor() {
     this.now = undefined; // what `of` gave for the last commit, or null
     this.waits = []; // keys of a first value whose rows have not come yet
     this.had = []; // what was handed on or heard last
-    this.isRow = () => false; // whether a key is a row's
+    this.isRow = () => false; // whether a key is that of a row that is there and enabled
   }
   /** What the package is given for `props`, or null: `source`, the signal; `own`,
    *  whether it is kept here; `says`, the keys that the app wants, or null where it
@@ -270,36 +272,125 @@ export function Sidebar(props) {
   return createElement(HostSidebar, given);
 }
 
-const HostList = host('List');
-
-/** Rows of a title and more, from data. */
-export function List(props) {
-  const [cells] = useState(() => new Cells());
-  const [selection] = useState(() => new Selection());
-  const latest = useRef(props);
-  const { accessory, onSelect, onActivate, ...given } = props;
-  if (given.rowKey === undefined) throw new TypeError("<List> needs 'rowKey': what names a row, as (item) => item.id");
-  if (accessory !== undefined && accessory !== null && typeof accessory !== 'function') {
-    throw new TypeError('<List> accessory must be a function of the item: (item) => <Button … />');
+/** How a table is sorted, or its layout: the prop `name`. The app may say it and the
+ *  user may change it. In the `@able.online/aluminium` package that is a signal. There is one here,
+ *  which has what the app says, or what the user did where the app gave a first value or
+ *  none (`nothing`): one that comes later counts for nothing. */
+class Choice {
+  constructor(name, nothing) {
+    this.name = name;
+    this.nothing = nothing;
+    this.first = true; // before the first commit
+    this.source = null;
+    this.own = false; // whether the signal is ours
   }
+  /** What the package is given for `props`: `{ source, own }`. React may render and
+   *  not commit: nothing changes here until `commit`. */
+  of(props) {
+    const value = props[this.name];
+    if (isSignal(value)) return { source: value, own: false };
+    if (this.own) return { source: this.source, own: true };
+    return { source: signal(value ?? (this.first ? props[defaultOf(this.name)] : this.source.peek()) ?? this.nothing), own: true };
+  }
+  /** React shows `props`, for which `of` gave `now`. */
+  commit(props, { source, own }) {
+    this.first = false;
+    this.source = source;
+    this.own = own;
+    this.write(props);
+  }
+  /** Show what the app says, whatever the user did. */
+  write(props) {
+    const value = props[this.name];
+    if (value !== undefined && !isSignal(value)) this.source.set(value);
+  }
+}
+
+/** By kind, what else than the rows selected the user may change, and the handler that hears of it. */
+const CHOICES = { List: [], Table: [['sort', 'onSort', null], ['layout', 'onColumnsChange', []]] };
+const HOSTS = { List: host('List'), Table: host('Table') };
+
+/** The list or table `kind`, with `views` in its rows by slot. `given`: its
+ *  props as the package takes them, with those that React says another way still in. */
+function useRows(kind, props, given, views) {
+  const [cells] = useState(() => new Cells(kind));
+  const [selection] = useState(() => new Selection());
+  const [choices] = useState(() => CHOICES[kind].map(([name, on, nothing]) => [new Choice(name, nothing), on]));
+  const latest = useRef(props);
+  if (given.rowKey === undefined) throw new TypeError(`<${kind}> needs 'rowKey': what names a row, as (item) => item.id`);
   if (SELECTIONS.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
-    throw new TypeError("<List>: give a 'selection' or a 'multiSelection', not both");
+    throw new TypeError(`<${kind}>: give a 'selection' or a 'multiSelection', not both`);
+  }
+  for (const on of ['onSelect', ...choices.map(([, on]) => on)]) {
+    if (props[on] !== undefined && typeof props[on] !== 'function') throw new TypeError(`<${kind}> ${on} must be a function`);
   }
   const selected = selection.of(given, given.selectionMode);
+  const now = choices.map(([choice]) => choice.of(given));
   useLayoutEffect(() => {
     latest.current = props;
     selection.commit(selected);
+    choices.forEach(([choice], i) => choice.commit(props, now[i]));
   });
-  for (const name of SELECTIONS) {
+  for (const name of [...SELECTIONS, ...choices.map(([choice]) => choice.name)]) {
     delete given[name];
     delete given[defaultOf(name)];
   }
   if (selected !== null) given[selected.kind] = selected.source;
-  if (onSelect !== undefined || selected !== null) {
-    if (onSelect !== undefined && typeof onSelect !== 'function') throw new TypeError('<List> onSelect must be a function');
-    given.onSelect = selection.handler(latest);
+  if (props.onSelect !== undefined || selected !== null) given.onSelect = selection.handler(latest);
+  choices.forEach(([choice, on], i) => {
+    given[choice.name] = now[i].source;
+    given[on] = (value) => {
+      try {
+        handled(() => latest.current[on]?.(value));
+      } finally {
+        choice.write(latest.current);
+      }
+    };
+  });
+  const { onActivate } = props;
+  if (typeof onActivate === 'function') given.onActivate = (keys) => handled(() => latest.current.onActivate?.(keys));
+  given[CELLS] = { views, host: cells, rowsAre: (isRow) => selection.commit(selected, isRow) };
+  return createElement(Fragment, null, createElement(HOSTS[kind], given), createElement(ThemeContext, { value: null }, createElement(CellViews, { cells })));
+}
+
+/** Rows of a title and more, from data. */
+export function List(props) {
+  const { accessory, ...given } = props;
+  if (accessory !== undefined && accessory !== null && typeof accessory !== 'function') {
+    throw new TypeError('<List> accessory must be a function of the item: (item) => <Button … />');
   }
-  if (onActivate !== undefined) given.onActivate = typeof onActivate === 'function' ? (keys) => handled(() => latest.current.onActivate?.(keys)) : onActivate;
-  given[CELLS] = { accessory: accessory ?? undefined, host: cells, rowsAre: (isRow) => selection.commit(selected, isRow) };
-  return createElement(Fragment, null, createElement(HostList, given), createElement(ThemeContext, { value: null }, createElement(CellViews, { cells })));
+  return useRows('List', props, given, new Map(accessory ? [[0, accessory]] : []));
+}
+
+const NO_TEXT = () => '';
+
+/** Rows from data under column headers. */
+export function Table(props) {
+  const given = { ...props };
+  const views = new Map();
+  for (const name of ['sort', 'defaultSort']) {
+    const value = props[name];
+    if (value === undefined || value === null || (name === 'sort' && isSignal(value))) continue;
+    if (typeof value.column !== 'string' || !['ascending', 'descending'].includes(value.direction)) {
+      throw new TypeError(`<Table> ${name} must be null, or { column, direction: 'ascending' or 'descending' }`);
+    }
+  }
+  for (const name of ['layout', 'defaultLayout']) {
+    const value = props[name];
+    if (value !== undefined && !Array.isArray(value) && !(name === 'layout' && isSignal(value))) throw new TypeError(`<Table> ${name} must be an array of { id, width }`);
+  }
+  if (Array.isArray(props.columns)) {
+    given.columns = props.columns.map((column) => {
+      const { view, ...rest } = column;
+      if (view !== undefined && view !== null) {
+        if (typeof view !== 'function') throw new TypeError(`<Table>: the 'view' of the column '${column.id}' must be a function of the item: (item) => <Button … />`);
+        views.set(column.id, view);
+        rest.cell ??= NO_TEXT;
+      }
+      // The package goes by its `onSort`, which is always there.
+      rest.sortable ??= rest.sortBy !== undefined || props.onSort !== undefined;
+      return rest;
+    });
+  }
+  return useRows('Table', props, given, views);
 }

@@ -14,8 +14,8 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOn,
     NSControlTextEditingDelegate, NSMenu, NSMenuItem, NSMenuItemValidation, NSSecureTextField,
-    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
-    NSWindow, NSWindowDelegate,
+    NSStepper, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
+    NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSUndoManager};
 
@@ -23,6 +23,16 @@ use super::app::Shared;
 use super::text::{AluTextView, Settled};
 use super::toolbar::ToolbarDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
+
+/// The number `field` holds as typed, within the range of `stepper`; `None`
+/// if it is none.
+fn typed_number(field: &NSTextField, stepper: &NSStepper) -> Option<f64> {
+    let typed = field.stringValue().to_string().trim().parse::<f64>().ok()?;
+    // "inf" and "NaN" parse as `f64` but are not numbers a spin box can hold.
+    let typed = typed.is_finite().then_some(typed)?;
+    let (min, max) = (stepper.minValue(), stepper.maxValue());
+    Some(clamp_to_range(typed, min, max))
+}
 
 pub(super) struct DelegateIvars {
     /// Weak, because the strong edge already runs `run` -> [`Shared`] ->
@@ -172,9 +182,10 @@ define_class!(
         }
 
         // An arrow click on a number input's stepper. AppKit has already
-        // stepped `doubleValue` by the increment and clamped it to the
-        // range; commit and emit it — unless the value was already at the
-        // bound, in which case nothing changed and nothing is emitted.
+        // stepped `doubleValue` from the last committed number, clamped to
+        // the range. A number that is typed and not committed yet comes
+        // first, and is what the click steps from. Nothing is emitted at the
+        // end of the range.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
         #[unsafe(method(aluStep:))]
         fn alu_step(&self, sender: &AnyObject) {
@@ -182,7 +193,7 @@ define_class!(
                 return;
             };
             let refused = shared.refuse_action(sender);
-            let stepped = {
+            let (id, up, typed) = {
                 let st = shared.state.borrow();
                 if st.applying {
                     return;
@@ -191,26 +202,53 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                let Some(WidgetEntry {
-                    widget: NativeWidget::NumberInput { stepper, value, .. },
+                let Some(NativeWidget::NumberInput {
+                    field,
+                    stepper,
+                    value,
                     ..
-                }) = st.widgets.get(&id)
+                }) = st.widgets.get(&id).map(|entry| &entry.widget)
                 else {
                     return;
                 };
-                let new = stepper.doubleValue();
-                if new == *value {
-                    return;
-                }
+                let stepped = stepper.doubleValue();
+                // (At an end, the arrow that changes nothing is the one that
+                // leads out.)
+                let up = stepped > *value || stepped == *value && stepped >= stepper.maxValue();
+                stepper.setDoubleValue(*value);
                 if refused {
-                    stepper.setDoubleValue(*value);
                     return;
                 }
-                (id, new)
+                let typed = typed_number(field, stepper).filter(|typed| typed != value);
+                (id, up, typed)
             };
-            let (id, value) = stepped;
-            shared.set_committed_number(id, value);
-            shared.dispatch(Event::ValueChanged { id, value });
+            if let Some(value) = typed {
+                shared.set_committed_number(id, value);
+                shared.dispatch(Event::ValueChanged { id, value });
+                // The app's answer may have taken the control away.
+                if shared.refuse_action(sender) {
+                    return;
+                }
+            }
+            let stepped = {
+                let st = shared.state.borrow();
+                let Some(NativeWidget::NumberInput { stepper, value, .. }) =
+                    st.widgets.get(&id).map(|entry| &entry.widget)
+                else {
+                    return;
+                };
+                if !stepper.isEnabled() {
+                    return;
+                }
+                let step = stepper.increment();
+                let to = if up { *value + step } else { *value - step };
+                let to = clamp_to_range(to, stepper.minValue(), stepper.maxValue());
+                (to != *value).then_some(to)
+            };
+            if let Some(value) = stepped {
+                shared.set_committed_number(id, value);
+                shared.dispatch(Event::ValueChanged { id, value });
+            }
         }
 
         /// The system's fonts changed (installed fonts, or the
@@ -427,14 +465,9 @@ define_class!(
                 else {
                     return;
                 };
-                match field.stringValue().to_string().trim().parse::<f64>() {
-                    // Finite only: "inf" and "NaN" parse as `f64` but are
-                    // not numbers a spin box can hold.
-                    Ok(typed) if typed.is_finite() => {
-                        let new = clamp_to_range(typed, stepper.minValue(), stepper.maxValue());
-                        (id, new, new != *value)
-                    }
-                    _ => (id, *value, false), // revert, silently
+                match typed_number(field, stepper) {
+                    Some(new) => (id, new, new != *value),
+                    None => (id, *value, false), // revert, silently
                 }
             };
             let (id, value, emit) = committed;

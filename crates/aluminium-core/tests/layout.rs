@@ -209,6 +209,41 @@ fn nested_scroll_shrinks_and_scrolls() {
     assert!(frame2.height < frame.height, "{frame2:?} !< {frame:?}");
 }
 
+/// The height of a scroll view that is 200 points high, and of what it
+/// scrolls, with `content` in it.
+fn scrolled(content: impl Fn() -> View + 'static) -> (f32, f32) {
+    let ui =
+        HeadlessUi::new(App::new().window(
+            Window::new("Heights", move || Scroll::new(content()).into()).size(300.0, 200.0),
+        ));
+    let scroll = ui.widget(ui.only(WidgetKind::Scroll));
+    let content = scroll.scroll_content.expect("content size").1;
+    (scroll.frame.height, content)
+}
+
+fn rows() -> Column {
+    Column::new().children((0..3).map(|i| Text::new(format!("row {i}"))))
+}
+
+#[test]
+fn a_height_in_points_is_not_shrunk_to_the_scroll_view() {
+    assert_eq!(scrolled(|| rows().height(500.0).into()), (200.0, 500.0));
+    assert_eq!(scrolled(|| rows().min_height(500.0).into()), (200.0, 500.0));
+    // Through a host that has no layout of its own.
+    let hosted = || Dyn::new(|| rows().height(500.0).into()).into();
+    assert_eq!(scrolled(hosted), (200.0, 500.0));
+}
+
+#[test]
+fn content_can_follow_the_height_of_the_scroll_view() {
+    assert_eq!(
+        scrolled(|| rows().height_percent(100.0).into()),
+        (200.0, 200.0)
+    );
+    let limited = || rows().height(500.0).max_height(250.0).into();
+    assert_eq!(scrolled(limited), (200.0, 250.0));
+}
+
 #[test]
 fn wrapping_label_in_row_actually_wraps() {
     let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa".repeat(2);

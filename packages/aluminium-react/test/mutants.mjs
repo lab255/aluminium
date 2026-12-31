@@ -17,6 +17,7 @@ const REFRESH = 'aluminium-react/refresh.js';
 const DEV = 'aluminium-ts/dev.js';
 const JSX = 'aluminium-ts/host/jsx.js';
 const LOADER = 'aluminium-ts/host/dev.js';
+const CELLS = 'aluminium-ts/cells.js';
 const mutants = {
   'a new version is not rendered apart first': [DEV, 'for (const { view, win } of all) view.outside.trial(win);', '', 'refresh', 'a version that throws as it renders'],
   'that has effects': [RENDERER, 'React.createElement(React.Fragment, null, root._element, React.createElement(Never))', 'root._element', 'refresh', 'all effects run again'],
@@ -45,12 +46,13 @@ const mutants = {
   'a signal that changes no record is not told of': [ROWS, 'if (changed || this.how.cells) ', 'if (changed) ', 'rows', 'a signal that `accessory` reads'],
   'nor of new items': [ROWS, '        this.tellHost();\n        this.how.cells?.rowsAre', '        this.how.cells?.rowsAre', 'rows', 'a component in a row keeps its state'],
   'every cell renders at each change': [LISTS, 'cell.made === cell.entry.made', 'false', 'rows', 'an edit of a RowStore'],
-  'the functions of the first render stay': [LISTS, '    this.accessory = accessory;', '    this.accessory ??= accessory;', 'rows', 'a theme, several views'],
+  'the functions of the first render stay': [LISTS, '    this.views = views;', '    if (this.views.size === 0) this.views = views;', 'rows', 'a theme, several views'],
   'a cell shows an item that its row could not': [LISTS, 'cell.entry.failed || ', '', 'rows', '`row` or `accessory` that throws'],
   'rows of a store follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'rows', 'rows of a RowStore go on'],
+  'rows of a store of a table follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'table', 'a row of a RowStore goes on'],
   'all rows of a store are made again': [ROWS, 'for (const entry of this.stale) if', 'for (const entry of this.shown) if', 'rows', 'only those of 10,000 rows of a RowStore'],
-  'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0))', 'rows', 'a render of the parent with new functions'],
-  'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.accessory?.(entry.item)))', 'if (cells?.accessory)', 'rows', 'a row without an accessory'],
+  'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0, 0))', 'rows', 'a render of the parent with new functions'],
+  'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.views.get(0)?.(entry.item)))', 'if (cells?.views.has(0))', 'rows', 'a row without an accessory'],
   'what was on its way to a row that left is a fault': [RENDERER, '  if (batch <= taken.get(error.UnknownNode)) return true;\n', '', 'rows', 'what was on its way'],
   'what is sent to it later is none': [RENDERER, 'if (batch <= taken.get(error.UnknownNode))', 'if (taken.has(error.UnknownNode))', 'rows', 'what was on its way'],
   'a refusal that comes first is told': [RENDERER, 'batch <= taken.get(id) || say()', 'say()', 'rows', 'a refusal that comes before'],
@@ -62,11 +64,21 @@ const mutants = {
   'a refused selection stays': [LISTS, '      } finally {\n        this.settle();\n', '      } finally {\n', 'rows', 'a selection that the app says'],
   'the selection of the last render is not written': [LISTS, '      this.now = selected;\n    }\n    this.settle();', '      this.now = selected;\n    }', 'rows', 'a selection that the app says'],
   'the handler of the first render hears of a selection': [LISTS, '    latest.current = props;\n', '', 'rows', 'a selection that the app says'],
+  'an unset prop of a plain view stays': [SEAM, "const prop = value === 'Null' ? m.view.spec.props.get(name).unset : value;", "const prop = value === 'Null' ? null : value;", 'parity', 'each prop of each kind'],
+  'one that cannot be unset is not made anew': [SEAM, 'return [...old.values.keys()].every((name) => view.values.has(name) || old.spec.props.get(name).unset !== null);', 'return true;', 'parity', 'each prop of each kind'],
+  'a shape with a handler asks for nothing': [SEAM, "    given: (props) => (props.onPointer === undefined || props.pointerEvents !== undefined ? props : { ...props, pointerEvents: { press: true, drag: true } }),\n", '', 'views', 'a shape tells of presses'],
+  'a press comes as it is on the wire': [SEAM, '    value = pointerEvent(payload);\n', '', 'views', 'a shape tells of presses'],
+  'an image without a picture is taken': [SEAM, "if ((props.src === undefined) === (props.symbol === undefined)) throw", 'if (false) throw', 'views', 'what they do not take'],
+  'a prop that is null is given to the builder': [SEAM, 'if (value === null && unset[0] !== null) throw', 'if (false) throw', 'views', 'what they do not take'],
+  'an edit of a text area is not numbered': [SEAM, "    editor: name === 'TextArea',", '    editor: false,', 'traces', 'is shown, in a text area'],
+  'a text area is no two-way control': [SEAM, "const reportedBy = prop === 'text' ? 'TextChanged' : null;", 'const reportedBy = null;', 'inputs', 'in a text area'],
   'a first value that comes later counts': [LISTS, 'signal(valueOf(kind, this.kept(kind)))', 'signal(props[defaultOf(kind)] ?? valueOf(kind, this.kept(kind)))', 'rows', 'from any way to say'],
   'a first value is given on': [LISTS, '    delete given[defaultOf(name)];\n', '', 'rows', 'from any way to say'],
   'a key without a row is handed on': [LISTS, 'now.says?.filter(isRow)', 'now.says?.filter(() => true)', 'selection', 'one of an array'],
   'it is looked at again only when React renders': [ROWS, '        this.how.cells?.rowsAre(this.isRow);\n', '', 'selection', 'one of a RowStore'],
   'the app does not hear that a row went': [LISTS, 'peek()).filter(isRow);\n    let keys', 'peek());\n    let keys', 'selection', 'one of an array'],
+  'a disabled row can be selected': [ROWS, 'this.mayActOn([String(key)])', 'this.byKey.has(String(key))', 'selection', 'a disabled row'],
+  'a row that a signal disables is not looked at': [ROWS, '                this.how.cells?.rowsAre(this.isRow); // it may be disabled now, or enabled\n', '', 'selection', 'a signal that disables'],
   'more is handed on than the mode allows': [LISTS, '.slice(0, now.most)', '', 'selection', 'the mode does not allow'],
   'a first value does not wait': [LISTS, 'this.waits = selected.first;', 'this.waits = selected.first.filter(isRow);', 'selection', 'a first selection waits'],
   'it waits though the user has selected': [LISTS, '|| !sameKeys(this.had.filter(this.isRow), has)) this.waits = [];', '&& false) this.waits = [];', 'selection', 'a first selection waits'],
@@ -81,6 +93,15 @@ const mutants = {
   'a list that is shown again does not ask': [LISTS, '    if (!visible) return;\n', '    return;\n', 'rows', 'released while the list is hidden'],
   'a hidden list is not seen to be': [LISTS, '    return () => cells.see(false);\n', '', 'rows', 'released while the list is hidden'],
   'React loses cells that it hid': [LISTS, 'return createElement(Portals, { cells, shown: [...cells.shown.values()] });', 'return Portals({ cells, shown: [...cells.shown.values()] });', 'rows', 'when one went before'],
+  'a sort or a layout that the app refuses stays': [LISTS, '        choice.write(latest.current);', '', 'table', 'whatever the user does'],
+  'a layout is put back only where it is a sort': [LISTS, '        choice.write(latest.current);', "        if (on !== 'onColumnsChange') choice.write(latest.current);", 'table', 'a layout that the app says'],
+  'a layout that nobody gave is none': [LISTS, ' ?? this.nothing)', ')', 'table', 'changes that come before'],
+  'a first layout that comes later counts': [LISTS, '    if (this.own) return { source', '    this.first ||= props[defaultOf(this.name)] !== undefined;\n    if (this.own && !this.first) return { source', 'table', 'a layout that comes later'],
+  'a column is only its function': [ROWS, '.flatMap((c) => [c.id, c.cell])', '.map((c) => c.cell)', 'table', 'two columns with one `cell`'],
+  'each header sorts': [LISTS, '      rest.sortable ??= rest.sortBy !== undefined || props.onSort !== undefined;\n', '', 'table', 'a header sorts'],
+  'a column of views needs a text': [LISTS, '        rest.cell ??= NO_TEXT;\n', '', 'table', 'a cell without a view'],
+  'a cell without a view has an empty one': [ROWS, 'if (isShown(hosted?.views.get(slot)?.(item)))', 'if (hosted?.views.has(slot))', 'table', 'a cell without a view'],
+  'a view is of the place of its column': [ROWS, 'const { id: slot } = columns[i];', "const slot = (tableRecord.ids ??= columns.map((c) => c.id))[i];", 'table', 'every change of rows and columns, rows visible'],
   'a handler of the first render': [RENDERER, '=> inst.props[prop]?.(value, more));', '=> (inst.oldest ??= inst.props)[prop]?.(value, more));', 'apps', '2, 7: counter'],
   'an event is not rendered before the next': [RENDERER, 'if (handling === 0) flush();', '', 'apps', '2, 7: counter'],
   'a window that closes does not unmount': [RENDERER, '    this._closed = true;', '    return;', 'traces', 'R6: a window closes'],
@@ -139,6 +160,13 @@ const mutants = {
   'a toast in a commit sends it': [SEAM, '  if (outsider?.busy()) return emitApart(op);\n', '', 'review', 'a commit that fails half-way'],
   'a text takes elements': [RENDERER, "  if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;", '  return;', 'review', 'an element in a Text'],
   'a closure of each render is kept': [RENDERER, '    inst.props = props;\n    if (kind !== SLOT) dirty.add(inst);', '    inst.props = props;\n    (inst.every ??= []).push(props.onInvoke);\n    if (kind !== SLOT) dirty.add(inst);', 'traces', 'R8: 70,000 renders'],
+  'a grid is told of a Clear only where it has a ref at first': [SEAM, 'return tellsHandle(ui.CellGrid(props));', 'return ui.CellGrid(props);', 'cells', 'Clear where the app has no onClear'],
+  'a grid without a handler takes keys': [SEAM, 'return tellsHandle(ui.CellGrid(props));', "return tellsHandle(new Component(specOf(kind), props, []));", 'cells', 'it takes keys while'],
+  'a grid is another one with its first onInput': [SEAM, "(view.spec.name === 'CellGrid' && m.view.spec === view.spec) || patchable(m, view)", 'patchable(m, view)', 'cells', 'it takes keys while'],
+  'a drawing ends where its grid is made anew': [CELLS, 'if (!handle._stays) draw = null;', 'draw = null;', 'cells', 'a grid that is made anew'],
+  'a grid of a fixed size that is made anew says nothing': [CELLS, 'if (shown && handle._stays) emptied(m);', '', 'cells', 'a grid of a fixed size'],
+  'every grid is kept': [CELLS, '  handle._end = () => {\n', '  handle._end = () => {\n    (globalThis.everyGrid ??= []).push({ ...handle });\n', 'cells', '4,800 grids'],
+  'the handle of a grid that is gone keeps what is written': [CELLS, '    _end.call(handle);\n    edits = [];\n    draw = null;', '    _end.call(handle);', 'cells', 'a late write through'],
   'a signal is read once': [INDEX, '  return useSyncExternalStore(subscribe, () => signal.peek());', '  return signal.peek();', 'package', 'useSignal follows'],
 };
 
@@ -176,6 +204,7 @@ const run = (at, file, words) =>
 
 const words = process.argv.slice(2).join(' ');
 const queue = Object.entries(mutants).filter(([name]) => name.includes(words));
+if (queue.length === 0) throw new Error(`no fault here has "${words}" in its name`);
 let bad = 0;
 async function worker(_, n) {
   const at = copy(`copy${n}`);

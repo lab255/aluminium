@@ -1,12 +1,14 @@
 //! The cell grid's kind (W6-D, `WAVE6.md` §6): what an ops client gets
 //! for `NodeKind::CellGrid`, written with `Op::UpdateCells`.
 
+use super::family;
 use crate::cells::{
     CellGridHandle, CellMouse, CopyKey, CursorBlink, Follow, GridMode, GridSize, History,
     MinimumContrast, OptionKey, TabKey, TerminalPalette,
 };
-use crate::protocol::{CellFrame, FontFamily, Key, Modifiers, Rgba, Shortcut};
+use crate::protocol::{CellFrame, Rgba};
 use crate::runtime::shell_ops::{register_cell_grid, CellGridOps};
+use crate::tree::composite::keys::shortcut_given;
 use crate::tree::composite::{CompositeSpec, PropDefault, PropSpec, PropType, Value};
 use crate::tree::{NodeEventKind, OpError};
 use crate::view::CellGrid;
@@ -25,53 +27,6 @@ impl CellGridOps for OpsGrid {
         });
         Ok(())
     }
-}
-
-/// The shortcut `text` names: modifiers and one key joined with `+`, as
-/// `primary+shift+k` or `ctrl+F5`. A key is a character or a [`Key`]'s name;
-/// `Plus` is the character `+`. `None` for anything else.
-fn shortcut(text: &str) -> Option<Shortcut> {
-    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
-    let name = parts.pop()?;
-    let mut modifiers = Modifiers::NONE;
-    for part in parts {
-        modifiers |= match part.to_ascii_lowercase().as_str() {
-            "primary" => Modifiers::PRIMARY,
-            "shift" => Modifiers::SHIFT,
-            "ctrl" | "control" => Modifiers::CONTROL,
-            "alt" | "option" => Modifiers::ALT,
-            "meta" | "cmd" | "command" => Modifiers::META,
-            _ => return None,
-        };
-    }
-    const NAMED: &[(&str, Key)] = &[
-        ("plus", Key::Character('+')),
-        ("enter", Key::Enter),
-        ("tab", Key::Tab),
-        ("space", Key::Space),
-        ("escape", Key::Escape),
-        ("backspace", Key::Backspace),
-        ("delete", Key::Delete),
-        ("arrowleft", Key::ArrowLeft),
-        ("arrowright", Key::ArrowRight),
-        ("arrowup", Key::ArrowUp),
-        ("arrowdown", Key::ArrowDown),
-        ("home", Key::Home),
-        ("end", Key::End),
-        ("pageup", Key::PageUp),
-        ("pagedown", Key::PageDown),
-        ("insert", Key::Insert),
-    ];
-    let lower = name.to_lowercase();
-    let mut chars = lower.chars();
-    let key = match (chars.next(), chars.as_str()) {
-        (Some(c), "") => Key::Character(c),
-        (Some('f'), n) if n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)) => {
-            Key::F(n.parse().ok()?)
-        }
-        _ => NAMED.iter().find(|(n, _)| *n == lower)?.1,
-    };
-    Some(Shortcut::new(key, modifiers))
 }
 
 /// The 16 colours of a palette, if there are 16 and each is one.
@@ -154,8 +109,8 @@ pub(crate) static CELL_GRID: CompositeSpec =
             true => CellMouse::Report,
             false => CellMouse::Select,
         });
-        if let Some(family) = c.opt_text("fontFamily") {
-            grid = grid.font(FontFamily::named(&family));
+        if let Some(family) = family(c) {
+            grid = grid.font(family);
         }
         if c.number("lineHeight") > 0.0 {
             grid = grid.line_height(c.number("lineHeight") as f32);
@@ -178,7 +133,9 @@ pub(crate) static CELL_GRID: CompositeSpec =
             grid = grid.copy_key(CopyKey::CtrlShiftOnly);
         }
         let kept = c.texts("passThrough");
-        grid = grid.pass_through(kept.iter().filter_map(|text| shortcut(text)));
+        let kept = kept.iter();
+        grid = grid
+            .pass_through(kept.filter_map(|text| shortcut_given(text, "a CellGrid's passThrough")));
         if let Some(menu) = c.client_menu() {
             grid = grid.context_menu(move || menu());
         } else if !c.flag("contextMenu") {
@@ -315,29 +272,6 @@ pub(crate) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_shortcut_is_modifiers_and_one_key() {
-        let is = |text, key, modifiers| {
-            assert_eq!(
-                shortcut(text),
-                Some(Shortcut::new(key, modifiers)),
-                "{text}"
-            )
-        };
-        is("primary+K", Key::Character('k'), Modifiers::PRIMARY);
-        is(
-            "ctrl+shift+F5",
-            Key::F(5),
-            Modifiers::CONTROL | Modifiers::SHIFT,
-        );
-        is("f", Key::Character('f'), Modifiers::NONE);
-        is("alt+Plus", Key::Character('+'), Modifiers::ALT);
-        is("meta+ArrowLeft", Key::ArrowLeft, Modifiers::META);
-        for none in ["", "ctrl+", "hyper+k", "ctrl+F25", "ctrl+nope"] {
-            assert_eq!(shortcut(none), None, "{none:?}");
-        }
-    }
 
     #[test]
     fn a_palette_is_16_colours() {

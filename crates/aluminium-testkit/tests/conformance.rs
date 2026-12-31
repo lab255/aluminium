@@ -170,6 +170,10 @@ mod app_exit {
 #[cfg(target_os = "ios")]
 #[path = "support/ios_page_dialogs.rs"]
 mod ios_page_dialogs;
+/// Nor of what the app writes while the user's values are queued.
+#[cfg(target_os = "ios")]
+#[path = "support/ios_queued_values.rs"]
+mod ios_queued_values;
 
 /// How long the parent waits for a finished or killed child's output
 /// pipes to close, before it gives up on them.
@@ -973,6 +977,7 @@ fn run_native(scenario: &Scenario) -> Result<(), Failure> {
     #[cfg(target_os = "ios")]
     if scenario.name == "window-focus" && result.is_ok() {
         ios_page_dialogs::run_windows();
+        ios_queued_values::run();
     }
     #[cfg(target_os = "ios")]
     if scenario.name == "web-view" && result.is_ok() {
