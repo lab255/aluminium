@@ -808,7 +808,7 @@ fn a_window_opens_with_its_content_the_size_it_asked_for() {
             strip(&driver).is_some(),
             of_bar == Some(MenuPresentation::Drawn)
         );
-        let dpi = driver.session().shared.state.borrow().windows[&W.0].dpi;
+        let dpi = driver.session().shared.state.borrow().shell.windows[&W.0].dpi;
         sizes.push((of_bar, content_size(&driver), dpi));
         drop(driver);
     }

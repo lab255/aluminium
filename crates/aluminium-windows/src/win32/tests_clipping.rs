@@ -16,9 +16,9 @@ use aluminium_core::Stroke;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEWHEEL};
 
-use super::appearance::high_contrast;
 use super::driver::Win32TestDriver;
 use super::list_focus::client_in;
+use super::palette::high_contrast;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::on_screen;
 use super::tests_primitives::focus_cues;

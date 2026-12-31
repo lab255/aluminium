@@ -18,7 +18,7 @@ use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_command_bar::{search_id, W};
 use super::tests_set_aside::{covered, Order, OPEN};
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::core::{Interface, BSTR, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -233,7 +233,7 @@ fn the_search_field_takes_no_text() {
     let search = search_id(&on.driver);
     let edit = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         bar.field(search).unwrap().edit
     };
     on.order(OPEN);
@@ -297,7 +297,7 @@ fn a_typed_number_is_taken_and_no_other() {
         driver.perform(field, NativeAction::Step(true));
         let up = {
             let st = driver.session().shared.state.borrow();
-            st.widgets[&field.0].number.as_ref().unwrap().updown
+            st.content.widgets[&field.0].number.as_ref().unwrap().updown
         };
         spin(up);
         let told = changes(&mut driver);
@@ -373,7 +373,12 @@ fn native_controls_take_no_message() {
     let group = nth(&under.driver, WidgetKind::RadioGroup, 0);
     let rows = {
         let st = under.driver.session().shared.state.borrow();
-        st.widgets[&group.0].radio.as_ref().unwrap().buttons.clone()
+        st.content.widgets[&group.0]
+            .radio
+            .as_ref()
+            .unwrap()
+            .buttons
+            .clone()
     };
     let (left, right) = (rows[0], rows[1]);
     under.refused("a radio button", click(right), move |_| {
@@ -481,7 +486,7 @@ fn drawn_controls_refuse_assistive_technology() {
     // SAFETY: a plain property of a live object.
     let rail = unsafe { element(root, Some("Volume")).CurrentNativeWindowHandle() }.unwrap();
     let message = move |_: &mut Win32TestDriver| {
-        let msg = super::uia_provider::set_value_message();
+        let msg = super::window::set_value_message();
         send(rail, msg, 3.0f64.to_bits() as usize, 0);
     };
     under.refused("a range by its message", message, set);
@@ -578,7 +583,14 @@ fn a_cell_grid_takes_nothing() {
     });
     assert_eq!(heard.take(), ["x"]);
     let select = move |driver: &mut Win32TestDriver| {
-        let covered = !driver.session().shared.state.borrow().modals.is_empty();
+        let covered = !driver
+            .session()
+            .shared
+            .state
+            .borrow()
+            .content
+            .modals
+            .is_empty();
         let text: IUIAutomationTextPattern = pattern(&element(hwnd, None), UIA_TextPatternId);
         // SAFETY: plain calls on live objects.
         let done = unsafe { text.DocumentRange().unwrap().Select() };
@@ -745,7 +757,14 @@ fn the_wheel_scrolls_in_the_dialog() {
         let root = driver.window_hwnd(W).unwrap();
         super::driver_front::bring_to_front(root);
         super::tests_drawn_menus::until(&mut driver, "a dialog", |driver| {
-            !driver.session().shared.state.borrow().modals.is_empty()
+            !driver
+                .session()
+                .shared
+                .state
+                .borrow()
+                .content
+                .modals
+                .is_empty()
         });
         if kind == WidgetKind::CellGrid {
             let mut line = 0;
@@ -755,10 +774,10 @@ fn the_wheel_scrolls_in_the_dialog() {
         let shared = driver.session().shared.clone();
         let inner = {
             let st = shared.state.borrow();
-            let scrolls = (st.widgets.iter()).filter(|(_, w)| w.kind == WidgetKind::Scroll);
+            let scrolls = (st.content.widgets.iter()).filter(|(_, w)| w.kind == WidgetKind::Scroll);
             let mut inner = scrolls
                 .map(|(id, _)| WidgetId(*id))
-                .filter(|id| !super::keyboard::behind_modal(&st, *id));
+                .filter(|id| !super::widget_keys::behind_modal(&st, *id));
             inner.next().expect("the dialog's")
         };
         let hwnd = driver.hwnd(inner).unwrap();

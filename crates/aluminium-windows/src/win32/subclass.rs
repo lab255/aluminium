@@ -26,12 +26,13 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
-use super::dispatch::{dispatch_event, queue_event, Leaving};
-use super::procs::{guarded, panicked, usable};
+use super::procs::{guarded, panicked};
 use super::set_aside::in_reach;
-use super::state::Shared;
+use super::text::get_window_text;
 use super::util::key;
-use super::widgets::{commit_number_edit, get_window_text};
+use super::widgets::commit_number_edit;
+use super::window::{moves_view, usable, writes};
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -50,73 +51,48 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
     HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
-    WM_GETDLGCODE, WM_GETFONT, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE,
-    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
+    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
-
-/// Whether an `EDIT`'s text changes, or may, with `msg`.
-fn writes(msg: u32) -> bool {
-    matches!(
-        msg,
-        WM_KEYDOWN
-            | WM_SETTEXT
-            | EM_REPLACESEL
-            | WM_CHAR
-            | WM_PASTE
-            | WM_CUT
-            | WM_CLEAR
-            | WM_UNDO
-            | EM_UNDO
-    )
-}
-
-/// Whether an `EDIT` shows or selects something else with `msg`, though its
-/// text stays.
-fn moves_view(msg: u32) -> bool {
-    matches!(
-        msg,
-        EM_SETSEL | WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | EM_SCROLL | EM_LINESCROLL
-    )
-}
 
 /// Whether text field `hwnd` does nothing at `msg`, which is not the backend's
 /// own: it takes no edit now, or a dialog is over it, and what the user has
 /// selected and sees there stays.
-pub(super) fn refuses(shared: &Shared, hwnd: HWND, msg: u32) -> bool {
+fn refuses(shared: &Win32Content, hwnd: HWND, msg: u32) -> bool {
     writes(msg) && refuses_edit(shared, hwnd) || moves_view(msg) && refuses_view(shared, hwnd)
 }
 
 /// Whether the text control `hwnd` keeps its selection and what it shows: a
 /// dialog is over it, and the message is not the backend's own.
-fn refuses_view(shared: &Shared, hwnd: HWND) -> bool {
-    shared.suppress.get() == 0 && !in_reach(shared, hwnd)
+fn refuses_view(shared: &Win32Content, hwnd: HWND) -> bool {
+    shared.kit.suppress.get() == 0 && !in_reach(shared, hwnd)
 }
 
 /// Whether text field `hwnd` takes no edit now that is not the backend's own
 /// (those come under `suppress`): the user may not change it. What an input
 /// method commits in a window an alert disabled is from before the alert; a
 /// dialog has cancelled that (`set_aside.rs`).
-pub(super) fn refuses_edit(shared: &Shared, hwnd: HWND) -> bool {
-    shared.suppress.get() == 0
+pub(super) fn refuses_edit(shared: &Win32Content, hwnd: HWND) -> bool {
+    shared.kit.suppress.get() == 0
         && (!in_reach(shared, hwnd) || !usable(hwnd) && !composes(shared, hwnd))
 }
 
-fn composes(shared: &Shared, hwnd: HWND) -> bool {
+fn composes(shared: &Win32Content, hwnd: HWND) -> bool {
     shared.state.try_borrow().is_ok_and(|st| {
-        let id = st.widget_ids.get(&key(hwnd));
-        id.and_then(|id| st.widgets.get(&id.0))
+        let id = st.content.widget_ids.get(&key(hwnd));
+        id.and_then(|id| st.content.widgets.get(&id.0))
             .is_some_and(|w| w.composing)
-            || super::command_bar::composing_field(&st, hwnd)
     })
 }
 
 /// Whether widget `id`'s input method has marked text.
-fn is_composing(shared: &Shared, id: WidgetId) -> bool {
+fn is_composing(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| w.composing)
@@ -170,16 +146,16 @@ enum OnEnter {
     Stock,
     /// Run this for plain Enter and swallow the key (with any modifier,
     /// swallow it without running anything).
-    Run(fn(&Rc<Shared>, WidgetId)),
+    Run(fn(&Rc<Win32Content>, WidgetId)),
 }
 
-/// Shared body of the EDIT subclasses: `on_enter` decides Enter, and IME
+/// Win32Content body of the EDIT subclasses: `on_enter` decides Enter, and IME
 /// composition is tracked for every one. Runs inside [`guarded`]; a panic
 /// is charged to the control's session.
 ///
 /// # Safety
 /// Must be called from a comctl32 subclass procedure installed with
-/// `dwrefdata` = a raw `Rc<Shared>` (released here on `WM_NCDESTROY`).
+/// `dwrefdata` = a raw `Rc<Win32Content>` (released here on `WM_NCDESTROY`).
 #[allow(clippy::too_many_arguments)]
 unsafe fn edit_subclass(
     hwnd: HWND,
@@ -200,14 +176,14 @@ unsafe fn edit_subclass(
             unsafe {
                 comctl.remove_window_subclass(hwnd, this, uidsubclass);
                 if dwrefdata != 0 {
-                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                    drop(Rc::from_raw(dwrefdata as *const Win32Content));
                 }
                 comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
             }
         });
     }
     let shared = (dwrefdata != 0).then(|| {
-        let ptr = dwrefdata as *const Shared;
+        let ptr = dwrefdata as *const Win32Content;
         // SAFETY: dwrefdata came from Rc::into_raw at subclass install time
         // and is released only on WM_NCDESTROY above; bump the count so the
         // Rc survives anything this message does (the window may be
@@ -217,8 +193,8 @@ unsafe fn edit_subclass(
             Rc::from_raw(ptr)
         }
     });
-    guarded(shared.as_deref(), || {
-        if shared.as_deref().is_some_and(panicked) {
+    guarded(shared.as_deref().map(AsRef::as_ref), || {
+        if shared.as_deref().is_some_and(|shared| panicked(shared)) {
             // SAFETY: standard forwarding along the subclass chain.
             return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         }
@@ -228,22 +204,23 @@ unsafe fn edit_subclass(
             OnEnter::Stock => None,
         };
         // Nothing of the app's runs until this message is done with.
-        let _leaving = (shared.as_deref().filter(|_| msg == WM_KILLFOCUS)).map(Leaving::enter);
+        let _leaving =
+            (shared.as_ref().filter(|_| msg == WM_KILLFOCUS)).map(|shared| shared.shell.hold());
         let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled, or behind a dialog.
             _ if shared.as_deref().is_some_and(|s| refuses(s, hwnd, msg)) => LRESULT(0),
             // The focus went while the state was borrowed ([`left`]).
-            _ if msg == super::procs::later_message() => {
+            _ if msg == super::window::later_message() => {
                 if let Some(shared) = shared.as_ref() {
-                    if super::procs::still_so(hwnd, wparam.0 as u32) {
+                    if super::window::still_so(hwnd, wparam.0 as u32) {
                         left(shared, id, hwnd);
                     }
                 }
                 LRESULT(0)
             }
             // Another program's text, or assistive technology's.
-            WM_SETTEXT if shared.as_deref().is_some_and(|s| s.suppress.get() == 0) => {
+            WM_SETTEXT if shared.as_deref().is_some_and(|s| s.kit.suppress.get() == 0) => {
                 if let Some(shared) = &shared {
                     // SAFETY: the message's own parameter.
                     unsafe { text_from_outside(shared, id, hwnd, lparam) };
@@ -308,8 +285,8 @@ unsafe fn edit_subclass(
             WM_PAINT | WM_PRINTCLIENT => {
                 let color = shared.as_deref().and_then(|s| {
                     let st = s.state.try_borrow().ok()?;
-                    let w = st.widgets.get(&id.0)?;
-                    let palette = super::appearance::Palette::of(&st, w.window);
+                    let w = st.content.widgets.get(&id.0)?;
+                    let palette = super::palette::Palette::of(&st, w.window);
                     // SAFETY: a plain query on a live window.
                     let enabled = unsafe {
                         windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd)
@@ -377,7 +354,7 @@ unsafe fn edit_subclass(
                 let result = flags & GCS_RESULTSTR.0 != 0;
                 let cleared = !result && flags & GCS_COMPSTR.0 == 0;
                 if let Some(shared) = &shared {
-                    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
                         w.ime_result |= result;
                         w.ime_ending |= result || cleared;
                     }
@@ -411,7 +388,7 @@ unsafe fn edit_subclass(
 /// A multi-line editor has no `WS_VSCROLL` (its scroll bar is the drawn
 /// overlay one, `overlay_scroll.rs`): after anything that can change its
 /// text, size or first visible line, the indicator follows.
-fn text_area_moved(shared: &Rc<Shared>, id: WidgetId, edit: HWND, msg: u32, wparam: WPARAM) {
+fn text_area_moved(shared: &Rc<Win32Content>, id: WidgetId, edit: HWND, msg: u32, wparam: WPARAM) {
     use windows::Win32::UI::Controls::EM_SCROLLCARET;
     let moves = matches!(
         msg,
@@ -459,7 +436,7 @@ fn wheel_lines(edit: HWND, wparam: WPARAM) {
     // SAFETY: a plain query; client is valid for writes.
     let _ = unsafe { GetClientRect(edit, &mut client) };
     let visible = (client.bottom - client.top) / line_height(edit).unwrap_or(16).max(1);
-    let per_notch = lines_per_notch(super::procs::wheel_scroll_lines(), visible);
+    let per_notch = lines_per_notch(super::widget_procs::wheel_scroll_lines(), visible);
     // SAFETY: plain properties of a live window, removed with it by the
     // system; plain messages.
     unsafe {
@@ -492,7 +469,7 @@ fn lines_per_notch(setting: u32, visible: i32) -> i32 {
 fn centres_its_line(edit: HWND) -> bool {
     // SAFETY: a plain query on a live window.
     let style = unsafe { GetWindowLongPtrW(edit, GWL_STYLE) };
-    style & ES_MULTILINE as isize == 0 && super::procs::frameless(edit)
+    style & ES_MULTILINE as isize == 0 && super::widget_procs::frameless(edit)
 }
 
 /// The height of a line of `edit`'s text, pixels.
@@ -598,8 +575,8 @@ unsafe fn centre_line(hwnd: HWND, msg: u32, lparam: LPARAM, result: LRESULT) -> 
 }
 
 /// Record that widget `id`'s input method started (or stopped) composing.
-fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
-    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+fn set_composing(shared: &Win32Content, id: WidgetId, composing: bool) {
+    if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
         w.composing = composing;
         w.ime_result = false;
         w.ime_ending = false;
@@ -610,10 +587,10 @@ fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
 /// after the end, with `discarded_text` if a write was held, and
 /// `cancelled` if the input method delivered no result string (the core
 /// then applies the held write; after a commit the user's text wins).
-fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn end_composition(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     let (held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);
@@ -629,24 +606,21 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
         text = text.replace("\r\n", "\n");
     }
     // An input method may be in the middle of a call of its own.
-    queue_event(
-        shared,
-        Event::TextEdited(
-            TextEdit::new(id, text)
-                .discarded_text(held.is_some())
-                .cancelled(!committed),
-        ),
-    );
+    shared.shell.emit(Event::TextEdited(
+        TextEdit::new(id, text)
+            .discarded_text(held.is_some())
+            .cancelled(!committed),
+    ));
 }
 
-/// A text for widget `id`'s field that is not the backend's own (`outside.rs`).
+/// A text for widget `id`'s field that is not the backend's own (`outside_text.rs`).
 ///
 /// # Safety
 /// `lparam` must be the `WM_SETTEXT`'s own.
-unsafe fn text_from_outside(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
+unsafe fn text_from_outside(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let composing = is_composing(shared, id);
     let set = |on: bool| {
-        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        if let Some(w) = shared.state.borrow_mut().content.widgets.get_mut(&id.0) {
             (w.composing, w.ime_result) = (on, on);
         }
     };
@@ -655,7 +629,7 @@ unsafe fn text_from_outside(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lpara
         set(false);
     }
     // SAFETY: the caller's word.
-    unsafe { super::outside::write(shared, hwnd, lparam, is_multiline(hwnd), composing) };
+    unsafe { super::outside_text::write(&shared.kit, hwnd, lparam, is_multiline(hwnd), composing) };
     if composing {
         // It ended with this text, which the user chose.
         set(true);
@@ -670,22 +644,22 @@ unsafe fn text_from_outside(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lpara
 /// its end for good. A number field that was composing commits now, when it has
 /// the whole text (`EN_KILLFOCUS` waited, `procs.rs`); one that has committed
 /// has no edit left. The app hears of both after the message.
-fn left(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn left(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
     if shared.state.try_borrow_mut().is_err() {
-        super::procs::later(hwnd, WM_KILLFOCUS);
+        super::window::later(hwnd, WM_KILLFOCUS);
         return;
     }
     end_composition(shared, id, hwnd);
     commit_number_edit(shared, id);
 }
 
-fn submit(shared: &Rc<Shared>, id: WidgetId) {
-    dispatch_event(shared, Event::Submitted { id });
+fn submit(shared: &Rc<Win32Content>, id: WidgetId) {
+    shared.shell.deliver_now(Event::Submitted { id });
 }
 
 /// Subclass on `TextInput` and `SecureInput` EDITs: Enter emits
 /// `Submitted`. `uidsubclass` is the widget id; `dwrefdata` is a raw
-/// `Rc<Shared>` released on WM_NCDESTROY.
+/// `Rc<Win32Content>` released on WM_NCDESTROY.
 pub(super) unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,

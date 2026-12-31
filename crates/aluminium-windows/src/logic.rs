@@ -673,6 +673,14 @@ pub(crate) fn creation_scale(created_dpi: u32, placed_dpi: u32) -> (u32, Option<
     (placed_dpi, report)
 }
 
+/// Whether text is measured at `dpi` from now on, with a window's content
+/// placed at it: at the first place it has, and when its scale is another than
+/// it was placed at `last`. A window that is only resized does not take the
+/// measuring from the one that had it last.
+pub(crate) fn takes_scale(last: Option<u32>, dpi: u32) -> bool {
+    last != Some(dpi)
+}
+
 /// The top of a window's visible frame after it grew to `height` (its menu
 /// bar attached), given its top before and the work area's `(top,
 /// bottom)`: where it was, unless it was inside the work area and now
@@ -801,6 +809,16 @@ mod tests {
             "stayed: reported"
         );
         assert_eq!(creation_scale(96, 96), (96, None), "1: nothing to report");
+    }
+
+    /// Text is measured at the scale of the window that opened or was rescaled
+    /// last; one that is only resized does not take that over.
+    #[test]
+    fn text_is_measured_at_the_scale_that_changed_last() {
+        use super::takes_scale;
+        assert!(takes_scale(None, 96), "its first place");
+        assert!(takes_scale(Some(96), 144), "another scale");
+        assert!(!takes_scale(Some(96), 96), "resized");
     }
 
     /// A window placed flush with the work area's bottom stays inside it

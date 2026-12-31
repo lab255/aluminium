@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::WidgetId;
 
-use super::state::Shared;
 use super::util::wide;
+use super::Win32Content;
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -41,15 +41,14 @@ fn tool_info(owner: HWND, tool: HWND, text: &mut [u16]) -> TTTOOLINFOW {
 }
 
 /// The window's tooltip control, created on first use.
-fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
+fn tooltip_window(shared: &Rc<Win32Content>, id: WidgetId) -> Option<HWND> {
     let (window, top) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let data = st.windows.get(&w.window.0)?;
-        if !data.tooltip.0.is_null() {
-            return Some(data.tooltip);
+        let w = st.content.widgets.get(&id.0)?;
+        if let Some(&made) = st.content.tooltips.get(&w.window.0) {
+            return Some(made);
         }
-        (w.window, data.hwnd)
+        (w.window, st.shell.windows.get(&w.window.0)?.hwnd)
     };
     // SAFETY: stock comctl32 class (registered by InitCommonControlsEx);
     // owned by the top-level window, so it is destroyed with it.
@@ -65,7 +64,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
             CW_USEDEFAULT,
             Some(top),
             None,
-            Some(shared.hinstance),
+            Some(shared.kit.hinstance),
             None,
         )
     }
@@ -73,6 +72,7 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
     let dpi = shared
         .state
         .borrow()
+        .shell
         .windows
         .get(&window.0)
         .map_or(96, |d| d.dpi);
@@ -85,18 +85,17 @@ fn tooltip_window(shared: &Rc<Shared>, id: WidgetId) -> Option<HWND> {
             Some(LPARAM(crate::logic::to_px(MAX_TIP_WIDTH_PT, dpi) as isize)),
         );
     }
-    if let Some(data) = shared.state.borrow_mut().windows.get_mut(&window.0) {
-        data.tooltip = created;
-    }
+    let mut st = shared.state.borrow_mut();
+    st.content.tooltips.insert(window.0, created);
     Some(created)
 }
 
 /// Apply `Tooltip(text)` to widget `id`: add, update or (for an empty
 /// string) remove its tool.
-pub(super) fn set_tooltip(shared: &Rc<Shared>, id: WidgetId, text: String) {
+pub(super) fn set_tooltip(shared: &Rc<Win32Content>, id: WidgetId, text: String) {
     let (tool, had) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
+        let Some(w) = st.content.widgets.get_mut(&id.0) else {
             return;
         };
         let had = !w.tooltip.is_empty();
@@ -143,10 +142,11 @@ pub(super) fn set_tooltip(shared: &Rc<Shared>, id: WidgetId, text: String) {
 
 /// Remove widget `id`'s tool before its window is destroyed, so the
 /// tooltip control keeps no tool for a dead window.
-pub(super) fn remove_tooltip(shared: &Rc<Shared>, id: WidgetId) {
+pub(super) fn remove_tooltip(shared: &Rc<Win32Content>, id: WidgetId) {
     if shared
         .state
         .borrow()
+        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| !w.tooltip.is_empty())
@@ -157,16 +157,13 @@ pub(super) fn remove_tooltip(shared: &Rc<Shared>, id: WidgetId) {
 
 /// The text the window's tooltip control holds for widget `id`'s tool,
 /// read back from the control (`TTM_GETTEXTW`); `None` without a tool.
-pub(super) fn tooltip_text(shared: &Rc<Shared>, id: WidgetId) -> Option<String> {
+pub(super) fn tooltip_text(shared: &Rc<Win32Content>, id: WidgetId) -> Option<String> {
     let (tip, tool) = {
         let st = shared.state.borrow();
-        let w = st.widgets.get(&id.0)?;
-        let tip = st.windows.get(&w.window.0)?.tooltip;
+        let w = st.content.widgets.get(&id.0)?;
+        let tip = *st.content.tooltips.get(&w.window.0)?;
         (tip, w.hwnd)
     };
-    if tip.0.is_null() {
-        return None;
-    }
     // SAFETY: plain window-manager query.
     let owner = unsafe { GetParent(tool) }.unwrap_or_default();
     let mut buf = vec![0u16; 1024];

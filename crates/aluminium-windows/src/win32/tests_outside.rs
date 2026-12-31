@@ -11,7 +11,7 @@ use super::tests_command_bar::{search_id, W};
 use super::tests_composition::with_input_method;
 use super::tests_refused_changes::{changes, element, pattern, send, send_text};
 use super::tests_set_aside::{covered, covered_app, Order};
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::core::BSTR;
 use windows::Win32::Foundation::HWND;
@@ -192,7 +192,7 @@ fn a_search_from_outside_is_an_edit() {
     let search = search_id(&on.driver);
     let edit = {
         let st = on.driver.session().shared.state.borrow();
-        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
         bar.field(search).unwrap().edit
     };
     changes(&mut on.driver);
@@ -205,10 +205,8 @@ fn a_search_from_outside_is_an_edit() {
     let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(edit)) };
     changes(&mut on.driver);
     service.begin("か").expect("compose");
-    let composing = |d: &Win32TestDriver| {
-        let st = d.session().shared.state.borrow();
-        super::command_bar::composing_field(&st, edit)
-    };
+    let composing =
+        |d: &Win32TestDriver| super::command_bar::composing_field(&d.session().shared, edit);
     super::tests_drawn_menus::until(&mut on.driver, "a composition", composing);
     changes(&mut on.driver);
     send_text(edit, WM_SETTEXT, 0, "spoken");
@@ -298,7 +296,12 @@ fn a_state_from_outside_is_told_once() {
     let group = id(&driver, WidgetKind::RadioGroup, 0);
     let rows = {
         let st = driver.session().shared.state.borrow();
-        st.widgets[&group.0].radio.as_ref().unwrap().buttons.clone()
+        st.content.widgets[&group.0]
+            .radio
+            .as_ref()
+            .unwrap()
+            .buttons
+            .clone()
     };
     let checked = || [0, 1].map(|i| send(rows[i], BM_GETCHECK, 0, 0));
     send(rows[1], BM_SETCHECK, 1, 0);

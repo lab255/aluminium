@@ -29,6 +29,10 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use aluminium_core::fonts::{all_faces, generation, select_face, FontFace, Instances};
 use aluminium_core::protocol::{Figures, FontFamily, FontWeight};
+use aluminium_core::theme::TypeStyle;
+
+use super::kit::Kit;
+
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -432,4 +436,34 @@ pub(super) fn installations_of(data: &[u8]) -> usize {
         .filter_map(Weak::upgrade)
         .filter(|i| *i.data == *data)
         .count()
+}
+
+/// A font, deleted with this, and the app's face it is of.
+pub(super) struct Font {
+    pub(super) font: HFONT,
+    pub(super) _face: Option<Arc<super::fonts::Installed>>,
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        // SAFETY: our own font, selected into no DC any more.
+        unsafe {
+            let _ = DeleteObject(self.font.into());
+        }
+    }
+}
+
+/// `style` at `dpi`, in the app's registered font when it names one.
+pub(super) fn make_font(kit: &Kit, style: &TypeStyle, dpi: u32) -> Font {
+    let (weight, size) = (style.weight.0, style.size);
+    match resolve(style.family, weight, style.figures) {
+        Some(app) => Font {
+            font: super::text::create_font(&app.face, size, app.weight, dpi),
+            _face: Some(app.installed),
+        },
+        None => Font {
+            font: super::text::create_font(&kit.face, size, weight, dpi),
+            _face: None,
+        },
+    }
 }

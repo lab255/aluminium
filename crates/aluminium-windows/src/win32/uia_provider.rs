@@ -31,6 +31,13 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole, Event, WidgetId};
+
+use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
+use super::ui_thread::{on_ui, session_ref, SessionRef};
+use super::util::{key, text_variant};
+use super::window::set_value_message;
+use super::Win32Content;
+
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
@@ -51,18 +58,13 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
-use super::state::Shared;
-use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::util::key;
-
 /// The heading provider. It holds plain data; each call reads the widget
 /// on the UI thread (`ui_thread.rs`), whichever thread COM calls it on.
 #[implement(IRawElementProviderSimple, IInvokeProvider, Agile = false)]
 struct HeadingProvider {
     /// The heading's window.
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
     /// What the window is: a heading, or a web view's host.
     role: Role,
 }
@@ -83,7 +85,7 @@ impl HeadingProvider {
     /// widget.
     fn with_widget<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&Shared, WidgetId) -> T + Send + 'static,
+        f: impl FnOnce(&Win32Content, WidgetId) -> T + Send + 'static,
     ) -> Result<Option<T>> {
         let hwnd = self.hwnd;
         on_ui(self.session, self.hwnd(), move |shared| {
@@ -91,6 +93,7 @@ impl HeadingProvider {
                 .state
                 .try_borrow()
                 .ok()?
+                .content
                 .widget_ids
                 .get(&key(HWND(hwnd as *mut _)))
                 .copied()?;
@@ -120,16 +123,8 @@ impl From<Value> for VARIANT {
             Value::Empty => VARIANT::default(),
             Value::Int(v) => VARIANT::from(v),
             Value::Bool(v) => VARIANT::from(v),
-            Value::Text(v) => text(&v),
+            Value::Text(v) => text_variant(&v),
         }
-    }
-}
-
-pub(super) fn text(s: &str) -> VARIANT {
-    if s.is_empty() {
-        VARIANT::default()
-    } else {
-        VARIANT::from(BSTR::from(s))
     }
 }
 
@@ -144,6 +139,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                 shared
                     .state
                     .borrow()
+                    .content
                     .widgets
                     .get(&id.0)
                     .is_some_and(|w| w.clickable)
@@ -161,7 +157,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
         let role = self.role;
         let value = self.with_widget(move |shared, id| {
             let st = shared.state.borrow();
-            let Some(w) = st.widgets.get(&id.0) else {
+            let Some(w) = st.content.widgets.get(&id.0) else {
                 return Value::Empty;
             };
             match property {
@@ -203,7 +199,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
         unsafe {
             PostMessageW(
                 Some(self.hwnd()),
-                super::surface_acc::invoke_message(),
+                super::window::invoke_message(),
                 WPARAM(0),
                 LPARAM(0),
             )
@@ -220,7 +216,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
 )]
 struct RangeProvider {
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
 }
 
 /// What a range provider reports, read from the widget.
@@ -263,10 +259,10 @@ impl RangeProvider {
 }
 
 /// Range widget `hwnd`'s state (on the UI thread).
-fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
+fn range_state(shared: &Win32Content, hwnd: HWND) -> Option<RangeState> {
     let st = shared.state.try_borrow().ok()?;
-    let id = *st.widget_ids.get(&key(hwnd))?;
-    let w = st.widgets.get(&id.0)?;
+    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    let w = st.content.widgets.get(&id.0)?;
     let themed = &w.a11y.themed;
     let (min, max) = themed.limits()?;
     Some(RangeState {
@@ -288,57 +284,42 @@ fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
     })
 }
 
-/// The message a range provider posts to its slider's window to set its
-/// value (`WPARAM`: the value's `f64` bits).
-pub(super) fn set_value_message() -> u32 {
-    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *ID.get_or_init(|| {
-        // SAFETY: a static NUL-terminated name.
-        let id = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!(
-                "Aluminium.RangeSetValue"
-            ))
-        };
-        if id == 0 {
-            windows::Win32::UI::WindowsAndMessaging::WM_NULL
-        } else {
-            id
-        }
-    })
-}
-
 /// Set the value of range surface `hwnd` as an assistive client asks: an
 /// `AccessibilityRange`'s goes to the core as it is; a themed slider's,
 /// which has none, as a press on its track.
-pub(super) fn set_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
+pub(super) fn set_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     let adjustable = {
         let st = shared.state.borrow();
-        let id = st.widget_ids.get(&key(hwnd)).copied();
+        let id = st.content.widget_ids.get(&key(hwnd)).copied();
         id.filter(|id| {
-            st.widgets.get(&id.0).is_some_and(|w| {
+            st.content.widgets.get(&id.0).is_some_and(|w| {
                 let themed = &w.a11y.themed;
                 themed.adjustable.is_some() && themed.enabled && range_role(w.a11y.role).is_some()
             })
         })
     };
     match adjustable {
-        Some(id) => {
-            super::dispatch::dispatch_event(shared, Event::AccessibilityAdjusted { id, value })
-        }
+        Some(id) => shared
+            .shell
+            .deliver_now(Event::AccessibilityAdjusted { id, value }),
         None => press_value(shared, hwnd, value),
     }
 }
 
 /// Widget `id`'s `AccessibilityRange` was `was`: tell whoever listens what
 /// its value is now.
-pub(super) fn range_changed(shared: &Rc<Shared>, id: WidgetId, was: Option<&AccessibilityRange>) {
+pub(super) fn range_changed(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    was: Option<&AccessibilityRange>,
+) {
     // SAFETY: plain query.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
     let (hwnd, now) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         (w.hwnd, w.a11y.themed.adjustable.clone())
@@ -362,7 +343,7 @@ pub(super) fn range_changed(shared: &Rc<Shared>, id: WidgetId, was: Option<&Acce
         );
     }
     if was.words() != now.words() {
-        let words = |range: &AccessibilityRange| text(range.words().unwrap_or_default());
+        let words = |range: &AccessibilityRange| text_variant(range.words().unwrap_or_default());
         raise(UIA_ValueValuePropertyId, words(was), words(&now));
     }
 }
@@ -371,16 +352,16 @@ pub(super) fn range_changed(shared: &Rc<Shared>, id: WidgetId, was: Option<&Acce
 /// on its track: the thumb's centre travels from half the thumb's width
 /// to the width minus that (the core's slider), so the press lands where
 /// the core maps it back to `value`. One `ValueChanged`, as a click.
-pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
+pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     use aluminium_core::protocol::{
         Event, NativeParent, PointerButton, PointerEvent, PointerPhase, WidgetKind,
     };
     let target = {
         let st = shared.state.borrow();
-        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+        let Some(id) = st.content.widget_ids.get(&key(hwnd)).copied() else {
             return;
         };
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         let Some((min, max)) = w.a11y.themed.limits() else {
@@ -393,7 +374,7 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
         let parts: Vec<f32> =
             super::order::document_children(&st, NativeParent::SurfaceContent(id))
                 .into_iter()
-                .filter_map(|c| st.widgets.get(&c.0))
+                .filter_map(|c| st.content.widgets.get(&c.0))
                 .filter(|c| c.kind == WidgetKind::Surface)
                 .map(|c| c.frame.width)
                 .collect();
@@ -403,7 +384,7 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
         (id, x, w.frame.height / 2.0)
     };
     let (id, x, y) = target;
-    let began = super::set_aside::Began::now(shared);
+    let began = super::modals::Began::now(shared);
     for phase in [PointerPhase::Down, PointerPhase::Up] {
         // The app may have opened a dialog at the first: the press ends as
         // one that is taken away.
@@ -414,7 +395,7 @@ pub(super) fn press_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) {
         let mut event = PointerEvent::new(id, phase, x, y);
         event.button = Some(PointerButton::Primary);
         event.click_count = 1;
-        super::dispatch::dispatch_event(shared, Event::Pointer(event));
+        shared.shell.deliver_now(Event::Pointer(event));
     }
 }
 
@@ -432,11 +413,12 @@ fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
 
 /// Whether `hwnd` is a themed range control's surface, served by a range
 /// provider.
-pub(super) fn is_range(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn is_range(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.widget_ids
+    st.content
+        .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .is_some_and(|w| {
             w.kind == aluminium_core::protocol::WidgetKind::Surface
                 && w.a11y.themed.limits().is_some()
@@ -476,9 +458,9 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
                 }
                 .0,
             ),
-            p if p == UIA_NamePropertyId => text(&r.label),
-            p if p == UIA_HelpTextPropertyId => text(&r.help),
-            p if p == UIA_AutomationIdPropertyId => text(&r.identifier),
+            p if p == UIA_NamePropertyId => text_variant(&r.label),
+            p if p == UIA_HelpTextPropertyId => text_variant(&r.help),
+            p if p == UIA_AutomationIdPropertyId => text_variant(&r.identifier),
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(r.enabled),
             // Whether it has the focus is the host provider's to say.
             p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(r.focusable),
@@ -578,7 +560,7 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
 /// window: its provider for UIA's root-object request, `None` for any
 /// other object.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -589,7 +571,7 @@ pub(super) fn get_object(
 /// Answer `WM_GETOBJECT` for a web view's host window: a provider with
 /// the Document control type for UIA's root-object request.
 pub(super) fn get_web_area_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -598,7 +580,7 @@ pub(super) fn get_web_area_object(
 }
 
 fn root_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -617,7 +599,11 @@ fn root_object(
 /// (`ui_thread.rs`): in a single-threaded apartment COM brings it there
 /// (`ProviderOptions_UseComThreading`), in the multithreaded one it is
 /// sent there.
-pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND, role: Role) -> IRawElementProviderSimple {
+pub(super) fn provider(
+    shared: &Rc<Win32Content>,
+    hwnd: HWND,
+    role: Role,
+) -> IRawElementProviderSimple {
     if role == Role::Heading && is_range(shared, hwnd) {
         RangeProvider {
             hwnd: hwnd.0 as isize,
@@ -635,20 +621,11 @@ pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND, role: Role) -> IRawEleme
 }
 
 /// `SetValue` on range surface `hwnd`'s provider, for the test driver.
-pub(super) fn set_range_value(shared: &Rc<Shared>, hwnd: HWND, value: f64) -> Result<()> {
+pub(super) fn set_range_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) -> Result<()> {
     if !is_range(shared, hwnd) {
         return Err(gone());
     }
     let range: IRangeValueProvider = provider(shared, hwnd, Role::Heading).cast()?;
     // SAFETY: a call on a provider of this thread.
     unsafe { range.SetValue(value) }
-}
-
-/// Release what UIA holds for `hwnd`'s provider; call as the window is
-/// destroyed.
-pub(super) fn disconnect(hwnd: HWND) {
-    // SAFETY: the documented release, with no provider.
-    unsafe {
-        UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
-    }
 }

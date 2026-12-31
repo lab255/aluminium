@@ -606,7 +606,7 @@ fn a_choice_from_a_removed_status_items_menu_runs_nothing() {
     let (seen, probe, id) = (removed.clone(), UiProbe::new(&driver), only_item(&driver));
     super::driver::before_next_menu_answer(move || {
         // As `SetStatusItem` with no item does when its batch applies.
-        let _ = probe.ask(move |s| super::tray::set_status_item(s, id, None));
+        let _ = probe.ask(move |s| super::tray::set_status_item(&s.shell.shared, id, None));
         let gone = probe.wait(|s| super::tray::ids(s).is_empty());
         let closed = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
