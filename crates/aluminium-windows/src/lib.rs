@@ -55,7 +55,15 @@
 //!   control themes and dark `WM_CTLCOLOR*` brushes; `Glass` windows get
 //!   Mica on Windows 11.
 //! * Every widget is annotated for UI Automation (name, help, role, test
-//!   identifier) through `IAccPropServices`.
+//!   identifier) through `IAccPropServices`. Windows drops every annotation
+//!   of a process whose first one comes after its first WebView2. The backend
+//!   takes care of that for its own web views. A program that makes a WebView2
+//!   itself **before** it starts Aluminium has to set one annotation first
+//!   (`IAccPropServices::SetHwndPropStr` on any window of its own, which may
+//!   be destroyed at once), or make its web view after Aluminium has shown a
+//!   window. Otherwise assistive technology reads its Aluminium windows
+//!   without the names, roles and states that the app gives; the backend says
+//!   so on stderr, and nothing can bring them back in that process.
 //! * File dialogs are the shell's `IFileOpenDialog` / `IFileSaveDialog`,
 //!   shown modally from the message loop.
 //!
@@ -84,6 +92,8 @@ mod command_bar_logic;
 mod date_patterns;
 #[cfg(any(target_os = "windows", test))]
 mod drawn_menu_logic;
+#[cfg(test)]
+mod line_guard;
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
@@ -108,6 +118,11 @@ pub use win32::driver_kinds::StatusItemReadback;
 pub use win32::driver_toolbar::{ToolbarFocus, ToolbarItemReadback};
 #[cfg(target_os = "windows")]
 pub use win32::log_view::LogStats;
+/// For a backend that puts its own content in this one's windows; not for
+/// apps.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use win32::{line, run_with};
 
 use aluminium_core::{AluError, Backend, UiCore};
 

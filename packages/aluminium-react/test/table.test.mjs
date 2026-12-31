@@ -397,6 +397,36 @@ test('4: nothing is held after 250 pages have scrolled by, nor when the table go
   assert.ok(Object.values(held).every((n) => n === 0), JSON.stringify(held));
 });
 
+// ---------------------------------------------------------------------------
+// The rows of a `RowStore`.
+
+// The app's functions are the same at each render: with new ones, as when they are
+// written in place, every row is made again anyway, and this would show nothing.
+const ofStore = (props, more = '') => at({ items: 'store', ...props }, `&store=${encodeURIComponent(JSON.stringify(FOUR))}${more}`);
+for (const strict of ['', '&strict']) {
+  test(`a row of a RowStore goes on following the signal that \`disabled\` reads once the parent has rendered${strict}`, async () => {
+    const s = await ofStore({ columns: ['name'], disabled: 'signal', defaultSelection: 2 }, strict);
+    const disabled = () => FOUR.filter((_, i) => !table(s).rows[i].enabled).map((it) => it.id);
+    for (const [id, selected] of [[3, [1]], [2, []], [null, []]]) {
+      await s.app('again');
+      await s.app('lock', id);
+      assert.deepEqual([disabled(), table(s).selected], [id === null ? [] : [id], selected], `row ${id}`);
+    }
+    await sound(s);
+  });
+
+  test(`so do the text and the view of its cells${strict}`, async () => {
+    const s = await ofStore({ columns: ['follows', 'n'] }, strict);
+    for (const word of ['x', 'y']) {
+      await s.app('again');
+      await s.app('word', word);
+      assert.equal(names(s), FOUR.map((it) => `${it.name} ${word}`).join(''));
+      assert.deepEqual(texts(s).filter((t) => / is /.test(t)).sort(), FOUR.map((it) => `${it.name} is ${word}`).sort());
+    }
+    await sound(s);
+  });
+}
+
 const TURNS = {
   'an item changes, with its text': { items: renamed(FOUR, 2, 'x') },
   'the columns change places': { columns: ['count', 'name', 'n'] },

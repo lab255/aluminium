@@ -1,9 +1,9 @@
-// @aluminium/bun/dev: replace an app's own code while it runs
+// @able.online/aluminium-bun/dev: replace an app's own code while it runs
 // (docs/TYPESCRIPT.md, "Dev mode"). A module of its own: a package that
 // leaves this file out has no dev mode.
 //
-//   import { run } from '@aluminium/bun';
-//   import { devMode } from '@aluminium/bun/dev';
+//   import { run } from '@able.online/aluminium-bun';
+//   import { devMode } from '@able.online/aluminium-bun/dev';
 //   const dev = devMode();
 //   process.exitCode = await run('app.ts', { dev });
 //
@@ -11,10 +11,10 @@
 // worker, given `dev.handle`, that calls `devClient(handle)`.
 
 import { capi } from './ffi.js';
+import { devShared } from './host.js';
 
-// The code the hosts share, from the `aluminium` package: installed, or the
-// sibling directory in the repository.
-const shared = await import('aluminium/host/dev-mode.js').catch(() => import('../aluminium-ts/host/dev-mode.js'));
+// The code the hosts share, from the `@able.online/aluminium` package.
+const shared = await devShared();
 
 /** How often a client looks for answers, in milliseconds. */
 const LOOK_MS = 4;

@@ -3,7 +3,7 @@
 import { createElement as h, useState } from 'react';
 import { __coverage, signal, ui } from 'aluminium';
 import { schema } from 'aluminium/schema.js';
-import * as kit from '@aluminium/react';
+import * as kit from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const { flushSync, run, Text, VStack } = kit;

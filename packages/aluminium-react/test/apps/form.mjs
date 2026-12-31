@@ -1,7 +1,7 @@
 // The form: four controls, each once taking what the user does, once refusing it,
 // once changing it, once controlled with no handler, and once left to itself.
 import { createElement as h, StrictMode, useState } from 'react';
-import * as ui from '@aluminium/react';
+import * as ui from '@able.online/aluminium-react';
 import { offer } from './tools.mjs';
 
 const CONTROLS = {

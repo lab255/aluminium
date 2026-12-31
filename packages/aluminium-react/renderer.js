@@ -3,7 +3,7 @@
 // - React alone matches. An `Instance` is a record in JavaScript until what it
 //   is in is placed under a node that is there. Then its nodes are made detached
 //   and attached last. A render that React throws away sends nothing.
-// - Props are checked while React renders, by the `aluminium` package. Which are
+// - Props are checked while React renders, by the `@able.online/aluminium` package. Which are
 //   handlers, which are two-way, what they are on the wire and what a slot takes
 //   is known there alone (`__renderer` in its index.js).
 // - A commit queues ops; they go in one batch at the end of the turn. An op
@@ -14,7 +14,7 @@
 import * as React from 'react';
 import Reconciler from 'react-reconciler';
 import { ConcurrentRoot, DefaultEventPriority, DiscreteEventPriority, NoEventPriority } from 'react-reconciler/constants.js';
-import * as aluminium from 'aluminium';
+import * as aluminium from '@able.online/aluminium';
 
 const seam = aluminium.__renderer;
 
@@ -93,7 +93,7 @@ const checked = new WeakMap();
 function componentOf(kind, props) {
   const known = checked.get(props);
   if (known?.kind === kind) return known;
-  if (!(kind in aluminium.ui)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @aluminium/react`);
+  if (!(kind in aluminium.ui)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @able.online/aluminium-react`);
   const { reported } = seam.events(kind);
   const given = {};
   const first = new Map();
@@ -714,7 +714,7 @@ let ordinary = DiscreteEventPriority;
 export const renderAsReactDoes = () => void (ordinary = DefaultEventPriority);
 
 export const hostConfig = {
-  rendererPackageName: '@aluminium/react',
+  rendererPackageName: '@able.online/aluminium-react',
   rendererVersion: '0.1.0',
   extraDevToolsConfig: null,
   isPrimaryRenderer: true,

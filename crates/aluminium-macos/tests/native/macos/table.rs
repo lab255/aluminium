@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::components::content::{
-    Activation, BuildRows, Cell, List, ListRow, ListStyle, SortOrder, Table, TableColumn,
+    Activation, BuildRows, Cell, List, ListRow, ListStyle, RowStore, SortOrder, Table, TableColumn,
     TableColumnWidth, TableLayout,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -82,6 +82,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "table::a_hosted_field_keeps_text_focus_and_marked_text_out_of_view",
         a_hosted_field_keeps_text_focus_and_marked_text_out_of_view,
+    ),
+    (
+        "table::a_hosted_field_stays_when_its_rows_text_changes",
+        a_hosted_field_stays_when_its_rows_text_changes,
     ),
     (
         "table::a_hosted_slider_mid_drag_holds_its_row",
@@ -852,6 +856,53 @@ fn a_hosted_field_keeps_text_focus_and_marked_text_out_of_view() {
     assert_eq!(d.marked_text(field), None);
     assert_eq!(text(&d).as_deref(), Some("仮名"));
     assert!(focused(&d));
+}
+
+/// A row whose text changes keeps the field in it, the same native view with
+/// what was typed there, in its place, and it takes the keyboard again.
+fn a_hosted_field_stays_when_its_rows_text_changes() {
+    let store = RowStore::new((0..20u32).map(|i| (i, 0u32)).collect());
+    let rows = store.clone();
+    let mut d = driver(
+        App::new().window(
+            Window::new("Notes", move || {
+                Table::from_store(&rows, |r: &(u32, u32)| r.0)
+                    .label("Notes")
+                    .column(TableColumn::new("name", "Name", |r: &(u32, u32)| {
+                        Cell::text(format!("Machine {} {}", r.0, r.1))
+                    }))
+                    .column(TableColumn::new("note", "Note", |_: &(u32, u32)| {
+                        Cell::view(TextInput::new)
+                    }))
+                    .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let table = table_view(&d, table_of(&d));
+    make_key(&mut d, W);
+    let field = nth(&d, WidgetKind::TextInput, 2);
+    d.perform(field, NativeAction::Focus);
+    d.perform(field, NativeAction::SetText("half a wo".into()));
+    let other = nth(&d, WidgetKind::TextInput, 4);
+    d.perform(other, NativeAction::Focus);
+    d.pump(SETTLE);
+    let view = d.view(field).unwrap();
+    let place = view.convertRect_toView(view.bounds(), Some(&table));
+    for n in 1..4 {
+        store.update(2, |r| r.1 = n);
+        d.pump(SETTLE);
+        assert_eq!(nth(&d, WidgetKind::TextInput, 2), field, "another field");
+        assert!(d.view(field).unwrap() == view, "another native view");
+        let text = d.snapshot(field).and_then(|s| s.text);
+        assert_eq!(text.as_deref(), Some("half a wo"));
+        assert!(shown_in_clip(&view, &table) && view.window().is_some());
+        let now = view.convertRect_toView(view.bounds(), Some(&table));
+        assert_eq!(now, place, "the field moved");
+    }
+    d.perform(field, NativeAction::Focus);
+    d.pump(SETTLE);
+    assert!(d.snapshot(field).is_some_and(|s| s.focused));
 }
 
 /// Where `slider` is, a fraction of its width along, in the root's top-left

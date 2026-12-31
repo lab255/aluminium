@@ -1,9 +1,9 @@
-// @aluminium/node/dev: replace an app's own code while it runs
+// @able.online/aluminium-node/dev: replace an app's own code while it runs
 // (docs/TYPESCRIPT.md, "Dev mode"). A module of its own: a package that
 // leaves this file out has no dev mode.
 //
-//   import { run } from '@aluminium/node';
-//   import { devMode } from '@aluminium/node/dev';
+//   import { run } from '@able.online/aluminium-node';
+//   import { devMode } from '@able.online/aluminium-node/dev';
 //   const dev = devMode();
 //   process.exitCode = await run('app.ts', { dev });
 //
@@ -11,10 +11,10 @@
 // worker, given `dev.handle`, that calls `devClient(handle)`.
 
 import { loadNative } from './native.js';
+import { devShared } from './host.js';
 
-// The code the hosts share, from the `aluminium` package: installed, or the
-// sibling directory in the repository.
-const shared = await import('aluminium/host/dev-mode.js').catch(() => import('../aluminium-ts/host/dev-mode.js'));
+// The code the hosts share, from the `@able.online/aluminium` package.
+const shared = await devShared();
 
 const native = {
   create(options) {

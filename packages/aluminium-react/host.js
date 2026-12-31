@@ -1,6 +1,6 @@
 // A component of the catalogue: ui.js has one line for each kind.
 import { createContext, createElement, use } from 'react';
-import { __renderer as seam } from 'aluminium';
+import { __renderer as seam } from '@able.online/aluminium';
 import { SLOT, THEME } from './renderer.js';
 
 /** The theme of a `ThemeScope` for the components directly in it, or null. */

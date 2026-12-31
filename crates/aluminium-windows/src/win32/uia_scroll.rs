@@ -16,6 +16,13 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
+
+use super::frames::{scroll_to, snapshot_scroll};
+use super::ui_thread::{on_ui, session_ref, SessionRef};
+use super::uia_provider::gone;
+use super::util::{key, text_variant as text};
+use super::Win32Content;
+
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BOOL};
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
@@ -26,22 +33,16 @@ use windows::Win32::UI::Accessibility::{
     ScrollAmount_LargeIncrement, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
     ScrollAmount_SmallIncrement, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
     UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_INVALIDOPERATION,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED,
+    UIA_E_INVALIDOPERATION, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
-
-use super::frames::{scroll_to, snapshot_scroll};
-use super::state::Shared;
-use super::ui_thread::{on_ui, session_ref, SessionRef};
-use super::uia_provider::{gone, text};
-use super::util::key;
 
 /// An overlay scroll view's provider. It holds plain data; each call reads
 /// the view on the UI thread (`ui_thread.rs`).
 #[implement(IRawElementProviderSimple, IScrollProvider, Agile = false)]
 struct ScrollProvider {
     hwnd: isize,
-    session: SessionRef,
+    session: SessionRef<Win32Content>,
 }
 
 /// A scroll view's state as UIA reports it.
@@ -100,7 +101,7 @@ impl Position {
     }
 }
 
-fn position(shared: &Rc<Shared>, id: WidgetId) -> Option<Position> {
+fn position(shared: &Rc<Win32Content>, id: WidgetId) -> Option<Position> {
     let (offset, line, page, max) = snapshot_scroll(shared, id)?;
     Some(Position {
         offset,
@@ -111,10 +112,10 @@ fn position(shared: &Rc<Shared>, id: WidgetId) -> Option<Position> {
 }
 
 /// The scroll view behind `hwnd`, if it is one.
-fn scroll_id(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
+fn scroll_id(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
     let st = shared.state.try_borrow().ok()?;
-    let id = *st.widget_ids.get(&key(hwnd))?;
-    (st.widgets.get(&id.0)?.kind == WidgetKind::Scroll).then_some(id)
+    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    (st.content.widgets.get(&id.0)?.kind == WidgetKind::Scroll).then_some(id)
 }
 
 impl ScrollProvider {
@@ -126,7 +127,7 @@ impl ScrollProvider {
     /// session is gone, or the view is not a scroll view now.
     fn with_view<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&Rc<Shared>, WidgetId) -> Option<T> + Send + 'static,
+        f: impl FnOnce(&Rc<Win32Content>, WidgetId) -> Option<T> + Send + 'static,
     ) -> Result<T> {
         let hwnd = self.hwnd;
         on_ui(self.session, self.hwnd(), move |shared| {
@@ -143,10 +144,18 @@ impl ScrollProvider {
 
     /// Scroll to `to` (pixels) on the UI thread.
     fn scroll_to(&self, to: i32) -> Result<()> {
-        self.with_view(move |shared, id| {
-            scroll_to(shared, id, to);
-            Some(())
-        })
+        let done = self.with_view(move |shared, id| {
+            // Behind a dialog nothing scrolls.
+            let reached = !super::overlay_scroll::covered(shared, id);
+            if reached {
+                scroll_to(shared, id, to);
+            }
+            Some(reached)
+        })?;
+        match done {
+            true => Ok(()),
+            false => Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into()),
+        }
     }
 }
 
@@ -166,7 +175,7 @@ impl IRawElementProviderSimple_Impl for ScrollProvider_Impl {
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         let (label, identifier) = self.with_view(|shared, id| {
             let st = shared.state.try_borrow().ok()?;
-            let w = st.widgets.get(&id.0)?;
+            let w = st.content.widgets.get(&id.0)?;
             Some((w.a11y.label.clone(), w.a11y.identifier.clone()))
         })?;
         Ok(match property {
@@ -241,18 +250,19 @@ impl IScrollProvider_Impl for ScrollProvider_Impl {
 
 /// Whether `hwnd` is a scroll view with overlay bars, served by this
 /// provider (a classic one has Windows' own).
-pub(super) fn is_overlay_scroll(shared: &Shared, hwnd: HWND) -> bool {
+pub(super) fn is_overlay_scroll(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.widget_ids
+    st.content
+        .widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.widgets.get(&id.0))
+        .and_then(|id| st.content.widgets.get(&id.0))
         .is_some_and(|w| w.kind == WidgetKind::Scroll && !w.classic_bars)
 }
 
 /// Answer `WM_GETOBJECT` for an overlay scroll view: its provider for
 /// UIA's root-object request, `None` for any other object.
 pub(super) fn get_object(
-    shared: &Rc<Shared>,
+    shared: &Rc<Win32Content>,
     hwnd: HWND,
     wparam: WPARAM,
     lparam: LPARAM,

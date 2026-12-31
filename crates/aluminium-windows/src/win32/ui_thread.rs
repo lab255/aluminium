@@ -22,11 +22,15 @@
 //! delivery. A message's arguments are never taken for a pointer: anybody
 //! may send it.
 
+use std::any::Any;
 use std::cell::RefCell;
+use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use super::state::Shared;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -35,49 +39,64 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SMTO_NORMAL, WM_NULL,
 };
 
-use super::state::Shared;
-
 /// How long a call from another thread waits for the UI thread.
 pub(super) const UI_THREAD_WAIT: Duration = Duration::from_secs(5);
 
 /// A session, as a value any thread may hold: its UI thread and its
 /// number there.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct SessionRef {
+/// `S`: what of the session the objects work with, the shell's `Shared` or
+/// the content.
+pub(super) struct SessionRef<S = Shared> {
     token: u64,
+    of: PhantomData<fn() -> S>,
 }
+
+impl<S> Clone for SessionRef<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for SessionRef<S> {}
 
 thread_local! {
     /// The sessions of this thread that accessibility objects refer to.
-    static SESSIONS: RefCell<Vec<(u64, Weak<Shared>)>> = const { RefCell::new(Vec::new()) };
+    static SESSIONS: RefCell<Vec<(u64, Weak<dyn Any>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// `shared` as a [`SessionRef`] (on the UI thread).
-pub(super) fn session_ref(shared: &Rc<Shared>) -> SessionRef {
+pub(super) fn session_ref<S: 'static>(shared: &Rc<S>) -> SessionRef<S> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     SESSIONS.with(|sessions| {
         let mut sessions = sessions.borrow_mut();
         sessions.retain(|(_, s)| s.strong_count() > 0);
         if let Some((token, _)) = sessions
             .iter()
-            .find(|(_, s)| std::ptr::eq(s.as_ptr(), Rc::as_ptr(shared)))
+            .find(|(_, s)| std::ptr::addr_eq(s.as_ptr(), Rc::as_ptr(shared)))
         {
-            return SessionRef { token: *token };
+            return SessionRef {
+                token: *token,
+                of: PhantomData,
+            };
         }
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        sessions.push((token, Rc::downgrade(shared)));
-        SessionRef { token }
+        let session: Rc<dyn Any> = shared.clone();
+        sessions.push((token, Rc::downgrade(&session)));
+        SessionRef {
+            token,
+            of: PhantomData,
+        }
     })
 }
 
 /// The session `session` refers to, on its UI thread.
-fn session(session: SessionRef) -> Option<Rc<Shared>> {
+fn session<S: 'static>(session: SessionRef<S>) -> Option<Rc<S>> {
     SESSIONS.with(|sessions| {
         sessions
             .borrow()
             .iter()
             .find(|(token, _)| *token == session.token)
-            .and_then(|(_, s)| s.upgrade())
+            .and_then(|(_, s)| s.upgrade()?.downcast().ok())
     })
 }
 
@@ -258,10 +277,10 @@ pub(super) fn run(window: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 /// Run `work` with `session`'s state on the thread of `hwnd` (one of the
 /// session's windows); `None` if the window, the session or the thread
 /// is not there for it.
-pub(super) fn on_ui<T: Send + 'static>(
-    session_ref: SessionRef,
+pub(super) fn on_ui<S: 'static, T: Send + 'static>(
+    session_ref: SessionRef<S>,
     hwnd: HWND,
-    work: impl FnOnce(&Rc<Shared>) -> T + Send + 'static,
+    work: impl FnOnce(&Rc<S>) -> T + Send + 'static,
 ) -> Option<T> {
     // SAFETY: plain queries; a stale handle gives thread 0.
     let (owner, current) = unsafe { (GetWindowThreadProcessId(hwnd, None), GetCurrentThreadId()) };

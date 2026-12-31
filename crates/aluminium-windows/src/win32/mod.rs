@@ -20,18 +20,22 @@
 //! * `frames` — frames and scrolling.
 //! * `behind` — what lies behind a child window, so it can paint it.
 //! * `images` — WIC decoding for `Image`.
+//! * `buffer` — painting into a bitmap first.
 //! * `text` — fonts and the text measurer.
 //! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
+//! * `set_aside` — what is behind a modal surface: its focus, and what may
+//!   change it.
 //! * `pointer` — click, hover and focus on surfaces, pointer events with
 //!   capture, pass-through hit testing and cursors.
 //! * `dialogs` — open and save dialogs; `alerts` — task-dialog alerts.
 //! * `menus` — the menu bar, menu shortcuts and context menus.
 //! * `lifecycle` — the waker, logoff and shutdown, the broadcast window.
 //! * `environment` — motion, contrast, accent and text-size settings.
-//! * `appearance` — light/dark, high contrast, system colours, Mica.
+//! * `appearance` — light/dark and high contrast of a window, Mica;
+//!   `palette` — the colours of each.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
 //! * `util` — unit and string conversions.
@@ -46,17 +50,23 @@
 
 mod a11y;
 mod alerts;
+mod annotate;
 mod appearance;
 mod appliance;
+mod batch;
 mod behind;
+mod buffer;
 mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
+mod clipboard;
 mod clipping;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
+mod content;
+mod context_request;
 mod cues;
 mod dialogs;
 mod dispatch;
@@ -74,6 +84,7 @@ mod driver_fiber;
 mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
+mod driver_widgets;
 mod environment;
 mod field_frame;
 mod focus;
@@ -82,16 +93,22 @@ mod frames;
 mod images;
 mod input_method;
 mod keyboard;
+mod kit;
 mod label_paint;
 mod lifecycle;
+#[doc(hidden)]
+pub mod line;
 mod list_focus;
 mod locale;
 pub(crate) mod log_view;
 mod menus;
 mod metrics;
+mod modals;
 mod notices;
+mod offer;
 mod order;
 mod overlay_scroll;
+mod palette;
 mod placeholder;
 mod pointer;
 mod procs;
@@ -99,6 +116,7 @@ mod radio_paint;
 mod ring_window;
 mod selected_state;
 mod services;
+mod set_aside;
 mod spin;
 mod state;
 mod subclass;
@@ -113,6 +131,8 @@ mod tests_alert_behavior;
 mod tests_alert_suppression;
 #[cfg(test)]
 mod tests_alerts;
+#[cfg(test)]
+mod tests_annotations;
 #[cfg(test)]
 mod tests_announcements;
 #[cfg(test)]
@@ -160,11 +180,17 @@ mod tests_leaving;
 #[cfg(test)]
 mod tests_lifecycle;
 #[cfg(test)]
+mod tests_line;
+#[cfg(test)]
 mod tests_list_focus;
 #[cfg(test)]
 mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
+#[cfg(test)]
+mod tests_midway;
+#[cfg(test)]
+mod tests_midway_more;
 #[cfg(test)]
 mod tests_pointer_cover;
 #[cfg(test)]
@@ -172,7 +198,11 @@ mod tests_polish;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
+mod tests_refused_changes;
+#[cfg(test)]
 mod tests_ring;
+#[cfg(test)]
+mod tests_set_aside;
 #[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
@@ -188,6 +218,8 @@ mod tests_web_view;
 #[cfg(test)]
 mod tests_web_view_failures;
 #[cfg(test)]
+mod tests_web_view_focus;
+#[cfg(test)]
 mod tests_window_controls;
 mod text;
 mod tooltip;
@@ -200,7 +232,12 @@ mod uia_provider;
 mod uia_scroll;
 mod util;
 mod web_view;
+mod widget_focus;
+mod widget_keys;
+mod widget_look;
+mod widget_procs;
 mod widgets;
+mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -208,33 +245,30 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Capabilities, Event, WindowId};
-use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
-use metrics::Win32Metrics;
+use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
-use comctl::VisualStyles;
-use dispatch::{apply_batch, pump, Dispatching};
-use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
-use state::{Shared, State};
-use text::{ui_font_face, Win32Measurer};
-use util::colorref;
 
+use batch::apply_batch;
+use comctl::VisualStyles;
+use content::Win32Content;
+use dispatch::{pump, Dispatching};
+use line::{Content, Measuring, Shell};
+use procs::{take_panic, window_proc};
+use state::{Shared, State};
+use text::ui_font_face;
+use window::register_class;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{
-    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
-};
-use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ,
-};
+use windows::Win32::Foundation::{HINSTANCE, HWND};
+use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
-    LoadCursorW, PostQuitMessage, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE,
-    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SYSCHAR, WM_USER, WNDCLASSW,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PostQuitMessage,
+    TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -281,14 +315,22 @@ pub(super) const DEFAULT_WHEEL_LINES: u32 = 3;
 
 /// Drive `core` with the Win32 event loop until the core sends `Quit`.
 pub fn run(core: UiCore) -> Result<(), AluError> {
-    Session::start(core, true, false, false)?.run_loop()
+    run_with(core, Win32Content::start)
 }
 
-/// What this backend supports beyond the base protocol, on this system:
-/// the declared set ([`crate::capabilities::declared`]) with the two that
-/// depend on the executable's manifest probed, and whether the system has
-/// the WebView2 runtime.
-fn capabilities() -> Capabilities {
+/// [`run`], the content of the windows being what `start` makes. For a
+/// backend that puts its own content in this one's windows, not for apps.
+#[doc(hidden)]
+pub fn run_with(
+    core: UiCore,
+    start: impl FnOnce(Shell, Measuring) -> Result<Rc<dyn Content>, AluError>,
+) -> Result<(), AluError> {
+    Session::start(core, start, Measuring::Platform, false, false)?.run_loop()
+}
+
+/// What this backend supports beyond the base protocol, on this system.
+#[cfg(test)]
+fn capabilities() -> aluminium_core::protocol::Capabilities {
     crate::capabilities::declared(
         alerts::supported(),
         draw::layered_children_supported(),
@@ -309,13 +351,16 @@ struct Session {
 
 impl Session {
     /// Set up the backend for `core` and apply its initial batch.
-    /// `platform_measurer` installs the GDI text measurer; the test driver
-    /// passes `false` after installing its own.
+    /// `start` makes the content. What it sets on the core it sets last:
+    /// after an error the core is as it was, for another content.
+    /// `measuring` is `Given` for a test driver that installed a measurer of
+    /// its own.
     /// `log_events` records every event delivered to the core in
     /// `Shared::event_log`, from the first one on.
     fn start(
         core: UiCore,
-        platform_measurer: bool,
+        start: impl FnOnce(Shell, Measuring) -> Result<Rc<dyn Content>, AluError>,
+        measuring: Measuring,
         log_events: bool,
         test_boundaries: bool,
     ) -> Result<Self, AluError> {
@@ -339,85 +384,54 @@ impl Session {
         let face = ui_font_face();
         // SAFETY: plain query.
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
-        // The body font the core measures unsized text with; widgets start
-        // with it so measured and drawn text agree. With the platform
-        // measurer the metrics come from the system font and real controls;
-        // a driver with its own measurer keeps the core's defaults so its
-        // frames match `HeadlessUi`.
-        let body_size = if platform_measurer {
-            core.set_measurer(Win32Measurer::new(face, measure_dpi.clone())?);
-            let metrics = Win32Metrics::measure(hinstance, &face, measure_dpi.get());
-            let body = metrics.body_font().size;
-            core.set_metrics(metrics);
-            body
-        } else {
-            DefaultMetrics.body_font().size
-        };
-        core.set_capabilities(capabilities());
-
         let shared = Rc::new(Shared {
             core: core.clone(),
-            hinstance,
             state: RefCell::new(State {
-                windows: HashMap::new(),
-                window_ids: HashMap::new(),
-                widgets: HashMap::new(),
-                widget_ids: HashMap::new(),
-                fonts: fonts::FontCache::default(),
-                face,
-                timers: HashMap::new(),
-                timer_hwnd: HWND::default(),
-                broadcast_hwnd: HWND::default(),
-                skipped: SkippedWidgets::default(),
-                pending_frames: Vec::new(),
-                backdrops: HashMap::new(),
-                reveal: Vec::new(),
-                lifted: Default::default(),
-                cuts: Default::default(),
-                top_order: Default::default(),
-                restack: Default::default(),
-                stack_passes: 0,
-                notes: Vec::new(),
-                closed_windows: Default::default(),
-                // SAFETY: plain GDI object creation; owned by the state.
-                light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
-                // SAFETY: as above.
-                dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
-                dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
-                brushes: Default::default(),
-                shadowed: HashMap::new(),
-                snapshots: Default::default(),
-                cell_fills: HashMap::new(),
+                shell: state::ShellState {
+                    windows: HashMap::new(),
+                    window_ids: HashMap::new(),
+                    timers: HashMap::new(),
+                    timer_hwnd: HWND::default(),
+                    broadcast_hwnd: HWND::default(),
+                    notes: Vec::new(),
+                    closed_windows: Default::default(),
+                },
+                content: state::ContentState {
+                    widgets: HashMap::new(),
+                    widget_ids: HashMap::new(),
+                    modals: Default::default(),
+                    skipped: SkippedWidgets::default(),
+                    pending_frames: Vec::new(),
+                    backdrops: HashMap::new(),
+                    reveal: Vec::new(),
+                    lifted: Default::default(),
+                    cuts: Default::default(),
+                    top_order: Default::default(),
+                    restack: Default::default(),
+                    stack_passes: 0,
+                    brushes: Default::default(),
+                    shadowed: HashMap::new(),
+                    snapshots: Default::default(),
+                    tooltips: HashMap::new(),
+                    cell_fills: HashMap::new(),
+                },
             }),
-            suppress: Cell::new(0),
-            cut: Default::default(),
-            printing: Cell::new(false),
             dispatching: Cell::new(false),
             leaving: Cell::new(0),
+            turn_refused: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             timers_held: Cell::new(false),
             panic: RefCell::new(None),
             error: RefCell::new(None),
-            wic: RefCell::new(None),
-            images: RefCell::new(HashMap::new()),
-            d2d: RefCell::new(None),
-            transactions: RefCell::new(Default::default()),
-            measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
-            ring_window: RefCell::new(None),
-            list_focus: Cell::new(None),
-            host_strips: Default::default(),
-            curves: Default::default(),
-            last_ring: Cell::new(None),
+            focus_wish: Cell::new(None),
+            came: Default::default(),
             pointer_press: Cell::new(false),
-            body_size,
-            acc_props: RefCell::new(None),
-            com: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
@@ -431,12 +445,19 @@ impl Session {
             environment: Cell::new(Default::default()),
             environment_override: Cell::new(None),
             appliance: Default::default(),
-            tables: Default::default(),
-            cell_grids: Default::default(),
+            content: RefCell::new(None),
+            kit: Rc::new(kit::Kit::new(hinstance, face, measure_dpi)),
         });
-        // Where a scroll view shows its content, for the core's popover
-        // and scroll-to-visible placement (`frames::Win32Geometry`).
-        core.set_native_geometry(frames::Win32Geometry(Rc::downgrade(&shared)));
+        if measuring == Measuring::Platform {
+            let kit = &shared.kit;
+            let size = metrics::body_font_size(kit.measure_dpi.get());
+            kit.body_size.set(size);
+        }
+        // No window is there yet: after an error nothing is left to clean up.
+        let content = start(Shell::new(shared.clone()), measuring)?;
+        let offered = crate::capabilities::of_the_shell(alerts::supported());
+        core.set_capabilities(content.capabilities(offered));
+        *shared.content.borrow_mut() = Some(content);
         let session = Session { shared, styles };
 
         // A message-only owner lets timers exist before window creation and
@@ -460,12 +481,12 @@ impl Session {
             )
         }
         .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
-        session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
+        session.shared.state.borrow_mut().shell.timer_hwnd = timer_hwnd;
         // UiHandle posts from other threads wake the loop through it.
         lifecycle::install_waker(&session.shared, timer_hwnd);
         // Logoff and shutdown requests, even with no app window open.
         if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
-            session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
+            session.shared.state.borrow_mut().shell.broadcast_hwnd = hwnd;
         }
 
         // A test driver's session stubs the clipboard and URLs (and answers
@@ -557,6 +578,7 @@ fn close_open_windows(shared: &Rc<Shared>) {
     let mut windows: Vec<WindowId> = shared
         .state
         .borrow()
+        .shell
         .windows
         .keys()
         .map(|id| WindowId(*id))
@@ -587,51 +609,31 @@ fn close_open_windows(shared: &Rc<Shared>) {
 }
 
 /// Release whatever the core's close path did not (the core had already
-/// quit, a batch failed, or a cleanup panicked): GDI objects owned by
-/// widgets, then every remaining top-level window, which takes its child
-/// controls and their `Rc<Shared>` references with it.
+/// quit, a batch failed, or a cleanup panicked): what the content holds of
+/// the system, every remaining top-level window, which takes its child
+/// controls and their `Rc<Shared>` references with it, and the content.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
     drawn_menu::close(shared, drawn_menu::End::Silent);
     notices::take_all_down(shared);
-    // The Appliance kinds' native resources: web view controllers and the
-    // WebView2 environment (COM, released before COM goes below), and the
+    // What the content has of the system, COM interfaces among it, then the
     // tray icons, which would otherwise outlive the process in the
-    // notification area until the pointer passes over them.
-    web_view::release_all(shared);
-    behind::release_all(shared);
+    // notification area until the pointer passes over them, then the COM
+    // initialization the interfaces were created under.
+    let content = shared.content();
+    content.stop();
     tray::remove_all(shared);
-    // The session's COM interfaces (decoded images the core never
-    // destroyed included: a vetoed close, a panicking cleanup), then the
-    // COM initialization they were created under.
-    shared.images.borrow_mut().clear();
-    shared.acc_props.borrow_mut().take();
-    shared.wic.borrow_mut().take();
-    shared.com.borrow_mut().take();
-    let (owned, hwnds) = {
-        let mut st = shared.state.borrow_mut();
-        let owned: Vec<HGDIOBJ> = st
-            .widgets
-            .values_mut()
-            .flat_map(|w| {
-                let brush = std::mem::take(&mut w.surface_brush);
-                let bitmap = w
-                    .image
-                    .as_mut()
-                    .map(|img| std::mem::take(&mut img.hbitmap))
-                    .unwrap_or_default();
-                [HGDIOBJ(brush.0), HGDIOBJ(bitmap.0)]
-            })
-            .filter(|h| !h.0.is_null())
-            .collect();
-        let hwnds: Vec<HWND> = st
+    shared.kit.acc_props.borrow_mut().take();
+    shared.kit.com.borrow_mut().take();
+    let hwnds: Vec<HWND> = {
+        let st = shared.state.borrow();
+        st.shell
             .windows
             .values()
             .map(|w| w.hwnd)
-            .chain([st.timer_hwnd, st.broadcast_hwnd])
+            .chain([st.shell.timer_hwnd, st.shell.broadcast_hwnd])
             .filter(|h| !h.0.is_null())
-            .collect();
-        (owned, hwnds)
+            .collect()
     };
     for hwnd in hwnds {
         // SAFETY: top-level (or message-only) windows owned by this
@@ -640,13 +642,9 @@ fn release_leftovers(shared: &Rc<Shared>) {
             let _ = DestroyWindow(hwnd);
         }
     }
-    for object in owned {
-        // SAFETY: GDI objects the widgets owned; the controls that used
-        // them were destroyed above.
-        unsafe {
-            let _ = DeleteObject(object);
-        }
-    }
+    content.end();
+    // It holds the shell, and the shell it: here the ring opens.
+    shared.content.borrow_mut().take();
 }
 
 /// Deliver one queued message. Key messages first go through the
@@ -667,7 +665,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
-    let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
+    let _press = focus::PointerPress::enter(shared, window::is_pointer_press(msg.message));
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
@@ -696,55 +694,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
-    let dialog = (!msg.hwnd.0.is_null())
-        .then(|| {
-            // SAFETY: plain window-manager query.
-            let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
-            let ours = shared
-                .state
-                .try_borrow()
-                .is_ok_and(|st| st.window_ids.contains_key(&util::key(root)));
-            ours.then_some(root)
-        })
-        .flatten();
-    let route = match dialog {
-        Some(root) => keyboard::before_dispatch(shared, root, msg),
-        None => keyboard::KeyRoute::Normal,
-    };
-    if route == keyboard::KeyRoute::ToInputMethod {
-        // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
-        unsafe {
-            let _ = TranslateMessage(msg);
-            DispatchMessageW(msg);
-        }
-    } else if route != keyboard::KeyRoute::Consumed
-        && !dialog.is_some_and(|root| keyboard::tab(shared, root, msg))
-    {
-        // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
-        // root is a live top-level window of this session.
-        // Alt and a letter on a window with a menu bar, itself focused
-        // (nothing inside it has the focus), is the bar's, not the dialog
-        // manager's: it would swallow it, and the window would never see
-        // the bar's key (`SC_KEYMENU`). A window with no bar keeps the
-        // dialog manager's handling.
-        let own_menu_key = dialog.is_some_and(|root| {
-            msg.hwnd == root && msg.message == WM_SYSCHAR && chrome::has_menu_bar(root)
-        });
-        let handled = !own_menu_key
-            && dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
-        if !handled {
-            // SAFETY: as above.
-            unsafe {
-                let _ = TranslateMessage(msg);
-                DispatchMessageW(msg);
-            }
-        }
-        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers, modal)) =
-            (dialog, route)
-        {
-            keyboard::after_dispatch(shared, root, key, modifiers, modal);
-        }
-    }
+    keyboard::deliver(shared, msg);
     // The core is idle again: report what the message changed (focus).
     pump(shared);
     absorb_panic(shared);
@@ -764,58 +714,15 @@ fn absorb_panic(shared: &Rc<Shared>) {
     }
 }
 
-/// Register the window classes. Idempotent within a process. None of them
-/// redraws on resize (no `CS_HREDRAW`/`CS_VREDRAW`): children are moved
-/// explicitly and repaint themselves, so a full-window invalidation on every
-/// live-resize tick would only add flicker.
+/// Register the shell's window classes. Idempotent within a process.
 fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
-    // SAFETY: IDC_ARROW is a stock cursor resource id.
-    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }
-        .map_err(|e| AluError::Backend(format!("LoadCursorW failed: {e}")))?;
+    let register = |name, proc, brush| register_class(hinstance, name, proc, brush);
     // The `COLOR_* + 1` convention selects a system-color class background.
     let button_face = HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut c_void);
-    let register = |name: PCWSTR,
-                    wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
-                    background: HBRUSH|
-     -> Result<(), AluError> {
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: hinstance,
-            hCursor: cursor,
-            hbrBackground: background,
-            lpszClassName: name,
-            ..Default::default()
-        };
-        // SAFETY: wc is fully initialized and outlives the call.
-        if unsafe { RegisterClassW(&wc) } == 0 {
-            // SAFETY: reads the calling thread's last-error slot.
-            if unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
-                return Err(AluError::Backend(format!(
-                    "RegisterClassW failed: {}",
-                    windows::core::Error::from_thread()
-                )));
-            }
-        }
-        Ok(())
-    };
     register(ALU_WINDOW_CLASS, window_proc, button_face)?;
-    register(ALU_SCROLL_CLASS, scroll_proc, button_face)?;
-    register(ALU_GROUP_CLASS, group_proc, button_face)?;
-    // Surfaces paint their whole client area in WM_PAINT and skip erasing.
-    register(ALU_SURFACE_CLASS, surface_proc, HBRUSH::default())?;
     register(
         chrome::CAPTION_CLASS,
         chrome::caption_proc,
-        HBRUSH::default(),
-    )?;
-    register(
-        overlay_scroll::INDICATOR_CLASS,
-        overlay_scroll::indicator_proc,
-        HBRUSH::default(),
-    )?;
-    register(
-        ring_window::RING_CLASS,
-        ring_window::ring_proc,
         HBRUSH::default(),
     )?;
     // The bar paints its whole client area in WM_PAINT and skips erasing.
@@ -835,13 +742,5 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
         drawn_menu_bar::STRIP_CLASS,
         drawn_menu_bar::strip_proc,
         HBRUSH::default(),
-    )?;
-    // The table and its body paint everything from a back buffer.
-    for (name, proc) in table::classes() {
-        register(name, proc, HBRUSH::default())?;
-    }
-    // The cell grid paints everything from its buffers (`cell_grid/`).
-    let (name, proc) = cell_grid::class();
-    register(name, proc, HBRUSH::default())?;
-    Ok(())
+    )
 }

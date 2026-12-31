@@ -4,7 +4,7 @@ import {
   Button, CellGrid, cellStyle, cellWidth, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Sidebar, signal, Slider,
   StatusBar, Table, Tabs, Text, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
   type CellGridHandle, type CellInput, type CellSize, type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
-} from '@aluminium/react';
+} from '@able.online/aluminium-react';
 
 const count = signal(0);
 const name = signal('');

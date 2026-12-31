@@ -1,7 +1,7 @@
 // A list, or a table with a view in two of its columns, in each kind of container, which Suspense and Activity hide and show.
 import { offer, params } from './tools.mjs';
 import * as React from 'react';
-import * as kit from '@aluminium/react';
+import * as kit from '@able.online/aluminium-react';
 
 const { createElement: h, Activity, Suspense, use, useEffect, useLayoutEffect, useState } = React;
 const { List, Table, Text, VStack } = kit;

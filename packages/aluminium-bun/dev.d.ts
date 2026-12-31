@@ -1,9 +1,9 @@
-// @aluminium/bun/dev: replace an app's own code while it runs
+// @able.online/aluminium-bun/dev: replace an app's own code while it runs
 // (docs/TYPESCRIPT.md, "Dev mode").
 
-import type { DevClient, DevClientOptions, DevMode, DevOptions } from 'aluminium/host/dev-mode.js';
+import type { DevClient, DevClientOptions, DevMode, DevOptions } from '@able.online/aluminium/host/dev-mode.js';
 
-export * from 'aluminium/host/dev-mode.js';
+export * from '@able.online/aluminium/host/dev-mode.js';
 
 /** Turn dev mode on for one app: pass what it returns to `run` or `open`. */
 export function devMode(options?: DevOptions): DevMode;

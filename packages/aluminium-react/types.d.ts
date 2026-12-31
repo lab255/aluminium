@@ -1,6 +1,6 @@
-// How the props of the `aluminium` package's components become React's.
+// How the props of the `@able.online/aluminium` package's components become React's.
 import type { ReactElement, ReactNode, Ref } from 'react';
-import type { ReadonlySignal, View } from 'aluminium';
+import type { ReadonlySignal, View } from '@able.online/aluminium';
 
 /** A slot takes React's nodes, and a value is given as it is, not as a closure. */
 type Given<K, T> = [View] extends [T] ? ReactNode : K extends `on${string}` ? T : Exclude<T, () => unknown>;

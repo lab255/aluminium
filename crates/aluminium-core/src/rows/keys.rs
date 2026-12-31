@@ -44,6 +44,8 @@ pub struct RowKeys<K> {
     /// The ids splices removed since [`RowKeys::take_removed`]; `None`
     /// once a reset removed some, which it does not list.
     removed: Option<Vec<RowId>>,
+    /// The ids in the order they had before the last reset, until taken.
+    before_reset: Vec<RowId>,
 }
 
 impl<K> Default for RowKeys<K> {
@@ -55,6 +57,7 @@ impl<K> Default for RowKeys<K> {
             positions: RefCell::new(None),
             sorted: std::cell::Cell::new(None),
             removed: Some(Vec::new()),
+            before_reset: Vec::new(),
         }
     }
 }
@@ -116,6 +119,11 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
     /// some (any id may have gone); the log starts again.
     pub fn take_removed(&mut self) -> Option<Vec<RowId>> {
         self.removed.replace(Vec::new())
+    }
+
+    /// The ids as they were in order before the last reset, once.
+    pub(super) fn take_before_reset(&mut self) -> Vec<RowId> {
+        std::mem::take(&mut self.before_reset)
     }
 
     /// Whether an index of every row's position is built (tests: an edit
@@ -309,7 +317,7 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
             .map(|(i, id)| (*id, i as u32))
             .collect();
         self.keys = new;
-        self.ids = ids;
+        self.before_reset = std::mem::replace(&mut self.ids, ids);
         self.removed = None;
         self.edited();
         vec![RowEdit::Reset {
@@ -391,7 +399,7 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
             .collect();
         let count = new.len() as u32;
         self.keys = new;
-        self.ids = ids;
+        self.before_reset = std::mem::replace(&mut self.ids, ids);
         self.removed = None;
         self.edited();
         RowEdit::Reset { count, held }

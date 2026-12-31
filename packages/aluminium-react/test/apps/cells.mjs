@@ -80,7 +80,7 @@ if (params.get('with') === 'ui') {
   }));
 } else {
   const React = await import('react');
-  const kit = await import('@aluminium/react');
+  const kit = await import('@able.online/aluminium-react');
   const { Activity, createElement: h, Component, StrictMode, useEffect, useLayoutEffect, useRef, useState } = React;
   const { CellGrid, Dialog, flushSync, Text, VStack } = kit;
 

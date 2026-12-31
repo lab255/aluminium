@@ -1,8 +1,8 @@
 // A `Sidebar` with the props that the test gives it. `?signals`: its items and
 // footer are signals.
 import { createElement as h, StrictMode, useState } from 'react';
-import { signal } from 'aluminium';
-import { flushSync, run, Sidebar } from '@aluminium/react';
+import { signal } from '@able.online/aluminium';
+import { flushSync, run, Sidebar } from '@able.online/aluminium-react';
 import { log, offer, params } from './tools.mjs';
 
 let given = JSON.parse(params.get('props'));

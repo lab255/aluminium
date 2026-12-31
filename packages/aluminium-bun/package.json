@@ -1,9 +1,25 @@
 {
-  "name": "@aluminium/bun",
+  "name": "@able.online/aluminium-bun",
   "version": "0.1.0",
   "private": true,
   "description": "Run Aluminium apps on Bun: native UI on the main thread over bun:ffi, the app in a worker",
+  "keywords": [
+    "aluminium",
+    "ui",
+    "gui",
+    "native",
+    "desktop",
+    "bun",
+    "ffi"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/lab255/aluminium#readme",
+  "bugs": "https://github.com/lab255/aluminium/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lab255/aluminium.git",
+    "directory": "packages/aluminium-bun"
+  },
   "type": "module",
   "main": "./index.js",
   "types": "./index.d.ts",
@@ -30,7 +46,9 @@
     "ffi.js",
     "main-native.js",
     "worker-native.js",
-    "bin/alu-bun.js"
+    "bin/alu-bun.js",
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "bun": ">=1.2"
@@ -39,14 +57,14 @@
     "test": "bun test/examples.test.mjs"
   },
   "dependencies": {
-    "aluminium": "0.1.0"
+    "@able.online/aluminium": "0.1.0"
   },
   "optionalDependencies": {
-    "@aluminium/bun-darwin-arm64": "0.1.0",
-    "@aluminium/bun-darwin-x64": "0.1.0",
-    "@aluminium/bun-linux-x64-gnu": "0.1.0",
-    "@aluminium/bun-linux-arm64-gnu": "0.1.0",
-    "@aluminium/bun-win32-x64-msvc": "0.1.0",
-    "@aluminium/bun-win32-arm64-msvc": "0.1.0"
+    "@able.online/aluminium-bun-darwin-arm64": "0.1.0",
+    "@able.online/aluminium-bun-darwin-x64": "0.1.0",
+    "@able.online/aluminium-bun-linux-x64-gnu": "0.1.0",
+    "@able.online/aluminium-bun-linux-arm64-gnu": "0.1.0",
+    "@able.online/aluminium-bun-win32-x64-msvc": "0.1.0",
+    "@able.online/aluminium-bun-win32-arm64-msvc": "0.1.0"
   }
 }

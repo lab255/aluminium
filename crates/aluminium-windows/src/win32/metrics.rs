@@ -19,7 +19,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, LayoutMetrics, PlatformMetrics};
 
-use super::appearance::{system_rgba, Palette};
+use super::palette::{system_rgba, Palette};
 use super::text::{create_font, text_metrics};
 use crate::logic::{fluent_body, to_pt};
 
@@ -230,7 +230,7 @@ impl PlatformMetrics for Win32Metrics {
 /// The body font size at `dpi`, in logical points: Fluent's 14, scaled by
 /// how far the user's message font is from the stock 9pt, so a larger
 /// system text size still enlarges it.
-fn body_font_size(dpi: u32) -> f32 {
+pub(super) fn body_font_size(dpi: u32) -> f32 {
     fluent_body(message_em(dpi))
 }
 

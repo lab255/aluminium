@@ -17,7 +17,7 @@ use super::tests_command_bar::{search_id, W};
 use super::tests_composition::with_input_method;
 use super::tests_drawn_menus::until;
 use super::tests_text_service::may_compose;
-use super::widgets::get_window_text;
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Controls::EM_SETSEL;
@@ -228,9 +228,9 @@ fn the_app_moves_the_focus_when_it_hears_of_the_composed_text() {
 fn composes(driver: &Win32TestDriver, field: Option<WidgetId>) -> bool {
     let st = driver.session().shared.state.borrow();
     match field {
-        Some(id) => st.widgets[&id.0].composing,
+        Some(id) => st.content.widgets[&id.0].composing,
         None => {
-            let bar = st.windows[&W.0].bar.as_ref().unwrap();
+            let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
             bar.searches.iter().any(|f| f.composing)
         }
     }
@@ -404,15 +404,12 @@ fn a_write_before_the_app_has_heard_does_not_replace_the_users_text() {
         driver.take_events();
         let shared = driver.session().shared.clone();
         // Told in the same turn, before the field loses the keyboard.
-        shared
-            .pending
-            .borrow_mut()
-            .push_back(Event::Clicked { id: write });
+        super::dispatch::push(&shared, Event::Clicked { id: write });
         // SAFETY: a live button of this thread.
         unsafe { SetFocus(driver.hwnd(write)) }.expect("the focus moves");
         assert!(driver.take_events().is_empty(), "{case}: too early");
         let wake = wake_message();
-        let to = shared.state.borrow().timer_hwnd;
+        let to = shared.state.borrow().shell.timer_hwnd;
         let mut msg = MSG::default();
         // SAFETY: looks into this thread's queue.
         let woken = unsafe { PeekMessageW(&mut msg, Some(to), wake, wake, PM_NOREMOVE) };

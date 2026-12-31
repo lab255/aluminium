@@ -55,6 +55,12 @@ pub(in super::super) fn rows_window(
     (t.body, t.state.height_of(0))
 }
 
+/// How wide column `n` of table `id` is, points.
+pub(in super::super) fn width_of(driver: &Win32TestDriver, id: WidgetId, n: usize) -> f32 {
+    let tables = driver.session().shared.tables.borrow();
+    tables.tables[&id].state.width_of(n)
+}
+
 /// How far down table `id` is scrolled, points.
 pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
     let tables = driver.session().shared.tables.borrow();
@@ -63,7 +69,7 @@ pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
 
 /// Scroll table `id` to `to` points, as the wheel does.
 pub(in super::super) fn scroll_to(
-    shared: &std::rc::Rc<super::super::state::Shared>,
+    shared: &std::rc::Rc<super::super::content::Win32Content>,
     id: WidgetId,
     to: f64,
 ) {
@@ -340,6 +346,7 @@ fn notes(count: u32) -> App {
 fn hosted(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
     let st = driver.session().shared.state.borrow();
     let mut ids: Vec<u64> = st
+        .content
         .widgets
         .iter()
         .filter(|(_, w)| w.kind == kind)
@@ -351,7 +358,7 @@ fn hosted(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
 
 fn composing(driver: &Win32TestDriver, id: WidgetId) -> bool {
     let st = driver.session().shared.state.borrow();
-    st.widgets.get(&id.0).is_some_and(|w| w.composing)
+    st.content.widgets.get(&id.0).is_some_and(|w| w.composing)
 }
 
 /// A hosted field keeps its text, its focus and its composition while its
@@ -416,8 +423,8 @@ fn a_cells_text_centres_as_the_layout_rounds() {
 /// (W6-F: the dark `tables-scrolled` header).
 #[test]
 fn the_headers_background_is_laid_once() {
-    use super::super::appearance::resolve;
     use super::super::draw::Mark;
+    use super::super::palette::resolve;
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     let _serial = serial();
     let driver = start(machines(20, false));
@@ -426,7 +433,7 @@ fn the_headers_background_is_laid_once() {
     let st = shared.state.borrow();
     let tables = shared.tables.borrow();
     let t = tables.tables.get(&id).expect("the table");
-    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let palette = super::super::widget_procs::palette_at(&st, t.hwnd);
     let mut all = windows::Win32::Foundation::RECT::default();
     // SAFETY: a live window of this thread.
     unsafe { GetClientRect(t.hwnd, &mut all).unwrap() };
@@ -461,8 +468,8 @@ fn the_headers_background_is_laid_once() {
 /// chevrons sat in boxes of the window's face).
 #[test]
 fn a_hosted_view_lies_on_its_rows_fill() {
-    use super::super::appearance::resolve;
-    use super::super::widgets::composite;
+    use super::super::palette::composite;
+    use super::super::palette::resolve;
     let _serial = serial();
     let app = App::new().window(
         Window::new("Notes", move || {
@@ -491,6 +498,7 @@ fn a_hosted_view_lies_on_its_rows_fill() {
                 .shared
                 .state
                 .borrow()
+                .content
                 .cell_fills
                 .contains_key(&id.0)
         }),
@@ -501,14 +509,18 @@ fn a_hosted_view_lies_on_its_rows_fill() {
     let tables = shared.tables.borrow();
     let t = tables.tables.get(&id).expect("the table");
     let look = t.state.look.as_ref().expect("a look");
-    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let palette = super::super::widget_procs::palette_at(&st, t.hwnd);
     let table = composite(resolve(look.background, palette), palette.face());
     let on = |row| composite(resolve(row, palette), table);
     let behind = |w: WidgetId| super::super::behind::behind(&st, w).color(palette.face());
     let row = look.selected_unfocused.background;
     assert_ne!(on(row), table, "the selection has a fill of its own");
     assert_eq!(behind(selected), on(row), "the selected row's view");
-    assert_eq!(behind(other), on(look.row.background), "another row's view");
+    // The runner's own pointer may rest on it.
+    let hovered = t.state.hovered == Some(1);
+    let row = if hovered { &look.hovered } else { &look.row };
+    let expected = on(row.background);
+    assert_eq!(behind(other), expected, "another row's view: {hovered}");
 }
 
 /// With one click to activate: a press dragged to another row, or let go
@@ -572,7 +584,7 @@ fn a_row_is_activated_at_the_release_on_it() {
     rows.update(|rows| rows.retain(|r| *r != 5));
     let batch = driver.core().flush();
     driver.apply_mutations(batch).unwrap();
-    super::super::dispatch::pump(&driver.session().shared);
+    super::super::dispatch::pump(&driver.session().shared.shell.shared);
     driver.pump(SETTLE);
     send(&mut driver, five, WM_LBUTTONUP);
     assert_eq!(*activated.borrow(), [3], "the row that came was activated");
@@ -585,7 +597,7 @@ fn thumb(driver: &Win32TestDriver, slider: WidgetId) -> (f32, f32) {
     use windows::Win32::Graphics::Gdi::MapWindowPoints;
     use windows::Win32::UI::Controls::TBM_GETTHUMBRECT;
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
-    let hwnd = driver.session().shared.state.borrow().widgets[&slider.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().content.widgets[&slider.0].hwnd;
     let root = driver.window_hwnd(W).unwrap();
     let scale = driver.window_scale(W);
     let mut thumb = RECT::default();
@@ -695,7 +707,7 @@ fn a_hosted_slider_that_goes_mid_drag_lets_go_of_its_row() {
         there.set(on);
         let batch = driver.core().flush();
         driver.apply_mutations(batch).unwrap();
-        super::super::dispatch::pump(&driver.session().shared);
+        super::super::dispatch::pump(&driver.session().shared.shell.shared);
         driver.pump(SETTLE);
     };
     for round in 0..2 {
@@ -735,7 +747,7 @@ fn ui_automation_reaches_row_5000_of_a_table_through_the_grid() {
     let mut driver = start(machines(10_000, false));
     driver.a11y_tree().expect("UI Automation dump");
     let id = table_of(&driver);
-    let hwnd = driver.session().shared.state.borrow().widgets[&id.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().content.widgets[&id.0].hwnd;
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
     let (kind, count, name) = unsafe {
@@ -787,7 +799,7 @@ fn ui_automation_finds_and_realizes_row_5000_of_a_list() {
     );
     driver.a11y_tree().expect("UI Automation dump");
     let id = table_of(&driver);
-    let hwnd = driver.session().shared.state.borrow().widgets[&id.0].hwnd;
+    let hwnd = driver.session().shared.state.borrow().content.widgets[&id.0].hwnd;
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
     let (kind, name, place, size) = unsafe {

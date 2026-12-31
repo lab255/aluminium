@@ -24,8 +24,9 @@ use aluminium_core::protocol::{NativeParent, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
-use super::state::{Shared, State};
+use super::state::State;
 use super::util::key;
+use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -34,9 +35,9 @@ use windows::Win32::Graphics::Gdi::{
     RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowLongW, GetWindowRect, GWL_STYLE, PRF_CLIENT, PRF_ERASEBKGND,
-    WM_ERASEBKGND, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT, WM_SETREDRAW, WM_TIMER,
-    WS_VISIBLE,
+    GetClientRect, GetWindowLongW, GetWindowRect, CB_ERR, CB_SELECTSTRING, CB_SETCURSEL,
+    CB_SHOWDROPDOWN, GWL_STYLE, PRF_CLIENT, PRF_ERASEBKGND, WM_ERASEBKGND, WM_NCDESTROY,
+    WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT, WM_SETREDRAW, WM_TIMER, WS_VISIBLE,
 };
 
 /// Whether widgets of this kind draw when they like, not only when asked to.
@@ -59,11 +60,11 @@ fn applies(kind: WidgetKind) -> bool {
 
 /// Things may have moved, or outlines changed: give the windows of the
 /// editors the regions that the curves they lie in leave them.
-pub(super) fn cut_editors(shared: &Shared) {
+pub(super) fn cut_editors(shared: &Win32Content) {
     let changed: Vec<(WidgetId, HWND)> = {
         let st = shared.state.borrow();
         let mut curves = shared.curves.borrow_mut();
-        let editors = st.widgets.iter().filter(|(_, w)| is_editor(w.kind));
+        let editors = st.content.widgets.iter().filter(|(_, w)| is_editor(w.kind));
         let windows = editors.flat_map(|(id, w)| {
             let arrows = w.number.as_ref().map(|n| n.updown);
             let all = [Some(w.hwnd), arrows].into_iter().flatten();
@@ -91,8 +92,8 @@ pub(super) fn cut_editors(shared: &Shared) {
 }
 
 /// Install the subclass on a window of widget `id`'s, after every other that
-/// paints. `dwrefdata` holds a raw `Rc<Shared>`, released on `WM_NCDESTROY`.
-pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, kind: WidgetKind) {
+/// paints. `dwrefdata` holds a raw `Rc<Win32Content>`, released on `WM_NCDESTROY`.
+pub(super) fn install(shared: &Rc<Win32Content>, hwnd: HWND, id: WidgetId, kind: WidgetKind) {
     if !applies(kind) {
         return;
     }
@@ -110,6 +111,14 @@ pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId, kind: Widge
     }
 }
 
+/// Whether another program, or assistive technology, chooses something in a
+/// combo box by `msg`, or opens its list: not behind a dialog, nor in one
+/// that is disabled. It tells
+/// nobody, so the notification that is refused (`procs.rs`) is not enough.
+fn chooses(msg: u32, wparam: WPARAM) -> bool {
+    matches!(msg, CB_SETCURSEL | CB_SELECTSTRING) || (msg == CB_SHOWDROPDOWN && wparam.0 != 0)
+}
+
 unsafe extern "system" fn clip_proc(
     hwnd: HWND,
     msg: u32,
@@ -124,10 +133,25 @@ unsafe extern "system" fn clip_proc(
     if !matches!(
         msg,
         WM_PAINT | WM_NCPAINT | WM_PRINTCLIENT | WM_ERASEBKGND | WM_TIMER | WM_NCDESTROY
-    ) {
+    ) && !chooses(msg, wparam)
+    {
         return forward();
     }
-    let ptr = dwrefdata as *const Shared;
+    let ptr = dwrefdata as *const Win32Content;
+    if chooses(msg, wparam) {
+        // SAFETY: as below.
+        let shared = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
+        return guarded(Some(&shared), || {
+            let app = shared.kit.suppress.get() > 0;
+            match app || super::set_aside::may_change(&shared, hwnd) {
+                true => forward(),
+                false => LRESULT(CB_ERR as isize),
+            }
+        });
+    }
     if msg == WM_NCDESTROY {
         return guarded(None, || {
             // SAFETY: uninstall ourselves and release the Rc taken at
@@ -255,7 +279,7 @@ fn frame(hwnd: HWND) -> (RECT, RECT) {
 /// `WM_NCPAINT` of a window that is cut and has a frame (a progress bar):
 /// Windows draws all of it, and what is beyond the outline is covered again.
 fn cut_frame(
-    shared: &Shared,
+    shared: &Win32Content,
     hwnd: HWND,
     behind: &super::behind::Behind,
     frame: RECT,
@@ -295,10 +319,10 @@ fn repaint(hwnd: HWND, part: Option<&RECT>) {
 
 /// Windows moved what is in scroll view `id` by `dy` pixels: paint again what
 /// came to a curve that cuts the view, and what left it.
-pub(super) fn scrolled(shared: &Shared, id: WidgetId, dy: i32) {
+pub(super) fn scrolled(shared: &Win32Content, id: WidgetId, dy: i32) {
     let (hwnd, bands) = {
         let st = shared.state.borrow();
-        let Some(w) = st.widgets.get(&id.0) else {
+        let Some(w) = st.content.widgets.get(&id.0) else {
             return;
         };
         if !super::behind::is_cut(&st, id) {
@@ -318,20 +342,20 @@ pub(super) fn scrolled(shared: &Shared, id: WidgetId, dy: i32) {
 
 /// Widget `id` moved or changed its size, by `resized` its outline too: paint
 /// again what a curve cut before or cuts now, of it and in it.
-pub(super) fn moved(shared: &Shared, id: WidgetId, resized: bool) {
+pub(super) fn moved(shared: &Win32Content, id: WidgetId, resized: bool) {
     let stale: Vec<HWND> = {
         let st = shared.state.borrow();
         let cut = shared.cut.borrow();
         let changed =
             |id: WidgetId| cut.iter().any(|c| c.0 == id.0) || super::behind::is_cut(&st, id);
-        match st.widgets.get(&id.0) {
+        match st.content.widgets.get(&id.0) {
             Some(w) if changed(id) => vec![w.hwnd],
             Some(w) if resized && super::behind::has_outline(w) => {
                 let mut stale = Vec::new();
                 let mut at = vec![id];
                 while let Some(inside) = at.pop() {
                     for child in children(&st, inside) {
-                        match st.widgets.get(&child.0) {
+                        match st.content.widgets.get(&child.0) {
                             Some(w) if changed(child) => stale.push(w.hwnd),
                             Some(_) => at.push(child),
                             None => {}
@@ -355,7 +379,7 @@ fn children(st: &State, id: WidgetId) -> impl Iterator<Item = WidgetId> + '_ {
         NativeParent::ScrollContent(id),
     ]
     .into_iter()
-    .filter_map(|parent| st.top_order.get(&parent))
+    .filter_map(|parent| st.content.top_order.get(&parent))
     .flatten()
     .copied()
 }
