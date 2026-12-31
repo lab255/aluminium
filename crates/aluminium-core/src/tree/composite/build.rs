@@ -830,6 +830,14 @@ impl FactoryState {
 }
 
 impl CellFactory {
+    /// This one, or `old` if it is of the same callback: its cell stays.
+    pub(crate) fn or_old(self, old: Option<&CellFactory>) -> CellFactory {
+        match old {
+            Some(old) if old.0.factory == self.0.factory => old.clone(),
+            _ => self,
+        }
+    }
+
     /// Another one of the same callback, with a cell of its own.
     pub(crate) fn renewed(&self, c: &Composite) -> Option<CellFactory> {
         c.cell_factory(self.0.factory.0)
@@ -888,6 +896,9 @@ pub enum RowsWrite {
 pub(crate) trait HasViews: Clone {
     /// Give it views of its own in place of those it has.
     fn renew(&mut self, c: &Composite);
+    /// It takes the place of `old`: the views that both name stay, if it is
+    /// the same row.
+    fn take_over(&mut self, old: &Self);
 }
 
 /// One node in a composite's slot.

@@ -2379,3 +2379,91 @@ fn a_selection_waiting_for_its_rows_keeps_the_batch_contract() {
     ui.flush();
     assert_eq!(on_screen(&ui, &ROWS), "ada bea", "nothing after it");
 }
+
+/// A row's new record names the callback that the old one did: its view stays,
+/// with the widget and what was typed there, and the client is asked nothing.
+#[test]
+fn a_replaced_row_of_the_same_callback_keeps_its_view() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "editor");
+        let editor = ui.find_by_text("editor").unwrap();
+        for title in ["once", "twice"] {
+            let mut row = view_row(way.0, "a", 71);
+            if let Value::Record(fields) = &mut row {
+                fields.retain(|(name, _)| name != "title");
+                fields.push(match way.0 {
+                    "List" => ("title".into(), text(title)),
+                    _ => ("cells".into(), Value::List(vec![text(title)])),
+                });
+            }
+            let set = Value::List(vec![row]);
+            apply(&mut ui, &[edit(&[("at", Value::Int(0)), ("set", set)])]);
+            assert_eq!(ui.find_by_text("editor"), Some(editor), "{way:?}");
+            assert_eq!(cells(&heard(&mut ui)), (vec![], vec![], vec![]), "{way:?}");
+        }
+        // It ends with the row still.
+        apply(&mut ui, &[splice(way.0, 0, 1, &[])]);
+        let (more, released, retired) = cells(&heard(&mut ui));
+        assert_eq!((more, released), (vec![], vec![wanted[0].0]), "{way:?}");
+        assert_eq!(retired, [71], "{way:?}");
+    }
+}
+
+/// The same callback keeps the view only from one record of a row to its
+/// next: not past another callback or none, in the same batch either (an id
+/// is never used again, but a wrong client gets no old view), not for another
+/// row, and not where the rows are of something else.
+#[test]
+fn a_callback_that_was_gone_or_is_of_another_row_keeps_no_view() {
+    for way in WAYS {
+        let set = |key: &str, view: Option<i64>| {
+            let mut row = view_row(way.0, key, view.unwrap_or(0));
+            if let (None, Value::Record(fields)) = (view, &mut row) {
+                fields.retain(|(name, _)| name != "accessory" && name != "cellOptions");
+            }
+            record(&[("at", Value::Int(0)), ("set", Value::List(vec![row]))])
+        };
+        let rows = |edits: Vec<Value>| prop(1, "rows", Value::List(edits));
+        let of_another = |maybe: bool| {
+            let mut ops = vec![rows(vec![set("a", Some(71))])];
+            if way.0 == "Table" {
+                ops.push(name_column());
+            }
+            whole(way.0, 1, maybe, ops)
+        };
+        let cases = [
+            (
+                "past another",
+                vec![rows(vec![set("a", Some(73)), set("a", Some(71))])],
+                false,
+            ),
+            (
+                "past none",
+                vec![rows(vec![set("a", None), set("a", Some(71))])],
+                false,
+            ),
+            ("another row", vec![rows(vec![set("c", Some(71))])], false),
+            ("of another", of_another(false), false),
+            ("of another, maybe", of_another(true), true),
+            (
+                "the next record",
+                vec![rows(vec![set("a", Some(71))])],
+                true,
+            ),
+        ];
+        for (what, ops, stays) in cases {
+            let mut ui = views_of(way);
+            let (wanted, ..) = cells(&heard(&mut ui));
+            attach(&mut ui, wanted[0].0, 10, "old");
+            heard(&mut ui);
+            apply(&mut ui, &ops);
+            let (again, released, _) = cells(&heard(&mut ui));
+            assert_eq!(ui.has_text("old"), stays, "{way:?}, {what}");
+            let first = again.iter().any(|c| c.1 == 71);
+            assert_eq!(first, !stays, "{way:?}, {what}: asked for");
+            assert_eq!(released.contains(&wanted[0].0), !stays, "{way:?}, {what}");
+        }
+    }
+}

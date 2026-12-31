@@ -6,8 +6,10 @@
 //! box: a `Fill` cell's is the column's width and the row's height (the
 //! row grows to the content's height where the row height is automatic),
 //! a `Trailing` cell's is the content's own size. It has its own reactive
-//! scope under the table's and goes when its row is released, ended or
-//! rebuilt, or with the table.
+//! scope under the table's and goes when its row is released or ended, or
+//! with the table. When its row changes the content is built again and
+//! matched with what is there, as in any rebuild: a control that is still in
+//! it keeps its widget, and what the user typed there.
 
 /// One mounted cell's content. Dropping it unmounts the content.
 pub(crate) type CellMount = crate::runtime::mount::CellRoot;
