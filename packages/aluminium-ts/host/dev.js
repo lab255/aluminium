@@ -106,10 +106,10 @@ async function nodeLoader(loader) {
     const found = maps.get(url)?.findEntry(line - 1, column - 1);
     return found?.originalLine === undefined ? { line, column } : { line: found.originalLine + 1, column: found.originalColumn + 1 };
   };
-  /** The source of the module `path`, from JSX. */
+  /** The source of the module `path`, from JSX. Its URL has a plain path on Windows, where a package can be looked for. */
   function compiled(url, version, path, text) {
     try {
-      const { code, map } = compileJsx(base + path.split('/').join(sep), text);
+      const { code, map } = compileJsx(fileURLToPath(url.replace(NODE_MARK, '')), text);
       maps.set(url, new SourceMap(map));
       return code;
     } catch (e) {

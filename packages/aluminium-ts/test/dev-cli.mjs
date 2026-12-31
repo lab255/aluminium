@@ -109,6 +109,7 @@ export function devCliTests(test, cli) {
       'a Windows ' + kind + ' stack names the source file', '../../aluminium-node/test/dev-stack.mjs', kind,
     )),
     simulated('Bun gets importable Windows paths for pins and packages', './dev-paths.mjs'),
+    ...['drive', 'UNC'].map((kind) => simulated('the places in a .tsx file under a Windows ' + kind, './dev-jsx-paths.mjs', kind)),
     test('dev keeps signals across a CRLF save', withDev(
       crlf('one'),
       ['--json'],
