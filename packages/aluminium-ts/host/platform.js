@@ -2,7 +2,7 @@
 // Node and Bun packages and by the staging script (packages/scripts).
 //
 // Each host package lists one optional dependency per platform
-// (`@aluminium/node-<key>`, `@aluminium/bun-<key>`) holding that
+// (`@able.online/aluminium-node-<key>`, `@able.online/aluminium-bun-<key>`) holding that
 // platform's prebuilt library; npm installs only the one whose `os` and
 // `cpu` match. Inside the repository the hosts fall back to a binary staged
 // in their own `npm/<key>/` directory or Cargo's `target/` build, the newest.
@@ -48,7 +48,7 @@ export function cdylibName(stem, os = process.platform) {
  * Find a host's native library.
  *
  * - `env`: an environment variable naming the file, checked first;
- * - `scope`: the per-platform package prefix (`@aluminium/node`);
+ * - `scope`: the per-platform package prefix (`@able.online/aluminium-node`);
  * - `file`: the library's name inside that package (and in `npm/<key>/`);
  * - `stem`: the Cargo crate's library name, for the `target/` fallback;
  * - `packageUrl`: the host package's `import.meta.url` base.

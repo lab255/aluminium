@@ -2,7 +2,7 @@
 // Lay out the per-platform npm packages that carry Aluminium's prebuilt
 // native libraries.
 //
-// Each host package (`@aluminium/node`, `@aluminium/bun`) depends optionally
+// Each host package (`@able.online/aluminium-node`, `@able.online/aluminium-bun`) depends optionally
 // on one package per platform in host/platform.js's PLATFORMS table, kept
 // under `packages/<host>/npm/<key>/`. Its package.json is committed (npm
 // installs only the package whose `os`, `cpu` and `libc` match); the

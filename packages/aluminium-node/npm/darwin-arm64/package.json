@@ -1,8 +1,8 @@
 {
-  "name": "@aluminium/node-darwin-arm64",
+  "name": "@able.online/aluminium-node-darwin-arm64",
   "version": "0.1.0",
   "private": true,
-  "description": "The Node-API addon of @aluminium/node for darwin-arm64 (aarch64-apple-darwin)",
+  "description": "The Node-API addon of @able.online/aluminium-node for darwin-arm64 (aarch64-apple-darwin)",
   "license": "MIT",
   "homepage": "https://github.com/lab255/aluminium#readme",
   "bugs": "https://github.com/lab255/aluminium/issues",

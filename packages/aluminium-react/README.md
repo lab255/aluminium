@@ -1,4 +1,4 @@
-# @aluminium/react
+# @able.online/aluminium-react
 
 React for [Aluminium](https://github.com/lab255/aluminium) apps: components with
 hooks that show native windows and controls. It is React itself, with a renderer
@@ -7,15 +7,15 @@ for Aluminium where `react-dom` has one for HTML. There is no DOM and no CSS.
 > Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
 
 ```sh
-npm install @aluminium/react @aluminium/node aluminium react
+npm install @able.online/aluminium-react @able.online/aluminium-node @able.online/aluminium react
 npm install --save-dev typescript @types/react
 ```
 
-On Bun, take `@aluminium/bun` instead of `@aluminium/node`.
+On Bun, take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`.
 
 ```tsx
 import { useState } from 'react';
-import { Button, Page, run, Text } from '@aluminium/react';
+import { Button, Page, run, Text } from '@able.online/aluminium-react';
 
 function Counter() {
   const [count, setCount] = useState(0);

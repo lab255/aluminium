@@ -278,7 +278,7 @@ user's own install of the variable font gives GDI.
 ## TypeScript
 
 ```ts
-import { Text, registerFont, run } from 'aluminium';
+import { Text, registerFont, run } from '@able.online/aluminium';
 
 registerFont('Typable Sans', './fonts/TypableSans-Regular.ttf');
 registerFont('Typable Sans', './fonts/TypableSans-Bold.ttf');

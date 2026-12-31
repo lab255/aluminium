@@ -1,6 +1,6 @@
 {
   // Typechecking config for the single-file TypeScript examples, run by
-  // `npm run typecheck` in packages/aluminium-ts. The `aluminium` module is
+  // `npm run typecheck` in packages/aluminium-ts. The package is
   // provided at runtime by `alu run` (embedded in the binary); its types
   // live in packages/aluminium-ts/index.d.ts, and the runtime globals
   // (`console`, timers) in globals.d.ts next to it.
@@ -13,7 +13,7 @@
     "lib": ["ES2022"],
     "types": [],
     "paths": {
-      "aluminium": ["../packages/aluminium-ts"]
+      "@able.online/aluminium": ["../packages/aluminium-ts"]
     }
   },
   "include": ["*.ts", "../packages/aluminium-ts/globals.d.ts"]

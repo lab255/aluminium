@@ -1,4 +1,4 @@
-# @aluminium/node
+# @able.online/aluminium-node
 
 Runs [Aluminium](https://github.com/lab255/aluminium) apps on Node.js: native
 windows and controls (AppKit, GTK 4, Win32) for an app in TypeScript, without a
@@ -8,13 +8,13 @@ a busy app does not freeze its windows.
 > Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
 
 ```sh
-npm install aluminium @aluminium/node
+npm install @able.online/aluminium @able.online/aluminium-node
 ```
 
 `app.ts`:
 
 ```ts
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
@@ -38,7 +38,7 @@ From code, `run(entry)` does what the command does, and `open(entry)` starts the
 app without a window for a test that clicks and types:
 
 ```js
-import { open } from '@aluminium/node';
+import { open } from '@able.online/aluminium-node';
 
 const app = await open('app.ts');
 const dump = app.command({ cmd: 'dump' });
@@ -54,7 +54,7 @@ libadwaita and WebKitGTK 6.0. On Debian and Ubuntu:
 sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4
 ```
 
-The library for your system is a package of its own, `@aluminium/node-<system>`,
+The library for your system is a package of its own, `@able.online/aluminium-node-<system>`,
 which npm installs as an optional dependency. If it is missing, the error says
 why.
 

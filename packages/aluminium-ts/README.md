@@ -1,20 +1,20 @@
-# aluminium
+# @able.online/aluminium
 
 Apps with native windows and controls (AppKit, GTK 4, Win32) in TypeScript,
 without a browser: the API of [Aluminium](https://github.com/lab255/aluminium).
 This package has signals, components and the types. A host runs the app:
-[`@aluminium/node`](https://www.npmjs.com/package/@aluminium/node) on Node.js,
-[`@aluminium/bun`](https://www.npmjs.com/package/@aluminium/bun) on Bun, or the
+[`@able.online/aluminium-node`](https://www.npmjs.com/package/@able.online/aluminium-node) on Node.js,
+[`@able.online/aluminium-bun`](https://www.npmjs.com/package/@able.online/aluminium-bun) on Bun, or the
 `alu` command, which has this package built in.
 
 > Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
 
 ```sh
-npm install aluminium @aluminium/node
+npm install @able.online/aluminium @able.online/aluminium-node
 ```
 
 ```ts
-import { run, signal, ui } from 'aluminium';
+import { run, signal, ui } from '@able.online/aluminium';
 
 run({ title: 'Counter', width: 320, height: 220 }, () => {
   const count = signal(0);
@@ -38,11 +38,11 @@ package has them itself:
 
 ```jsonc
 "types": [],
-"include": ["*.ts", "node_modules/aluminium/globals.d.ts"]
+"include": ["*.ts", "node_modules/@able.online/aluminium/globals.d.ts"]
 ```
 
 In the repository, `paths` finds the package:
-`"aluminium": ["packages/aluminium-ts/index.d.ts"]`.
+`"@able.online/aluminium": ["packages/aluminium-ts/index.d.ts"]`.
 
 ## More
 
@@ -58,8 +58,8 @@ MIT licence.
 
 | File | What it is |
 |---|---|
-| `ui.js`, `ui.d.ts`, `kit.d.ts` | Generated from the core: the design-system components (`import { ui } from 'aluminium'`), their props, and the options of `designKit`. Do not edit; regenerate as below. |
-| `index.js` | The `aluminium` module: builders, the reconciler and the app runtime, emitting tree-op batches to a host. Embedded in the `alu` binary and served for `import ... from 'aluminium'`. |
+| `ui.js`, `ui.d.ts`, `kit.d.ts` | Generated from the core: the design-system components (`import { ui } from '@able.online/aluminium'`), their props, and the options of `designKit`. Do not edit; regenerate as below. |
+| `index.js` | The `aluminium` module: builders, the reconciler and the app runtime, emitting tree-op batches to a host. Embedded in the `alu` binary and served for `import ... from '@able.online/aluminium'`. |
 | `index.d.ts` | Its types: one builder type per widget, so a method a widget ignores is a compile error. |
 | `globals.d.ts` | Types for the runtime globals `alu run` adds: `console` and the timer functions. |
 | `reactive.js`, `reactive.d.ts` | The JavaScript reactive runtime under `index.js` (signals with object identity, computed, effect, batch, untrack, scopes). |

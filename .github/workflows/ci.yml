@@ -410,7 +410,7 @@ jobs:
             bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
           done
 
-      # @aluminium/react on the same libraries: its own tests, and its examples
+      # @able.online/aluminium-react on the same libraries: its own tests, and its examples
       # against those of the signals API. (The `typescript` job, which has no
       # core, checks its types.)
       - name: React on Node and Bun (headless)

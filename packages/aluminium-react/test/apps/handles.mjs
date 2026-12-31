@@ -1,6 +1,6 @@
 // The app keeps the refs of what is gone: of a window, and of dialogs.
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, createPortal, Dialog, Group, LogView, run, Text, TextInput, VStack } from '@aluminium/react';
+import { Button, createPortal, Dialog, Group, LogView, run, Text, TextInput, VStack } from '@able.online/aluminium-react';
 import { collected, offer } from './tools.mjs';
 
 const settled = () => new Promise((done) => setTimeout(done, 5));

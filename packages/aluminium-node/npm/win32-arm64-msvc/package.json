@@ -1,8 +1,8 @@
 {
-  "name": "@aluminium/node-win32-arm64-msvc",
+  "name": "@able.online/aluminium-node-win32-arm64-msvc",
   "version": "0.1.0",
   "private": true,
-  "description": "The Node-API addon of @aluminium/node for win32-arm64-msvc (aarch64-pc-windows-msvc)",
+  "description": "The Node-API addon of @able.online/aluminium-node for win32-arm64-msvc (aarch64-pc-windows-msvc)",
   "license": "MIT",
   "homepage": "https://github.com/lab255/aluminium#readme",
   "bugs": "https://github.com/lab255/aluminium/issues",

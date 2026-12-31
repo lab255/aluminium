@@ -1,6 +1,6 @@
 // The host packages' declarations, as an installed consumer sees them:
-// a scratch project with node_modules links to aluminium, @aluminium/node
-// and @aluminium/bun, type-checked strictly under NodeNext (TS7016 here
+// a scratch project with node_modules links to @able.online/aluminium, @able.online/aluminium-node
+// and @able.online/aluminium-bun, type-checked strictly under NodeNext (TS7016 here
 // meant a package had no declarations). Run by `npm run typecheck`.
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,11 +12,11 @@ const packages = fileURLToPath(new URL('../../', import.meta.url));
 const tsc = join(packages, 'aluminium-ts', 'node_modules', 'typescript', 'bin', 'tsc');
 const dir = mkdtempSync(join(tmpdir(), 'alu-host-types-'));
 try {
-  mkdirSync(join(dir, 'node_modules', '@aluminium'), { recursive: true });
+  mkdirSync(join(dir, 'node_modules', '@able.online'), { recursive: true });
   const link = (target, name) => symlinkSync(join(packages, target), join(dir, 'node_modules', name), 'junction');
-  link('aluminium-ts', 'aluminium');
-  link('aluminium-node', '@aluminium/node');
-  link('aluminium-bun', '@aluminium/bun');
+  link('aluminium-ts', '@able.online/aluminium');
+  link('aluminium-node', '@able.online/aluminium-node');
+  link('aluminium-bun', '@able.online/aluminium-bun');
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
   writeFileSync(
     join(dir, 'tsconfig.json'),
@@ -27,11 +27,11 @@ try {
   );
   writeFileSync(
     join(dir, 'consumer.ts'),
-    `import { run, open, protocolVersion, type Session, type RunOptions } from '@aluminium/node';
-import * as bun from '@aluminium/bun';
-import { devClient, devMode, changeSetFromFiles, DevRefusal, type DevResult } from '@aluminium/node/dev';
-import * as bunDev from '@aluminium/bun/dev';
-import type { MainNative } from 'aluminium/host/runner.js';
+    `import { run, open, protocolVersion, type Session, type RunOptions } from '@able.online/aluminium-node';
+import * as bun from '@able.online/aluminium-bun';
+import { devClient, devMode, changeSetFromFiles, DevRefusal, type DevResult } from '@able.online/aluminium-node/dev';
+import * as bunDev from '@able.online/aluminium-bun/dev';
+import type { MainNative } from '@able.online/aluminium/host/runner.js';
 
 const options: RunOptions = { headless: true };
 const code: Promise<number> = run('app.ts', options);
@@ -79,7 +79,7 @@ void code; void version; void session; void fromBun;
     console.error(result.stdout + result.stderr);
     process.exit(1);
   }
-  console.log('host package declarations typecheck under NodeNext (@aluminium/node, @aluminium/bun)');
+  console.log('host package declarations typecheck under NodeNext (@able.online/aluminium-node, @able.online/aluminium-bun)');
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

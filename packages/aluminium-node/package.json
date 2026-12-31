@@ -1,5 +1,5 @@
 {
-  "name": "@aluminium/node",
+  "name": "@able.online/aluminium-node",
   "version": "0.1.0",
   "private": true,
   "description": "Run Aluminium apps on Node.js: native UI on the main thread, the app in a worker",
@@ -58,14 +58,14 @@
     "test:native": "node test/native-macos.test.mjs"
   },
   "dependencies": {
-    "aluminium": "0.1.0"
+    "@able.online/aluminium": "0.1.0"
   },
   "optionalDependencies": {
-    "@aluminium/node-darwin-arm64": "0.1.0",
-    "@aluminium/node-darwin-x64": "0.1.0",
-    "@aluminium/node-linux-x64-gnu": "0.1.0",
-    "@aluminium/node-linux-arm64-gnu": "0.1.0",
-    "@aluminium/node-win32-x64-msvc": "0.1.0",
-    "@aluminium/node-win32-arm64-msvc": "0.1.0"
+    "@able.online/aluminium-node-darwin-arm64": "0.1.0",
+    "@able.online/aluminium-node-darwin-x64": "0.1.0",
+    "@able.online/aluminium-node-linux-x64-gnu": "0.1.0",
+    "@able.online/aluminium-node-linux-arm64-gnu": "0.1.0",
+    "@able.online/aluminium-node-win32-x64-msvc": "0.1.0",
+    "@able.online/aluminium-node-win32-arm64-msvc": "0.1.0"
   }
 }

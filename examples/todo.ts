@@ -5,7 +5,7 @@
 // Run natively:            cargo run -p alu -- run examples/todo.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/todo.ts --headless
 
-import { computed, effect, run, showToast, signal, Spacer, ui, untrack } from 'aluminium';
+import { computed, effect, run, showToast, signal, Spacer, ui, untrack } from '@able.online/aluminium';
 
 /** One todo. A changed one is a new object: that is how its row is found. */
 interface Todo {
