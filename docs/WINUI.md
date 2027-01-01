@@ -188,9 +188,9 @@ Windows App SDK 2.7.2, as staged on CI's Windows runners:
 
 | | Files | Bytes |
 |---|---|---|
-| x64, all languages | 209 | 57,774,137 |
-| arm64, all languages | 209 | 65,538,131 |
-| x64, English only | 39 | 54,277,751 |
+| x64, all languages | 209 | 58,113,041 |
+| arm64, all languages | 209 | 65,877,075 |
+| x64, English only | 39 | 54,616,655 |
 
 Your program is not counted, but a program that `alu winui stage` copies is a line on
 the list, as in the last row. 27 of the files are DLLs, and nearly all of the

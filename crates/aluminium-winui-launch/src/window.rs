@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{HMODULE, MAX_PATH};
+use windows::Win32::Globalization::{SetProcessPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleFileNameExW};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -82,7 +83,12 @@ pub fn run() -> Outcome<()> {
     // SAFETY: the start of the thread that has the window.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     if let Some(language) = std::env::args().nth(1) {
+        // For `resources.pri`, and for the `.mui` files: those follow the
+        // language that Windows shows itself in.
         ApplicationLanguages::SetPrimaryLanguageOverride(&language)?;
+        let list = HSTRING::from(format!("{language}\0"));
+        // SAFETY: a list that ends in two zeros, the string's own the second.
+        unsafe { SetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, &list, None)? };
     }
     Application::Start(&ApplicationInitializationCallback::new(|_| {
         let started = Application::compose(Provider::default()).and_then(|application| {
