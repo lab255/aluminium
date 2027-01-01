@@ -1,0 +1,869 @@
+//! What a log view shows, without a control: its lines, the rows they take,
+//! which of them are in view, and what is selected.
+//!
+//! **Lines** are counted as the core counts them: each ends with `\n`, and a last
+//! one without it is a line too, which the next text goes on with. They have
+//! numbers that are never used again, so a place in the text
+//! ([`TextPoint`]) stays on its text when lines are added or cut.
+//!
+//! **Rows** are all of one height. The font is monospaced, so how many rows a line
+//! takes is counted, in columns. Only for characters outside ASCII is the width a
+//! guess at first, and measured when their line comes into view
+//! ([`Lines::settle`]).
+//!
+//! **The place of the reader** is the text at the top of the view, not a number of
+//! rows. So it stays when lines are added or cut, when the width changes, and when
+//! a guess above it was wrong. At the end of a log that follows there is no such
+//! place: the end is shown, whatever comes.
+
+// The view that shows them comes next.
+#![allow(dead_code)]
+
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+
+use aluminium_core::cells::screen::grapheme_width;
+use aluminium_core::protocol::TextPoint;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// The columns from one tab stop to the next.
+const TAB: f32 = 8.0;
+
+/// What is less than this is no width, or no way to scroll.
+const NOTHING: f64 = 0.01;
+
+struct Line {
+    /// Without its end.
+    text: String,
+    /// The rows of the log from its first line ever to this one.
+    end: u64,
+    /// The widest row, in columns.
+    columns: f32,
+    /// Its rows are counted with widths that are known.
+    settled: bool,
+}
+
+/// Where the view begins: the row with this text, whichever it is by now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    line: u64,
+    /// The byte its row began with.
+    at: usize,
+    /// How much of the row is above the view.
+    above: f64,
+}
+
+/// A row of the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub line: u64,
+    /// Its bytes in the line.
+    pub bytes: Range<usize>,
+}
+
+pub(crate) struct Lines {
+    lines: VecDeque<Line>,
+    /// The number of the first line.
+    first: u64,
+    /// The rows of the lines that are gone.
+    gone: u64,
+    /// The last line waits for its end.
+    partial: bool,
+    /// 0: as many as come.
+    max: usize,
+    /// The columns of a row; `None`: a line is one row.
+    wrap: Option<u32>,
+    /// The rows in view.
+    page: f64,
+    follow_tail: bool,
+    /// The user has not scrolled away from the end.
+    following: bool,
+    top: Place,
+    /// From where to where it was made.
+    selection: Option<(TextPoint, TextPoint)>,
+    widths: Widths,
+}
+
+/// The widths of what is not ASCII, in columns, as far as they were measured.
+#[derive(Default)]
+struct Widths(HashMap<Box<str>, f32>);
+
+impl Widths {
+    /// The width of `cluster` in column `x`, and whether it is known.
+    fn of(&self, cluster: &str, x: f32) -> (f32, bool) {
+        match cluster.as_bytes() {
+            [b'\t'] => (TAB - x % TAB, true),
+            [b' '..=b'~'] => (1.0, true),
+            _ if cluster.chars().all(char::is_control) => (0.0, true),
+            _ => match self.0.get(cluster) {
+                Some(width) => (*width, true),
+                None => (grapheme_width(cluster) as f32, false),
+            },
+        }
+    }
+}
+
+/// How a line lies in rows.
+struct Laid {
+    /// Where each row begins.
+    starts: Vec<usize>,
+    columns: f32,
+    settled: bool,
+}
+
+/// `text` in rows of `wrap` columns. A row ends after a blank, or beside a wide
+/// character, or, where a word is longer than a row, anywhere. Blanks that have no
+/// room stay at the end of their row.
+fn lay(text: &str, wrap: Option<u32>, widths: &Widths) -> Laid {
+    let mut laid = Laid {
+        starts: vec![0],
+        columns: 0.0,
+        settled: true,
+    };
+    // A line with no character that needs a second look, and room for all.
+    let room = wrap.map_or(f32::INFINITY, |w| w.max(1) as f32);
+    if text.len() as f32 <= room && text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        laid.columns = text.len() as f32;
+        return laid;
+    }
+    let (mut x, mut start, mut next, mut may) = (0f32, 0, 0, 0);
+    while let Some(cluster) = cluster_at(text, next) {
+        let (width, known) = widths.of(cluster, x);
+        laid.settled &= known;
+        let blank = matches!(cluster, " " | "\t");
+        let wide = !blank && width > 1.5;
+        if wide {
+            may = next;
+        }
+        if !blank && next > start && f64::from(x + width - room) > NOTHING {
+            start = if may > start { may } else { next };
+            laid.starts.push(start);
+            (x, next, may) = (0.0, start, start);
+            continue;
+        }
+        x += width;
+        laid.columns = laid.columns.max(x.min(room));
+        next += cluster.len();
+        if blank || wide {
+            may = next;
+        }
+    }
+    laid
+}
+
+/// What is one character to the eye, at byte `at`.
+fn cluster_at(text: &str, at: usize) -> Option<&str> {
+    let rest = &text[at..];
+    match rest.as_bytes() {
+        [] => None,
+        // No mark can follow: the usual case, and the quick one.
+        [b'\t' | b' '..=b'~', next, ..] if next.is_ascii() => Some(&rest[..1]),
+        [_] => Some(rest),
+        _ => rest.graphemes(true).next(),
+    }
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self {
+            lines: VecDeque::new(),
+            first: 0,
+            gone: 0,
+            partial: false,
+            max: 0,
+            wrap: None,
+            page: 0.0,
+            follow_tail: true,
+            following: true,
+            top: Place {
+                line: 0,
+                at: 0,
+                above: 0.0,
+            },
+            selection: None,
+            widths: Widths::default(),
+        }
+    }
+}
+
+impl Lines {
+    // --- what comes from the app ---------------------------------------------
+
+    /// `text` after all that is there, and the oldest lines go that are too many.
+    pub fn append(&mut self, text: &str) {
+        for piece in text.split_inclusive('\n') {
+            let (piece, ends) = match piece.strip_suffix('\n') {
+                Some(piece) => (piece, true),
+                None => (piece, false),
+            };
+            let mut line = match self.partial {
+                true => self.lines.pop_back().map(|line| line.text),
+                false => None,
+            }
+            .unwrap_or_default();
+            line.push_str(piece);
+            // One end of a line, as Windows writes it.
+            if ends && line.ends_with('\r') {
+                line.pop();
+            }
+            self.push(line);
+            self.partial = !ends;
+        }
+        self.cut();
+    }
+
+    /// Nothing is left of what was there, and a log that does not follow is at its
+    /// start.
+    pub fn replace(&mut self, text: &str) {
+        self.first += self.lines.len() as u64;
+        self.gone = self.end();
+        self.lines.clear();
+        self.partial = false;
+        self.selection = None;
+        self.top = self.start();
+        self.append(text);
+    }
+
+    pub fn set_max(&mut self, max: u32) {
+        self.max = max as usize;
+        self.cut();
+    }
+
+    pub fn set_follow_tail(&mut self, on: bool) {
+        self.top = self.place(self.top());
+        self.follow_tail = on;
+    }
+
+    fn push(&mut self, text: String) {
+        let laid = lay(&text, self.wrap, &self.widths);
+        self.lines.push_back(Line {
+            text,
+            end: self.end() + laid.starts.len() as u64,
+            columns: laid.columns,
+            settled: laid.settled,
+        });
+    }
+
+    fn cut(&mut self) {
+        let more = self.lines.len().saturating_sub(self.max);
+        if self.max == 0 || more == 0 {
+            return;
+        }
+        self.gone = self.lines[more - 1].end;
+        self.lines.drain(..more);
+        self.first += more as u64;
+        let start = self.start();
+        if self.top.line < self.first {
+            self.top = start;
+        }
+        // What is left of a selection stays selected.
+        let first = TextPoint::new(self.first, 0);
+        self.selection = (self.selection)
+            .map(|(from, to)| (from.max(first), to.max(first)))
+            .filter(|(from, to)| from != to);
+        self.hold();
+    }
+
+    // --- what comes from the view --------------------------------------------
+
+    /// The columns of a row, and the rows in view.
+    pub fn resize(&mut self, wrap: Option<u32>, page: f64) {
+        self.page = page.max(0.0);
+        if wrap != self.wrap {
+            self.wrap = wrap;
+            self.lay_all();
+        }
+        self.hold();
+    }
+
+    /// Another font: nothing that was measured holds.
+    pub fn forget_widths(&mut self) {
+        self.widths = Widths::default();
+        self.lay_all();
+        self.hold();
+    }
+
+    fn lay_all(&mut self) {
+        let mut end = self.gone;
+        for line in &mut self.lines {
+            let laid = lay(&line.text, self.wrap, &self.widths);
+            end += laid.starts.len() as u64;
+            (line.end, line.columns, line.settled) = (end, laid.columns, laid.settled);
+        }
+    }
+
+    /// Measure what in view is not ASCII, each width once: `measure` gives it in
+    /// columns. The text at the top of the view stays there.
+    pub fn settle(&mut self, mut measure: impl FnMut(&str) -> f32) {
+        while self.settle_next(&mut measure) {
+            self.hold();
+        }
+    }
+
+    /// The first line in view with a guess in it; false: there is none. Another may
+    /// come into view then, so this is asked until it says so.
+    fn settle_next(&mut self, measure: &mut impl FnMut(&str) -> f32) -> bool {
+        let Some(at) = self.in_view().find(|at| !self.lines[*at].settled) else {
+            return false;
+        };
+        let text = std::mem::take(&mut self.lines[at].text);
+        for cluster in text.graphemes(true) {
+            if !self.widths.of(cluster, 0.0).1 {
+                self.widths.0.insert(cluster.into(), measure(cluster));
+            }
+        }
+        let laid = lay(&text, self.wrap, &self.widths);
+        let (was, now) = (
+            self.lines[at].end,
+            self.before(at) + laid.starts.len() as u64,
+        );
+        self.lines[at] = Line {
+            text,
+            end: now,
+            columns: laid.columns,
+            settled: true,
+        };
+        if was != now {
+            for line in self.lines.range_mut(at + 1..) {
+                line.end = line.end - was + now;
+            }
+        }
+        true
+    }
+
+    /// The user scrolled by `rows`, up if it is less than 0: from the text that they
+    /// see, also if what comes into view takes more rows than was guessed.
+    pub fn scroll_by(&mut self, rows: f64, mut measure: impl FnMut(&str) -> f32) {
+        let from = self.place(self.top());
+        loop {
+            self.scroll_to(self.rows_to(from) + rows);
+            if !self.settle_next(&mut measure) {
+                return;
+            }
+        }
+    }
+
+    /// The user went to another place, by the bar or a key: `top` rows are above the
+    /// view.
+    pub fn scroll_to(&mut self, top: f64) {
+        let top = top.clamp(0.0, self.most());
+        self.following = self.most() - top < NOTHING;
+        self.top = self.place(top);
+    }
+
+    // --- rows ----------------------------------------------------------------
+
+    /// The rows of all lines.
+    pub fn rows(&self) -> u64 {
+        self.end() - self.gone
+    }
+
+    /// The columns of the widest row.
+    pub fn columns(&self) -> f32 {
+        self.lines.iter().map(|l| l.columns).fold(0.0, f32::max)
+    }
+
+    /// The rows above the view.
+    pub fn top(&self) -> f64 {
+        match self.sticks() {
+            true => self.most(),
+            false => self.rows_to(self.top).min(self.most()),
+        }
+    }
+
+    /// The first row of the view, and the rows in it, with those of which a part is
+    /// in view.
+    pub fn view(&self) -> (u64, Vec<Row>) {
+        let top = self.top();
+        let (from, to) = (top.floor() as u64, (top + self.page).ceil() as u64);
+        let mut rows = Vec::new();
+        for at in self.in_view() {
+            let line = &self.lines[at];
+            let starts = lay(&line.text, self.wrap, &self.widths).starts;
+            let first = self.before(at) - self.gone;
+            let ends = starts.iter().skip(1).copied().chain([line.text.len()]);
+            for ((n, start), end) in (first..).zip(&starts).zip(ends) {
+                if (from..to).contains(&n) {
+                    rows.push(Row {
+                        line: self.first + at as u64,
+                        bytes: *start..end,
+                    });
+                }
+            }
+        }
+        (from, rows)
+    }
+
+    /// The end of the log is shown, whatever comes.
+    fn sticks(&self) -> bool {
+        self.follow_tail && self.following
+    }
+
+    fn start(&self) -> Place {
+        Place {
+            line: self.first,
+            at: 0,
+            above: 0.0,
+        }
+    }
+
+    /// The most rows that can be above the view.
+    fn most(&self) -> f64 {
+        (self.rows() as f64 - self.page).max(0.0)
+    }
+
+    /// No place past the end.
+    fn hold(&mut self) {
+        if self.rows_to(self.top) > self.most() {
+            self.top = self.place(self.most());
+        }
+    }
+
+    /// The rows from the first line ever to the last one.
+    fn end(&self) -> u64 {
+        self.lines.back().map_or(self.gone, |line| line.end)
+    }
+
+    /// The same to the line at index `at`, without it.
+    fn before(&self, at: usize) -> u64 {
+        match at.checked_sub(1).and_then(|last| self.lines.get(last)) {
+            Some(line) => line.end,
+            None => self.gone,
+        }
+    }
+
+    fn index(&self, line: u64) -> usize {
+        line.saturating_sub(self.first) as usize
+    }
+
+    fn in_view(&self) -> Range<usize> {
+        let top = self.top();
+        let (from, to) = (top.floor() as u64, (top + self.page).ceil() as u64);
+        let first = (self.lines).partition_point(|line| line.end - self.gone <= from);
+        let end = (self.lines).partition_point(|line| line.end - self.gone < to);
+        first..(end + 1).min(self.lines.len()).max(first)
+    }
+
+    /// The place with `top` rows above it.
+    fn place(&self, top: f64) -> Place {
+        let row = top.floor() as u64;
+        let at = (self.lines).partition_point(|line| line.end - self.gone <= row);
+        let Some(line) = self.lines.get(at) else {
+            return self.start();
+        };
+        let inside = (row + self.gone - self.before(at)) as usize;
+        Place {
+            line: self.first + at as u64,
+            at: match inside {
+                0 => 0,
+                _ => lay(&line.text, self.wrap, &self.widths).starts[inside],
+            },
+            above: top.fract(),
+        }
+    }
+
+    fn rows_to(&self, place: Place) -> f64 {
+        let at = self.index(place.line);
+        let inside = self.row_of(at, place.at);
+        (self.before(at) - self.gone) as f64 + inside as f64 + place.above
+    }
+
+    /// Which row of its line has byte `byte`.
+    fn row_of(&self, at: usize, byte: usize) -> usize {
+        match self.lines.get(at) {
+            Some(line) if byte > 0 => {
+                let starts = lay(&line.text, self.wrap, &self.widths).starts;
+                starts.partition_point(|start| *start <= byte) - 1
+            }
+            _ => 0,
+        }
+    }
+
+    // --- the selection -------------------------------------------------------
+
+    /// Select from `from`, where it began, to `to`, which the user moves.
+    pub fn select(&mut self, from: TextPoint, to: TextPoint) {
+        let (from, to) = (self.inside(from), self.inside(to));
+        self.selection = (from != to).then_some((from, to));
+    }
+
+    pub fn select_all(&mut self) {
+        self.select(TextPoint::new(0, 0), TextPoint::new(u64::MAX, 0));
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    /// Where it began, and the end that moves.
+    pub fn selection(&self) -> Option<(TextPoint, TextPoint)> {
+        self.selection
+    }
+
+    /// The nearest place there is.
+    fn inside(&self, point: TextPoint) -> TextPoint {
+        let first = TextPoint::new(self.first, 0);
+        if point < first {
+            return first;
+        }
+        let Some(last) = self.lines.len().checked_sub(1) else {
+            return first;
+        };
+        let at = self.index(point.line);
+        let letters = |at: usize| self.lines[at].text.chars().count() as u32;
+        match at > last {
+            true => TextPoint::new(self.first + last as u64, letters(last)),
+            false => TextPoint::new(point.line, point.character.min(letters(at))),
+        }
+    }
+
+    /// The text of a line, without its end.
+    pub fn line(&self, line: u64) -> Option<&str> {
+        let at = line.checked_sub(self.first)?;
+        Some(&self.lines.get(at as usize)?.text)
+    }
+
+    /// The numbers of the lines there are.
+    pub fn numbers(&self) -> Range<u64> {
+        self.first..self.first + self.lines.len() as u64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log(wrap: Option<u32>, page: f64, text: &str) -> Lines {
+        let mut log = Lines::default();
+        log.resize(wrap, page);
+        log.append(text);
+        log
+    }
+
+    fn texts(log: &Lines) -> Vec<&str> {
+        log.numbers().map(|n| log.line(n).unwrap()).collect()
+    }
+
+    /// The rows in view, as text.
+    fn seen(log: &Lines) -> Vec<&str> {
+        let rows = log.view().1.into_iter();
+        rows.map(|row| &log.line(row.line).unwrap()[row.bytes])
+            .collect()
+    }
+
+    fn numbered(lines: Range<usize>) -> String {
+        lines.map(|n| format!("line {n}\n")).collect()
+    }
+
+    fn at(line: u64, character: u32) -> TextPoint {
+        TextPoint::new(line, character)
+    }
+
+    #[test]
+    fn lines_are_counted_as_the_core_counts_them() {
+        for (pieces, want) in [
+            (&["a\nb\n"][..], &["a", "b"][..]),
+            (&["a\nb"], &["a", "b"]),
+            (&["a", "b\n", "c"], &["ab", "c"]),
+            (&["a", "\n", "\n"], &["a", ""]),
+            (&["a\r\nb\r", "\nc"], &["a", "b", "c"]),
+            (&["", "a", ""], &["a"]),
+        ] {
+            let mut log = Lines::default();
+            pieces.iter().for_each(|piece| log.append(piece));
+            assert_eq!(texts(&log), want, "{pieces:?}");
+        }
+    }
+
+    #[test]
+    fn the_oldest_lines_go() {
+        let mut log = log(None, 2.0, "");
+        log.set_max(3);
+        log.append(&numbered(0..5));
+        assert_eq!(texts(&log), ["line 2", "line 3", "line 4"]);
+        assert_eq!((log.numbers(), log.rows()), (2..5, 3));
+        // The line without an end is one of them, and goes on.
+        log.append("li");
+        log.append("ne 5");
+        assert_eq!(texts(&log), ["line 3", "line 4", "line 5"]);
+        log.set_max(1);
+        assert_eq!(texts(&log), ["line 5"]);
+        log.append("!\n");
+        assert_eq!(texts(&log), ["line 5!"]);
+        // Its number is not used again.
+        log.replace("new\n");
+        assert_eq!((texts(&log), log.numbers()), (vec!["new"], 6..7));
+    }
+
+    #[test]
+    fn a_line_lies_in_rows() {
+        for (text, want) in [
+            ("", &[""][..]),
+            ("one two", &["one two"]),
+            ("one two three", &["one two ", "three"]),
+            // The blanks past the edge are in no row of their own.
+            ("one two8   three", &["one two8   ", "three"]),
+            ("abcdefghijklmnopqr", &["abcdefgh", "ijklmnop", "qr"]),
+            ("ab cdefghijklm", &["ab ", "cdefghij", "klm"]),
+            // To the next stop, and a letter has no room after it.
+            ("a\tb", &["a\t", "b"]),
+            // Two columns each, and a row may end beside them.
+            ("ab漢字漢字", &["ab漢字漢", "字"]),
+            ("a漢字漢字", &["a漢字漢", "字"]),
+            // A mark goes with its letter, a control character has no width.
+            ("abcdefge\u{301}x", &["abcdefge\u{301}", "x"]),
+            ("\u{1b}abcdefgh", &["\u{1b}abcdefgh"]),
+        ] {
+            let log = log(Some(8), 10.0, text);
+            let want: &[&str] = if text.is_empty() { &[] } else { want };
+            assert_eq!(seen(&log), want, "{text:?}");
+            assert_eq!(log.rows(), want.len() as u64, "{text:?}");
+            let whole = super::tests::log(None, 10.0, text);
+            assert_eq!(whole.rows(), want.len().min(1) as u64, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_wider_than_a_row_has_one() {
+        assert_eq!(seen(&log(Some(1), 9.0, "漢a字")), ["漢", "a", "字"]);
+        assert_eq!(seen(&log(Some(0), 9.0, "ab")), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_widest_row() {
+        let mut log = log(None, 2.0, "abc\n\tde\n漢\n");
+        assert_eq!(log.columns(), 10.0);
+        log.set_max(1);
+        assert_eq!(log.columns(), 2.0);
+    }
+
+    #[test]
+    fn the_end_is_shown_until_the_user_scrolls_away() {
+        let mut log = log(None, 2.5, &numbered(0..10));
+        assert_eq!(log.top(), 7.5);
+        assert_eq!(seen(&log), ["line 7", "line 8", "line 9"]);
+        log.append(&numbered(10..11));
+        assert_eq!(log.top(), 8.5);
+        log.scroll_to(4.25);
+        log.append(&numbered(11..12));
+        assert_eq!(log.top(), 4.25);
+        assert_eq!(seen(&log), ["line 4", "line 5", "line 6"]);
+        // Back at the end it follows again.
+        log.scroll_to(99.0);
+        log.append(&numbered(12..13));
+        assert_eq!(log.top(), 10.5);
+        // A narrower view is still at the end.
+        log.resize(Some(3), 2.0);
+        assert_eq!(seen(&log), ["e ", "12"]);
+    }
+
+    #[test]
+    fn one_that_does_not_follow_stays_where_it_is() {
+        let mut log = Lines::default();
+        log.set_follow_tail(false);
+        log.resize(None, 2.0);
+        log.append(&numbered(0..10));
+        assert_eq!(log.top(), 0.0);
+        // The user has not scrolled away, so the end is shown from now on.
+        log.set_follow_tail(true);
+        assert_eq!(log.top(), 8.0);
+        log.set_follow_tail(false);
+        log.append(&numbered(10..12));
+        assert_eq!(log.top(), 8.0);
+        log.replace(&numbered(0..10));
+        assert_eq!(log.top(), 0.0);
+    }
+
+    #[test]
+    fn the_reader_stays_where_they_are() {
+        let mut log = log(Some(20), 3.0, &numbered(0..10));
+        log.set_max(10);
+        log.scroll_to(5.5);
+        // Two go above, two come below.
+        log.append(&numbered(10..12));
+        assert_eq!((log.top(), seen(&log)[0]), (3.5, "line 5"));
+        // Every line has two rows now: the same text is at the top.
+        log.resize(Some(5), 3.0);
+        assert_eq!((log.top(), seen(&log)[0]), (6.5, "line "));
+        log.resize(Some(20), 3.0);
+        assert_eq!(log.top(), 3.5);
+        // Their line goes: the first that is left.
+        log.append(&numbered(12..20));
+        assert_eq!((log.top(), seen(&log)[0]), (0.0, "line 10"));
+    }
+
+    /// And in the middle of a long line, back and forth.
+    #[test]
+    fn the_reader_stays_in_a_long_line() {
+        let long: String = (0..40).map(|n| format!("word{n:02} ")).collect();
+        let mut log = log(Some(14), 4.0, &format!("first\n{long}\nlast\n"));
+        log.scroll_to(11.0);
+        assert_eq!(seen(&log)[0], "word20 word21 ");
+        for (wrap, top) in [
+            (21, "word18 word19 word20 "),
+            (7, "word20 "),
+            (14, "word20 word21 "),
+        ] {
+            log.resize(Some(wrap), 4.0);
+            assert_eq!(seen(&log)[0], top);
+        }
+        log.resize(None, 1.0);
+        assert_eq!((log.top(), log.rows()), (1.0, 3));
+    }
+
+    /// There is no place past the end, where a view that got taller is.
+    #[test]
+    fn a_taller_view_shows_no_more_than_there_is() {
+        let mut log = log(None, 2.0, &numbered(0..10));
+        log.scroll_to(7.0);
+        log.resize(None, 6.0);
+        assert_eq!(log.top(), 4.0);
+        // The user did not scroll there, so it does not follow.
+        log.append(&numbered(10..12));
+        assert_eq!(log.top(), 4.0);
+        log.resize(None, 40.0);
+        assert_eq!((log.top(), seen(&log).len()), (0.0, 12));
+    }
+
+    #[test]
+    fn a_wrong_guess_does_not_move_the_reader() {
+        // Guessed at two columns each, and they have three.
+        let text: String = (0..30).map(|n| format!("漢漢漢漢 {n}\n")).collect();
+        let mut log = log(Some(12), 3.0, &text);
+        assert_eq!(log.rows(), 30);
+        log.scroll_to(20.5);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut measure = |cluster: &str| {
+            asked.borrow_mut().push(cluster.to_owned());
+            3.0
+        };
+        log.settle(&mut measure);
+        // Only what is in view has its rows by what was measured.
+        assert_eq!((log.top(), log.rows()), (20.5, 32));
+        assert_eq!(seen(&log), ["漢漢漢漢 ", "20", "漢漢漢漢 ", "21"]);
+        // Up, a row at a time: the row that was the first is the second.
+        for _ in 0..25 {
+            let before = seen(&log)[0].to_owned();
+            let was = log.top();
+            log.scroll_by(-1.0, &mut measure);
+            let now = seen(&log);
+            assert!(now[1] == before || was < 1.0, "{before} {now:?}");
+        }
+        assert_eq!(*asked.borrow(), ["漢"]);
+        // What comes now needs no guess.
+        log.append("漢漢漢漢漢\n");
+        let rows = log.rows();
+        log.scroll_to(f64::MAX);
+        log.settle(&mut measure);
+        assert!(log.rows() >= rows);
+        assert_eq!(*asked.borrow(), ["漢"]);
+        log.forget_widths();
+        log.settle(|_| 2.0);
+        assert_eq!(log.rows(), 31);
+    }
+
+    #[test]
+    fn a_guess_at_the_end_keeps_the_end_in_view() {
+        let text: String = (0..9).map(|_| "漢漢漢漢\n").collect();
+        let mut log = log(Some(8), 2.0, &text);
+        log.settle(|_| 4.0);
+        assert_eq!(log.top(), log.rows() as f64 - 2.0);
+        assert_eq!(seen(&log), ["漢漢", "漢漢"]);
+        let all: Vec<bool> = log.lines.iter().map(|line| line.settled).collect();
+        assert_eq!(all.iter().filter(|settled| **settled).count(), 2);
+    }
+
+    #[test]
+    fn a_selection_stays_on_its_text() {
+        let mut log = log(Some(4), 2.0, &numbered(0..10));
+        log.set_max(10);
+        // Made upwards.
+        log.select(at(6, 2), at(4, 1));
+        log.append(&numbered(10..13));
+        assert_eq!(log.selection(), Some((at(6, 2), at(4, 1))));
+        log.resize(None, 5.0);
+        assert_eq!(log.selection(), Some((at(6, 2), at(4, 1))));
+        // What is left of it, and then nothing.
+        log.append(&numbered(13..15));
+        assert_eq!(log.selection(), Some((at(6, 2), at(5, 0))));
+        log.append(&numbered(15..17));
+        assert_eq!(log.selection(), None);
+
+        log.select_all();
+        assert_eq!(log.selection(), Some((at(7, 0), at(16, 7))));
+        // More text is not selected with it.
+        log.append("more");
+        assert_eq!(log.selection(), Some((at(8, 0), at(16, 7))));
+        log.select(at(9, 99), at(9, 3));
+        assert_eq!(log.selection(), Some((at(9, 6), at(9, 3))));
+        log.select(at(9, 3), at(9, 3));
+        assert_eq!(log.selection(), None);
+        log.select_all();
+        log.replace("");
+        log.select_all();
+        assert_eq!(log.selection(), None);
+    }
+
+    /// Whatever happened, the rows are those of a log made anew, and the text at the
+    /// top is the one the user scrolled to.
+    #[test]
+    fn many_changes_agree_with_a_log_made_anew() {
+        let mut seed = 7u64;
+        let mut below = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let words = ["a", "漢字", "longer-word", "\t", "x y", "e\u{301}", "🎉"];
+        let width = |cluster: &str| 1.0 + cluster.len() as f32 / 4.0;
+        let mut log = Lines::default();
+        let (mut reading, mut checked) = (None, 0);
+        for turn in 0..3000 {
+            match below(8) {
+                0 => log.resize([None, Some(5), Some(13), Some(40)][below(4) as usize], 4.5),
+                1 => {
+                    log.scroll_to(below(log.rows() + 1) as f64);
+                    reading = log.view().1.first().cloned();
+                }
+                2 => log.set_max(1 + below(60) as u32),
+                3 => log.settle(width),
+                4 => {
+                    log.scroll_by(below(9) as f64 - 4.0, width);
+                    reading = log.view().1.first().cloned();
+                }
+                _ => {
+                    let text = (0..below(12)).map(|_| words[below(7) as usize]);
+                    let mut text = text.collect::<Vec<_>>().join(" ");
+                    if below(4) > 0 {
+                        text.push('\n');
+                    }
+                    log.append(&text);
+                }
+            }
+            let mut end = log.gone;
+            for line in &log.lines {
+                let laid = lay(&line.text, log.wrap, &log.widths);
+                end += match line.settled {
+                    true => laid.starts.len() as u64,
+                    // With the guesses of its time.
+                    false => line.end - end,
+                };
+                assert_eq!(line.end, end, "turn {turn}");
+            }
+            assert!(log.top() <= log.most() + NOTHING, "turn {turn}");
+            // At the end of the log the reader's text may not be the first.
+            if log.most() - log.top() < NOTHING {
+                reading = None;
+            }
+            let there = |row: &Row| log.numbers().contains(&row.line);
+            if let Some(row) = reading.clone().filter(there) {
+                let first = log.view().1[0].clone();
+                assert_eq!(first.line, row.line, "turn {turn}");
+                let inside = first.bytes.contains(&row.bytes.start);
+                let whole = log.line(row.line) == Some("");
+                assert!(inside || whole, "turn {turn}: {first:?} {row:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 300, "{checked}");
+    }
+}

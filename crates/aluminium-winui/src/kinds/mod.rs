@@ -13,6 +13,7 @@
 
 pub mod file_uri;
 mod lines;
+mod log_lines;
 mod middle;
 mod outline;
 
