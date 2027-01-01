@@ -146,7 +146,7 @@ jobs:
           - { key: win32-x64-msvc, os: windows-2022 }
           - { key: win32-arm64-msvc, os: windows-11-arm }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # What an app needs there, and no development files.
@@ -179,6 +179,11 @@ jobs:
           else
             "${test[@]}"
           fi
+      # The test fetched Microsoft's WinUI runtime and deletes it at its end.
+      - name: Delete Microsoft's files
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'alu-install-*' | Remove-Item -Recurse -Force
 
   # The oldest release of each distribution that the documentation names.
   linux:

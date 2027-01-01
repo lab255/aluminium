@@ -11,7 +11,7 @@ import { test, run } from '../../aluminium-ts/test/harness.mjs';
 import { OLDEST_MACOS, PLATFORMS, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS as LINKED_FOR } from '../../../.github/scripts/macos-oldest.mjs';
 import { bundled, noticesFault, notices } from '../notices.mjs';
-import { HOSTS, JS_PACKAGES, atVersion, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
+import { HOSTS, JS_PACKAGES, atVersion, contentsFault, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
 
 test('every committed npm manifest matches PLATFORMS (stage.mjs manifests --check)', () => {
   for (const { path, text } of expectedManifests()) {
@@ -146,6 +146,28 @@ test('a release has a version and a tag that go together', () => {
   assert.match(releaseFault('0.1.0-next.1', 'latest'), /pre-release/);
   for (const version of [undefined, '', '1.0', 'v1.0.0', '01.0.0', '1.0.0-', '1.0.0-01', '1.0.0; x']) assert.match(releaseFault(version, 'next'), /is not a version/, version);
   for (const tag of [undefined, '', '1.0.0', 'a b']) assert.match(releaseFault('1.0.0', tag), /is not a tag/, tag);
+});
+
+test('a tarball has what its manifest names, one library at most, and nothing private', () => {
+  const manifest = platformManifest(HOSTS[1], PLATFORMS.find((p) => p.os === 'win32'));
+  const library = Buffer.from('MZ\0 C:\\Users\\runneradmin\\.cargo /Users/runner/.cargo /home/runner/.cargo');
+  const whole = [['package.json', '{}'], ['aluminium_capi.dll', library], ['README.md', ''], ['LICENSE', ''], ['THIRD_PARTY_NOTICES.txt', '']].map(([path, bytes]) => [path, Buffer.from(bytes)]);
+  const but = (path, text) => whole.map((file) => (file[0] === path ? [path, Buffer.from(text)] : file));
+  const released = { released: true };
+  assert.equal(contentsFault(manifest, whole, released), null);
+  assert.match(contentsFault(manifest, [...whole, ['Microsoft.UI.Xaml.dll', library]]), /^Microsoft\.UI\.Xaml\.dll is in the package/);
+  assert.match(contentsFault(manifest, whole.slice(0, -1)), /^THIRD_PARTY_NOTICES\.txt is not in/);
+  assert.match(contentsFault(manifest, but('README.md', 'MZ\0')), /README\.md is not text/);
+  for (const folder of ['/Users/somebody', '/home/somebody', 'C:\\Users\\somebody', 'D:/Users/somebody']) {
+    const files = but('aluminium_capi.dll', `\0${folder}/.cargo`);
+    assert.equal(contentsFault(manifest, files), null);
+    assert.ok(contentsFault(manifest, files, released).includes(`names the folder ${folder}`), folder);
+  }
+  for (const secret of [`npm_${'a1'.repeat(18)}`, `ghp_${'a1'.repeat(18)}`, '-----BEGIN PRIVATE KEY-----']) {
+    const fault = contentsFault(manifest, but('README.md', `a ${secret}`), released);
+    assert.match(fault, /looks like a secret/);
+    assert.ok(!fault.includes(secret));
+  }
 });
 
 test('a package comes after those it depends on', () => {
