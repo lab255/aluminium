@@ -408,13 +408,13 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         // `AXSelected` and `AXRequired`, on the view and its cell (which
         // AppKit asks for a control's attributes).
         Prop::AccessibilitySelected(selected) => {
+            if let NativeWidget::Surface(surface) = &entry.widget {
+                surface.show_selected(*selected);
+                return true;
+            }
             for target in targets(view) {
                 // SAFETY: an NSAccessibility BOOL setter.
                 let _: () = unsafe { msg_send![&*target, setAccessibilitySelected: *selected] };
-            }
-            // A radio button's value is whether it is selected.
-            if let NativeWidget::Surface(surface) = &entry.widget {
-                surface.control_changed();
             }
         }
         Prop::AccessibilityRequired(required) => {

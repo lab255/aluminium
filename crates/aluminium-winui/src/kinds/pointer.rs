@@ -417,7 +417,8 @@ impl Pointer {
 
     fn hover_at(&self, events: &IPointerRoutedEventArgs, now: &Now) -> Result<()> {
         events.SetHandled(true)?;
-        let told = !now.any_down && self.mask.get().contains(PointerMask::HOVER);
+        let hovers = !now.any_down && self.tell.is_pointer_free();
+        let told = hovers && self.mask.get().contains(PointerMask::HOVER);
         if self.is_elsewhere(now.at) && told {
             let modifiers = modifiers(events)?;
             self.send(PointerPhase::Move, now.at, None, modifiers, 0);
@@ -502,6 +503,10 @@ impl Pointer {
     }
 
     fn hover(&self, hovered: bool) {
+        // The next move after the menu tells it (`content/pointer.rs`).
+        if hovered && !self.tell.is_pointer_free() {
+            return;
+        }
         if self.hovered.replace(hovered) != hovered {
             let id = self.id;
             (self.tell)(Event::HoverChanged { id, hovered });

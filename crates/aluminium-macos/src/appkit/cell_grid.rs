@@ -1109,18 +1109,26 @@ impl CellView {
             _ => PointerButton::Middle,
         };
         let at = (point.x as f32, point.y as f32);
-        {
+        let button = {
             let mut st = self.st();
-            let held = st.held.map(|(button, _)| button);
-            match phase {
-                PointerPhase::Down if held.is_none() => st.held = Some((button, at)),
-                PointerPhase::Down => {}
-                // The rest of a drag that is over.
-                _ if held.is_none() => return,
-                PointerPhase::Up if held == Some(button) => st.held = None,
-                _ => st.held = held.map(|held| (held, at)),
+            match (phase, st.held) {
+                (PointerPhase::Down, None) => {
+                    st.held = Some((button, at));
+                    button
+                }
+                (PointerPhase::Up, Some((held, _))) if held == button => {
+                    st.held = None;
+                    button
+                }
+                (PointerPhase::Move, Some((held, _))) => {
+                    st.held = Some((held, at));
+                    held
+                }
+                // Another button while one is held, or the rest of a drag that
+                // is over.
+                _ => return,
             }
-        }
+        };
         let click_count = u32::try_from(event.clickCount()).unwrap_or(1).max(1);
         let pointer = PointerEvent::new(self.id(), phase, at.0, at.1)
             .button(Some(button))
@@ -2564,11 +2572,8 @@ impl Shared {
         }
     }
 
-    /// End the drags in the grids that a modal surface has come over.
-    pub(super) fn end_covered_cells(self: &Rc<Self>) {
-        if self.widgets_of_presses_over().is_empty() {
-            return;
-        }
+    /// End the presses in the grids for which `ends` says so, with `Cancel`.
+    pub(super) fn end_cells(self: &Rc<Self>, ends: impl Fn(&NSView, PointerButton) -> bool) {
         let held: Vec<Retained<CellView>> = {
             let st = self.state.borrow();
             let grids = st.widgets.values().filter_map(|e| match &e.widget {
@@ -2577,13 +2582,25 @@ impl Shared {
             });
             let over = |view: &Retained<CellView>| {
                 let held = view.st().held;
-                held.is_some_and(|(button, _)| self.is_press_over(button))
+                held.is_some_and(|(button, _)| ends(view, button))
             };
             grids.filter(over).collect()
         };
         for view in held {
             view.cancel_press();
         }
+    }
+
+    /// After a batch: a grid that a modal surface has come over, or that is
+    /// hidden or disabled, hears no more of a press.
+    pub(super) fn end_lost_cells(self: &Rc<Self>) {
+        let enabled = |view: &NSView| {
+            let view = view.downcast_ref::<CellView>();
+            view.is_none_or(|view| view.st().enabled)
+        };
+        self.end_cells(|view, button| {
+            self.is_press_over(button) || view.isHiddenOrHasHiddenAncestor() || !enabled(view)
+        });
     }
 
     /// The grids' requests, sent by the outer dispatcher after a batch
@@ -2645,13 +2662,14 @@ impl Shared {
         };
         let press = Event::KeyDown { id, key, modifiers };
         view.record(&press);
+        let changes = self.modal_changes(window);
         self.dispatch(press);
         if self.core.key_consumed() {
             return Some(true);
         }
         // The reply ran app code: one that showed or closed a modal took
         // the key with it.
-        if !super::keyboard::same_modal(&self.topmost_modal(window), &modal) {
+        if self.modal_changes(window) != changes {
             return Some(true);
         }
         Some(self.window_key(window, key, modifiers, modal.as_deref()) || pass_on())

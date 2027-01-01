@@ -10,8 +10,8 @@
 import { devCli } from '../host.js';
 import { open, run } from '../index.js';
 
-const usage = `usage: alu-bun run <entry.ts|entry.js> [--headless]
-       alu-bun dev <entry.ts|entry.js> [options]`;
+const usage = `usage: alu-bun run <entry.ts|.tsx|.js|.jsx> [--headless]
+       alu-bun dev <entry.ts|.tsx|.js|.jsx> [options]`;
 const [command, ...rest] = process.argv.slice(2);
 const headless = rest.includes('--headless');
 const files = rest.filter((a) => a !== '--headless');

@@ -5,14 +5,14 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/winui-pin.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/microsoft.windowsappsdk.winui"
-echo 'Microsoft.WindowsAppSDK.WinUI 2.7.2 00' > "$work/pin"
+mkdir "$work/microsoft.windowsappsdk.runtime"
+echo 'Microsoft.WindowsAppSDK.Runtime 2.7.2 00' > "$work/pin"
 failures=0
 
 # check <name> <versions as JSON> <expected exit> <warnings> [text]
 check() {
   local name=$1 want=$3 warnings=$4 text=${5:-} out code
-  echo "{\"versions\":$2}" > "$work/microsoft.windowsappsdk.winui/index.json"
+  echo "{\"versions\":$2}" > "$work/microsoft.windowsappsdk.runtime/index.json"
   out=$(WINUI_PIN=$work/pin WINUI_NUGET=file://$work GITHUB_STEP_SUMMARY='' "$here/winui-pin.sh" 2>&1)
   code=$?
   if (( code != want )) || [[ $(grep -c '^::warning' <<<"$out") != "$warnings" || $out != *"$text"* ]]; then
@@ -25,7 +25,7 @@ check "a new line"           '["2.7.2","3.0.1"]'                  0 1 "a new lin
 check "both"                 '["2.7.2","2.7.3","3.0.1"]'          0 2 "2.7.3 is out"
 check "the pin is not there" '["2.7.1"]'                          1 0
 check "no versions"          '[]'                                 1 0
-rm "$work/microsoft.windowsappsdk.winui/index.json"
+rm "$work/microsoft.windowsappsdk.runtime/index.json"
 if WINUI_PIN=$work/pin WINUI_NUGET=file://$work "$here/winui-pin.sh" >/dev/null 2>&1; then
   echo "FAIL: no server, and no error"; failures=$((failures + 1))
 fi

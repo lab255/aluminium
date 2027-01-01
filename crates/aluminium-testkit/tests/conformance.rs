@@ -329,6 +329,44 @@ fn terminate_in_simulator(bundle_var: &str) {
     }
 }
 
+/// What the test app logged, and the system of starting it, for a hang
+/// that leaves no output: the last lines, or why there are none. The simulator
+/// may hang as a whole, so it is not waited for.
+fn simulator_log() -> String {
+    const LINES: usize = 60;
+    let Ok(device) = std::env::var(DEVICE_VAR) else {
+        return format!("{DEVICE_VAR} is not set");
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let wanted = concat!(
+            r#"process == "conformance" OR (process == "runningboardd" "#,
+            r#"AND eventMessage CONTAINS "aluminium.conformance")"#
+        );
+        let output = Command::new("xcrun")
+            .args(["simctl", "spawn", &device, "log", "show", "--last", "6m"])
+            .args(["--style", "compact", "--predicate", wanted])
+            .stdin(Stdio::null())
+            .output();
+        let _ = tx.send(output);
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(Ok(output)) => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let lines: Vec<String> = text
+                .lines()
+                .map(|line| line.chars().take(300).collect())
+                .collect();
+            if lines.is_empty() {
+                return format!("none: {}", String::from_utf8_lossy(&output.stderr));
+            }
+            lines[lines.len().saturating_sub(LINES)..].join("\n")
+        }
+        Ok(Err(e)) => format!("none: {e}"),
+        Err(_) => "none within 60 s".to_string(),
+    }
+}
+
 fn display_available() -> bool {
     if cfg!(target_os = "linux") {
         ["DISPLAY", "WAYLAND_DISPLAY"]
@@ -707,7 +745,12 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     // The child is done; nothing it started may outlive it.
     group.kill();
+    let mut log = String::new();
     if simulator && status.is_none() {
+        // One that hangs on purpose has nothing to explain.
+        if !matches!(fault, Some(("hang", _))) {
+            log = format!("\nthe simulator's log:\n{}", simulator_log());
+        }
         terminate_in_simulator(bundle_var);
     }
     let deadline = Instant::now() + PIPE_DEADLINE;
@@ -728,7 +771,7 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     let Some(status) = status else {
         return process(
             format!("hung (killed after {:.1}s)", limit.as_secs_f32()),
-            format!("stderr:\n{}", tail(&stderr)),
+            format!("stderr:\n{}{log}", tail(&stderr)),
         );
     };
     let ended = if simulator {
@@ -1093,6 +1136,25 @@ fn self_test_button_scenario(broken: bool) -> Scenario {
     .expect_shown(if broken { "count 2" } else { "count 1" })
 }
 
+/// The first launch in a simulator that has only just started took over 30 s on
+/// a CI runner, and seconds from then on. So it is no case of the self-test,
+/// whose limits are short: it has the time of a scenario, and has to pass.
+fn first_launch() -> Result<(), String> {
+    let started = Instant::now();
+    let outcome = spawn(SELF_TEST, Mode::Simulator, Some(("pass", timeout(true))));
+    let took = started.elapsed().as_secs_f32();
+    match outcome {
+        Outcome::Passed => {
+            println!("the app's first launch took {took:.1}s");
+            Ok(())
+        }
+        Outcome::Failed(failure) => Err(format!(
+            "the app's first launch failed after {took:.1}s: {}\n{}",
+            failure.cause, failure.message
+        )),
+    }
+}
+
 /// The list the self-test judges against.
 const SELF_TEST_LIST: &str = "\
 self-test: step 1 missing-hook a11y_tree — the self-test's listed failure (owner WS-7)
@@ -1146,6 +1208,9 @@ const SELF_TEST_CASE_LIMIT: Duration = Duration::from_millis(4_500);
 
 /// Run each self-test case's child and check the verdict on it.
 fn self_test(mode: Mode) -> Result<(), String> {
+    if mode == Mode::Simulator {
+        first_launch()?;
+    }
     let list = ExpectedFailures::parse(SELF_TEST_LIST)?;
     let names = [SELF_TEST, SELF_TEST_WIDGETS, SELF_TEST_BUTTON].map(String::from);
     let (cases, mode, hang_limit, case_limit): (&[_], _, _, _) = match mode {

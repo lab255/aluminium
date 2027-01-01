@@ -599,6 +599,17 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
             refresh_pointer(shared, id, entry);
         }
+        Prop::AccessibilityActions(actions) => {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                let weak = Rc::downgrade(shared);
+                let ask = move |action| {
+                    if let Some(shared) = weak.upgrade() {
+                        dispatch(&shared, Event::AccessibilityAction { id, action });
+                    }
+                };
+                canvas.set_actions(actions, Rc::new(ask));
+            }
+        }
         Prop::Hoverable(on) => {
             entry.state.hoverable = on;
             if let Native::Surface { canvas, motion, .. } = &mut entry.native {

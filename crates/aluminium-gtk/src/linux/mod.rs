@@ -195,6 +195,7 @@ pub(crate) struct Shared {
     set_aside: RefCell<Vec<behind::SetAside>>,
     /// The pointer button, or finger, that is down.
     held: pointer::Held,
+    modal_changes: aluminium_core::modals::ModalChanges,
     /// The first finger on each window.
     fingers: RefCell<Vec<Rc<touch::Finger>>>,
     /// The fingers that are down and GTK hears nothing of.
@@ -423,6 +424,7 @@ pub(crate) fn capabilities() -> Capabilities {
     caps.hidden = true;
     caps.accessibility = true;
     caps.accessibility_range = true;
+    caps.accessibility_actions = true;
     caps.focus = true;
     caps.key_events = true;
     caps.key_equivalents = true;
@@ -660,6 +662,7 @@ impl Shared {
             syncing_focus: Cell::new(false),
             set_aside: RefCell::default(),
             held: pointer::Held::default(),
+            modal_changes: Default::default(),
             fingers: RefCell::default(),
             unheard: RefCell::default(),
             activation_token: RefCell::new(None),
@@ -904,6 +907,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         refuse::sync(shared);
     }
 
+    if modals || !shared.modal_changes.none_shown() {
+        keys::note_modals(shared);
+    }
     if modals {
         pointer::mark_covered(shared);
     }

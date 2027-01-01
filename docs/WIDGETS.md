@@ -1535,7 +1535,8 @@ surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
 which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with
-the value an assistive client sets. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+the value an assistive client sets. `.a11y_actions(..)` lets assistive
+technology press or select a row you draw yourself. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
 
 ## Presentation primitives
 
@@ -1901,7 +1902,7 @@ the selection and the text a screen reader reads.
 | New output while scrolled up | The view stays on what the user is reading | `.follow(Follow::Always \| Never)` |
 | Typing while scrolled up | Returns to the end | `.scroll_on_input(false)` |
 | Cursor | A block, blinking at the platform's rate; an outline while unfocused; steady under reduced motion | `frame.cursor(..)`, `.cursor_blink(..)` |
-| Pointer | Drag selects | `.mouse(CellMouse::Report)`, reactive; Shift-drag still selects |
+| Pointer | Drag selects | `.mouse(CellMouse::Report)`, reactive; Shift-drag still selects. Each press the program hears of ends with one release, also when a dialog or the system takes the pointer away. Only a grid that is removed from the view during a press hears none: an app that puts another grid under the same handle ends the program's drag itself |
 | Selection | By character; double click a word, triple click a line; Alt-drag a block | `.word_separators(..)`, `.selectable(false)` |
 | Copying | Trailing blanks removed, wrapped lines joined | mark wrapped lines with `f.put(..).wrapped(true)`; `.copy_on_select(true)` |
 | Ctrl-C on Windows and Linux | Copies while there is a selection, else goes to the program | `.copy_key(CopyKey::CtrlShiftOnly)` |

@@ -271,8 +271,8 @@ impl FakeWidget {
     /// Whether this is a presentational surface: an explicit
     /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
     /// value, help or test identifier) and nothing the user can do with it (not
-    /// clickable, focusable or reporting pointer events). Assistive
-    /// technology skips it and sees its content in its place.
+    /// clickable, focusable, reporting pointer events or offering an
+    /// accessible action). Assistive technology skips it and sees its content in its place.
     pub fn is_presentational(&self) -> bool {
         self.kind == WidgetKind::Surface
             && self.a11y_role == Some(AccessibilityRole::Group)
@@ -283,6 +283,7 @@ impl FakeWidget {
             && !self.clickable
             && !self.focusable
             && self.pointer_events.is_empty()
+            && self.wave6.actions.is_empty()
     }
 
     /// Whether the user operates this widget: an interactive role, or a
@@ -494,6 +495,8 @@ pub struct HeadlessUi {
     /// The table whose row is being clicked, from before the first thing the
     /// app is told of it to the last, or until something comes over it.
     clicking: Option<WidgetId>,
+    /// The modal surfaces that came and went.
+    modal_changes: crate::modals::ModalChanges,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
     /// Status items, the clipboard, opened URLs and navigation decisions
@@ -634,6 +637,7 @@ pub fn headless_capabilities() -> Capabilities {
         // `a11y_tree` and adjusted by `HeadlessUi::adjust_accessibility`.
         shape_gradients: true,
         accessibility_range: true,
+        accessibility_actions: true,
         ..Capabilities::default()
     }
 }
@@ -752,6 +756,7 @@ impl HeadlessUi {
             press_row: None,
             clicking: None,
             buttons_down: Vec::new(),
+            modal_changes: Default::default(),
             chrome: AppChrome::default(),
             scroll_offsets,
             tables: Default::default(),
@@ -1378,6 +1383,11 @@ impl HeadlessUi {
         self.assert_document_order();
         // Before anything of this batch is told: what is told may take a
         // modal surface away again.
+        if !self.modal_changes.none_shown() || self.widgets.values().any(|w| w.chrome.modal) {
+            let windows = self.windows.keys();
+            let shown = windows.map(|window| (*window, self.topmost_modal(*window)));
+            self.modal_changes.note(shown);
+        }
         self.end_inputs();
         // A context menu appears after the batch, if its widget is still
         // there and visible; a newer one replaces the one on screen.
@@ -2369,6 +2379,7 @@ impl HeadlessUi {
         // a focused control outside it gets no key (it falls through to
         // the modal's roles), and equivalents and roles stay in reach.
         let modal = self.topmost_modal(window);
+        let changes = self.modal_changes.count(window);
         let mut in_reach = self.widgets_in_order(window);
         if let Some(at) = modal.and_then(|m| in_reach.iter().position(|id| *id == m)) {
             in_reach.drain(..at);
@@ -2444,8 +2455,8 @@ impl HeadlessUi {
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                     // One key, one owner: a submit handler that showed or
-                    // closed a modal took the key with it.
-                    if self.topmost_modal(window) != modal {
+                    // closed a modal, or both, took the key with it.
+                    if self.modal_changes.count(window) != changes {
                         return None;
                     }
                 }
@@ -2469,7 +2480,7 @@ impl HeadlessUi {
                     self.event(Event::KeyDown { id, key, modifiers });
                     // The focused surface has the first claim: a key its
                     // handler consumed goes no further.
-                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                    if self.core.key_consumed() || self.modal_changes.count(window) != changes {
                         // Consumed, or the handler showed or closed a
                         // modal: the key is spent (it must not then click
                         // this surface behind a new dialog).
@@ -2517,7 +2528,7 @@ impl HeadlessUi {
                         return None;
                     }
                     self.event(Event::KeyDown { id, key, modifiers });
-                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                    if self.core.key_consumed() || self.modal_changes.count(window) != changes {
                         return None;
                     }
                 }

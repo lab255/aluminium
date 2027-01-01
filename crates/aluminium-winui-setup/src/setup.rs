@@ -28,7 +28,7 @@ pub struct Setup {
     pub(crate) licence: bool,
     pub(crate) languages: Languages,
     pub(crate) manifest: Option<PathBuf>,
-    pub(crate) resources: Option<PathBuf>,
+    pub(crate) host: bool,
     pub(crate) cache: Option<PathBuf>,
     pub(crate) program: Option<PathBuf>,
     folder: Option<PathBuf>,
@@ -74,12 +74,11 @@ impl Setup {
         self
     }
 
-    /// Use this `resources.pri` instead of making one, for a build that is
-    /// not on Windows. It has to be the one that a stage of the same version
-    /// of this crate makes, the same for every app and both processors; any
-    /// other is refused.
-    pub fn resources(mut self, file: impl Into<PathBuf>) -> Self {
-        self.resources = Some(file.into());
+    /// Also put `runtime.manifest` into the folder of [`stage`](Self::stage):
+    /// WinUI's classes, for a program that is not ours to change, such as
+    /// Node's or Bun's. The library in it makes an activation context of it.
+    pub fn for_host(mut self) -> Self {
+        self.host = true;
         self
     }
 
@@ -95,7 +94,7 @@ impl Setup {
         self
     }
 
-    /// Where the packages are kept, unpacked: about 270 MB. What is staged
+    /// Where the packages are kept, unpacked: about 160 MB. What is staged
     /// from there is checked each time.
     pub fn cache(mut self, folder: impl Into<PathBuf>) -> Self {
         self.cache = Some(folder.into());
@@ -132,7 +131,7 @@ impl Setup {
     /// See [`Error`].
     pub fn try_run(&self) -> Result<Option<Staged>> {
         let var = |name: &str| std::env::var(name).unwrap_or_default();
-        if self.languages != Languages::All || self.program.is_some() {
+        if self.languages != Languages::All || self.program.is_some() || self.host {
             return Err(Error::OwnFolderOnly);
         }
         print!("{}", self.watched());
@@ -187,8 +186,10 @@ impl Setup {
 
     /// What cargo runs the script again for, whatever comes of this run.
     fn watched(&self) -> String {
-        let files = [&self.manifest, &self.resources].into_iter().flatten();
-        let files = files.map(|file| format!("cargo::rerun-if-changed={}\n", file.display()));
+        let files = self
+            .manifest
+            .iter()
+            .map(|file| format!("cargo::rerun-if-changed={}\n", file.display()));
         format!(
             "cargo::rerun-if-changed=build.rs\ncargo::rerun-if-env-changed={CACHE}\n\
              cargo::rerun-if-env-changed=DOCS_RS\n{}",
@@ -196,18 +197,9 @@ impl Setup {
         )
     }
 
-    /// Make the `resources.pri` of these parts, by name, on Windows. For the
-    /// tool that writes the pin. A folder in `work` is used and deleted.
-    ///
-    /// # Errors
-    ///
-    /// When there is no `makepri.exe`, or it fails.
-    pub fn merged_resources(parts: &[(&str, &[u8])], work: &Path) -> Result<Vec<u8>> {
-        crate::resources::merge(&crate::resources::makepri()?, parts, work)
-    }
-
-    /// Fetch a package of the pin into `folder`, where it is unpacked as
-    /// `package`. For a tool that reads what staging does not.
+    /// Fetch all of a package of the pin into `folder`, where it is unpacked
+    /// as `package`, and what it has for a processor as `win-x64` or
+    /// `win-arm64` in that. For a tool that reads what staging does not.
     ///
     /// # Errors
     ///
@@ -261,15 +253,6 @@ pub enum Error {
     Unpack(PathBuf, String),
     /// A file is not the pin's, though its package was just fetched.
     Changed(PathBuf),
-    /// This `resources.pri`, given or made, is not the pin's: what it is
-    /// from, its size and SHA-256.
-    Resources(PathBuf, usize, String),
-    /// `makepri.exe` is not in these folders, where the Windows SDK has it.
-    NoWindowsSdk(Vec<PathBuf>),
-    /// `resources.pri` is made on Windows only.
-    ResourcesNeedWindows,
-    /// `makepri.exe` failed, and what it said.
-    Makepri(String),
     /// WinUI has no texts in this language; those it has.
     Language(String, Vec<String>),
     /// The app's manifest cannot be added to, and why.
@@ -278,7 +261,7 @@ pub enum Error {
     Program(PathBuf, String),
     /// A program's manifest is changed on Windows only.
     ProgramNeedsWindows,
-    /// [`Setup::languages`] and [`Setup::program`] are for a folder of the
+    /// [`Setup::languages`], [`Setup::program`] and [`Setup::for_host`] are for a folder of the
     /// app's own.
     OwnFolderOnly,
     /// A file the runtime needs to put there is there, and no stage of ours
@@ -302,7 +285,7 @@ impl fmt::Display for Error {
             Self::Licence => write!(
                 f,
                 "the WinUI runtime is Microsoft's, and an app that ships it has duties under \
-                 Microsoft's licence: https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/{}/License \
+                 Microsoft's licence: https://www.nuget.org/packages/Microsoft.WindowsAppSDK.Runtime/{}/License \
                  (docs/WINUI.md names them). Accept it with .accept_microsoft_licence() in \
                  build.rs, or --accept-microsoft-licence on alu's command line",
                 pin::version()
@@ -338,28 +321,6 @@ impl fmt::Display for Error {
                  was just fetched: something on this computer changes or removes it",
                 file.display()
             ),
-            Self::Resources(from, size, hash) => write!(
-                f,
-                "the resources.pri of {} is not the one this version of Aluminium was tested \
-                 with, and is not used: it has {size} bytes and the SHA-256 {hash}. Name the right \
-                 one, from a stage of this version, with .resources()",
-                from.display()
-            ),
-            Self::NoWindowsSdk(searched) => {
-                let searched: Vec<_> = searched.iter().map(|p| p.display().to_string()).collect();
-                write!(
-                    f,
-                    "resources.pri needs makepri.exe of the Windows SDK, which is not in {}: \
-                     install the Windows 11 SDK with Visual Studio's installer",
-                    searched.join(" or ")
-                )
-            }
-            Self::ResourcesNeedWindows => write!(
-                f,
-                "resources.pri, without which WinUI does not start, is made by a tool that runs \
-                 on Windows only: build there, or name one that was made there with .resources()"
-            ),
-            Self::Makepri(why) => write!(f, "makepri.exe could not make resources.pri: {why}"),
             Self::Language(name, known) => write!(
                 f,
                 "WinUI has no texts in {name:?}. It has {}",
@@ -455,6 +416,7 @@ mod tests {
         for setup in [
             Setup::new().languages(Languages::Only(Vec::new())),
             Setup::new().program("app.exe"),
+            Setup::new().for_host(),
         ] {
             assert!(matches!(setup.try_run(), Err(Error::OwnFolderOnly)));
         }
@@ -497,7 +459,6 @@ mod tests {
             },
             Error::Unpack(file(), text()),
             Error::Changed(file()),
-            Error::Resources(file(), 1, text()),
             Error::OwnFolderOnly,
             Error::Occupied(file()),
             Error::InUse {
@@ -508,9 +469,6 @@ mod tests {
                 file: file(),
                 by: Vec::new(),
             },
-            Error::NoWindowsSdk(vec![file(), file()]),
-            Error::ResourcesNeedWindows,
-            Error::Makepri(text()),
             Error::Language(text(), vec![text()]),
             Error::Manifest(file(), text()),
             Error::Program(file(), text()),

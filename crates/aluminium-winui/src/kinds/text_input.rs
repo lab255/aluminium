@@ -4,10 +4,11 @@
 //! place among what else the user does.
 //!
 //! **Whose text counts.** The core may write a text before it has heard of what
-//! the user typed: the app's answer to an older edit, or a write of its own
-//! while an input method composes. Such a write is held, never applied, and the
-//! last edit says so when its turn has come (`discarded_text`): the core then
-//! says what the field is to show.
+//! the user typed. While an edit is queued the shell keeps the write from the
+//! field (`UntoldValues`). What comes while an input method composes, or while
+//! the field has half a character, is held here, never applied, and the last
+//! edit says so when its turn has come (`discarded_text`): the core then says
+//! what the field is to show.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
@@ -37,7 +38,7 @@ pub struct TextInput {
     untold: Cell<bool>,
     /// The edits whose turn has not come, as they are in the queue.
     turns: RefCell<VecDeque<Turn>>,
-    /// The core wrote in the meantime.
+    /// The core wrote during a composition, or with half a character typed.
     held: Cell<bool>,
     /// An input method composes; whether its last draft is empty.
     composing: Cell<Option<bool>>,
@@ -86,7 +87,7 @@ impl End {
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
     let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
     let its = me.clone();
-    let field = usable::text_box(tell.changeable(), move || {
+    let field = usable::text_box(tell.usable(), move || {
         if let Some(kind) = its.get().and_then(Weak::upgrade) {
             kind.close_end();
         }
@@ -330,6 +331,16 @@ impl TextInput {
             }
         }))?;
         let me = Rc::downgrade(self);
+        let are_in = Cell::new(false);
+        // Its template is there then.
+        let loaded = (self.field.cast::<IFrameworkElement>()?).Loaded(handler!(move || {
+            if let Some(me) = me.upgrade().filter(|_| !are_in.replace(true)) {
+                (me.field.cast())
+                    .and_then(|field| usable::stand_in_buttons(&field, me.tell.usable()))
+                    .expect("the buttons of a text field");
+            }
+        }))?;
+        let me = Rc::downgrade(self);
         let started = field.TextCompositionStarted(handler!(move || {
             if let Some(me) = me.upgrade() {
                 me.close_end();
@@ -365,7 +376,7 @@ impl TextInput {
                 // Behind a dialog only the app changes anything, not another
                 // program by the text's ranges.
                 let me = me.upgrade();
-                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_usable()) {
+                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_unblocked()) {
                     let _ = args.SetCancel(true);
                 }
             }))?;
@@ -378,13 +389,15 @@ impl TextInput {
                 }
             }
         ))?;
-        Ok(vec![changed, started, drafted, ended, left, key, selecting])
+        Ok(vec![
+            changed, loaded, started, drafted, ended, left, key, selecting,
+        ])
     }
 
     /// The core writes `text`.
     fn write(&self, text: &str) -> Result<()> {
         self.told.replace(text.into());
-        if self.is_busy() || self.text().is_none() {
+        if self.composing.get().is_some() || self.text().is_none() {
             self.held.set(true);
             return Ok(());
         }

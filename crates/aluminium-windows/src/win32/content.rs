@@ -41,7 +41,7 @@ use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCMOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN,
 };
 
 /// The widgets of a session.
@@ -72,6 +72,8 @@ pub(super) struct Win32Content {
     pub(super) transactions: RefCell<super::transactions::Transactions>,
     /// What had the focus behind the modal surfaces shown (`set_aside.rs`).
     pub(super) set_aside: RefCell<Vec<super::set_aside::SetAside>>,
+    /// What assistive technology asked for and has not come yet (`asked.rs`).
+    pub(super) requests: super::asked::Requests,
     /// Those that were shown as the last batch ended (`set_aside.rs`).
     pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
     /// The widget whose press the app did not hear of, as a dialog came over
@@ -234,6 +236,7 @@ impl Win32Content {
             set_aside: Default::default(),
             modals_shown: Default::default(),
             unheard_press: Default::default(),
+            requests: Default::default(),
             focus_seen: Default::default(),
             list_focus: Default::default(),
             ring_window: Default::default(),
@@ -467,6 +470,9 @@ impl Content for Win32Content {
     }
 
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        if matches!(msg.message, WM_MOUSEMOVE | WM_NCMOUSEMOVE) {
+            super::pointer::moved_over(&self.me(), msg.hwnd);
+        }
         match (window.and_then(|w| self.root(w)), key) {
             (Some(root), Some((key, modifiers))) => {
                 offer::offer(&self.me(), root, msg, key, modifiers)
@@ -820,8 +826,12 @@ fn note_change(shared: &Win32Content, mutation: &Mutation) {
 }
 
 /// `event` as the core gets it, now that its turn has come. Nothing is told of
-/// what a dialog has come over in the meantime (`set_aside.rs`).
+/// what a dialog has come over in the meantime (`set_aside.rs`), but that a
+/// press the app has heard of was taken away.
 fn telling(shared: &Rc<Win32Content>, began: Began, event: Event) -> Option<Event> {
+    if let Some(cancel) = set_aside::taken_away(shared, began, &event) {
+        return Some(cancel);
+    }
     if set_aside::too_late(shared, began, &event) {
         return None;
     }

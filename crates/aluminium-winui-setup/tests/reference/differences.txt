@@ -3,8 +3,10 @@
 # reason. The comparison (src/reference.rs) fails for a difference that is not
 # here, and for a line here that explains none.
 #
-# Same packages, processor, mode and component on both sides, so what is left
-# is the reference's own program, .NET's, and what no program of ours calls.
+# Same version, processor and mode on both sides. Ours is the runtime as
+# Microsoft's installer has it, theirs the same runtime in the packages for
+# developers. So what is left is what those two do not share, the reference's
+# own program, .NET's, and what no program of ours calls.
 
 # The two programs.
 theirs file reference.exe: the reference program
@@ -83,3 +85,9 @@ ours file windowsappsdk-notice.txt: Microsoft's notices, unchanged, from the pac
 ours file webview2-license.txt: WebView2's licence, unchanged, from the package
 ours file webview2-notice.txt: WebView2's notices, unchanged, from the package
 ours file winui-files.txt: the list of what was staged
+
+# What Microsoft's installer and its packages for developers do not share.
+ours file microsoft.internal.frameworkudk.dll: the same code, signed at another time
+theirs file microsoft.internal.frameworkudk.dll: the same code, signed at another time
+ours manifest /{urn:schemas-microsoft-com:asm.v1}assembly manifestVersion="1.0"/{urn:schemas-microsoft-com:asm.v3}file name="microsoft.windowsappruntime.dll"/{urn:schemas-microsoft-com:winrt.v1}activatableClass name="Microsoft.Windows.ApplicationModel.Package" threadingModel="both" = "": a class that only the installer's list names; Aluminium does not use it
+ours manifest /{urn:schemas-microsoft-com:asm.v1}assembly manifestVersion="1.0"/{urn:schemas-microsoft-com:asm.v3}file name="microsoft.windowsappruntime.dll"/{urn:schemas-microsoft-com:winrt.v1}activatableClass name="Microsoft.Windows.ApplicationModel.PackageGraph" threadingModel="both" = "": a class that only the installer's list names; Aluminium does not use it

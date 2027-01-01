@@ -31,6 +31,8 @@ pub mod headless;
 pub mod inspect;
 pub mod layout;
 pub mod metrics;
+#[doc(hidden)]
+pub mod modals;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;
@@ -363,10 +365,10 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar,
-        NavigationKind, NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane,
-        StandardMenuBar, SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure,
-        WebViewFailureReason, WindowInsets, WindowStyle,
+        AccessibilityAction, AccessibilityActions, ActivationPolicy, FontWeight, Icon,
+        MenuItemStyle, MenuPresentation, ModalToolbar, NavigationKind, NavigationRequest, PaneRole,
+        ScrollBars, SplitChange, SplitPane, StandardMenuBar, SurfaceRole, TextTabKey,
+        ToolbarPlacement, WebViewFailure, WebViewFailureReason, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;

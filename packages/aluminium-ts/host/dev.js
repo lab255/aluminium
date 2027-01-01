@@ -12,6 +12,7 @@ import * as nodeModule from 'node:module';
 import { dirname, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileForRefresh, compileJsx, DEV_REACT, enginesOf, isJsx } from './jsx.js';
+import { toInstall } from './missing.js';
 import { fileOfPosition, inPackage } from './names.js';
 
 // Bun has no `registerHooks`.
@@ -122,7 +123,8 @@ function placeOf({ maps }, name, line, column) {
 const isRelative = (specifier) => /^\.{1,2}(\/|$)/.test(specifier);
 
 function notFound({ ask }, version, from, specifier) {
-  return known(ask({ type: 'notFound', version, from, specifier }).error);
+  const { error } = ask({ type: 'notFound', version, from, specifier });
+  return known({ ...error, message: error.message + toInstall(specifier) });
 }
 
 // ---------------------------------------------------------------------------

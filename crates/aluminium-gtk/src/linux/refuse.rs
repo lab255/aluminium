@@ -143,7 +143,9 @@ pub(super) fn window_blocked(shared: &Shared, window: WindowId) -> bool {
 /// Whether `event` is input the user may not give, which is then undone.
 pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     match *event {
-        Event::Clicked { id } => widget_refused(shared, id) || disabled_cell(shared, id),
+        Event::Clicked { id } | Event::AccessibilityAction { id, .. } => {
+            widget_refused(shared, id) || disabled_cell(shared, id)
+        }
         Event::Submitted { id }
         | Event::AccessibilityAdjusted { id, .. }
         | Event::ContextMenuRequested { id, .. }

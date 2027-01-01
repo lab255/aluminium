@@ -1590,8 +1590,10 @@ fn ns_frame(view: &NSView) -> Rect {
     )
 }
 
-/// How long `pump` waits for an armed dialog answer to be reported.
-const DIALOG_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+/// How long `pump` waits for an armed dialog answer to be reported: longer
+/// than the driver waits for a save panel.
+const DIALOG_ANSWER_LIMIT: Duration =
+    super::dialog::SAVE_FOLDER_LIMIT.saturating_add(Duration::from_secs(5));
 
 impl BackendTestDriver for MacosTestDriver {
     /// Run the event loop until a slice of it passes with no event handled
@@ -1766,6 +1768,39 @@ impl BackendTestDriver for MacosTestDriver {
         // SAFETY: the value is a number, as this attribute's is.
         unsafe { view.setAccessibilityValue(Some(&number)) };
         Ok(())
+    }
+
+    /// `accessibilityPerformPress`, or `setAccessibilitySelected:`, which
+    /// selects alone in a selection of one and otherwise adds and removes.
+    fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: aluminium_core::AccessibilityAction,
+    ) -> DriverResult {
+        use aluminium_core::AccessibilityAction as Action;
+        let view = self
+            .with_entry(id, |entry| match &entry.widget {
+                NativeWidget::Surface(view) => Some(view.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("{id} is not a surface"))?;
+        let heard = |driver: &Self| driver.shared.state.borrow().dispatches;
+        let before = heard(self);
+        match action {
+            Action::Press => {
+                view.accessibilityPerformPress();
+            }
+            Action::RemoveFromSelection if view.selects_with(false) == Some(action) => {
+                view.setAccessibilitySelected(false);
+            }
+            _ if view.selects_with(true) == Some(action) => view.setAccessibilitySelected(true),
+            _ => return Err(format!("AXSelected of {id} does not do {action:?}")),
+        }
+        if heard(self) > before {
+            Ok(())
+        } else {
+            Err(format!("{id} refused {action:?}"))
+        }
     }
 
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {

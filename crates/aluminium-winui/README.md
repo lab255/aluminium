@@ -42,9 +42,8 @@ Both end with an error that names what they meet and have not got.
 
 ## The tool
 
-`aluminium-winui-sdk` fetches four packages of the Windows App SDK from
-nuget.org, at one version and checked against their SHA-256, into
-`target/winui-sdk`. Nothing of them is committed.
+`aluminium-winui-sdk` takes the packages that `aluminium-winui-setup` pins, and
+keeps them in `target/winui-sdk`. Nothing of them is committed.
 
 ```sh
 cargo run -p aluminium-winui-sdk -- bindings   # after a change to filter.txt
@@ -52,9 +51,7 @@ cargo run -p aluminium-winui-sdk -- manifest   # with a new version of the SDK
 cargo run -p aluminium-winui-sdk -- stage <folder> x64 en-us
 ```
 
-`stage` puts the runtime's files into a folder, and makes `resources.pri` from
-their resource indexes, for which it needs the Windows SDK's `makepri.exe`:
-XAML does not start without it. Copy the program there and give
+`stage` puts the runtime's files into a folder. Copy the program there and give
 it the manifest: embedded (`mt.exe -manifest runtime/app.manifest
 -outputresource:app.exe;1`) or beside it as `app.exe.manifest`.
 
