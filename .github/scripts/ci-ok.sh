@@ -6,14 +6,15 @@
 # runner images is empty (a docs-only pull request), `native` when the plan's
 # `native` is false, `macos-oldest` then and when no macOS image is in the
 # list, `bench` when its `bench` is false, `bench-selftest` unless its
-# `selftest` is true, and `winui` and `winui-content`
-# unless its `winui` or `winui_content` is true. Anything else
+# `selftest` is true, and `winui`, `winui-content` and
+# `winui-conformance` unless its `winui`, `winui_content` or
+# `winui_conformance` is true. Anything else
 # (a failure, a cancellation, a job skipped for any other reason, a job
 # missing from `needs`, no plan) fails. So does a captures-only dispatch,
 # whatever its jobs say: they tested nothing.
 set -uo pipefail
 
-REQUIRED=(plan check test native macos-oldest bench bench-selftest msrv deny typescript rebaseline winui winui-content)
+REQUIRED=(plan check test native macos-oldest bench bench-selftest msrv deny typescript rebaseline winui winui-content winui-conformance)
 
 if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$NEEDS_JSON"; then
   echo "::error::NEEDS_JSON is not the needs object"
@@ -35,6 +36,7 @@ may_skip() {
     bench-selftest) [[ $(plan selftest) != true ]] ;;
     winui)  [[ $(plan winui) != true ]] ;;
     winui-content) [[ $(plan winui_content) != true ]] ;;
+    winui-conformance) [[ $(plan winui_conformance) != true ]] ;;
     *)      return 1 ;;
   esac
 }
@@ -51,7 +53,7 @@ for job in "${REQUIRED[@]}"; do
   elif [[ $have == skipped ]] && may_skip "$job"; then
     echo "$job: skipped, as planned"
   else
-    echo "::error::$job: $have (plan: oses=$(plan oses) native=$(plan native) bench=$(plan bench) winui=$(plan winui) winui_content=$(plan winui_content))"
+    echo "::error::$job: $have (plan: oses=$(plan oses) native=$(plan native) bench=$(plan bench) winui=$(plan winui) winui_content=$(plan winui_content) winui_conformance=$(plan winui_conformance))"
     failed=1
   fi
 done
