@@ -118,6 +118,13 @@ impl Table {
         all.iter().map(|host| host.key).collect()
     }
 
+    /// What the widgets of cell `key` are in.
+    pub(super) fn canvas_of(&self, key: CellKey) -> Option<Canvas> {
+        let all = self.hosts.all.borrow();
+        let host = all.iter().find(|host| host.key == key);
+        host.map(|host| host.canvas.clone())
+    }
+
     /// Those in the rows in view, if only in part.
     pub(crate) fn cells_in_view(&self) -> Vec<CellKey> {
         let mut cells = self.cells();
@@ -259,6 +266,7 @@ impl Table {
         }
         let shown = self.cell_with(&args.NewFocusedElement()?);
         if let Some(cell) = shown {
+            self.cell_has_controls(cell.row)?;
             self.scroll.stop();
             let mut state = self.state.borrow_mut();
             if let Some(index) = state.index_of(cell.row) {

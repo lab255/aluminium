@@ -25,7 +25,7 @@ use crate::xaml::local::OneThread;
 use crate::xaml::Result;
 
 /// `UIA_E_ELEMENTNOTAVAILABLE`.
-const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+pub(crate) const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
 /// `XAML_E_NOT_SUPPORTED`: how XAML is told that an attribute of a text is not known.
 const NOT_KNOWN: HRESULT = HRESULT(0x8013_1515_u32 as i32);
 /// `UIA_IsReadOnlyAttributeId`.

@@ -396,3 +396,14 @@ Microsoft.UI.Xaml.Input.GettingFocusEventArgs::{Direction,NewFocusedElement,OldF
 Microsoft.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel}
 Microsoft.UI.Input.InputPointerSource::{PointerReleased,PointerCaptureLost}
 Microsoft.UI.Input.PointerEventArgs::{CurrentPoint}
+// The rows of a table, which have no element of XAML's.
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{SetParent,GetPeerFromPoint,GetBoundingRectangle,GetPositionInSet,PeerFromProvider}
+Microsoft.UI.Xaml.Automation.Provider.IGridProvider
+Microsoft.UI.Xaml.Automation.Provider.IGridItemProvider
+Microsoft.UI.Xaml.Automation.Provider.ITableProvider
+Microsoft.UI.Xaml.Automation.Provider.ITableItemProvider
+Microsoft.UI.Xaml.Automation.Provider.IItemContainerProvider
+Microsoft.UI.Xaml.Automation.Provider.IVirtualizedItemProvider
+Microsoft.UI.Xaml.Automation.Provider.IScrollItemProvider
+Microsoft.UI.Xaml.Automation.RowOrColumnMajor
+Microsoft.UI.Xaml.Automation.AutomationElementIdentifiers::{NameProperty,AutomationIdProperty}

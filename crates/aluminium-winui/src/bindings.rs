@@ -333,6 +333,68 @@ impl windows_core::RuntimeType for AutomationControlType {
     );
 }
 #[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AutomationElementIdentifiers(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    AutomationElementIdentifiers,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl AutomationElementIdentifiers {
+    pub fn AutomationIdProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IAutomationElementIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).AutomationIdProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn NameProperty() -> windows_core::Result<AutomationProperty> {
+        Self::IAutomationElementIdentifiersStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).NameProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn IAutomationElementIdentifiersStatics<
+        R,
+        F: FnOnce(&IAutomationElementIdentifiersStatics) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            AutomationElementIdentifiers,
+            IAutomationElementIdentifiersStatics,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for AutomationElementIdentifiers {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IAutomationElementIdentifiers>();
+}
+unsafe impl windows_core::Interface for AutomationElementIdentifiers {
+    type Vtable = <IAutomationElementIdentifiers as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IAutomationElementIdentifiers as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for AutomationElementIdentifiers {
+    type Target = IAutomationElementIdentifiers;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for AutomationElementIdentifiers {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.AutomationElementIdentifiers";
+}
+unsafe impl Send for AutomationElementIdentifiers {}
+unsafe impl Sync for AutomationElementIdentifiers {}
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AutomationEvents(pub i32);
 impl AutomationEvents {
@@ -5372,6 +5434,51 @@ pub struct IApplicationStatics_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IAutomationElementIdentifiers,
+    IAutomationElementIdentifiers_Vtbl,
+    0x2fb51a33_b0cf_5a4c_9ed3_267eca7aeefc
+);
+#[repr(C)]
+pub struct IAutomationElementIdentifiers_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IAutomationElementIdentifiersStatics,
+    IAutomationElementIdentifiersStatics_Vtbl,
+    0x72af6b8c_3e12_5e7a_a2ec_26dc193f9df9
+);
+#[repr(C)]
+pub struct IAutomationElementIdentifiersStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    AcceleratorKeyProperty: usize,
+    AccessKeyProperty: usize,
+    pub AutomationIdProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    BoundingRectangleProperty: usize,
+    ClassNameProperty: usize,
+    ClickablePointProperty: usize,
+    ControlTypeProperty: usize,
+    HasKeyboardFocusProperty: usize,
+    HelpTextProperty: usize,
+    IsContentElementProperty: usize,
+    IsControlElementProperty: usize,
+    IsEnabledProperty: usize,
+    IsKeyboardFocusableProperty: usize,
+    IsOffscreenProperty: usize,
+    IsPasswordProperty: usize,
+    IsRequiredForFormProperty: usize,
+    ItemStatusProperty: usize,
+    ItemTypeProperty: usize,
+    LabeledByProperty: usize,
+    LocalizedControlTypeProperty: usize,
+    pub NameProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IAutomationPeer,
     IAutomationPeer_Vtbl,
     0xe51d3e4e_34f0_568c_999f_6277e2afe6d7
@@ -5453,6 +5560,16 @@ impl IAutomationPeer {
             .map(|| result__)
         }
     }
+    pub fn GetBoundingRectangle(&self) -> windows_core::Result<Rect> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetBoundingRectangle)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
     pub fn GetChildren(
         &self,
     ) -> windows_core::Result<windows_collections::IVector<AutomationPeer>> {
@@ -5503,6 +5620,39 @@ impl IAutomationPeer {
                 let hstring: windows_core::HSTRING = core::mem::transmute(result__);
                 hstring.to_string_lossy()
             })
+        }
+    }
+    pub fn GetPeerFromPoint(&self, point: Point) -> windows_core::Result<AutomationPeer> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetPeerFromPoint)(
+                windows_core::Interface::as_raw(self),
+                point,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SetParent<P0>(&self, peer: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<AutomationPeer>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetParent)(
+                windows_core::Interface::as_raw(self),
+                peer.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub fn GetPositionInSet(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetPositionInSet)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
         }
     }
     pub fn RaiseStructureChangedEvent<P1>(
@@ -5556,7 +5706,8 @@ pub struct IAutomationPeer_Vtbl {
         *mut AutomationControlType,
     ) -> windows_core::HRESULT,
     GetAutomationId: usize,
-    GetBoundingRectangle: usize,
+    pub GetBoundingRectangle:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut Rect) -> windows_core::HRESULT,
     pub GetChildren: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
@@ -5592,16 +5743,24 @@ pub struct IAutomationPeer_Vtbl {
     SetFocus: usize,
     GetParent: usize,
     InvalidatePeer: usize,
-    GetPeerFromPoint: usize,
+    pub GetPeerFromPoint: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        Point,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     GetElementFromPoint: usize,
     GetFocusedElement: usize,
     GetLiveSetting: usize,
     ShowContextMenu: usize,
     GetControlledPeers: usize,
     GetAnnotations: usize,
-    SetParent: usize,
+    pub SetParent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     RaiseTextEditTextChangedEvent: usize,
-    GetPositionInSet: usize,
+    pub GetPositionInSet:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
     GetSizeOfSet: usize,
     GetLevel: usize,
     pub RaiseStructureChangedEvent: unsafe extern "system" fn(
@@ -7482,6 +7641,20 @@ windows_core::imp::define_winrt_interface!(
     0x9663b2c3_8c1f_56d4_abd9_268082a9e8bc
 );
 impl IAutomationPeerProtected {
+    pub fn PeerFromProvider<P0>(&self, provider: P0) -> windows_core::Result<AutomationPeer>
+    where
+        P0: windows_core::Param<IRawElementProviderSimple>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).PeerFromProvider)(
+                windows_core::Interface::as_raw(self),
+                provider.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
     pub fn ProviderFromPeer<P0>(&self, peer: P0) -> windows_core::Result<IRawElementProviderSimple>
     where
         P0: windows_core::Param<AutomationPeer>,
@@ -7500,7 +7673,11 @@ impl IAutomationPeerProtected {
 #[repr(C)]
 pub struct IAutomationPeerProtected_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
-    PeerFromProvider: usize,
+    pub PeerFromProvider: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub ProviderFromPeer: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -14552,6 +14729,353 @@ pub struct IGridFactory_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IGridItemProvider,
+    IGridItemProvider_Vtbl,
+    0xd2557a0e_6909_5170_a680_60728df339b4,
+    b"Microsoft.UI.Xaml.Automation.Provider.IGridItemProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IGridItemProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IGridItemProvider {
+    pub fn Column(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Column)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ColumnSpan(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ColumnSpan)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ContainingGrid(&self) -> windows_core::Result<IRawElementProviderSimple> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ContainingGrid)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn Row(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Row)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn RowSpan(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RowSpan)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+impl windows_core::RuntimeName for IGridItemProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IGridItemProvider";
+}
+pub trait IGridItemProvider_Impl: windows_core::IUnknownImpl {
+    fn Column(&self) -> windows_core::Result<i32>;
+    fn ColumnSpan(&self) -> windows_core::Result<i32>;
+    fn ContainingGrid(&self) -> windows_core::Result<IRawElementProviderSimple>;
+    fn Row(&self) -> windows_core::Result<i32>;
+    fn RowSpan(&self) -> windows_core::Result<i32>;
+}
+impl IGridItemProvider_Vtbl {
+    pub const fn new<Identity: IGridItemProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Column<Identity: IGridItemProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridItemProvider_Impl::Column(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn ColumnSpan<
+            Identity: IGridItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridItemProvider_Impl::ColumnSpan(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn ContainingGrid<
+            Identity: IGridItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridItemProvider_Impl::ContainingGrid(this) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn Row<Identity: IGridItemProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridItemProvider_Impl::Row(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn RowSpan<Identity: IGridItemProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridItemProvider_Impl::RowSpan(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            Column: Column::<Identity, OFFSET>,
+            ColumnSpan: ColumnSpan::<Identity, OFFSET>,
+            ContainingGrid: ContainingGrid::<Identity, OFFSET>,
+            Row: Row::<Identity, OFFSET>,
+            RowSpan: RowSpan::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IGridItemProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IGridItemProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub Column:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub ColumnSpan:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub ContainingGrid: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Row: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub RowSpan:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IGridProvider,
+    IGridProvider_Vtbl,
+    0x50992d5e_d225_56e9_a25a_78c372e81955,
+    b"Microsoft.UI.Xaml.Automation.Provider.IGridProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IGridProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IGridProvider {
+    pub fn ColumnCount(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ColumnCount)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn RowCount(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RowCount)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn GetItem(
+        &self,
+        row: i32,
+        column: i32,
+    ) -> windows_core::Result<IRawElementProviderSimple> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetItem)(
+                windows_core::Interface::as_raw(self),
+                row,
+                column,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IGridProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IGridProvider";
+}
+pub trait IGridProvider_Impl: windows_core::IUnknownImpl {
+    fn ColumnCount(&self) -> windows_core::Result<i32>;
+    fn RowCount(&self) -> windows_core::Result<i32>;
+    fn GetItem(&self, row: i32, column: i32) -> windows_core::Result<IRawElementProviderSimple>;
+}
+impl IGridProvider_Vtbl {
+    pub const fn new<Identity: IGridProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn ColumnCount<Identity: IGridProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridProvider_Impl::ColumnCount(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn RowCount<Identity: IGridProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridProvider_Impl::RowCount(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetItem<Identity: IGridProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            row: i32,
+            column: i32,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IGridProvider_Impl::GetItem(this, row, column) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            ColumnCount: ColumnCount::<Identity, OFFSET>,
+            RowCount: RowCount::<Identity, OFFSET>,
+            GetItem: GetItem::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IGridProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IGridProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ColumnCount:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub RowCount:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub GetItem: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        i32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IIRawElementProviderSimple,
     IIRawElementProviderSimple_Vtbl,
     0xf90bc239_ade2_55c9_a838_a3b0579763c5
@@ -15104,6 +15628,105 @@ pub struct IItemContainerMapping_Vtbl {
     pub ContainerFromIndex: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         i32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IItemContainerProvider,
+    IItemContainerProvider_Vtbl,
+    0xad297363_694e_5885_997d_a2d6dff415a7,
+    b"Microsoft.UI.Xaml.Automation.Provider.IItemContainerProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IItemContainerProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IItemContainerProvider {
+    pub fn FindItemByProperty<P0, P1, P2>(
+        &self,
+        startafter: P0,
+        automationproperty: P1,
+        value: P2,
+    ) -> windows_core::Result<IRawElementProviderSimple>
+    where
+        P0: windows_core::Param<IRawElementProviderSimple>,
+        P1: windows_core::Param<AutomationProperty>,
+        P2: windows_core::Param<windows_core::IInspectable>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FindItemByProperty)(
+                windows_core::Interface::as_raw(self),
+                startafter.param().abi(),
+                automationproperty.param().abi(),
+                value.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for IItemContainerProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IItemContainerProvider";
+}
+pub trait IItemContainerProvider_Impl: windows_core::IUnknownImpl {
+    fn FindItemByProperty(
+        &self,
+        startAfter: windows_core::Ref<IRawElementProviderSimple>,
+        automationProperty: windows_core::Ref<AutomationProperty>,
+        value: windows_core::Ref<windows_core::IInspectable>,
+    ) -> windows_core::Result<IRawElementProviderSimple>;
+}
+impl IItemContainerProvider_Vtbl {
+    pub const fn new<Identity: IItemContainerProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn FindItemByProperty<
+            Identity: IItemContainerProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            startafter: *mut core::ffi::c_void,
+            automationproperty: *mut core::ffi::c_void,
+            value: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IItemContainerProvider_Impl::FindItemByProperty(
+                    this,
+                    core::mem::transmute_copy(&startafter),
+                    core::mem::transmute_copy(&automationproperty),
+                    core::mem::transmute_copy(&value),
+                ) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            FindItemByProperty: FindItemByProperty::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IItemContainerProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IItemContainerProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub FindItemByProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
@@ -19540,6 +20163,61 @@ pub struct IScaleTransform_Vtbl {
     pub SetScaleY: unsafe extern "system" fn(*mut core::ffi::c_void, f64) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IScrollItemProvider,
+    IScrollItemProvider_Vtbl,
+    0x8a6fb8eb_e5f1_58eb_8e72_8b95f236fc47,
+    b"Microsoft.UI.Xaml.Automation.Provider.IScrollItemProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IScrollItemProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IScrollItemProvider {
+    pub fn ScrollIntoView(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ScrollIntoView)(windows_core::Interface::as_raw(
+                self,
+            ))
+            .ok()
+        }
+    }
+}
+impl windows_core::RuntimeName for IScrollItemProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IScrollItemProvider";
+}
+pub trait IScrollItemProvider_Impl: windows_core::IUnknownImpl {
+    fn ScrollIntoView(&self) -> windows_core::Result<()>;
+}
+impl IScrollItemProvider_Vtbl {
+    pub const fn new<Identity: IScrollItemProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn ScrollIntoView<
+            Identity: IScrollItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IScrollItemProvider_Impl::ScrollIntoView(this).into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            ScrollIntoView: ScrollIntoView::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IScrollItemProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IScrollItemProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ScrollIntoView: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IScrollProvider,
     IScrollProvider_Vtbl,
     0x7e2e5af3_ff50_5365_bcfe_ef424b2fd590,
@@ -21603,6 +22281,323 @@ windows_core::imp::define_winrt_interface!(
 #[repr(C)]
 pub struct ISvgImageSourceOpenedEventArgs_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ITableItemProvider,
+    ITableItemProvider_Vtbl,
+    0x6ce6f038_54d4_5553_a4ad_03cbcf358197,
+    b"Microsoft.UI.Xaml.Automation.Provider.ITableItemProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    ITableItemProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl ITableItemProvider {
+    pub fn GetColumnHeaderItems(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetColumnHeaderItems)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<IRawElementProviderSimple>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+    pub fn GetRowHeaderItems(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetRowHeaderItems)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<IRawElementProviderSimple>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+}
+impl windows_core::RuntimeName for ITableItemProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.ITableItemProvider";
+}
+pub trait ITableItemProvider_Impl: windows_core::IUnknownImpl {
+    fn GetColumnHeaderItems(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>>;
+    fn GetRowHeaderItems(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>>;
+}
+impl ITableItemProvider_Vtbl {
+    pub const fn new<Identity: ITableItemProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn GetColumnHeaderItems<
+            Identity: ITableItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITableItemProvider_Impl::GetColumnHeaderItems(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetRowHeaderItems<
+            Identity: ITableItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITableItemProvider_Impl::GetRowHeaderItems(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            GetColumnHeaderItems: GetColumnHeaderItems::<Identity, OFFSET>,
+            GetRowHeaderItems: GetRowHeaderItems::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ITableItemProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct ITableItemProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub GetColumnHeaderItems: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetRowHeaderItems: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITableProvider,
+    ITableProvider_Vtbl,
+    0x9aba6724_b22d_5db8_8abb_81f911f18af2,
+    b"Microsoft.UI.Xaml.Automation.Provider.ITableProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    ITableProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl ITableProvider {
+    pub fn RowOrColumnMajor(&self) -> windows_core::Result<RowOrColumnMajor> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RowOrColumnMajor)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn GetColumnHeaders(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetColumnHeaders)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<IRawElementProviderSimple>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+    pub fn GetRowHeaders(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetRowHeaders)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<IRawElementProviderSimple>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+}
+impl windows_core::RuntimeName for ITableProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.ITableProvider";
+}
+pub trait ITableProvider_Impl: windows_core::IUnknownImpl {
+    fn RowOrColumnMajor(&self) -> windows_core::Result<RowOrColumnMajor>;
+    fn GetColumnHeaders(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>>;
+    fn GetRowHeaders(&self)
+    -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>>;
+}
+impl ITableProvider_Vtbl {
+    pub const fn new<Identity: ITableProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn RowOrColumnMajor<
+            Identity: ITableProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut RowOrColumnMajor,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITableProvider_Impl::RowOrColumnMajor(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetColumnHeaders<
+            Identity: ITableProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITableProvider_Impl::GetColumnHeaders(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetRowHeaders<
+            Identity: ITableProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITableProvider_Impl::GetRowHeaders(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            RowOrColumnMajor: RowOrColumnMajor::<Identity, OFFSET>,
+            GetColumnHeaders: GetColumnHeaders::<Identity, OFFSET>,
+            GetRowHeaders: GetRowHeaders::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ITableProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct ITableProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub RowOrColumnMajor: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut RowOrColumnMajor,
+    ) -> windows_core::HRESULT,
+    pub GetColumnHeaders: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetRowHeaders: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     ITappedRoutedEventArgs,
@@ -27013,6 +28008,59 @@ pub struct IValueProvider_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IVirtualizedItemProvider,
+    IVirtualizedItemProvider_Vtbl,
+    0x098f858a_2e63_5985_ab87_f8ebdb1c5740,
+    b"Microsoft.UI.Xaml.Automation.Provider.IVirtualizedItemProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IVirtualizedItemProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IVirtualizedItemProvider {
+    pub fn Realize(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Realize)(windows_core::Interface::as_raw(self))
+                .ok()
+        }
+    }
+}
+impl windows_core::RuntimeName for IVirtualizedItemProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IVirtualizedItemProvider";
+}
+pub trait IVirtualizedItemProvider_Impl: windows_core::IUnknownImpl {
+    fn Realize(&self) -> windows_core::Result<()>;
+}
+impl IVirtualizedItemProvider_Vtbl {
+    pub const fn new<Identity: IVirtualizedItemProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Realize<
+            Identity: IVirtualizedItemProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IVirtualizedItemProvider_Impl::Realize(this).into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            Realize: Realize::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IVirtualizedItemProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IVirtualizedItemProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub Realize: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IVisual,
     IVisual_Vtbl,
     0xc0eeab6c_c897_5ac6_a1c9_63abd5055b9b
@@ -31700,6 +32748,25 @@ impl<
             windows_core::HRESULT(0)
         }
     }
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RowOrColumnMajor(pub i32);
+impl RowOrColumnMajor {
+    pub const RowMajor: Self = Self(0);
+    pub const ColumnMajor: Self = Self(1);
+    pub const Indeterminate: Self = Self(2);
+}
+impl windows_core::imp::TypeKind for RowOrColumnMajor {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for RowOrColumnMajor {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Automation.RowOrColumnMajor;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.UI.Xaml.Automation.RowOrColumnMajor",
+    );
 }
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]

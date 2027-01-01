@@ -139,8 +139,9 @@ impl Driver {
 
     /// How far the text `name` begins from the table's edge, in points.
     fn text_at(&self, name: &str) -> f64 {
-        let at = self.text_rect(name).map_or(i32::MIN, |r| r.left);
-        f64::from(at - self.rect("top").left) / self.scale()
+        let all = self.texts_of_table();
+        let text = all.iter().find(|text| text.text == name);
+        text.map_or(f64::MIN, |text| text.left)
     }
 }
 

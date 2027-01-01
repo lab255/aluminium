@@ -147,7 +147,7 @@ impl Table {
         }
     }
 
-    fn ask_for_order(&self, column: ColumnId) {
+    pub(super) fn ask_for_order(&self, column: ColumnId) {
         (self.tell)(Event::SortRequested {
             id: self.id,
             column,
