@@ -18,7 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ColorValue, CornerRadii, CursorKind, Prop, Rgba, Shadow, WidgetId,
+    AccessibilityAction, AccessibilityRole, ColorValue, CornerRadii, CursorKind, Prop, Rgba,
+    Shadow, WidgetId,
 };
 use windows_core::Interface;
 
@@ -240,6 +241,10 @@ impl Control for Surface {
         is_within(at, size, look.radii.get(), look.width.get())
     }
 
+    fn offers(&self, action: AccessibilityAction) -> bool {
+        self.pointer.is_enabled() && self.look.states.borrow().actions().offers(action)
+    }
+
     fn ring(&self, ring: Option<Ring>) -> Result<()> {
         self.ring.show(&self.panel, ring)
     }
@@ -422,7 +427,9 @@ impl Parts for Look {
     }
 
     fn role(&self) -> AccessibilityRole {
-        self.role.get().unwrap_or(match self.is_pressable() {
+        let pointer = self.pointer.borrow().upgrade();
+        let clickable = pointer.is_some_and(|pointer| pointer.is_clickable());
+        self.role.get().unwrap_or(match clickable {
             true => AccessibilityRole::Button,
             false => AccessibilityRole::Group,
         })
@@ -434,12 +441,14 @@ impl Parts for Look {
         let pointer = self.pointer.borrow().upgrade();
         self.role.get() != Some(AccessibilityRole::Group)
             || !name.is_empty()
+            || !self.states.borrow().actions().is_empty()
             || pointer.is_some_and(|pointer| pointer.is_clickable() || pointer.has_mask())
     }
 
     fn is_pressable(&self) -> bool {
         let pointer = self.pointer.borrow().upgrade();
         pointer.is_some_and(|pointer| pointer.is_clickable())
+            || (self.states.borrow().actions()).offers(AccessibilityAction::Press)
     }
 
     fn is_enabled(&self) -> bool {
@@ -449,9 +458,25 @@ impl Parts for Look {
 
     fn press(&self) {
         let pointer = self.pointer.borrow().upgrade();
-        if let Some(pointer) = pointer {
-            pointer.click();
+        let offers = (self.states.borrow().actions()).offers(AccessibilityAction::Press);
+        match pointer {
+            Some(pointer) if offers => pointer.act(AccessibilityAction::Press),
+            Some(pointer) => pointer.click(),
+            None => {}
         }
+    }
+
+    fn act(&self, action: AccessibilityAction) {
+        let pointer = self.pointer.borrow().upgrade();
+        if let Some(pointer) = pointer {
+            pointer.act(action);
+        }
+    }
+
+    /// A row of a drawn list.
+    fn list(&self) -> Option<UIElement> {
+        let row = self.role.get() == Some(AccessibilityRole::ListItem);
+        row.then(|| self.drawn.list()).flatten()
     }
 
     fn said(&self) -> Said {

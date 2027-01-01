@@ -218,8 +218,9 @@ text in one colour and takes no input.
 
 - `ControlSize` has no effect: controls have WinUI's own size.
 - A surface's `Material` has no effect: its background is all there is.
+- `figures` has no effect on the text in a native text field. On a button it has.
 - Screen readers are not told which list a drawn row belongs to, nor that a
-  native control or a `Text` is selected (`a11y_selected`).
+  `Text`, a `RadioGroup`, a `ProgressBar` or an `Image` is selected (`a11y_selected`).
 - A drawn slider tells screen readers its value and limits, but not its step: what
   they hear of is a hundredth of the range. A program that goes by that may not
   move a slider with larger steps. The arrow keys go by the real step.

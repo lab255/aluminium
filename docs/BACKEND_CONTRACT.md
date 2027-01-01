@@ -3289,7 +3289,8 @@ selected is the app's next `AccessibilitySelected`. It needs the
   `surface.add-to-selection` and `surface.remove-from-selection` of AT-SPI's
   Action interface, enabled while offered. GTK lets no widget of ours have the
   Selection interface.
-* **WinUI (preview):** not there yet: `accessibility_actions` is off.
+* **WinUI (preview):** as Win32, by the peer of the surface's panel. The press of
+  a role that has a control's own patterns (a check box) is that pattern's.
 * **UIKit:** no surface is an accessibility element there yet.
 
 ### Rows of a native table

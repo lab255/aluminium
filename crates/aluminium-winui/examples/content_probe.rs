@@ -23,6 +23,7 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod assist_cases;
     mod calendar_cases;
     mod chrome_cases;
     mod composed_cases;
@@ -149,6 +150,8 @@ mod probe {
             "backdrop" => chrome_cases::backdrop(),
             "image-role" => chrome_cases::image_role(),
             "fonts" => font_cases::fonts(),
+            "kinds-fonts" => font_cases::of_kinds(),
+            "kinds-fonts-shown" => font_cases::of_kinds_shown(),
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
             "fields-windows" => field_cases::windows(),
@@ -201,6 +204,7 @@ mod probe {
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),
             "surface-told" => state_cases::told(),
+            "kinds-says" => state_cases::of_kinds(),
             "surface-split" => state_cases::split(),
             "surface-scroll" => state_cases::in_scroll(),
             "surface-through" => surface_cases::through(),
@@ -211,6 +215,7 @@ mod probe {
             "surface-tree" => surface_cases::tree(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "rows-asked" => assist_cases::asked(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

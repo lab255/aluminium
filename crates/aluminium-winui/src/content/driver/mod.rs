@@ -30,8 +30,8 @@ use aluminium_core::inspect::{
     WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    Appearance, Environment, Key, Modifiers, PointerButton, StatusItemId, TextMeasurer,
-    ToolbarItemId, WidgetId, WindowId,
+    AccessibilityAction, Appearance, Environment, Key, Modifiers, PointerButton, StatusItemId,
+    TextMeasurer, ToolbarItemId, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 use aluminium_windows::line::{Content, Measuring, ShellDriver};
@@ -199,6 +199,12 @@ impl BackendTestDriver for WinUiTestDriver {
 
     fn send_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) -> DriverResult {
         self.key_press(window, key, modifiers)
+    }
+
+    fn perform_accessibility(&mut self, id: WidgetId, action: AccessibilityAction) -> DriverResult {
+        self.ask(id, action)?;
+        self.settle();
+        Ok(())
     }
 
     fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {

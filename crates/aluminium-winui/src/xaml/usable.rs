@@ -38,6 +38,7 @@ use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, 
 
 use super::compose::{composed, Base, WithBase};
 use super::local::{on_thread, OneThread};
+use super::panel::{known_peer, tell_selected, INVALID_OPERATION};
 use super::Result;
 use crate::bindings::*;
 
@@ -45,10 +46,20 @@ use crate::bindings::*;
 /// and what is over its window go.
 pub(crate) type Usable = Rc<dyn Fn() -> bool>;
 
+/// Whether the widget is the chosen one of several, if the app said so or not.
+pub(crate) type Selected = Rc<dyn Fn() -> Option<bool>>;
+
+/// What the peers of a whole widget ask of it.
+pub(crate) struct Says {
+    pub usable: Usable,
+    pub selected: Selected,
+}
+
 /// What a control's peers ask, and tell, of its widget.
 #[derive(Clone)]
 struct Asked {
     usable: Usable,
+    selected: Selected,
     /// Another program is about to set the value.
     before: Rc<dyn Fn()>,
     /// It has set it, or could not. Of a number: what it has set.
@@ -75,6 +86,7 @@ impl From<Usable> for Asked {
     fn from(usable: Usable) -> Self {
         Self {
             usable,
+            selected: Rc::new(|| None),
             before: Rc::new(|| ()),
             after: Rc::new(|_| ()),
             step: Rc::new(|| 0.0),
@@ -84,9 +96,18 @@ impl From<Usable> for Asked {
     }
 }
 
+impl From<Says> for Asked {
+    fn from(says: Says) -> Self {
+        Self {
+            selected: says.selected,
+            ..says.usable.into()
+        }
+    }
+}
+
 /// A control that assistive technology can work.
 pub(crate) trait Class: Interface {
-    fn make(usable: Usable) -> Result<Self>;
+    fn make(says: Says) -> Result<Self>;
 }
 
 /// One whose own peer ours stands in for.
@@ -109,8 +130,8 @@ macro_rules! own {
         }
 
         impl Class for $class {
-            fn make(usable: Usable) -> Result<Self> {
-                stood_in(usable.into())
+            fn make(says: Says) -> Result<Self> {
+                stood_in(says.into())
             }
         }
     )*};
@@ -121,6 +142,7 @@ own! {
     CheckBox: CheckBoxAutomationPeer CreateInstanceWithOwner_compose,
     NumberBox: NumberBoxAutomationPeer CreateInstance_compose,
     PasswordBox: PasswordBoxAutomationPeer CreateInstanceWithOwner_compose,
+    ProgressBar: ProgressBarAutomationPeer CreateInstance_compose,
     RadioButton: RadioButtonAutomationPeer CreateInstanceWithOwner_compose,
     RepeatButton: RepeatButtonAutomationPeer CreateInstanceWithOwner_compose,
     ScrollViewer: ScrollViewerAutomationPeer CreateInstanceWithOwner_compose,
@@ -130,10 +152,11 @@ own! {
 }
 
 impl Class for ComboBox {
-    fn make(usable: Usable) -> Result<Self> {
+    fn make(says: Says) -> Result<Self> {
+        let asked = Asked::from(says);
         let peer = move |list: &UIElement| {
             let list = list.cast::<ComboBox>()?;
-            ours(Weak::new(), usable.clone().into(), |ours| {
+            ours(Weak::new(), asked.clone(), |ours| {
                 ComboBoxAutomationPeer::CreateInstanceWithOwner_compose(&list, ours)?.cast()
             })
         };
@@ -156,23 +179,23 @@ pub(crate) fn root(inside: &UIElement) -> Result<Grid> {
 
 /// A text field; `before` is called before another program sets its value, in
 /// the same call.
-pub(crate) fn text_box(usable: Usable, before: impl Fn() + 'static) -> Result<TextBox> {
+pub(crate) fn text_box(says: Says, before: impl Fn() + 'static) -> Result<TextBox> {
     stood_in(Asked {
         before: Rc::new(before),
-        ..usable.into()
+        ..says.into()
     })
 }
 
 /// The same for a password, and `after` is called after it.
 pub(crate) fn password_box(
-    usable: Usable,
+    says: Says,
     before: impl Fn() + 'static,
     after: impl Fn() + 'static,
 ) -> Result<PasswordBox> {
     stood_in(Asked {
         before: Rc::new(before),
         after: Rc::new(move |_| after()),
-        ..usable.into()
+        ..says.into()
     })
 }
 
@@ -181,7 +204,7 @@ pub(crate) fn password_box(
 /// is what is told of its steps, for the control knows of none. Its parts are
 /// for [`stand_in_parts`].
 pub(crate) fn number_box(
-    usable: Usable,
+    says: Says,
     before: impl Fn() + 'static,
     after: impl Fn(Option<f64>) + 'static,
     step: impl Fn() -> f64 + 'static,
@@ -190,7 +213,7 @@ pub(crate) fn number_box(
         before: Rc::new(before),
         after: Rc::new(after),
         step: Rc::new(step),
-        ..usable.into()
+        ..says.into()
     })
 }
 
@@ -556,6 +579,15 @@ impl OurPeer {
         // SAFETY: called from the object's own methods only.
         unsafe { self.base.get() }
     }
+
+    /// Whether its widget is the chosen one of several.
+    fn chosen(&self) -> Result<IInspectable> {
+        let chosen = ISelectionItemProvider::from(Chosen {
+            control: OneThread::new(self.owner()?.downgrade()?),
+            asked: OneThread::new(self.asked.get().clone()),
+        });
+        chosen.cast()
+    }
 }
 
 /// For the peer of a list: XAML asks no other.
@@ -706,17 +738,81 @@ impl ISelectionItemProvider_Impl for Choosing_Impl {
     }
 }
 
-/// `UIA_E_INVALIDOPERATION`.
-const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
+implement_decl! {
+    impl Chosen as Chosen_Impl: [ISelectionItemProvider]
+}
 
-/// `UIA_E_ELEMENTNOTENABLED`, as from XAML's own actions.
-const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
+/// Of a control that stands for one of several, a row or a tab. To select it is
+/// to press it, as with a drawn one (`xaml/panel/patterns.rs`).
+struct Chosen {
+    /// Another program may keep this for longer than the control lives.
+    control: OneThread<Weak<UIElement>>,
+    asked: OneThread<Asked>,
+}
+
+impl ISelectionItemProvider_Impl for Chosen_Impl {
+    fn IsSelected(&self) -> Result<bool> {
+        self.control.get().upgrade().ok_or(GONE)?;
+        Ok((self.asked.get().selected)() == Some(true))
+    }
+
+    fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+        // None to tell of.
+        Err(windows_core::Error::empty())
+    }
+
+    /// One at a time is selected, so this is no way to add another.
+    fn AddToSelection(&self) -> Result<()> {
+        match self.IsSelected()? {
+            true => Ok(()),
+            false => Err(INVALID_OPERATION.into()),
+        }
+    }
+
+    fn RemoveFromSelection(&self) -> Result<()> {
+        match self.IsSelected()? {
+            true => Err(INVALID_OPERATION.into()),
+            false => Ok(()),
+        }
+    }
+
+    fn Select(&self) -> Result<()> {
+        let control = self.control.get().upgrade().ok_or(GONE)?;
+        allowed(&control, &self.asked.get().usable)?;
+        let own = FrameworkElementAutomationPeer::CreatePeerForElement(&control)?;
+        let press = own
+            .cast::<IAutomationPeerOverrides>()?
+            .GetPatternCore(PatternInterface::Invoke)
+            .and_then(|press| press.cast::<IInvokeProvider>());
+        press.map_err(|_| INVALID_OPERATION)?.Invoke()
+    }
+}
+
+/// The widget of `control` is the chosen one now, or no more: tell assistive
+/// technology, if it has asked for the control.
+pub(crate) fn tell_chosen(control: &UIElement, on: bool) -> Result<()> {
+    let Some(own) = known_peer(control) else {
+        return Ok(());
+    };
+    let ours = own.cast::<IAutomationPeer>()?.EventsSource().unwrap_or(own);
+    let item = ours
+        .cast::<IAutomationPeerOverrides>()?
+        .GetPatternCore(PatternInterface::SelectionItem);
+    match item {
+        Ok(_) => tell_selected(&ours, on),
+        // It is none: a control without a peer of ours.
+        Err(_) => Ok(()),
+    }
+}
 
 /// Windows' own, for this release of `windows-core`.
 const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
 
 /// `UIA_E_ELEMENTNOTAVAILABLE`.
 const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+
+/// `UIA_E_ELEMENTNOTENABLED`, as from XAML's own actions.
+const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
 
 impl IRangeValueProvider_Impl for Passing_Impl {
     fn IsReadOnly(&self) -> Result<bool> {
@@ -810,6 +906,9 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
             PatternInterface::RangeValue if number => {
                 self.passing(self.base()?.GetPatternCore(patternInterface)?)
             }
+            PatternInterface::SelectionItem if (self.asked.get().selected)().is_some() => {
+                self.chosen()
+            }
             _ => self.base()?.GetPatternCore(patternInterface),
         }
     }
@@ -835,7 +934,16 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
         }
     }
 
+    /// XAML puts a word of its own before the name of a bar that only shows that
+    /// something runs. That it does is told by its having no value.
     fn GetNameCore(&self) -> Result<HSTRING> {
+        // SAFETY: called from the object's own methods only.
+        if unsafe { self.base.get::<ProgressBarAutomationPeer>() }.is_ok() {
+            let name = AutomationProperties::GetName(&self.owner()?)?;
+            if !name.is_empty() {
+                return Ok(name.into());
+            }
+        }
         self.base()?.GetNameCore().map(Into::into)
     }
 
