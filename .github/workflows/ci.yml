@@ -538,8 +538,8 @@ jobs:
     timeout-minutes: 75
     env:
       # Our slow crates optimised, but not their test programs, with debug
-      # assertions and overflow checks as ever. Their frames are then half as large, so `check` runs the test
-      # of the stack's depth, unoptimised.
+      # assertions and overflow checks as ever. Their frames are then half as
+      # large, so `check` runs the test of the stack's depth, unoptimised.
       OPTIMISED: .github/optimised-tests.toml
       ALUMINIUM_STACK_DEPTH: skip
     steps:
