@@ -3,7 +3,8 @@ name: CI
 # Layout (docs/TESTING.md has the full picture):
 #
 #   plan          what this run builds (.github/scripts/ci-plan.sh): a
-#                 draft defaults to check and test on Linux only, a docs-only pull
+#                 draft defaults to check and test on Linux only, and native
+#                 there when it changes what GTK draws; a docs-only pull
 #                 request to no builds. A ready pull request, a draft with
 #                 full-ci and main run the regular matrix.
 #                 Benchmarks only when code changes, their 2x self-test only
