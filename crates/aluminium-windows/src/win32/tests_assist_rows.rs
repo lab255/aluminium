@@ -13,13 +13,14 @@ use aluminium_core::AccessibilityActions as Actions;
 use super::asked::What;
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, window, SETTLE};
-use super::tests_midway::{midway, Answer, Midway};
+use super::tests_midway::{close_notice, midway, notice, Answer, Midway};
 use super::tests_refused_changes::{element, send};
 use super::Win32Content;
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::BM_CLICK;
 
 /// The rows in `keys`, of which `off` is disabled; `said` has what the app is
 /// told.
@@ -27,16 +28,24 @@ fn machines(
     keys: Signal<Vec<u32>>,
     off: Signal<Option<u32>>,
     said: Signal<Vec<Vec<u32>>>,
-) -> Table<u32, u32> {
-    Table::new(move || keys.get(), |i: &u32| *i)
+) -> Table<(u32, bool), u32> {
+    type Row = (u32, bool);
+    let items = move || -> Vec<Row> {
+        let is_off = |key: u32| Some(key) == off.get();
+        keys.get()
+            .into_iter()
+            .map(|key| (key, is_off(key)))
+            .collect()
+    };
+    Table::new(items, |row: &Row| row.0)
         .label("Machines")
-        .column(TableColumn::new("name", "Name", |i: &u32| {
-            Content::text(format!("Machine {i}"))
+        .column(TableColumn::new("name", "Name", |row: &Row| {
+            Content::text(format!("Machine {}", row.0))
         }))
-        .column(TableColumn::new("cpu", "CPU", |i: &u32| {
-            Content::text(format!("{i}%"))
+        .column(TableColumn::new("cpu", "CPU", |row: &Row| {
+            Content::text(format!("{}%", row.0))
         }))
-        .disabled(move |i: &u32| Some(*i) == off.get())
+        .disabled(|row: &Row| row.1)
         .selection(signal(None))
         .on_activate(move |rows| said.update(|all| all.push(rows)))
 }
@@ -80,6 +89,14 @@ impl On {
         self.driver
             .apply_mutations(vec![set])
             .expect("it is applied");
+    }
+
+    /// What the app changed is there.
+    fn flush(&mut self) {
+        let batch = self.driver.core().flush();
+        self.driver.apply_mutations(batch).expect("it is applied");
+        super::dispatch::pump(&self.driver.session().shared.shell.shared);
+        self.driver.pump(SETTLE);
     }
 
     /// The rows that were pressed since, by their index, and what the app was
@@ -163,11 +180,11 @@ fn a_kept_press_is_refused_when_it_is_over() {
     assert_eq!(press(&its), Some(UIA_E_INVALIDOPERATION));
     on.offer(Actions::PRESS);
     on.off.set(Some(1));
-    on.driver.pump(SETTLE);
+    on.flush();
     assert_eq!(press(&its), Some(UIA_E_ELEMENTNOTENABLED));
     on.off.set(None);
     on.keys.set(vec![0, 2]);
-    on.driver.pump(SETTLE);
+    on.flush();
     assert_eq!(press(&its), Some(UIA_E_ELEMENTNOTAVAILABLE));
     assert_eq!(on.pressed(), (vec![], vec![]));
 }
@@ -190,7 +207,7 @@ fn an_accepted_press_is_checked_as_it_comes() {
         let mut on = on();
         let number = accepted(&on.driver.session().shared.clone(), on.id, 1);
         change(&mut on);
-        on.driver.pump(SETTLE);
+        on.flush();
         arrives(on.driver.hwnd(on.id).unwrap(), number);
         let said = index.map(|_| vec![1]);
         let expected = (Vec::from_iter(index), Vec::from_iter(said));
@@ -260,5 +277,48 @@ fn a_press_that_waits_as_the_dialog_comes_is_not_told() {
         answer.was_given(&on, "a table");
         let times = usize::from(!answer.comes());
         assert_eq!(said.get_untracked(), vec![vec![1]; times], "{answer:?}");
+    }
+}
+
+/// A check box's change and the press wait as the dialog comes, and the app
+/// closes it at the change: the press, whose turn is after, is not told.
+#[test]
+fn a_press_that_waits_is_not_told_past_a_dialog_that_has_gone() {
+    let _serial = serial();
+    for comes in [false, true] {
+        let said = signal(Vec::new());
+        type Ask = Box<dyn Fn()>;
+        let ask: Rc<RefCell<Option<Ask>>> = Default::default();
+        let asks = ask.clone();
+        let mut on = midway(move || {
+            let asks = asks.clone();
+            let check = Checkbox::new("Check").on_toggle(|_| close_notice());
+            let go = Button::new("Go").on_click(move || {
+                asks.borrow().as_ref().expect("what waits")();
+                if comes {
+                    notice();
+                }
+            });
+            let table = machines(signal(vec![0, 1]), signal(None), said);
+            let column = Column::new().child(check).child(go);
+            column.child(table).into()
+        });
+        let (shared, id) = (on.driver.session().shared.clone(), table_in(&on));
+        let hwnd = on.driver.hwnd(id).unwrap();
+        let check = on.hwnd(WidgetKind::Checkbox, 0);
+        ask.replace(Some(Box::new(move || {
+            send(check, BM_CLICK, 0, 0);
+            arrives(hwnd, accepted(&shared, id, 1));
+        })));
+        on.driver.take_events();
+        let go = nth(&on.driver, WidgetKind::Button, 0);
+        on.driver.perform(go, NativeAction::Click);
+        on.driver.run_for(Duration::from_millis(300));
+        let events = on.driver.take_events();
+        let toggled = |e: &Event| matches!(e, Event::Toggled { .. });
+        assert!(events.iter().any(toggled), "{comes}: {events:?}");
+        assert!(on.modals_are_gone(), "{comes}");
+        let times = usize::from(!comes);
+        assert_eq!(said.get_untracked(), vec![vec![1]; times], "{comes}");
     }
 }
