@@ -35,8 +35,13 @@ export class Watcher {
 
   stamp(path) {
     // Windows has files with numbers that are too big for a `number`.
-    const found = statSync(join(this.dir, path), { throwIfNoEntry: false, bigint: true });
-    return found?.isFile() ? `${found.size} ${found.mtimeNs} ${found.ino}` : null;
+    try {
+      const found = statSync(join(this.dir, path), { throwIfNoEntry: false, bigint: true });
+      return found?.isFile() ? `${found.size} ${found.mtimeNs} ${found.ino}` : null;
+    } catch (e) {
+      if (isNoFile(e)) return null;
+      throw e;
+    }
   }
 
   /**
@@ -75,12 +80,15 @@ export class Watcher {
   }
 }
 
+/** `row/index.ts`, which Bun looks for, is in no directory where `row` is a file. */
+const isNoFile = ({ code }) => code === 'ENOENT' || code === 'ENOTDIR';
+
 /** The text of a file, or `null` when it is not there. */
 function read(dir, path) {
   try {
     return readFileSync(join(dir, path), 'utf8');
   } catch (e) {
-    if (e.code === 'ENOENT') return null;
+    if (isNoFile(e)) return null;
     throw e;
   }
 }

@@ -2,10 +2,14 @@
 //   node test/<name>.test.mjs [words of a test's name]
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
 
 export { assert };
 const onBun = typeof Bun !== 'undefined';
 export const HOST = process.env.ALUMINIUM_QUICKJS_HOST ? 'quickjs' : onBun ? 'bun' : 'node';
+// Node may never end at `process.exit()`: that waits for V8's threads, and one that
+// compiles in the background may be waiting for this thread to collect garbage.
+if (!onBun) setFlagsFromString('--no-concurrent-sparkplug');
 const quickjs = HOST === 'quickjs' && (await import('./quickjs.mjs'));
 const ours = (file) => quickjs || import(`../../aluminium-${HOST}/${file}`);
 /** The host's own: an app by its file, and dev mode. */

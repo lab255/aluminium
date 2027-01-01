@@ -153,7 +153,10 @@ impl Shared {
     fn answer(&self, question: Question) -> Value {
         let mut inner = self.inner();
         let root = inner.root.clone();
-        let on_bun = inner.link.as_ref().is_some_and(|link| link.host == "bun");
+        let host = inner
+            .link
+            .as_ref()
+            .map_or(String::new(), |link| link.host.clone());
         let number = match &question {
             Question::Source { version, .. }
             | Question::Resolve { version, .. }
@@ -171,7 +174,7 @@ impl Shared {
             },
             Question::Resolve {
                 from, specifier, ..
-            } => match root.resolve(version, &from, &specifier, on_bun) {
+            } => match root.resolve(version, &from, &specifier, &host) {
                 Found::Module(path) => json!({ "path": path }),
                 Found::File(file) => json!({ "file": file }),
                 Found::Nothing(tried) => {

@@ -2,6 +2,26 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Dev mode takes the imports that `run` takes
+
+Dev mode found files that the same app without it did not. Now it looks for what
+the host itself does (`alu-node dev`, `alu-bun dev`, `alu dev`, and sessions of
+`devMode()`):
+
+| Import, with a `row.ts` there | Node | `alu` | Bun |
+|---|---|---|---|
+| `./row.ts` | yes | yes | yes |
+| `./row` | **no longer** | yes | yes |
+| `./row.js` | **no longer** | **no longer** | yes |
+
+The error names the file: `cannot find './row', but './row.ts' is there: import it
+by that name`. Write the whole name, which every host and `tsc` take (with
+`allowImportingTsExtensions`).
+
+On Bun, `./row` is now `row.tsx` if both that and `row.ts` are there, and
+`./row/index.ts` is found as well: so Bun does it in `run`. In `alu` a name with a dot in
+it (`./row.test`) has its ending, so nothing is added to it.
+
 ## Every view that fills its space keeps the size it is given
 
 What the next section says of `CellGrid` now goes for `Scroll`, `List`, `Table`,

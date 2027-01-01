@@ -1,7 +1,7 @@
 // Signals that turn out to be several while a version starts.
 import { keep, onReload, run, signal, Text, ui } from 'aluminium';
 import type { Signal } from 'aluminium';
-import { names } from './names';
+import { names } from './names.ts';
 
 const log: string[] = ((globalThis as { log?: string[] }).log ??= []);
 const shown = signal('');

@@ -117,7 +117,7 @@ export async function runDevSuite(host) {
   // global setTimeout if it was first imported after dev mode started.
   const sleep = typeof Bun === 'undefined' ? "import { setTimeout as sleep } from 'node:timers/promises';" : 'const sleep = Bun.sleep;';
   const EARLY = [
-    ["from './lib';", `from './lib';\n${sleep}`],
+    ["from './lib.ts';", `from './lib.ts';\n${sleep}`],
     ['// top level', "setTimeout(() => { throw new Error('too early'); }, 0); setTimeout(() => log.push('the next one'), 1); await sleep(40);"],
   ];
   await test('a timer that throws as a version goes live is told of with it', withApp({ loadTimeoutMs: 1000 }, async (app) => {
@@ -155,16 +155,16 @@ export async function runDevSuite(host) {
     const shown = ['./lib', './lib.ts', "from './lib'", "import('./one.ts')", './lib', './lib ./one.ts', 'aluminium', "'.\\/lib'"];
     const text = `// import { label } from './gone';
 import { run, ui } from 'aluminium';
-import { label } from './lib'; import { label as again } from "./lib.ts"; // './lib'
+import { label } from './lib.ts'; import { label as again } from "./lib.ts"; // './lib'
 import type { Nothing } from './types-only';
 /* import './gone.ts'; */
-export { label as other } from './lib';
+export { label as other } from './lib.ts';
 export * from './one.ts';
 const strings = ${strings};
 const either = await import(label ? './one.ts' : './two.ts');
 const plain = await import(${'`./two.ts`'});
 const inside = ${'`${(await import("./one.ts")).name}`'};
-const lazy = () => import('./lib' /* './lib' */);
+const lazy = () => import('./lib.ts' /* './lib' */);
 run({ title: 'Imports' }, () => ui.VStack({}, ...[...strings, label, again, either.name, plain.name, inside, (lazy.toString().includes('./lib'), 'end')].map((text) => ui.Text({ text }))));
 `;
     const files = { 'app.ts': text, 'one.ts': "export const name = 'one';", 'two.ts': "export const name = 'two';" };
@@ -192,8 +192,8 @@ run({ title: 'Escapes' }, () => Text(label + again));
     writeFileSync(join(app.root, 'real.ts'), "import { signal } from 'aluminium';\nexport const n = signal(1);");
     symlinkSync(join(app.root, 'real.ts'), join(app.root, 'alias.ts'));
     const text = `import { run, Text } from 'aluminium';
-import { n } from './real';
-import { n as m } from './alias';
+import { n } from './real.ts';
+import { n as m } from './alias.ts';
 run({ title: 'Two' }, () => Text(() => (n === m ? 'one' : 'two')));
 `;
     const result = await app.apply({ files: { 'app.ts': text } });
