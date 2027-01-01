@@ -734,7 +734,8 @@ shown, `content/web.rs` goes between it and the rules, which are
   The case `web` lets another program walk through the whole window, which has to come
   to an end. It finds the page's field twice.
 - **Hidden** pages rest: the control is told, and not only the panel.
-- **Not there yet:** the Edit menu's commands for a page, as on Win32.
+- **The Edit menu's commands** go to the page that has the keyboard as they are
+  picked, as on Win32 (`web_view::edit`, `content_probe web-edit`).
 
 ## 13. `CellGrid`
 
@@ -765,7 +766,8 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
   scrolls. The right button brings the focus, and the menu if there is one.
 - **Screen readers** get a `Document` with the patterns of a `LogView`
   (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
-- **Not there yet:** the Edit menu's commands for a grid, as on Win32.
+- **The Edit menu's** copy, paste and select all are the grid's keys for them, as on
+  Win32 (`Edit::in_cells`, `content_probe cells-edit`).
 
 ## 14. `Table` and `List`
 

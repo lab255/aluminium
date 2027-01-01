@@ -1511,7 +1511,12 @@ A role item behaves like the platform's own standard item:
   always `false`. AppKit sends the standard selector (`undo:`, `copy:`,
   `performClose:`, `hide:`, ...) to a nil target, so the responder chain
   validates and performs it. GTK and Win32 perform the equivalent on the
-  focused widget or key window. `CloseWindow` must go through the normal
+  focused widget or key window. On Windows `Copy`, `Paste` and `SelectAll`
+  reach a cell grid as Ctrl-Shift-C, -V and -A. A web page with the focus
+  has the commands in its own focused element, a frame's too. The page sees
+  one `keydown` with an empty `key` and `code` first, and no command if it
+  cancels that; then its own `copy`, `cut` or `paste`, which it may refuse.
+  One that is loading, or is not there, has none. `CloseWindow` must go through the normal
   close path, so the core sees `WindowCloseRequested` and decides.
 * **About, Settings, Quit** report `MenuAction` when the app gave them a
   handler (`action: true`). Without one:

@@ -263,7 +263,8 @@ others, as on every backend without one.
   `Scroll` or round corners cut it.
 - While a page has the keyboard, what one types and edits with goes to the page, and
   so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
-  The commands of the Edit menu do not reach a page when they are picked with the mouse.
+  A command picked in the Edit menu is the page's too: the page sees one `keydown`
+  with an empty `key` and `code`, and then its own `copy`, `cut` or `paste`.
 - A screen reader may find a page twice in its window: at its place in the content and
   once more beside it.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
