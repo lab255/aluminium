@@ -163,6 +163,7 @@ macro_rules! page_readbacks {
         }
     };
 }
+#[cfg(feature = "winui")]
 pub(super) use page_readbacks;
 
 /// How long a page event waits for its web view's first page.
