@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "windows")]
 #[path = "support"]
 mod probe {
+    mod after_cases;
     mod area_cases;
     mod assist_cases;
     mod calendar_cases;
@@ -159,6 +160,7 @@ mod probe {
             "calendar-dialog" => calendar_cases::dialog(),
             "calendar-writes" => calendar_cases::writes(),
             "calendar-told" => calendar_cases::told(),
+            "calendar-point" => calendar_cases::point(),
             "calendar-ends" => calendar_cases::ends(),
             "calendar-more" => calendar_cases::others(),
             "calendar-looks" => calendar_cases::looks(),
@@ -285,6 +287,7 @@ mod probe {
             "table-assist-list-plain" => table_assist_cases::assist_list_plain(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "after-dialog" => after_cases::after_dialog(),
             "going-buttons" => going_cases::of_buttons(),
             "going-page" => going_cases::of_page(),
             "going-hidden" => going_cases::of_hidden(),
