@@ -617,3 +617,47 @@ text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sidewa
   and goes with a press.
 - **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the
   same height, in whole points, also with characters of another font in it.
+
+## 11. `DatePicker` in the page
+
+`kinds/calendar.rs`, WinUI's `CalendarView` with one day chosen. Tested by
+`content_probe calendar`, `calendar-limits`, `calendar-dialog`, `calendar-writes`,
+`calendar-told`, `calendar-ends`, `calendar-more` and `calendar-looks`. Beside the
+runners' own settings the cases ran in Tokyo's zone and in those of UTC+14 and UTC-12,
+with the regions de-DE, en-GB and fr-CA, at 125 % and at 150 %. With ar-SA the days run
+from right to left, so there the cases' own arrow keys go the other way.
+
+- **The fields stay drawn** (`Capabilities::date_picker` is off). WinUI's
+  `CalendarDatePicker` cannot be typed in, and its `TimePicker` has no seconds. Ours
+  has both, so we keep it.
+- **The size** is 300 x 352, which shows six weeks whole. It is the least size too, in
+  the metrics, also where the app asks for a smaller width. What has less room cuts it.
+- **The names of the week's days** wrap in a width that is given. They are told not to,
+  once the template is there.
+- **The chosen day** gets no click (`IsTapEnabled`), and Return and Space on a day are
+  ours: in the control either would take the choice away. So nobody hears that the day
+  went off, not by UI Automation either. If a press began on a day before the app chose
+  that day, the choice is put back.
+- **A press** on a day gives it the focus, not only the click that follows: the core
+  hears of the focus before it hears of the choice.
+- **Return** chooses the day with the focus if it is another one, tells `Submitted`, and
+  goes on to the default button. On the month's name, on the arrows and on a month or a
+  year it is the control's.
+- **Limits** are blacked-out days, not the control's own limits: it has no days outside
+  those, and could not show a chosen one there. The control's own are the years 1 to
+  9999. The chosen day is never blacked out.
+- **Moments and days.** WinRT has moments, and the control shows them in the user's zone.
+  We give it the noon of a day there, and read nothing but the day. The time of day is
+  the one the core gave.
+- **The language** and the first day of the week are those of the user's region, as for
+  the drawn calendar, and change with it. The calendar is always the Gregorian one.
+- **UI Automation.** No class of ours can derive from the peers of the calendar and its
+  days, so ours ask those for what they are (`OurPeer::through`). Each day has its whole
+  date for a name, in the user's language. It can be chosen while nothing blocks the
+  calendar, it is enabled and shows, and the limits have the day. The calendar's value is
+  the date in words.
+
+**Open:** a real screen reader, touch, a window that is laid out from right to left, and
+whether the day that is marked as today changes at midnight or with the zone. Behind a
+dialog UI Automation can still open a month or a year in the overview, as those have no
+peer of ours. That shows other days and chooses none.

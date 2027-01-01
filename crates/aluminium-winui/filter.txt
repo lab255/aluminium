@@ -357,3 +357,16 @@ Microsoft.UI.Xaml.FontNumeralAlignment
 Microsoft.Windows.ApplicationModel.Resources.ResourceNotFoundEventArgs
 Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate
 Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind
+
+// The month of a date picker. Its days come and go as it scrolls, and each has a
+// peer of ours.
+Windows.Foundation.DateTime
+Windows.Globalization.Calendar::{CreateInstance,ChangeCalendarSystem,ChangeClock,SetDateTime,GetDateTime,Year,Month,Day,Hour,Minute,Second}
+Windows.Globalization.DayOfWeek
+Microsoft.UI.Xaml.Controls.CalendarView::{CreateInstance,SelectedDates,SelectedDatesChanged,SelectionMode,MinDate,MaxDate,CalendarIdentifier,SetDisplayDate,FirstDayOfWeek,CalendarViewDayItemChanging}
+Microsoft.UI.Xaml.Controls.CalendarViewSelectedDatesChangedEventArgs::{}
+Microsoft.UI.Xaml.Controls.CalendarViewSelectionMode
+Microsoft.UI.Xaml.Controls.CalendarViewDayItem::{Date,IsBlackout}
+Microsoft.UI.Xaml.Controls.CalendarViewDayItemChangingEventArgs::{Item,InRecycleQueue}
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{GetPattern,GetAutomationControlType,GetLocalizedControlType,GetClassName,GetChildren}
+Microsoft.UI.Xaml.UIElement::{IsTapEnabled}

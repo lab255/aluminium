@@ -160,7 +160,7 @@ impl Driver {
         self.pattern(id, UIA_RangeValuePatternId)
     }
 
-    fn words(&self, id: &str) -> String {
+    pub(super) fn words(&self, id: &str) -> String {
         let value: IUIAutomationValuePattern = self.pattern(id, UIA_ValuePatternId);
         // SAFETY: a plain read.
         unsafe { value.CurrentValue() }
@@ -185,7 +185,7 @@ impl Driver {
         }
     }
 
-    fn item_of(of: &IUIAutomationElement) -> IUIAutomationSelectionItemPattern {
+    pub(super) fn item_of(of: &IUIAutomationElement) -> IUIAutomationSelectionItemPattern {
         // SAFETY: a UI Automation client.
         unsafe { of.GetCurrentPattern(UIA_SelectionItemPatternId) }
             .and_then(|p| p.cast())
@@ -402,6 +402,31 @@ unsafe extern "system" fn changed(
 }
 
 #[repr(C)]
+struct Choice(&'static IUIAutomationEventHandler_Vtbl);
+
+static CHOICE: Choice = Choice(&IUIAutomationEventHandler_Vtbl {
+    base__: windows::core::IUnknown_Vtbl {
+        QueryInterface: query::<IUIAutomationEventHandler>,
+        AddRef: count,
+        Release: count,
+    },
+    HandleAutomationEvent: happened,
+});
+
+unsafe extern "system" fn happened(
+    _this: *mut c_void,
+    sender: *mut c_void,
+    event: UIA_EVENT_ID,
+) -> windows::core::HRESULT {
+    // SAFETY: the element is the caller's for the length of the call.
+    let name = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }
+        .and_then(|sender| unsafe { sender.CurrentName() }.ok());
+    let line = format!("{} event {}", name.unwrap_or_default(), event.0);
+    println!("HEARD {line}");
+    windows::Win32::Foundation::S_OK
+}
+
+#[repr(C)]
 struct Structure(&'static IUIAutomationStructureChangedEventHandler_Vtbl);
 
 static STRUCTURE: Structure = Structure(&IUIAutomationStructureChangedEventHandler_Vtbl {
@@ -427,7 +452,7 @@ unsafe extern "system" fn restructured(
     windows::Win32::Foundation::S_OK
 }
 
-fn heard(line: &str) -> usize {
+pub(super) fn heard(line: &str) -> usize {
     let all = HEARD.lock().unwrap();
     all.iter().filter(|heard| heard.trim_end() == line).count()
 }
@@ -470,6 +495,17 @@ pub fn listen() {
         automation
             .AddStructureChangedEventHandler(&root, TreeScope_Subtree, None, &structure)
             .unwrap();
+        let object: *const Choice = &CHOICE;
+        let choice = IUIAutomationEventHandler::from_raw(object as *mut c_void);
+        for event in [
+            UIA_SelectionItem_ElementSelectedEventId,
+            UIA_SelectionItem_ElementAddedToSelectionEventId,
+            UIA_SelectionItem_ElementRemovedFromSelectionEventId,
+        ] {
+            automation
+                .AddAutomationEventHandler(event, &root, TreeScope_Subtree, None, &choice)
+                .unwrap();
+        }
         println!("LISTENS to {}", known.Length().unwrap_or_default());
     }
     let _ = std::io::stdin().read_line(&mut String::new());
@@ -486,7 +522,7 @@ const SMALL: UIA_PROPERTY_ID = UIA_RangeValueSmallChangePropertyId;
 const LARGE: UIA_PROPERTY_ID = UIA_RangeValueLargeChangePropertyId;
 
 /// Start one for `window`, and keep what it says in [`HEARD`].
-fn listener(window: HWND) -> std::process::Child {
+pub(super) fn listener(window: HWND) -> std::process::Child {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let mut child = Command::new(std::env::current_exe().unwrap())

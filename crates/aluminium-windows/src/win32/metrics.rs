@@ -203,7 +203,7 @@ impl PlatformMetrics for Win32Metrics {
     }
 
     fn local_now(&self) -> aluminium_core::protocol::DateTime {
-        super::locale::now().unwrap_or_else(|| DefaultMetrics.local_now())
+        super::line::local_now()
     }
 
     /// Fluent's spacing (`LayoutMetrics::windows`), on every Windows host
