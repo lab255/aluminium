@@ -13,6 +13,7 @@
 //!    out and drains the batch, unless the handler returned [`Flow::Skip`]
 //!    and nothing was posted (the event changed nothing).
 
+use super::assist::Asked;
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::tree::{NodeId, TextOutcome};
 use super::{CoreInner, UiCore};
@@ -257,6 +258,7 @@ impl UiCore {
             | Event::ColorChanged { id, .. }
             | Event::AccessibilityAdjusted { id, .. }
             | Event::AccessibilityAction { id, .. }
+            | Event::RowPressed { id, .. }
             | Event::CellText { id, .. }
             | Event::CellComposition { id, .. }
             | Event::CellPaste { id, .. }
@@ -391,7 +393,10 @@ impl UiCore {
                     self.route_to_owner(id, event)
                 }
             }
-            Event::AccessibilityAction { id, action } => self.assistive(id, action),
+            Event::AccessibilityAction { id, action } => self.assistive(Asked::Of(id, action)),
+            Event::RowPressed { id, revision, row } => {
+                self.assistive(Asked::Row { id, revision, row })
+            }
             // A picker the core built has a handler, as a drawn control has;
             // any other is its owner's.
             Event::DateChanged { id, value } if self.handles(id, |h| h.picker().is_some()) => {
@@ -1141,7 +1146,7 @@ impl UiCore {
 
     /// Hand `event` to widget `id`'s owner, in a batch, and add its reply
     /// to the batch. With no owner the event changes nothing.
-    fn route_to_owner(&self, id: WidgetId, event: Event) -> Flow {
+    pub(super) fn route_to_owner(&self, id: WidgetId, event: Event) -> Flow {
         let owner = self.inner.borrow().owners.owners.get(&id).cloned();
         let Some(owner) = owner else {
             return Flow::Skip;
@@ -1194,6 +1199,7 @@ fn owner_event(event: &Event) -> Option<WidgetId> {
         | Event::ColorChanged { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
         | Event::AccessibilityAction { id, .. }
+        | Event::RowPressed { id, .. }
         | Event::CellText { id, .. }
         | Event::CellComposition { id, .. }
         | Event::CellPaste { id, .. }

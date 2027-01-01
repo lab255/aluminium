@@ -61,6 +61,7 @@ pub(super) fn scenarios() -> Vec<Scenario> {
         table_anchor(),
         table_return(),
         table_dialog_buttons(),
+        table_assistive_press(),
     ]
 }
 
@@ -380,4 +381,49 @@ fn table_dialog_buttons() -> Scenario {
     .key(Key::Escape)
     .key_with(Key::Character('k'), Modifiers::PRIMARY)
     .expect_shown("pressed ok 0, ok 0, no 0, no 0, ok 2, ok 2, no 2, ")
+}
+
+/// Assistive technology presses a row, which is selected alone and activated,
+/// with the focus on the table: what the field that loses it says comes first.
+/// The button in the next row's cell is a control of its own: its press is not
+/// the row's.
+fn table_assistive_press() -> Scenario {
+    Scenario::new("table-assistive-press", || {
+        window("Assistive table rows", || {
+            let (many, log) = (signal(vec![0u32, 2]), signal(String::new()));
+            let say = move |what: String| log.update(|all| *all += &what);
+            let button = TableColumn::new("go", "Go", move |i: &u32| {
+                let name = format!("Go {i}");
+                Cell::view(move || {
+                    let its = name.clone();
+                    Button::new(name.clone()).on_click(move || say(format!("{its}, ")))
+                })
+            });
+            let rows = machines(|| (0..3).collect())
+                .column(button)
+                .multi_selection(many)
+                .on_activate(move |rows| say(format!("open {rows:?}, ")));
+            let field = TextInput::new().test_id("field");
+            let field = field.on_focus(move |has| {
+                if !has {
+                    say("left, ".to_string());
+                }
+            });
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("log {}", log.get())))
+                .child(Text::dynamic(move || format!("selected {:?}", many.get())))
+                .child(field)
+                .child(rows)
+                .into()
+        })
+    })
+    .focus(Locator::test_id("field"))
+    .press_row(table(), "m1")
+    .expect_shown("log left, open [1], ")
+    .expect_shown("selected [1]")
+    .click("Go 2")
+    .expect_shown("log left, open [1], Go 2, ")
+    .expect_shown("selected [1]")
 }

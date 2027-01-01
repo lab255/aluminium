@@ -1813,6 +1813,10 @@ impl BackendTestDriver for MacosTestDriver {
         self.scroll_table_by_wheel(id, top)
     }
 
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> DriverResult {
+        self.press_row(id, index)
+    }
+
     /// A press and a release on the row, with `modifiers` in the events.
     fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
         self.click_row(id, index, modifiers)

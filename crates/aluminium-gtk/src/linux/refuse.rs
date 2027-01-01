@@ -151,6 +151,7 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
         | Event::ContextMenuRequested { id, .. }
         | Event::RowSelectionChanged { id, .. }
         | Event::RowsActivated { id, .. }
+        | Event::RowPressed { id, .. }
         | Event::RowMenuRequested { id, .. }
         | Event::SortRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }

@@ -1318,6 +1318,10 @@ impl BackendTestDriver for HeadlessUi {
         HeadlessUi::perform_accessibility(self, id, action)
     }
 
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> DriverResult {
+        HeadlessUi::press_table_row(self, id, index)
+    }
+
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
         let count = self
             .tables

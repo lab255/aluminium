@@ -42,7 +42,9 @@
 //! * **Input.** Clicks and drags select natively, and are reported
 //!   (`RowSelectionChanged`); keys that move the selection, typing and
 //!   Command-A are the core's (`RowSelectIntent`, `TableTypeSelect`).
-//!   Return activates only while `TableActivates` says so.
+//!   Return activates only while `TableActivates` says so. Assistive
+//!   technology presses a row by the text of its cells
+//!   ([`view::AluCellText`]).
 //! * **Hosted cells** live in one layer over the rows ([`view::HostLayer`]),
 //!   one host per `CellKey`, placed at the cell's frame; a host whose row
 //!   is out of view is moved far outside the clip, never hidden.
@@ -319,6 +321,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             inner.touched();
         }
         Prop::TableActivates(on) => view.inner().state.activates = *on,
+        Prop::AccessibilityActions(actions) => {
+            let press = aluminium_core::AccessibilityAction::Press;
+            view.ivars().pressed.set(actions.offers(press));
+        }
         // A disabled table takes no click, key or driver action, and says
         // so to assistive technology.
         Prop::Enabled(on) => {
@@ -1285,6 +1291,23 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
     if let Some(e) = activate {
         shared.dispatch(e);
     }
+}
+
+/// What the press of row `row` by assistive technology is, if the table offers
+/// it and the row is there and enabled.
+fn row_press(view: &AluTableView, row: RowId) -> Option<(Rc<Shared>, Event)> {
+    if !view.ivars().pressed.get() || !view.isEnabled() {
+        return None;
+    }
+    let shared = view.shared()?;
+    let inner = view.ivars().inner.try_borrow().ok()?;
+    let index = inner.state.index_of(row)?;
+    if !inner.state.row(index)?.enabled {
+        return None;
+    }
+    let (revision, row) = (inner.state.revision, RowRef::new(index, Some(row)));
+    let id = view.id();
+    Some((shared, Event::RowPressed { id, revision, row }))
 }
 
 /// A click on a column's header: the core sorts by a sortable column.

@@ -653,6 +653,15 @@ pub trait BackendTestDriver {
         Err(missing_hook("perform_accessibility"))
     }
 
+    /// Press row `index` of table `id` as assistive technology does
+    /// (`Event::RowPressed`), through the platform's accessibility API. `Err`
+    /// where that row offers no press, or it may not be done now. Pump
+    /// afterwards to see what it caused.
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> DriverResult {
+        let _ = (id, index);
+        Err(missing_hook("press_table_row"))
+    }
+
     /// Table `id`'s native selection: its ranges at the backend's revision
     /// and its lead row.
     fn table_selection(&self, id: WidgetId) -> DriverResult<TableSelectionSnapshot> {

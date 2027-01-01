@@ -145,6 +145,8 @@ mod tests_appearance;
 #[cfg(test)]
 mod tests_assist;
 #[cfg(test)]
+mod tests_assist_rows;
+#[cfg(test)]
 mod tests_buttons;
 #[cfg(test)]
 mod tests_chrome;

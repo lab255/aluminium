@@ -1,4 +1,5 @@
-//! What assistive technology asks of a surface, on its way to the core.
+//! What assistive technology asks of a surface, or of a row of a drawn table,
+//! on its way to the core.
 //!
 //! An accessible object's call is answered at once, and what it asks for is
 //! done from the surface's own message handling, as a click is: the answer
@@ -15,7 +16,8 @@
 //! * another widget has the window by then;
 //! * the user may not change it now, or a dialog came since, gone again or not;
 //! * what was accepted is not offered any more, or by a role whose object has
-//!   no such thing; or the choice has not that option any more, or is disabled.
+//!   no such thing; or the choice has not that option any more, or is disabled;
+//!   or the table has not that row any more, or it is disabled.
 //!   A press that was withdrawn is no click, though the surface is clickable.
 //!
 //! A number that nothing was accepted under does nothing: any program may
@@ -29,6 +31,7 @@ use aluminium_core::protocol::{AccessibilityAction, Event, WidgetId};
 use super::modals::Began;
 use super::set_aside::may_change;
 use super::state::WidgetData;
+use super::table::uia::RowKey;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::uia_choice::Chosen;
 use super::uia_provider::gone;
@@ -99,6 +102,8 @@ pub(super) enum What {
     Choose(Chosen),
     /// The value of a range (`uia_provider.rs`).
     Value(f64),
+    /// The press of a table's row (`table/uia.rs`).
+    Row(RowKey),
 }
 
 struct Request {
@@ -219,6 +224,11 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
     {
         return;
     }
+    // Where it is now: the rows may have moved.
+    let row = match what {
+        What::Row(row) => super::table::uia::pressable(shared, id, row),
+        _ => None,
+    };
     let offered = {
         let st = shared.state.borrow();
         let w = st.widgets.get(&id.0);
@@ -234,6 +244,7 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
                 What::Click => w.clickable,
                 What::Choose(option) => w.clickable && option.is_still(shared, &st, id),
                 What::Value(_) => super::uia_provider::settable(w),
+                What::Row(_) => row.is_some() && w.a11y.actions.offers(AccessibilityAction::Press),
             })
     };
     if !offered {
@@ -245,5 +256,11 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
             .deliver_now(Event::AccessibilityAction { id, action }),
         What::Click | What::Choose(_) => shared.shell.deliver_now(Event::Clicked { id }),
         What::Value(value) => super::uia_provider::set_value(shared, hwnd, value),
+        What::Row(_) => {
+            if let Some((revision, row)) = row {
+                let pressed = Event::RowPressed { id, revision, row };
+                shared.shell.deliver_now(pressed);
+            }
+        }
     }
 }

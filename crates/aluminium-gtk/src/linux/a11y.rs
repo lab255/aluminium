@@ -1076,6 +1076,8 @@ pub(crate) mod atspi {
         pub interfaces: Vec<String>,
         /// The index in its parent (`GetIndexInParent`).
         pub index_in_parent: i32,
+        /// The names of its actions, in order.
+        pub actions: Vec<String>,
     }
 
     impl NodeInfo {
@@ -1136,6 +1138,7 @@ pub(crate) mod atspi {
                 attributes,
                 interfaces,
                 index_in_parent,
+                actions: action_names(bus, node).unwrap_or_default(),
             }
         }
         fn walk(
@@ -1282,19 +1285,52 @@ pub(crate) mod atspi {
 
     /// The names of the actions AT-SPI offers on widget `id`.
     pub(crate) fn actions(shared: &Shared, id: WidgetId) -> Result<Vec<String>, String> {
-        const ACTION: &str = "org.a11y.atspi.Action";
         let bus = Bus::connect()?;
         let node = locate(&bus, shared, id)?;
+        action_names(&bus, &node)
+    }
+
+    fn action_names(bus: &Bus, node: &Node) -> Result<Vec<String>, String> {
+        const ACTION: &str = "org.a11y.atspi.Action";
         let count = bus
-            .property(&node, ACTION, "NActions")
+            .property(node, ACTION, "NActions")
             .and_then(|v| v.get::<i32>())
             .unwrap_or(0);
         (0..count)
             .map(|i| {
-                bus.call(&node, ACTION, "GetName", Some(&(i,).to_variant()))
+                bus.call(node, ACTION, "GetName", Some(&(i,).to_variant()))
                     .map(|v| v.child_value(0).get::<String>().unwrap_or_default())
             })
             .collect()
+    }
+
+    /// Perform `action` on the node of role `role` named `name` below widget
+    /// `id`'s control, at most `depth` levels down.
+    pub(crate) fn perform_below(
+        shared: &Shared,
+        id: WidgetId,
+        depth: usize,
+        (role, name): (&str, &str),
+        action: &str,
+    ) -> Result<bool, String> {
+        fn find(bus: &Bus, node: Node, depth: usize, is: &dyn Fn(&Node) -> bool) -> Option<Node> {
+            if is(&node) {
+                return Some(node);
+            }
+            let children = (depth > 0).then(|| bus.children(&node).ok()).flatten();
+            let mut children = children.unwrap_or_default().into_iter();
+            children.find_map(|child| find(bus, child, depth - 1, is))
+        }
+        let bus = Bus::connect()?;
+        let top = locate(&bus, shared, id)?;
+        let is =
+            |node: &Node| bus.role_name(node) == role && bus.string_property(node, "Name") == name;
+        let node = find(&bus, top, depth, &is).ok_or(format!("no {role} {name:?}"))?;
+        let index = action_names(&bus, &node)?.iter().position(|a| a == action);
+        let index = index.ok_or(format!("{role} {name:?} has no {action:?}"))? as i32;
+        let args = (index,).to_variant();
+        let reply = bus.call(&node, "org.a11y.atspi.Action", "DoAction", Some(&args))?;
+        Ok(reply.child_value(0).get::<bool>().unwrap_or(false))
     }
 
     /// Ask AT-SPI to perform action `index` on widget `id`, as assistive

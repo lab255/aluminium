@@ -8,8 +8,8 @@ use crate::components::content::{
 use crate::headless::HeadlessUi;
 use crate::protocol::{
     AccessibilityAction as Action, AccessibilityActions as Actions, AccessibilityRange,
-    AccessibilityRole, Capabilities, Event, Mutation, PointerEvent, PointerPhase, Prop, WidgetId,
-    WidgetKind, WindowId,
+    AccessibilityRole, Capabilities, Event, Mutation, PointerEvent, PointerPhase, Prop, RowRef,
+    WidgetId, WidgetKind, WindowId,
 };
 use crate::reactive::{signal, Signal};
 use crate::runtime::WindowHandle;
@@ -383,7 +383,7 @@ enum Commit {
 #[test]
 fn a_press_comes_after_what_loses_the_focus() {
     use Commit::*;
-    for table in [false, true] {
+    for (table, native) in [(false, false), (true, false), (false, true), (true, true)] {
         for commit in [
             Only,
             Opens,
@@ -394,7 +394,7 @@ fn a_press_comes_after_what_loses_the_focus() {
             Withdraws,
             FocusesOther,
         ] {
-            let case = format!("table: {table}, {commit:?}");
+            let case = format!("table: {table}, native: {native}, {commit:?}");
             let (committed, one) = (signal(1), signal(None));
             let (items, off) = (signal(vec![1u32, 2]), signal(0u32));
             let (hidden, listens) = (signal(false), signal(true));
@@ -440,9 +440,12 @@ fn a_press_comes_after_what_loses_the_focus() {
                         let n = *n;
                         ListRow::new(n.to_string()).disabled(off.get() == n)
                     };
-                    List::new(move || items.get(), |n| *n, row)
-                        .build_rows(BuildRows::All)
-                        .selection(one)
+                    let list = List::new(move || items.get(), |n| *n, row);
+                    let list = match native {
+                        true => list.build_rows(BuildRows::Visible),
+                        false => list.build_rows(BuildRows::All),
+                    };
+                    list.selection(one)
                         .on_activate(activate)
                         .activates_while(now)
                         .into()
@@ -454,7 +457,7 @@ fn a_press_comes_after_what_loses_the_focus() {
                     .into()
             }));
             let capabilities = Capabilities {
-                tables: false,
+                tables: native,
                 ..crate::headless::headless_capabilities()
             };
             let mut ui = HeadlessUi::with_capabilities(app, capabilities);
@@ -462,13 +465,19 @@ fn a_press_comes_after_what_loses_the_focus() {
                 |w: &crate::headless::FakeWidget| w.a11y_identifier.as_deref() == Some("field");
             let field = *ui.widgets.iter().find(|(_, w)| is(w)).expect("it").0;
             ui.focus(field);
-            let id = row_widget(&ui, "2");
+            let (list, press) = if native {
+                let id = ui.only(WidgetKind::Table);
+                let row = RowRef::new(1, ui.table(id).row(1).map(|r| r.id));
+                let revision = ui.table(id).revision;
+                (id, Event::RowPressed { id, revision, row })
+            } else {
+                let (id, action) = (row_widget(&ui, "2"), Action::Press);
+                (list_widget(&ui), Event::AccessibilityAction { id, action })
+            };
             if commit == Flashes {
                 // Between the two reports, as a backend may have them.
                 let core = ui.core().clone();
-                let action = Action::Press;
-                let list = list_widget(&ui);
-                core.handle_event(Event::AccessibilityAction { id, action });
+                core.handle_event(press);
                 let lost = Event::FocusChanged {
                     id: field,
                     focused: false,
@@ -479,7 +488,7 @@ fn a_press_comes_after_what_loses_the_focus() {
                 let focused = true;
                 core.handle_event(Event::FocusChanged { id: list, focused });
             } else {
-                ui.perform_accessibility(id, Action::Press).unwrap();
+                ui.event(press);
             }
             if commit == FocusesOther {
                 assert!(log.borrow().is_empty(), "{case}: the list has no focus");
