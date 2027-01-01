@@ -55,6 +55,7 @@ use windows::Win32::Graphics::Gdi::{
     GGI_MARK_NONEXISTING_GLYPHS, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
     PS_SOLID, SRCCOPY, TA_BASELINE, TA_LEFT, TRANSPARENT,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime;
 
 /// The viewport's state before a patch, for invalidation and the
 /// accessibility events.
@@ -285,6 +286,22 @@ pub fn char_cells(c: char) -> u16 {
         2
     } else {
         1
+    }
+}
+
+/// The blink phase when the system gives none (`GetCaretBlinkTime` is
+/// `INFINITE` when the user turned blinking off, which `CursorBlink`'s
+/// `Platform` cannot tell from `Always` here: see the PR's gaps).
+const DEFAULT_BLINK: u32 = 530;
+
+/// How long the cursor shows, and how long it does not, in milliseconds.
+pub fn blink_period() -> u32 {
+    // SAFETY: plain query.
+    let ms = unsafe { GetCaretBlinkTime() };
+    if ms == 0 || ms == u32::MAX {
+        DEFAULT_BLINK
+    } else {
+        ms.max(100)
     }
 }
 

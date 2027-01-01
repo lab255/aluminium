@@ -64,7 +64,7 @@ use aluminium_core::protocol::{
     PointerPhase, Prop, WidgetId, WindowId,
 };
 
-use super::cell_rows::{Before, CellRows};
+use super::cell_rows::{blink_period, Before, CellRows};
 use super::modals::Began;
 use super::procs::class_proc;
 use super::util::{key, signed_x, signed_y, wheel_delta};
@@ -81,14 +81,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCaretBlinkTime, GetClientRect, GetCursorPos, GetMessageTime, GetSystemMetrics,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, DLGC_WANTALLKEYS,
-    DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_IBEAM, SM_CXDOUBLECLK,
-    SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CHAR, WM_DEADCHAR, WM_ERASEBKGND, WM_GETDLGCODE,
-    WM_GETOBJECT, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+    GetClientRect, GetCursorPos, GetMessageTime, GetSystemMetrics, GetWindowRect, IsWindowVisible,
+    KillTimer, LoadCursorW, SetCursor, SetTimer, DLGC_WANTALLKEYS, DLGC_WANTARROWS, DLGC_WANTCHARS,
+    HTCLIENT, IDC_ARROW, IDC_IBEAM, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CHAR,
+    WM_DEADCHAR, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETOBJECT, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
 };
 
 /// The grid window's class.
@@ -102,11 +101,6 @@ const PRESENTED_KEPT: usize = 4096;
 
 /// How many frame times are kept for `frame_times`.
 const FRAME_TIMES_KEPT: usize = 8192;
-
-/// The blink phase when the system gives none (`GetCaretBlinkTime` is
-/// `INFINITE` when the user turned blinking off, which `CursorBlink`'s
-/// `Platform` cannot tell from `Always` here: see the PR's gaps).
-const DEFAULT_BLINK: u32 = 530;
 
 /// `MK_SHIFT` and `MK_CONTROL` in a mouse message's `wParam`.
 const MK_SHIFT: usize = 0x4;
@@ -513,7 +507,10 @@ pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
             let reached = read(shared, id, |g| g.hwnd)
                 .is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd));
             let text = match reached {
-                true => clipboard_text(shared, id),
+                true => {
+                    let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
+                    shared.shell.clipboard_text(owner)
+                }
                 false => String::new(),
             };
             out.push((id, Event::CellPaste { id, text }));
@@ -525,18 +522,6 @@ pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
             event
         })
         .collect()
-}
-
-/// The clipboard's text for a paste: the driver's stub, or the system's.
-fn clipboard_text(shared: &Win32Content, id: WidgetId) -> String {
-    if let Some(text) = shared.shell.stubbed_clipboard() {
-        return text;
-    }
-    let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
-    super::clipboard::read_system_clipboard(owner)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -718,16 +703,6 @@ pub(super) fn invalidate(shared: &Win32Content, id: WidgetId) {
 pub(super) fn invalidate_all(shared: &Win32Content, id: WidgetId) {
     let _ = with(shared, id, |g| g.paint.dirty_all());
     invalidate(shared, id);
-}
-
-fn blink_period() -> u32 {
-    // SAFETY: plain query.
-    let ms = unsafe { GetCaretBlinkTime() };
-    if ms == 0 || ms == u32::MAX {
-        DEFAULT_BLINK
-    } else {
-        ms.max(100)
-    }
 }
 
 /// Start or stop the blink timer as the cursor asks for it.
