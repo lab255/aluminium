@@ -104,6 +104,16 @@ impl Driver {
         strip
     }
 
+    /// Print lines, and wait until the last is there. Rows that stand for a moment may
+    /// still have some to come.
+    fn prints(&self, lines: std::ops::Range<usize>) {
+        let last = lines.end - 1;
+        print(lines);
+        self.until("the last line comes", || {
+            self.strip().iter().any(|run| run.0 == last)
+        });
+    }
+
     fn cells_with(&self, text: &str) -> IUIAutomationTextRange {
         // SAFETY: a UI Automation client.
         unsafe {
@@ -151,15 +161,14 @@ pub fn cells() {
     window_with(
         |grid| grid,
         |d| {
-            print(0..60);
+            d.prints(0..60);
             let rows = d.rows_are_right("the rows stand");
             check(
                 "the last is at the bottom",
                 rows.last().unwrap().0 == 59,
                 (),
             );
-            print(60..75);
-            d.until("the last comes", || d.strip().iter().any(|run| run.0 == 74));
+            d.prints(60..75);
             let rows = d.rows_are_right("fifteen more");
             let last = rows.last().unwrap().0;
             check("it goes along", last == 74, last);
@@ -184,7 +193,7 @@ pub fn cells() {
             d.until("the wheel goes to the end", || {
                 d.strip().iter().any(|run| run.0 == 89)
             });
-            print(90..100);
+            d.prints(90..100);
             let rows = d.rows_are_right("the rows at the end");
             check("it goes along again", rows.last().unwrap().0 == 99, ());
 
@@ -200,7 +209,7 @@ pub fn cells() {
             d.look("cells-region");
 
             // The mouse selects, and the keys copy.
-            print(100..160);
+            d.prints(100..160);
             d.rows_are_right("a clean screen");
             let (from, to) = (d.cell("line 155"), d.cell("line 157"));
             std::thread::sleep(Duration::from_millis(700));
@@ -359,7 +368,7 @@ pub fn read() {
     window_with(
         |grid| grid,
         |d| {
-            print(0..100);
+            d.prints(0..100);
             d.rows_are_right("the rows stand");
             let grid = d.grid();
             // SAFETY: a UI Automation client.
@@ -430,7 +439,7 @@ pub fn dialog() {
             grid
         },
         |d| {
-            print(0..40);
+            d.prints(0..40);
             d.rows_are_right("the rows stand");
             let from = d.cell("line 30");
             desk::click(from);
@@ -499,7 +508,7 @@ pub fn compose() {
                 said.retain(|said| said.starts_with("Text") || said.starts_with("Key"));
                 check(what, said == want, d.since(at));
             };
-            print(0..40);
+            d.prints(0..40);
             d.rows_are_right("the rows stand");
             let at = d.mark();
             desk::click(d.cell("line 35"));
