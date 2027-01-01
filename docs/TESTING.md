@@ -331,6 +331,11 @@ What no scenario can say of UIKit runs in the app after one, from a
 `run_each!` list (`tests/support/ios_*.rs`). Under its scenario the log has a
 line for each of these tests that passed: `ran answers()`.
 
+The harness first launches the app once and prints how long that took: a
+simulator that has only just started is slow. This launch has the 300 s of a
+scenario and has to pass. When the app hangs, there or later, the
+failure has the last lines of the simulator's log about it.
+
 The harness runs one extra self-test on iOS 27 and later. It launches a
 copy of the app without `UIApplicationSceneManifest`. On iOS 17 through 26
 the key opts the app into scenes, so the harness reports that case as
