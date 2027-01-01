@@ -59,12 +59,16 @@ struct Inside {
     running: Cell<usize>,
     /// How much of the start the view has had, in UTF-16 units.
     told: Cell<usize>,
-    /// Nobody gets what is in the document now.
+    /// Nobody gets what is in the document now, until it is taken out. If that fails,
+    /// this context is done with: [`open`](Inside::open) makes another.
     drops: Cell<bool>,
     /// What is finished is going to be taken out.
     clears: Cell<bool>,
     /// Where the caret was when input methods last heard of it.
     placed: Cell<Option<RECT>>,
+    /// Nothing can be taken out.
+    #[cfg(test)]
+    refuses: Cell<bool>,
 }
 
 struct Context {
@@ -103,6 +107,8 @@ impl Document {
             drops: Cell::default(),
             clears: Cell::default(),
             placed: Cell::default(),
+            #[cfg(test)]
+            refuses: Cell::default(),
         })))
     }
 
@@ -153,7 +159,9 @@ impl Inside {
         unsafe {
             let ours = self.context.borrow().as_ref().map(|c| c.it.clone());
             let top = self.document.GetTop().ok();
-            if ours.is_some() && is_same(top.as_ref(), ours.as_ref()) {
+            // Nobody got what is in it, and it could not be taken out.
+            let is_spoilt = self.drops.get() && !self.clears.get();
+            if ours.is_some() && is_same(top.as_ref(), ours.as_ref()) && !is_spoilt {
                 return Ok(());
             }
             self.close();
@@ -290,19 +298,23 @@ impl Inside {
         let session: ITfEditSession =
             passed(IEdit::from(Session(OneThread::new(Box::new(act) as Act))));
         // SAFETY: plain calls on live objects, with nothing borrowed.
-        let asked =
-            unsafe { context.RequestEditSession(self.client, &session, TF_ES_READWRITE | how) };
-        if asked.and_then(|answer| answer.ok()).is_err() {
-            // The next edit asks again.
+        let ask =
+            || unsafe { context.RequestEditSession(self.client, &session, TF_ES_READWRITE | how) };
+        #[cfg(test)]
+        let ask = || match self.refuses.get() {
+            true => Err(E_FAIL.into()),
+            false => ask(),
+        };
+        if ask().and_then(|answer| answer.ok()).is_err() {
+            // For what is finished the next edit asks again. What was dropped stays
+            // so, and goes with the context.
             self.clears.set(false);
-            self.drops.set(false);
         }
     }
 
     fn clear_now(&self, context: &ITfContext, cookie: u32) -> Result<()> {
         self.clears.set(false);
-        let drops = self.drops.replace(false);
-        let told = self.told.take();
+        let (drops, told) = (self.drops.get(), self.told.get());
         // SAFETY: plain calls on live objects, inside an edit with leave to write.
         unsafe {
             let range = whole(context, cookie)?;
@@ -311,8 +323,11 @@ impl Inside {
                 let mut moved = 0;
                 range.ShiftEnd(cookie, told as i32, &mut moved, std::ptr::null())?;
             }
-            range.SetText(cookie, 0, &[])
+            range.SetText(cookie, 0, &[])?;
         }
+        self.drops.set(false);
+        self.told.set(0);
+        Ok(())
     }
 
     /// Input methods ask again where the text is, if it is at another place.
@@ -632,12 +647,120 @@ impl IEdited_Impl for Sink_Impl {
 
 #[cfg(test)]
 mod tests {
-    use super::characters;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::TextServices::{
+        ITfCompositionSink, ITfContextComposition, ITfInsertAtSelection, TF_ES_SYNC,
+        TF_IAS_QUERYONLY,
+    };
+
+    use super::*;
 
     #[test]
     fn units_to_characters() {
         let text: Vec<u16> = "a\u{1f680}\u{65e5}".encode_utf16().collect();
         let counts = [0, 1, 2, 3, 4, 9].map(|units| characters(&text, units));
         assert_eq!(counts, [0, 1, 2, 2, 3, 3]);
+    }
+
+    interface_decl! {
+        unsafe trait IEnded(IEnded_Vtbl, IEnded_Impl): IUnknown
+            = 0xa781718c_579a_4b15_a280_32b8577acc5e
+        {
+            unsafe fn OnCompositionTerminated(
+                &self,
+                cookie: u32,
+                composition: *mut core::ffi::c_void
+            ) -> windows_core::HRESULT;
+        }
+    }
+
+    /// An input method's: no composition begins without one.
+    struct Ended;
+
+    implement_decl! {
+        impl Ended as Ended_Impl: [IEnded]
+    }
+
+    impl IEnded_Impl for Ended_Impl {
+        unsafe fn OnCompositionTerminated(&self, _: u32, _: Raw) -> HRESULT {
+            HRESULT(0)
+        }
+    }
+
+    /// What it was told.
+    #[derive(Default)]
+    struct View(RefCell<Vec<String>>);
+
+    impl Writes for View {
+        fn compose(&self, text: &str, _: usize) {
+            self.0.borrow_mut().push(format!("composes {text}"));
+        }
+        fn commit(&self, text: &str) {
+            self.0.borrow_mut().push(format!("gets {text}"));
+        }
+        fn place(&self, _: Range<usize>) -> Option<RECT> {
+            None
+        }
+        fn whole(&self) -> Option<RECT> {
+            None
+        }
+        fn window(&self) -> Option<HWND> {
+            None
+        }
+    }
+
+    /// Put `text` into the document, composed or finished, as an input method does.
+    fn write(document: &Document, text: &str, composed: bool) {
+        let inside = &document.0;
+        let context = inside.now().expect("a context");
+        let (of, text): (_, Vec<u16>) = (context.clone(), text.encode_utf16().collect());
+        let act = move |cookie| {
+            // SAFETY: plain calls on live objects, inside an edit with leave to write.
+            unsafe {
+                let insert: ITfInsertAtSelection = of.cast()?;
+                let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
+                // After what is there.
+                range.Collapse(cookie, TF_ANCHOR_END)?;
+                if composed {
+                    let sink: ITfCompositionSink = passed(IEnded::from(Ended));
+                    let all = of.cast::<ITfContextComposition>()?;
+                    all.StartComposition(cookie, &range, &sink)?;
+                }
+                range.SetText(cookie, 0, &text)
+            }
+        };
+        let session: ITfEditSession =
+            passed(IEdit::from(Session(OneThread::new(Box::new(act) as Act))));
+        let how = TF_ES_SYNC | TF_ES_READWRITE;
+        // SAFETY: the session runs before the call returns.
+        let asked = unsafe { context.RequestEditSession(inside.client, &session, how) };
+        asked.and_then(|answer| answer.ok()).expect("an edit");
+    }
+
+    /// Also if it cannot be taken out of the document when it is dropped.
+    #[test]
+    fn nobody_gets_what_was_dropped() {
+        // SAFETY: this thread's own.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
+        for refuses in [false, true] {
+            let view = Rc::new(View::default());
+            let writes: Rc<dyn Writes> = view.clone();
+            let document = Document::new(Rc::downgrade(&writes)).expect("text services");
+            document.take_focus().unwrap();
+            write(&document, "gone", true);
+            assert_eq!(view.0.take(), ["composes gone"], "refuses: {refuses}");
+            document.0.refuses.set(refuses);
+            document.cancel();
+            document.0.refuses.set(false);
+            assert_eq!(view.0.take(), ["composes "], "refuses: {refuses}");
+            if refuses {
+                // It is still there, and an edit is made before the turn ends.
+                write(&document, "late", false);
+                assert!(view.0.borrow().is_empty(), "{:?}", view.0);
+            }
+            document.take_focus().unwrap();
+            write(&document, "kept", false);
+            assert_eq!(view.0.take(), ["gets kept"], "refuses: {refuses}");
+        }
     }
 }
