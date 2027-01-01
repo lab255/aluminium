@@ -273,6 +273,10 @@ impl Table {
     /// The wheel over a control that has no use for it.
     pub(super) fn wheel_over_cell(&self, args: &PointerRoutedEventArgs) -> Result<()> {
         let args = args.cast::<IPointerRoutedEventArgs>()?;
+        // Under a menu it does nothing, as over the rows (`content/wheel.rs`).
+        if !self.tell.is_pointer_free() {
+            return args.SetHandled(true);
+        }
         let point = args.GetCurrentPoint(None)?.cast::<IPointerPoint>()?;
         let props = point.Properties()?.cast::<IPointerPointProperties>()?;
         let across = props.IsHorizontalMouseWheel()?;
