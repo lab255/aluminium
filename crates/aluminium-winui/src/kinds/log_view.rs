@@ -106,6 +106,8 @@ pub struct LogView {
     held: Cell<Option<(u32, Point)>>,
     /// Scrolls while it is held past an edge.
     timer: DispatcherTimer,
+    /// Its own, which it offers as long as it is enabled.
+    menu: OnceCell<FlyoutBase>,
     /// We change the view now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
     /// The text is another than assistive technology was told of.
@@ -187,6 +189,7 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         clicks: Cell::default(),
         held: Cell::default(),
         timer,
+        menu: OnceCell::new(),
         is_busy: Cell::default(),
         is_new: Cell::default(),
         told: Cell::default(),
@@ -226,6 +229,11 @@ impl Control for LogView {
             }
             Prop::Enabled(on) => {
                 self.look.is_enabled.set(on);
+                if !on {
+                    self.leave_off()?;
+                }
+                let menu = self.menu.get().filter(|_| on);
+                (self.panel.cast::<IUIElement>()?).SetContextFlyout(menu)?;
                 self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
                 self.scroll.cast::<IControl>()?.SetIsEnabled(on)?;
                 // As XAML's own text is when nothing can be done with it.
@@ -523,6 +531,9 @@ impl LogView {
 
     /// Whether the key is one of its own.
     fn key(&self, key: VirtualKey) -> Result<bool> {
+        if !self.look.is_enabled() {
+            return Ok(false);
+        }
         // SAFETY: a plain query of this thread's keyboard.
         let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
         if down(VK_MENU.0) {
@@ -602,6 +613,9 @@ impl LogView {
 
     /// With the left button or a pen it selects. A finger scrolls.
     fn pressed(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        if !self.look.is_enabled() {
+            return Ok(());
+        }
         // Refused, the focus stays where it is.
         let _ = self.panel.cast::<IUIElement>()?.Focus(FocusState::Pointer);
         let events = args.cast::<IPointerRoutedEventArgs>()?;
@@ -647,6 +661,10 @@ impl LogView {
         if self.held.get().is_none_or(|(held, _)| held != id) {
             return Ok(());
         }
+        // A dialog came over the window.
+        if !self.look.is_enabled() {
+            return self.let_go();
+        }
         let down = point.Properties()?.cast::<IPointerPointProperties>()?;
         // While another button is down, its release comes as a move.
         if !down.IsLeftButtonPressed()? {
@@ -670,6 +688,17 @@ impl LogView {
         match self.held.get().is_some_and(|(held, _)| held == id) {
             true => self.let_go(),
             false => Ok(()),
+        }
+    }
+
+    /// Nobody can use it any more: what the user is in the middle of ends.
+    fn leave_off(&self) -> Result<()> {
+        if let Some(menu) = self.menu.get() {
+            menu.cast::<IFlyoutBase>()?.Hide()?;
+        }
+        match self.held.get() {
+            Some(_) => self.let_go(),
+            None => Ok(()),
         }
     }
 
@@ -764,12 +793,18 @@ impl LogView {
     }
 
     fn select_all(&self) -> Result<()> {
+        if !self.look.is_enabled() {
+            return Ok(());
+        }
         self.lines.borrow_mut().select_all();
         self.show()
     }
 
     /// Without a selection the clipboard keeps what it has.
     fn copy(&self) {
+        if !self.look.is_enabled() {
+            return;
+        }
         let text = self.lines.borrow().selected_text();
         if let Some(text) = text {
             give(&text);
@@ -802,7 +837,9 @@ impl LogView {
             });
         }))?;
         let ui = self.panel.cast::<IUIElement>()?;
-        ui.SetContextFlyout(menu.cast::<FlyoutBase>().as_ref().ok())?;
+        let menu = menu.cast::<FlyoutBase>()?;
+        ui.SetContextFlyout(&menu)?;
+        let _ = self.menu.set(menu);
         Ok([copying, choosing, opening])
     }
 }

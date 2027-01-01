@@ -138,6 +138,7 @@ mod probe {
             "log-wide" => log_cases::wide(),
             "log-select" => select_cases::select(),
             "log-select-keys" => select_cases::keys(),
+            "log-dialog" => select_cases::dialog(),
             "log-read" => read_cases::read(),
             "log-read-wide" => read_cases::wide(),
             "log-million" => log_cases::million(),

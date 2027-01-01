@@ -553,7 +553,7 @@ the tests' own.
 Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
 take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
 text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
-`log-wide`, `log-select`, `log-select-keys`, `log-read`, `log-read-wide` and
+`log-wide`, `log-select`, `log-select-keys`, `log-dialog`, `log-read`, `log-read-wide` and
 `log-million`, and by `kinds_probe log-places`, `log-change`, `log` and `log-long`, which measure.
 
 - **Why not a text control.** A log has many lines, and one line in and one out should
@@ -585,12 +585,16 @@ text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sidewa
 - **What is copied** is the lines as they came, with CRLF, however many rows each has.
   With Ctrl+C, Ctrl+Insert, the Edit menu, or the log's own menu, which has Select All
   too.
+- **A dialog** over the window ends a press that is held. A disabled log does nothing for
+  the user, has no menu, and ends a press too; no app can disable one yet.
 - **The selected part of a row** is a block of its own, as it has another colour. What
   marks it lies under the text.
 - **Screen readers** get the `Text`, `Scroll` and `Value` patterns from the panel's peer
   (`xaml/panel/reading.rs`), for the whole log and not only the rows in view. How a range
   moves is `aluminium_windows::text_ranges`, as in a cell grid. A range keeps places in
-  the text, so it stays on it. A line is one of the log's, however many rows it has.
+  the text, so it stays on it. A line is one of the log's, however many rows it has;
+  elsewhere in Windows a line is a row and a paragraph the whole line, which is still
+  to come here.
   Without a selection the caret is where one would begin: at the end of a log that
   follows, else at the top of the view.
 - **New lines are not announced.** One event for each batch tells that the text changed;

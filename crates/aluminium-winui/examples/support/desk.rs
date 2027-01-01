@@ -159,6 +159,13 @@ pub fn release() {
     send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
 
+/// A click with the right button at `at`.
+pub fn right_click(at: POINT) {
+    move_to(at);
+    right(true);
+    right(false);
+}
+
 /// The right button, down or up, where the pointer is.
 pub fn right(down: bool) {
     let flags = match down {

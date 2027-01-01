@@ -7,6 +7,7 @@
 use std::time::Instant;
 
 use aluminium_core::protocol::Prop;
+use aluminium_windows::line::Edit;
 use aluminium_winui::bindings::*;
 use aluminium_winui::kinds::{log_view, Control, Tell};
 use windows::core::{Interface as _, BSTR};
@@ -14,6 +15,7 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_A, VK_C, VK_CONTROL, VK_RIGHT, VK_SHIFT};
 use windows_core::Interface;
 
 use super::desk;
@@ -385,11 +387,89 @@ pub fn change(_: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     look("the cap takes it", &|r| r[0].2.starts_with("00000080"))?;
     set(Prop::Text("other\n".into()))?;
     look("another text", &|r| r.len() == 1 && r[0].2 == "other")?;
+    wrong += off(&stage, &*log)?;
     root.cast::<IPanel>()?.Children()?.Clear()?;
     match wrong {
         0 => Ok(()),
         _ => Err("WRONG".into()),
     }
+}
+
+/// A disabled log does nothing for the user, and what they were in the middle of ends.
+/// It is that of `change`, at its top. Returns how much is wrong.
+fn off(stage: &Stage, log: &dyn Control) -> Result<usize, Box<dyn std::error::Error>> {
+    log.set(Prop::FontSize(14.0))?;
+    log.settle()?;
+    let ui = log.element()?.cast::<IUIElement>()?;
+    let mut wrong = 0;
+    let mut check = |what: &str, good: bool, saw: &str| {
+        wrong += usize::from(!good);
+        let word = if good { "ok" } else { "WRONG" };
+        result(what, format!("{word} {saw:?}"));
+    };
+    let enable = |on: bool| -> windows_core::Result<()> {
+        log.set(Prop::Enabled(on))?;
+        log.settle()?;
+        wait(200);
+        Ok(())
+    };
+    let copied = || -> Result<String, Box<dyn std::error::Error>> {
+        desk::set_clipboard("nothing")?;
+        log.edit(Edit::Copy)?;
+        wait(200);
+        Ok(desk::clipboard())
+    };
+    let place = |x: i32, y: i32| desk::to_screen(stage.hwnd, x, y);
+
+    desk::press(place(40, 20));
+    wait(100);
+    desk::move_to(place(90, 60));
+    wait(200);
+    let was = copied()?;
+    check("a drag", was != "nothing" && !was.is_empty(), &was);
+    enable(false)?;
+    // Back over the whole line: a press that went on would select it.
+    desk::move_to(place(3, 20));
+    wait(200);
+    enable(true)?;
+    desk::move_to(place(4, 21));
+    wait(200);
+    desk::release();
+    let now = copied()?;
+    check("disabled, it ends", now == was, &now);
+
+    ui.Focus(FocusState::Programmatic)?;
+    enable(false)?;
+    desk::set_clipboard("nothing")?;
+    desk::key_with(VK_C, Some(VK_CONTROL));
+    wait(200);
+    let now = desk::clipboard();
+    check("Ctrl+C does nothing", now == "nothing", &now);
+    desk::key_with(VK_A, Some(VK_CONTROL));
+    desk::key_with(VK_RIGHT, Some(VK_SHIFT));
+    log.edit(Edit::SelectAll)?;
+    desk::press(place(40, 100));
+    desk::move_to(place(90, 140));
+    desk::release();
+    wait(200);
+    let now = copied()?;
+    check("nor Copy", now == "nothing", &now);
+    enable(true)?;
+    let now = copied()?;
+    check("nor what selects", now == was, &now);
+
+    let menu = ui.ContextFlyout()?.cast::<IFlyoutBase>()?;
+    desk::right_click(place(60, 60));
+    wait(700);
+    check("its menu", menu.IsOpen()?, "");
+    enable(false)?;
+    wait(500);
+    check("goes", !menu.IsOpen()?, "");
+    desk::right_click(place(60, 60));
+    wait(700);
+    check("and does not come", !menu.IsOpen()?, "");
+    enable(true)?;
+    Ok(wrong)
 }
 
 /// Where UI Automation says that a row is: as a range of the text, and as the block

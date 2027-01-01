@@ -269,3 +269,52 @@ pub fn keys() {
         check("rows are no lines", got == want, got);
     });
 }
+
+/// Set: the app is to show a dialog.
+static ASK: AtomicU32 = AtomicU32::new(0);
+
+/// A dialog that comes over a drag ends it, also one that stays inside the log.
+pub fn dialog() {
+    let log = LogHandle::new();
+    log.append(numbered(0..100));
+    let ui = move || {
+        interval(10, || {
+            if ASK.swap(0, Ordering::SeqCst) != 0 {
+                let options = AlertOptions::new("Sure?")
+                    .button(AlertButton::new("No").role(ButtonRole::Cancel));
+                show_alert(options, |_| say("answered"));
+            }
+        })
+        .detach();
+        Column::new().padding(20.0).child(LogView::new(&log)).into()
+    };
+    let window = Window::new("Content", ui).size(420.0, 420.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        d.ends_with("it is at its end", "line 99");
+        // The places stay, and what is selected is a piece of its own.
+        let (from, to) = (d.letter("line 92", 5), d.letter("line 94", 4));
+        let (far, other) = (d.letter("line 97", 4), d.letter("line 98", 2));
+        let none = d.stands();
+        desk::press(from);
+        desk::move_to(to);
+        d.settle();
+        let was = d.stands();
+        check("a drag", was != none, was.len());
+        ASK.store(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(700));
+        desk::move_to(far);
+        d.settle();
+        check("behind a dialog it ends", d.stands() == was, d.rows());
+        let _ = desk::capture_screen("log-dialog.bmp");
+        let at = d.mark();
+        d.key(VK_ESCAPE);
+        d.until("the answer", || d.since(at).iter().any(|s| s == "answered"));
+        desk::move_to(other);
+        d.settle();
+        check("and stays so after it", d.stands() == was, d.rows());
+        desk::release();
+        let got = taken(d);
+        check("it can be copied", got == "92\r\nline 93\r\nline", got);
+    });
+    check("the app ends well", done.is_ok(), done);
+}
