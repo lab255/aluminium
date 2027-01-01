@@ -326,6 +326,16 @@ pub trait PlatformMetrics {
         LayoutMetrics::for_platform(self.platform())
     }
 
+    /// Whether the backend's tables have a look of the platform's own, for a
+    /// table that is sent no `TableLook`. Only asked on Windows, where the
+    /// core sends one to a backend that has not (Win32's, which draws its
+    /// rows): one that has is sent none while the app keeps the Windows
+    /// theme, its control style and its table colours as they come. The
+    /// answer stays the same while the backend runs. Defaults to `false`.
+    fn own_table_look(&self) -> bool {
+        false
+    }
+
     /// How the platform's scroll bars take space. Defaults to overlay
     /// scroll bars with no gutter; a backend whose scroll bars take room
     /// from the viewport (Win32's classic scroll bar, AppKit's legacy

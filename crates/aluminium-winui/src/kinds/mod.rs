@@ -52,6 +52,7 @@ mod roller;
 #[cfg(target_os = "windows")]
 pub mod scroll;
 #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
 pub mod secure_input;
 #[cfg(target_os = "windows")]
 pub mod select;
@@ -65,6 +66,7 @@ pub(crate) mod states;
 pub mod surface;
 #[cfg(target_os = "windows")]
 pub mod switch;
+pub mod table;
 #[cfg(target_os = "windows")]
 pub mod text_input;
 #[cfg(target_os = "windows")]
@@ -94,7 +96,7 @@ mod windows_only {
     use super::{
         button, calendar, cell_grid, checkbox, divider, image, label, log_view, number_input,
         progress_bar, radio_group, scroll, secure_input, select, shape, slider, surface, switch,
-        text_input, web_view,
+        table, text_input, web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -488,6 +490,9 @@ mod windows_only {
         fn as_scroll(&self) -> Option<&scroll::Scroll> {
             None
         }
+        fn as_table(&self) -> Option<&table::Table> {
+            None
+        }
         fn as_web(&self) -> Option<&web_view::WebPlace> {
             None
         }
@@ -577,6 +582,7 @@ mod windows_only {
             WidgetKind::LogView => log_view::make(tell)?.into(),
             WidgetKind::WebView => web_view::make(tell)?.into(),
             WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
+            WidgetKind::Table => table::make(id, tell)?.into(),
             WidgetKind::CellGrid => cell_grid::make(id, tell)?.into(),
             _ => return Ok(None),
         }))

@@ -3538,7 +3538,7 @@ list-item roles), and `Table` a table (`AccessibilityRole::Table`) of rows
 | Message | Meaning |
 |---|---|
 | `Prop::TableModel` | everything but the rows: semantics (`List` or `Table`), columns (never empty), header, reorderable columns, selection mode, activation, style, separators, the estimated row height, the row gap, the sort mark. Sent whole on a change. |
-| `Prop::TableLook` | resolved colours, widths and radii for the table's own look: a `RowLook` (background, title and detail colour) for the header, rows, hovered, selected, selected without focus, disabled and alternating rows, plus separators, border and radii. `None` keeps the platform's. Sent whenever the theme in scope is not the platform's preset, and always on Win32. |
+| `Prop::TableLook` | resolved colours, widths and radii for the table's own look: a `RowLook` (background, title and detail colour) for the header, rows, hovered, selected, selected without focus, disabled and alternating rows, plus separators, border and radii. `None` keeps the platform's. Sent whenever the theme in scope is not the platform's preset. On Windows always sent, unless the backend says `PlatformMetrics::own_table_look`: then only if the app has another theme, `ControlStyle::Themed`, or changed a colour, line or corner that a table is drawn with. |
 | `Prop::TableActivates` | whether plain Return would activate a row now (below). |
 | `Mutation::EditRows { id, revision, edit, anchor }` | one model edit: `Splice`, `Move` (`to` counts after removal) or `Reset` (the new index of every held row that stays). Raises the revision by one. |
 | `Mutation::PutRows` / `ReleaseRows` | supply or replace row content, with exact heights / drop rows the core no longer keeps |
@@ -4140,6 +4140,7 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
+| `PlatformMetrics::own_table_look() -> bool` | `false`. Asked on Windows only: whether the backend's tables have a look of the platform's own, for a table that is sent no `TableLook`. The same for as long as the backend runs |
 | `PlatformMetrics::table_inset(TableStyle, Option<&TableLook>) -> f32` | the scroll bar's reserved width. AppKit adds its style's padding, GTK its look's border, Windows the room of the scroll indicator over the rows. When it changes, set the metrics again |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
 | `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |

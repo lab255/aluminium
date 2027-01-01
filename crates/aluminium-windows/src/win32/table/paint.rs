@@ -10,11 +10,11 @@
 //! as the composed list's (`components/content/list.rs`, `RowLook::resolve`).
 
 use aluminium_core::protocol::{
-    CellTone, ColorValue, CornerRadii, Icon, Rgba, RowSeparators, SortDirection, TableCell,
-    TableIcon, TableStyle, TextAlign, Truncation, WidgetId,
+    CellTone, CornerRadii, Icon, Rgba, RowSeparators, SortDirection, TableCell, TableIcon,
+    TableStyle, TextAlign, Truncation, WidgetId,
 };
 use aluminium_core::theme::{
-    focused_row, row_inset, ControlState, FocusRow, Space, TextRole, ThemePlace, ThemeSnapshot,
+    focused_row, ControlState, FocusRow, TextRole, ThemePlace, ThemeSnapshot,
 };
 
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
@@ -23,6 +23,7 @@ use super::super::palette::{resolve, Palette};
 use super::super::util::colorref;
 use super::Table;
 use crate::scroll_indicator::{Bar, Extent, Track};
+use crate::table_rules::{Measures, RowState, SORT_MARK};
 use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -36,15 +37,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
-/// The header's least height, points: Fluent's data grid header.
-/// The sort mark's size, points.
-const SORT_MARK: f32 = 12.0;
-
 /// The theme's fonts and sizes for one table at one DPI.
 pub(in super::super) struct Look {
     pub(super) dpi: u32,
-    /// The header's height, points; 0 without a header.
-    pub(in super::super) header_pt: f32,
+    pub(super) sizes: Measures,
     title: Font,
     title_digits: Font,
     detail: Font,
@@ -53,21 +49,8 @@ pub(in super::super) struct Look {
     title_step: i32,
     detail_step: i32,
     header_step: i32,
-    /// A cell's horizontal padding, an icon's gap, an icon's size, points.
-    pub(super) pad: f32,
     /// How far in from an edge the focus ring reaches, pixels.
     ring: f32,
-    gap: f32,
-    icon: f32,
-    /// The selection indicator: width, height, radius (points), and its
-    /// colours for a focused and an unfocused selection.
-    indicator: Option<(f32, f32, f32)>,
-    indicator_selected: Option<ColorValue>,
-    indicator_unfocused: Option<ColorValue>,
-    /// The header's washes and its sorted title's colour.
-    header_hover: Option<ColorValue>,
-    header_pressed: Option<ColorValue>,
-    header_sorted: Option<ColorValue>,
 }
 
 /// Make table `t`'s look for `dpi` from its theme (or keep it).
@@ -104,7 +87,6 @@ fn look_from(
     header: bool,
     sidebar: bool,
 ) -> Look {
-    let th = theme.theme();
     let body = theme.type_style(TextRole::Body);
     let mut digits = body;
     digits.figures = aluminium_core::protocol::Figures::Tabular;
@@ -118,40 +100,9 @@ fn look_from(
     let step = |f: HFONT| line_height(f).max(1);
     let (title_step, detail_step, header_step) =
         (step(title.font), step(detail.font), step(head.font));
-    // The core's height for every backend's header, which the reference
-    // takes from the rows' viewport too.
-    let header_pt = if header {
-        aluminium_core::theme::table_header_height(th, &body)
-    } else {
-        0.0
-    };
-    let marker = th.components.row_indicator;
-    let indicator = {
-        let rest = marker.rest;
-        rest.width.map(|w| w.resolve(th)).map(|w| {
-            let h = rest.height.map_or(w, |h| h.resolve(th));
-            (w, h, rest.radius.map_or(0.0, |r| r.resolve(th)))
-        })
-    };
-    let high = theme.high_contrast();
-    let mark = |state: ControlState| {
-        // A sidebar's selection keeps its indicator without the focus.
-        let state = match (sidebar, state) {
-            (true, ControlState::Pressed) => ControlState::Selected,
-            _ => state,
-        };
-        marker.resolve(state).background.map(|c| {
-            if high {
-                theme.resolve(aluminium_core::theme::ColorToken::SelectedLabel)
-            } else {
-                theme.resolve(c)
-            }
-        })
-    };
-    let header_style = th.components.table_header;
     Look {
         dpi,
-        header_pt,
+        sizes: Measures::of(theme, header, sidebar),
         title,
         title_digits,
         detail,
@@ -159,16 +110,7 @@ fn look_from(
         title_step,
         detail_step,
         header_step,
-        pad: row_inset(th, sidebar),
-        ring: crate::logic::ring_px(&th.metrics, dpi as f32 / 96.0).depth(),
-        gap: th.space(Space::Control),
-        icon: th.layout.row_icon_size,
-        indicator,
-        indicator_selected: mark(ControlState::Selected),
-        indicator_unfocused: mark(ControlState::Pressed),
-        header_hover: header_style.hover.background.map(|c| theme.resolve(c)),
-        header_pressed: header_style.pressed.background.map(|c| theme.resolve(c)),
-        header_sorted: header_style.selected.foreground.map(|c| theme.resolve(c)),
+        ring: crate::logic::ring_px(&theme.theme().metrics, dpi as f32 / 96.0).depth(),
     }
 }
 
@@ -194,7 +136,7 @@ pub(super) fn header_height_px(t: &Table, dpi: u32) -> i32 {
     let pt = t
         .look
         .as_ref()
-        .map_or(aluminium_core::theme::TABLE_HEADER_MIN, |l| l.header_pt);
+        .map_or(aluminium_core::theme::TABLE_HEADER_MIN, |l| l.sizes.header);
     crate::logic::to_px(pt, dpi)
 }
 
@@ -434,8 +376,8 @@ pub(super) fn table_marks(
                 }
                 let state = t.header.state_of(i);
                 let wash = match state {
-                    ControlState::Pressed => l.header_pressed,
-                    ControlState::Hover => l.header_hover,
+                    ControlState::Pressed => l.sizes.header_pressed,
+                    ControlState::Hover => l.sizes.header_hover,
                     _ => None,
                 };
                 if let Some(wash) = wash {
@@ -446,11 +388,11 @@ pub(super) fn table_marks(
                     });
                 }
                 let sorted = model.sort.filter(|o| o.column == c.id);
-                let title_color = match (sorted, l.header_sorted) {
+                let title_color = match (sorted, l.sizes.header_sorted) {
                     (Some(_), Some(c)) => resolve(c, palette),
                     _ => resolve(look.header.title, palette),
                 };
-                let pad = l.pad * s;
+                let pad = l.sizes.pad * s;
                 let mark_px = SORT_MARK * s;
                 let mut text_right = right - pad;
                 if let Some(order) = sorted {
@@ -470,7 +412,7 @@ pub(super) fn table_marks(
                         color: resolve(look.header.detail, palette),
                         width: (2.0 * mark_px / 24.0).max(1.0),
                     });
-                    text_right = mx - l.gap * s;
+                    text_right = mx - l.sizes.gap * s;
                 }
                 let top = centred(border as i32, header_px as i32, l.header_step);
                 texts.push(Text {
@@ -787,30 +729,8 @@ pub(super) fn centred(top: i32, span: i32, block: i32) -> i32 {
 
 fn row_colors(t: &Table, index: u32, enabled: bool, palette: Palette) -> RowColors {
     let look = t.state.look.as_ref().expect("checked by the caller");
-    let alternating = t
-        .state
-        .model
-        .as_ref()
-        .is_some_and(|m| m.separators == RowSeparators::Alternating);
-    let base = if alternating && index % 2 == 1 {
-        &look.alternate
-    } else {
-        &look.row
-    };
-    let pressed = t.press.as_ref().is_some_and(|p| p.index == index);
-    let row = if !enabled {
-        &look.disabled
-    } else if t.state.is_selected(index) {
-        if t.focused {
-            &look.selected
-        } else {
-            &look.selected_unfocused
-        }
-    } else if t.state.hovered == Some(index) || pressed {
-        &look.hovered
-    } else {
-        base
-    };
+    let pressed = t.press.as_ref().map(|p| p.index);
+    let row = RowState::of(&t.state, index, enabled, t.focused, pressed).colors(look);
     RowColors {
         background: resolve(row.background, palette),
         title: resolve(row.title, palette),
@@ -870,11 +790,11 @@ fn body_marks(
         }
         if t.state.is_selected(index) && enabled {
             let color = if t.focused {
-                l.indicator_selected
+                l.sizes.indicator_selected
             } else {
-                l.indicator_unfocused
+                l.sizes.indicator_unfocused
             };
-            if let (Some((iw, ih, ir)), Some(color)) = (l.indicator, color) {
+            if let (Some((iw, ih, ir)), Some(color)) = (l.sizes.indicator, color) {
                 let (iw, ih) = ((iw * s).round().max(1.0), (ih * s).round().max(1.0));
                 let iy = ((top + bottom - ih) / 2.0).round();
                 marks.push(Mark::Fill {
@@ -937,16 +857,16 @@ fn cell_marks(
         // The hosted view is the whole cell.
         return;
     }
-    let pad = l.pad * s;
+    let pad = l.sizes.pad * s;
     let mut text_left = left + pad;
     let mut text_right = right - pad;
     if let Some(h) = hosted {
         if h.width > 0.0 {
-            text_right -= h.width * s + l.gap * s;
+            text_right -= h.width * s + l.sizes.gap * s;
         }
     }
     if let Some(TableIcon::Icon(icon)) = &cell.icon {
-        let size = (l.icon * s).round();
+        let size = (l.sizes.icon * s).round();
         let iy = ((top + bottom - size) / 2.0).round();
         let ix = text_left.round();
         marks.push(Mark::Icon {
@@ -955,7 +875,7 @@ fn cell_marks(
             color: colors.title,
             width: (2.0 * size / 24.0).max(1.0),
         });
-        text_left += size + l.gap * s;
+        text_left += size + l.sizes.gap * s;
     }
     if text_right <= text_left {
         return;

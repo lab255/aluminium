@@ -95,7 +95,7 @@ impl WinUiTestDriver {
         let backend = WinUiBackend::prepare()?;
         let mut content = None;
         let make = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
-            let made = WinUiContent::make(shell, measuring)?;
+            let made = WinUiContent::make(shell, measuring, false)?;
             content = Some(made.clone());
             Ok(made)
         };

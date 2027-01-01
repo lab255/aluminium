@@ -7,6 +7,7 @@
 //! * `pointer`: whose a press is; `hover`: what it is over; `ring`: a surface's
 //!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
+//! * `tables`: what the tables show, and the rows they ask for.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
@@ -33,6 +34,7 @@ mod menu_keys;
 mod modals;
 mod pointer;
 mod ring;
+mod tables;
 mod web;
 mod widgets;
 pub(crate) mod windows;
@@ -70,8 +72,11 @@ use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
-pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
-    aluminium_windows::run_with(core, WinUiContent::start)
+/// `with_tables`: also with what is not declared yet.
+pub(crate) fn run(core: UiCore, with_tables: bool) -> Result<(), AluError> {
+    aluminium_windows::run_with(core, move |shell, measuring| {
+        WinUiContent::start(shell, measuring, with_tables)
+    })
 }
 
 fn error(what: impl std::fmt::Display) -> AluError {
@@ -141,6 +146,7 @@ struct WinUiContent {
     aside: RefCell<HashMap<u32, modals::Aside>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
+    tables: tables::Tables,
     grids: RefCell<Vec<WidgetId>>,
     /// The surfaces that are hovered, the outermost first; some may not be any
     /// more.
@@ -210,11 +216,19 @@ impl Drop for InHandler {
 }
 
 impl WinUiContent {
-    fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
-        Ok(Self::make(shell, measuring)?)
+    fn start(
+        shell: Shell,
+        measuring: Measuring,
+        with_tables: bool,
+    ) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring, with_tables)?)
     }
 
-    fn make(shell: Shell, measuring: Measuring) -> Result<Rc<WinUiContent>, AluError> {
+    fn make(
+        shell: Shell,
+        measuring: Measuring,
+        with_tables: bool,
+    ) -> Result<Rc<WinUiContent>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
@@ -239,6 +253,7 @@ impl WinUiContent {
             modals_shown: Default::default(),
             aside: Default::default(),
             texts: Default::default(),
+            tables: tables::Tables::new(with_tables),
             grids: Default::default(),
             hovered: Default::default(),
             clock: Default::default(),
@@ -397,6 +412,7 @@ impl Content for WinUiContent {
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         let mut c = declared(offered);
+        c.tables = self.tables.are_on;
         c.web_view = web_view::runtime_available();
         c.web_view_failures = c.web_view;
         c
@@ -619,7 +635,8 @@ impl Content for WinUiContent {
         None
     }
 
-    fn idle(&self, _turn: &Turn) -> Vec<Event> {
+    fn idle(&self, turn: &Turn) -> Vec<Event> {
+        self.report(tables::step(self, turn));
         for wish in self.unshown.take() {
             // One that fails now is no more than a wish that is not met.
             let _ = self.show(wish);

@@ -1,0 +1,808 @@
+//! What a table shows now: where each fill, line, icon and text goes, and in
+//! which colour. Plain data, worked out from the core's state of the table and
+//! tested on every system; `parts.rs` gives it to XAML.
+
+use aluminium_core::protocol::{
+    CellTone, ColorValue, Figures, HostedPlacement, Icon, Rgba, RowSeparators, SortDirection,
+    TableCell, TableIcon, TableLook, TableModel, TableStyle, TextAlign, TextMeasurer, TextStyle,
+    Truncation,
+};
+use aluminium_core::rows::TableState;
+use aluminium_core::theme::{FocusRingBands, TextRole, ThemeSnapshot, TypeStyle};
+use aluminium_windows::table_rules::{Measures, RowState, SORT_MARK};
+
+use crate::kinds::middle;
+
+/// What the table takes from its theme and its window.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Dress {
+    /// With colours that are known, no system's by name.
+    pub sizes: Measures,
+    pub body: TextStyle,
+    pub digits: TextStyle,
+    pub detail: TextStyle,
+    /// How far in from an edge a focus ring reaches, points.
+    pub ring: f32,
+    /// Pixels for a point.
+    pub scale: f64,
+    pub high_contrast: bool,
+    /// The count of the core's fonts: the same family may have another face.
+    pub fonts: u64,
+}
+
+impl Dress {
+    pub fn of(theme: &ThemeSnapshot, model: &TableModel, scale: f64, high_contrast: bool) -> Self {
+        let body = text_style(theme.type_style(TextRole::Body));
+        let mut digits = body.clone();
+        digits.figures = Figures::Tabular;
+        Self {
+            sizes: Measures::of(theme, model.header, model.style == TableStyle::Sidebar),
+            digits,
+            body,
+            detail: text_style(theme.type_style(TextRole::Footnote)),
+            ring: FocusRingBands::within(&theme.theme().metrics).depth(),
+            scale,
+            high_contrast,
+            fonts: aluminium_core::fonts::generation(),
+        }
+    }
+
+    /// The nearest place at which a pixel begins.
+    fn snap(&self, at: f64) -> f64 {
+        (at * self.scale).round() / self.scale
+    }
+
+    /// At least a pixel, and whole ones.
+    fn line(&self, width: f32) -> f64 {
+        (f64::from(width) * self.scale).round().max(1.0) / self.scale
+    }
+}
+
+/// As the core measures and the label draws it: with the font's own lines.
+fn text_style(of: TypeStyle) -> TextStyle {
+    let mut style = TextStyle::new(of.size);
+    style.weight = of.weight;
+    style.family = of.family;
+    style.figures = of.figures;
+    style
+}
+
+/// A colour of WinUI's by its name, which follows the theme, or one of the
+/// app's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ink {
+    Theme(&'static str),
+    App(Rgba),
+}
+
+/// In points: left, top, width and height.
+pub type Area = (f64, f64, f64, f64);
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fill {
+    pub area: Area,
+    pub radius: f32,
+    pub ink: Ink,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Sign {
+    pub at: (f64, f64),
+    pub side: f64,
+    pub icon: Icon,
+    pub ink: Ink,
+}
+
+/// The row or the column it is of, and which of its texts it is: one that is
+/// shown again is the same element.
+pub type Key = (u64, usize, u8);
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Words {
+    pub key: Key,
+    /// Where its first line begins.
+    pub at: (f64, f64),
+    pub width: f64,
+    pub text: String,
+    pub style: TextStyle,
+    pub ink: Ink,
+    pub align: TextAlign,
+    pub lines: u8,
+    /// Cut at its end, with an ellipsis, where it is too long.
+    pub ends: bool,
+}
+
+/// From back to front.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Plan {
+    pub fills: Vec<Fill>,
+    /// What marks a selected row, and the lines.
+    pub marks: Vec<Fill>,
+    pub signs: Vec<Sign>,
+    pub words: Vec<Words>,
+    /// How many of the rows in view are not there yet.
+    pub blank: usize,
+}
+
+/// The colours of one row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RowInks {
+    background: Option<Ink>,
+    title: Ink,
+    detail: Ink,
+}
+
+/// Whose colours the table has.
+#[derive(Clone, Copy)]
+enum Look<'t> {
+    /// WinUI's for its own lists.
+    Own {
+        high_contrast: bool,
+    },
+    App(&'t TableLook),
+}
+
+/// `color`, which the content has looked up.
+fn known(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(color) => color,
+        _ => Rgba::new(0, 0, 0, 0),
+    }
+}
+
+fn seen(color: ColorValue) -> Option<Ink> {
+    let color = known(color);
+    (color.a > 0).then_some(Ink::App(color))
+}
+
+const TEXT: Ink = Ink::Theme("TextFillColorPrimaryBrush");
+const QUIET: Ink = Ink::Theme("TextFillColorSecondaryBrush");
+const LINE: Ink = Ink::Theme("DividerStrokeColorDefaultBrush");
+
+impl<'t> Look<'t> {
+    fn of(table: &'t TableState, dress: &Dress) -> Self {
+        match &table.look {
+            Some(look) => Self::App(look),
+            None => Self::Own {
+                high_contrast: dress.high_contrast,
+            },
+        }
+    }
+
+    fn row(self, state: RowState) -> RowInks {
+        let high = match self {
+            Self::App(look) => {
+                let row = state.colors(look);
+                return RowInks {
+                    background: seen(row.background),
+                    title: Ink::App(known(row.title)),
+                    detail: Ink::App(known(row.detail)),
+                };
+            }
+            Self::Own { high_contrast } => high_contrast,
+        };
+        let (background, title) = match state {
+            RowState::Rest => (None, "ListViewItemForeground"),
+            // WinUI has no such list. In high contrast a fill means more.
+            RowState::Alternate => (
+                (!high).then_some("SubtleFillColorTertiaryBrush"),
+                "ListViewItemForeground",
+            ),
+            RowState::Hovered => (
+                Some("ListViewItemBackgroundPointerOver"),
+                "ListViewItemForegroundPointerOver",
+            ),
+            RowState::Selected | RowState::Unfocused => (
+                Some("ListViewItemBackgroundSelected"),
+                "ListViewItemForegroundSelected",
+            ),
+            RowState::Disabled => (None, "TextFillColorDisabledBrush"),
+        };
+        let title = Ink::Theme(title);
+        RowInks {
+            background: background.map(Ink::Theme),
+            title,
+            // Each fill of high contrast has one colour that can be read on it.
+            detail: match state {
+                RowState::Disabled => title,
+                _ if high => title,
+                _ => QUIET,
+            },
+        }
+    }
+
+    fn line(self) -> Option<Ink> {
+        match self {
+            Self::App(look) => seen(look.separator),
+            Self::Own { .. } => Some(LINE),
+        }
+    }
+
+    fn line_width(self, dress: &Dress) -> f64 {
+        dress.line(match self {
+            Self::App(look) => look.separator_width,
+            Self::Own { .. } => 1.0,
+        })
+    }
+
+    fn marker(self, dress: &Dress, focused: bool) -> Option<Ink> {
+        match (self, focused) {
+            (Self::Own { .. }, _) => Some(Ink::Theme("ListViewItemSelectionIndicatorBrush")),
+            (_, true) => dress.sizes.indicator_selected.and_then(seen),
+            (_, false) => dress.sizes.indicator_unfocused.and_then(seen),
+        }
+    }
+}
+
+/// What the table around its rows looks like. `None`: WinUI's own look.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Face {
+    pub background: Rgba,
+    pub border: Rgba,
+    pub width: f32,
+    pub radius: f32,
+}
+
+impl Face {
+    pub fn of(look: &TableLook) -> Self {
+        Self {
+            background: known(look.background),
+            border: known(look.border),
+            width: look.border_width.max(0.0),
+            radius: look.corner_radius,
+        }
+    }
+}
+
+/// How far in from its row a fill of WinUI's is, sideways and up or down. A
+/// sidebar has room around its rows.
+fn margin(look: Look, model: &TableModel) -> (f64, f64) {
+    match (look, model.style) {
+        (Look::App(_), _) | (_, TableStyle::Sidebar) => (0.0, 0.0),
+        _ => (4.0, 2.0),
+    }
+}
+
+/// The rows in view, from the top of the table.
+pub fn rows(
+    table: &TableState,
+    dress: &Dress,
+    is_enabled: bool,
+    is_focused: bool,
+    measure: &dyn TextMeasurer,
+) -> Plan {
+    let mut plan = Plan::default();
+    let (Some(model), Some(range)) = (table.model.as_ref(), table.visible()) else {
+        return plan;
+    };
+    let look = Look::of(table, dress);
+    let (width, _) = table.viewport();
+    let from = f64::from(dress.sizes.header) - table.offset();
+    let (aside, above) = margin(look, model);
+    let radius = match look {
+        Look::App(look) => look.row_radius,
+        Look::Own { .. } => 4.0,
+    };
+    for index in range.first..range.first + range.count {
+        let top = from + table.top_of(index);
+        let bottom = dress.snap(top + f64::from(table.height_of(index)));
+        let top = dress.snap(top);
+        let row = table.row(index);
+        let enabled = is_enabled && row.is_none_or(|row| row.enabled);
+        let state = RowState::of(table, index, enabled, is_focused, None);
+        let inks = look.row(state);
+        if let Some(ink) = inks.background {
+            plan.fills.push(Fill {
+                area: (
+                    aside,
+                    top + above,
+                    (width - 2.0 * aside).max(0.0),
+                    (bottom - top - 2.0 * above).max(0.0),
+                ),
+                radius,
+                ink,
+            });
+        }
+        if let (true, Some((w, h, radius)), Some(ink)) = (
+            state.is_selected(),
+            dress.sizes.indicator,
+            look.marker(dress, is_focused),
+        ) {
+            let (w, h) = (dress.line(w), dress.line(h).min(bottom - top));
+            // Inside a focus ring, there or not.
+            let left = match look {
+                Look::Own { .. } => aside,
+                Look::App(_) => f64::from(dress.ring),
+            };
+            plan.marks.push(Fill {
+                area: (dress.snap(left), dress.snap((top + bottom - h) / 2.0), w, h),
+                radius,
+                ink,
+            });
+        }
+        if model.separators == RowSeparators::Lines && index + 1 < table.count {
+            let high = look.line_width(dress);
+            plan.marks.extend(look.line().map(|ink| Fill {
+                area: (0.0, bottom - high, width, high),
+                radius: 0.0,
+                ink,
+            }));
+        }
+        // One that is not there yet has its place, its fill, and no more.
+        let Some(row) = row else {
+            plan.blank += 1;
+            continue;
+        };
+        let mut right = -table.sideways();
+        for (column, (cell, spec)) in row.cells.iter().zip(&model.columns).enumerate() {
+            let left = right;
+            right += f64::from(table.width_of(column));
+            if right > 0.0 && left < width {
+                let place = Place {
+                    key: (row.id.0, column),
+                    sides: (left, right),
+                    ends: (top, bottom),
+                    align: spec.align,
+                };
+                cell_of(&mut plan, cell, &place, inks, dress, measure);
+            }
+        }
+    }
+    plan
+}
+
+struct Place {
+    key: (u64, usize),
+    sides: (f64, f64),
+    ends: (f64, f64),
+    align: TextAlign,
+}
+
+fn cell_of(
+    plan: &mut Plan,
+    cell: &TableCell,
+    place: &Place,
+    inks: RowInks,
+    dress: &Dress,
+    measure: &dyn TextMeasurer,
+) {
+    let sizes = &dress.sizes;
+    let (pad, gap) = (f64::from(sizes.pad), f64::from(sizes.gap));
+    let (mut left, mut right) = (place.sides.0 + pad, place.sides.1 - pad);
+    let (top, bottom) = place.ends;
+    match cell.hosted {
+        // The widget is the whole cell.
+        Some(hosted) if hosted.placement == HostedPlacement::Fill => return,
+        Some(hosted) if hosted.width > 0.0 => right -= f64::from(hosted.width) + gap,
+        _ => {}
+    }
+    if let Some(TableIcon::Icon(icon)) = cell.icon {
+        let side = f64::from(sizes.icon);
+        plan.signs.push(Sign {
+            at: (dress.snap(left), dress.snap((top + bottom - side) / 2.0)),
+            side,
+            icon,
+            ink: inks.title,
+        });
+        left += side + gap;
+    }
+    if right <= left {
+        return;
+    }
+    let (left, width) = (dress.snap(left), right - left);
+    let title = Part {
+        which: 0,
+        text: &cell.text,
+        style: if cell.digits {
+            &dress.digits
+        } else {
+            &dress.body
+        },
+        lines: cell.text_lines,
+        cut: cell.truncation,
+        ink: match cell.tone {
+            CellTone::Secondary => inks.detail,
+            _ => inks.title,
+        },
+    };
+    let detail = Part {
+        which: 1,
+        text: &cell.detail,
+        style: &dress.detail,
+        lines: cell.detail_lines,
+        cut: cell.detail_truncation,
+        ink: inks.detail,
+    };
+    let parts = [title, detail].map(|part| {
+        let high = part.height(width, measure);
+        (part, high)
+    });
+    let high: f64 = parts.iter().map(|(_, high)| high).sum();
+    let mut y = top + (bottom - top - high) / 2.0;
+    for (part, high) in parts {
+        if high > 0.0 {
+            let (row, column) = place.key;
+            plan.words.push(Words {
+                key: (row, column, part.which),
+                at: (left, dress.snap(y)),
+                width,
+                text: part.shown(width, measure),
+                style: part.style.clone(),
+                ink: part.ink,
+                align: place.align,
+                lines: part.lines.max(1),
+                ends: part.cut != Truncation::None,
+            });
+        }
+        y += high;
+    }
+}
+
+/// The title of a cell, or its detail.
+struct Part<'t> {
+    which: u8,
+    text: &'t str,
+    style: &'t TextStyle,
+    lines: u8,
+    cut: Truncation,
+    ink: Ink,
+}
+
+impl Part<'_> {
+    fn height(&self, width: f64, measure: &dyn TextMeasurer) -> f64 {
+        if self.text.is_empty() {
+            return 0.0;
+        }
+        let one = measure.measure("x", self.style, None).height;
+        let high = match self.lines {
+            0 | 1 => one,
+            lines => measure
+                .measure(self.text, self.style, Some(width as f32))
+                .height
+                .clamp(one, one * f32::from(lines)),
+        };
+        f64::from(high)
+    }
+
+    fn shown(&self, width: f64, measure: &dyn TextMeasurer) -> String {
+        let whole = self.text.to_string();
+        if self.cut != Truncation::Middle || self.lines > 1 {
+            return whole;
+        }
+        let fits = |text: &str| {
+            let wide = measure.measure(text, self.style, None).width;
+            Ok::<_, std::convert::Infallible>(f64::from(wide) <= width)
+        };
+        match middle::cut(self.text, fits) {
+            Ok(Some((cut, _))) => cut,
+            Ok(None) => whole,
+        }
+    }
+}
+
+/// The header, if the table has one.
+pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> Plan {
+    let mut plan = Plan::default();
+    let high = f64::from(dress.sizes.header);
+    let Some(model) = table.model.as_ref().filter(|_| high > 0.0) else {
+        return plan;
+    };
+    let look = Look::of(table, dress);
+    let (width, _) = table.viewport();
+    let (title, sorted, mark, background) = match look {
+        Look::App(look) => {
+            let title = Ink::App(known(look.header.title));
+            (
+                title,
+                dress
+                    .sizes
+                    .header_sorted
+                    .map_or(title, |c| Ink::App(known(c))),
+                Ink::App(known(look.header.detail)),
+                seen(look.header.background),
+            )
+        }
+        Look::Own { .. } => (QUIET, TEXT, QUIET, None),
+    };
+    plan.fills.extend(background.map(|ink| Fill {
+        area: (0.0, 0.0, width, high),
+        radius: 0.0,
+        ink,
+    }));
+    let thin = look.line_width(dress);
+    let (pad, gap) = (f64::from(dress.sizes.pad), f64::from(dress.sizes.gap));
+    let one = f64::from(measure.measure("x", &dress.body, None).height);
+    let mut right = -table.sideways();
+    for (i, column) in model.columns.iter().enumerate() {
+        let left = right;
+        right += f64::from(table.width_of(i));
+        if right <= 0.0 || left >= width {
+            continue;
+        }
+        let order = model.sort.filter(|sort| sort.column == column.id);
+        let mut end = right - pad;
+        if let Some(order) = order {
+            let side = f64::from(SORT_MARK);
+            end -= side;
+            plan.signs.push(Sign {
+                at: (dress.snap(end), dress.snap((high - side) / 2.0)),
+                side,
+                icon: match order.direction {
+                    SortDirection::Descending => Icon::ChevronDown,
+                    _ => Icon::ChevronUp,
+                },
+                ink: mark,
+            });
+            end -= gap;
+        }
+        let from = dress.snap(left + pad);
+        if end > from && !column.title.is_empty() {
+            plan.words.push(Words {
+                key: (column.id.0.into(), i, 0),
+                at: (from, dress.snap((high - one) / 2.0)),
+                width: end - from,
+                text: column.title.clone(),
+                style: dress.body.clone(),
+                ink: if order.is_some() { sorted } else { title },
+                align: column.align,
+                lines: 1,
+                ends: true,
+            });
+        }
+        if i + 1 < model.columns.len() {
+            plan.marks.extend(look.line().map(|ink| Fill {
+                area: (
+                    dress.snap(right) - thin,
+                    dress.snap(high * 0.25),
+                    thin,
+                    dress.snap(high * 0.5),
+                ),
+                radius: 0.0,
+                ink,
+            }));
+        }
+    }
+    plan.marks.extend(look.line().map(|ink| Fill {
+        area: (0.0, dress.snap(high) - thin, width, thin),
+        radius: 0.0,
+        ink,
+    }));
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aluminium_core::protocol::{
+        ColumnId, HeuristicMeasurer, HostedCell, RowEdit, RowId, RowRange, TableColumnSpec,
+        TableRow, TableSemantics, WidgetId,
+    };
+    use aluminium_core::rows::TablePolicy;
+    use aluminium_windows::table_rules;
+
+    const ID: WidgetId = WidgetId(7);
+
+    fn dress(scale: f64) -> Dress {
+        let body = TextStyle::new(14.0);
+        Dress {
+            sizes: Measures {
+                header: 0.0,
+                pad: 12.0,
+                gap: 8.0,
+                icon: 16.0,
+                indicator: Some((3.0, 16.0, 1.5)),
+                indicator_selected: None,
+                indicator_unfocused: None,
+                header_hover: None,
+                header_pressed: None,
+                header_sorted: None,
+            },
+            digits: body.clone(),
+            body,
+            detail: TextStyle::new(12.0),
+            ring: 3.0,
+            scale,
+            high_contrast: false,
+            fonts: 0,
+        }
+    }
+
+    /// Four rows of 40 in a view of 100 high, the last of which is not there.
+    fn table(semantics: TableSemantics) -> TableState {
+        let mut t = TableState::new(TablePolicy::WIN32);
+        let column = |id| TableColumnSpec::new(ColumnId(id), format!("column {id}"), 100.0);
+        let mut model = TableModel::new(vec![column(1), column(2)], 40.0);
+        model.semantics = semantics;
+        t.set_model(ID, model);
+        t.set_viewport(200.0, 100.0);
+        let edit = aluminium_core::protocol::Mutation::EditRows {
+            id: ID,
+            revision: 1,
+            edit: RowEdit::Splice {
+                at: 0,
+                removed: 0,
+                inserted: 4,
+            },
+            anchor: aluminium_core::protocol::AnchorRule::KeepTop,
+        };
+        table_rules::apply(&mut t, &edit);
+        let row = |i: u32| {
+            let cells = vec![TableCell::text(format!("row {i}")), TableCell::text("b")];
+            TableRow::new(RowId(u64::from(i) + 100), i, 40.0, cells)
+        };
+        t.put(ID, (0..3).map(row).collect());
+        t
+    }
+
+    fn change(t: &mut TableState, change: impl FnOnce(&mut TableRow)) {
+        let mut row = t.row(0).unwrap().clone();
+        change(&mut row);
+        t.put(ID, vec![row]);
+    }
+
+    fn drawn(t: &TableState, dress: &Dress) -> Plan {
+        rows(t, dress, true, true, &HeuristicMeasurer)
+    }
+
+    fn texts(plan: &Plan) -> Vec<&str> {
+        plan.words.iter().map(|w| &*w.text).collect()
+    }
+
+    #[test]
+    fn only_what_is_in_view_is_drawn() {
+        let mut t = table(TableSemantics::Table);
+        let plan = drawn(&t, &dress(1.0));
+        assert_eq!(texts(&plan), ["row 0", "b", "row 1", "b", "row 2", "b"]);
+        assert_eq!((plan.fills.len(), plan.blank), (0, 0));
+        t.scroll_to_offset(f64::MAX);
+        let plan = drawn(&t, &dress(1.0));
+        assert_eq!(texts(&plan), ["row 1", "b", "row 2", "b"]);
+        assert_eq!(plan.blank, 1, "the last one is not there yet");
+        // A column that is scrolled out at the side.
+        t.set_viewport(50.0, 100.0);
+        t.scroll_to_offset(0.0);
+        assert_eq!(texts(&drawn(&t, &dress(1.0))), ["row 0", "row 1", "row 2"]);
+        t.scroll_sideways_to(120.0);
+        assert_eq!(texts(&drawn(&t, &dress(1.0))), ["b", "b", "b"]);
+    }
+
+    #[test]
+    fn a_selected_row_looks_as_in_winui_or_as_the_app_has_it() {
+        let selected = |t: &mut TableState| t.select(ID, vec![RowRange::new(1, 1).unwrap()], None);
+        let mut t = table(TableSemantics::Table);
+        selected(&mut t);
+        let plan = drawn(&t, &dress(1.0));
+        assert_eq!(plan.fills[0].area, (4.0, 42.0, 192.0, 36.0));
+        assert_eq!(
+            plan.fills[0].ink,
+            Ink::Theme("ListViewItemBackgroundSelected")
+        );
+        assert_eq!(plan.marks[0].area, (4.0, 52.0, 3.0, 16.0));
+        // In a sidebar: all of the row.
+        t.model.as_mut().unwrap().style = TableStyle::Sidebar;
+        assert_eq!(
+            drawn(&t, &dress(1.0)).fills[0].area,
+            (0.0, 40.0, 200.0, 40.0)
+        );
+
+        let app = |c: u8| ColorValue::Rgba(Rgba::rgb(c, c, c));
+        let paint = |c| aluminium_core::protocol::RowLook::new(app(c), app(c + 1), app(c + 2));
+        let clear = ColorValue::Rgba(Rgba::new(9, 9, 9, 0));
+        let mut look = TableLook::new(clear, paint(10));
+        look.selected = paint(40);
+        look.selected_unfocused = paint(50);
+        look.row.background = clear;
+        t.set_look(Some(look));
+        let mut dress = dress(1.0);
+        dress.sizes.indicator_selected = Some(app(1));
+        let plan = drawn(&t, &dress);
+        let of = |c: u8| Ink::App(Rgba::rgb(c, c, c));
+        assert_eq!(plan.fills.len(), 1, "what is clear is not drawn");
+        assert_eq!((plan.fills[0].ink, plan.marks[0].ink), (of(40), of(1)));
+        assert_eq!(plan.marks[0].area.0, 3.0, "clear of a focus ring");
+        let behind = rows(&t, &dress, true, false, &HeuristicMeasurer);
+        assert_eq!((behind.fills[0].ink, behind.marks.len()), (of(50), 0));
+    }
+
+    #[test]
+    fn all_rows_of_a_disabled_table_are_disabled() {
+        let mut t = table(TableSemantics::Table);
+        t.select(ID, vec![RowRange::new(0, 2).unwrap()], None);
+        let plan = rows(&t, &dress(1.0), false, true, &HeuristicMeasurer);
+        let off = Ink::Theme("TextFillColorDisabledBrush");
+        assert!(plan.words.iter().all(|w| w.ink == off));
+        assert!(plan.fills.is_empty() && plan.marks.is_empty());
+        change(&mut t, |row| row.enabled = false);
+        let plan = drawn(&t, &dress(1.0));
+        assert_eq!(
+            [plan.words[0].ink == off, plan.words[2].ink == off],
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn a_cell_has_its_texts_in_the_middle_of_its_row() {
+        let mut t = table(TableSemantics::Table);
+        change(&mut t, |row| {
+            row.cells[0].detail = "more".into();
+            row.cells[0].icon = Some(TableIcon::Icon(Icon::Check));
+            row.cells[1].hosted = Some(HostedCell::new(0, 30.0, 20.0, HostedPlacement::Trailing));
+        });
+        let dress = dress(1.0);
+        let plan = drawn(&t, &dress);
+        let high = |style| f64::from(HeuristicMeasurer.measure("x", style, None).height);
+        let (title, detail) = (high(&dress.body), high(&dress.detail));
+        let top = ((40.0 - title - detail) / 2.0_f64).round();
+        assert_eq!(plan.words[0].at, (36.0, top));
+        assert_eq!(plan.words[0].width, 100.0 - 12.0 - 36.0);
+        let under = ((40.0 - title - detail) / 2.0 + title).round();
+        assert_eq!(plan.words[1].at, (36.0, under));
+        assert_eq!(plan.signs[0].at, (12.0, 12.0));
+        // Beside what is hosted.
+        assert_eq!(plan.words[2].width, 100.0 - 24.0 - 38.0);
+        // Or under it.
+        change(&mut t, |row| {
+            row.cells[1].hosted = Some(HostedCell::new(0, 30.0, 20.0, HostedPlacement::Fill));
+        });
+        assert_eq!(texts(&drawn(&t, &dress))[..3], ["row 0", "more", "row 1"]);
+    }
+
+    #[test]
+    fn a_name_keeps_its_ending() {
+        let mut t = table(TableSemantics::Table);
+        change(&mut t, |row| {
+            row.cells[0] = TableCell::text("a-very-long-name-of-a-file.tar.gz");
+            row.cells[0].truncation = Truncation::Middle;
+        });
+        let plan = drawn(&t, &dress(1.0));
+        let text = texts(&plan)[0];
+        assert!(text.contains('…') && text.ends_with("gz"), "{text}");
+    }
+
+    #[test]
+    fn rows_meet_on_whole_pixels() {
+        let mut t = table(TableSemantics::List);
+        t.model.as_mut().unwrap().style = TableStyle::Sidebar;
+        t.select(ID, vec![RowRange::new(0, 3).unwrap()], None);
+        t.scroll_to_offset(7.3);
+        let plan = drawn(&t, &dress(1.5));
+        let mut under = None;
+        for fill in &plan.fills {
+            let (_, top, _, high) = fill.area;
+            for edge in [top * 1.5, (top + high) * 1.5] {
+                assert!((edge - edge.round()).abs() < 1e-9, "{edge}");
+            }
+            assert!(under.is_none_or(|under: f64| (under - top).abs() < 1e-9));
+            under = Some(top + high);
+        }
+        assert_eq!(plan.fills.len(), 3);
+    }
+
+    #[test]
+    fn the_header_has_its_titles_over_their_columns() {
+        let mut t = table(TableSemantics::Table);
+        let mut model = t.model.clone().unwrap();
+        model.header = true;
+        model.sort = Some(aluminium_core::protocol::TableSort::new(
+            ColumnId(2),
+            SortDirection::Descending,
+        ));
+        t.set_model(ID, model);
+        let mut dress = dress(1.0);
+        assert_eq!(header(&t, &dress, &HeuristicMeasurer), Plan::default());
+        dress.sizes.header = 32.0;
+        let plan = header(&t, &dress, &HeuristicMeasurer);
+        assert_eq!(texts(&plan), ["column 1", "column 2"]);
+        assert_eq!([plan.words[0].ink, plan.words[1].ink], [QUIET, TEXT]);
+        assert_eq!(
+            (plan.signs[0].icon, plan.signs[0].at),
+            (Icon::ChevronDown, (176.0, 10.0))
+        );
+        assert_eq!(plan.words[1].width, 100.0 - 24.0 - 12.0 - 8.0);
+        let lines: Vec<_> = plan.marks.iter().map(|m| m.area).collect();
+        assert_eq!(lines, [(99.0, 8.0, 1.0, 16.0), (0.0, 31.0, 200.0, 1.0)]);
+        // The rows are below it.
+        assert_eq!(drawn(&t, &dress).words[0].key, (100, 0, 0));
+        assert!(drawn(&t, &dress).words[0].at.1 > 32.0);
+    }
+}

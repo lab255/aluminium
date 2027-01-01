@@ -11,6 +11,7 @@ use aluminium_core::protocol::{
     NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
+use aluminium_windows::table_rules::table_of;
 use aluminium_windows::web_view;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -102,6 +103,15 @@ impl Widget {
 
 /// Apply `mutation`, one about a widget.
 pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
+    if let Some(id) = table_of(&mutation) {
+        if let Some(table) = changed(content, id)
+            .as_ref()
+            .and_then(|w| w.control.as_table())
+        {
+            table.apply(&mutation);
+        }
+        return Ok(());
+    }
     match mutation {
         Mutation::Create {
             id,
@@ -333,7 +343,12 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
+    let parts = match kind {
+        // What the content does not declare it has not got.
+        WidgetKind::Table if !content.tables.are_on => None,
+        _ => kinds::make(kind, id, tell)?,
+    };
+    let Some(Own(events, control)) = parts else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
@@ -369,6 +384,9 @@ fn create(
     content.widgets.borrow_mut().insert(id.0, widget.clone());
     if takes_text(kind) {
         content.texts.borrow_mut().push(id);
+    }
+    if let Some(table) = widget.control.as_table() {
+        super::tables::add(content, id, table);
     }
     if let Some(grid) = widget.control.as_cells() {
         super::cells::created(content, window, id, grid);
@@ -670,6 +688,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
+    content.tables.remove(id);
     content.modals.borrow_mut().retain(|modal| *modal != id);
     content.grids.borrow_mut().retain(|grid| *grid != id);
     content.presses.borrow_mut().forget(id);

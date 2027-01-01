@@ -374,6 +374,11 @@ Microsoft.UI.Xaml.Controls.CalendarViewDayItemChangingEventArgs::{Item,InRecycle
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{GetPattern,GetAutomationControlType,GetLocalizedControlType,GetClassName,GetChildren}
 Microsoft.UI.Xaml.UIElement::{IsTapEnabled}
 
+// Tables: their colours are right for a contrast theme as they are. And the
+// frames that XAML draws, for the probe.
+Microsoft.UI.Xaml.UIElement::{HighContrastAdjustment}
+Microsoft.UI.Xaml.ElementHighContrastAdjustment
+Microsoft.UI.Xaml.Media.CompositionTarget::{Rendering}
 // What the test driver reads back.
 Microsoft.UI.Xaml.Automation.AutomationProperties::{GetName,GetAutomationControlType}
 Microsoft.UI.Xaml.Controls.ToolTipService::{GetToolTip}

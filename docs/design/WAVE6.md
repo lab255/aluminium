@@ -174,7 +174,7 @@ Event::ColumnMoved   { id, column: ColumnId, to: u32 }
 Event::SortRequested { id, column: ColumnId }         // the core picks the direction
 ```
 
-`TableLook` carries resolved `ColorValue`s, radii and border widths for: background, header, row, hovered row, selected row, selected row without focus, disabled row, separator, alternate row, and the title and detail colour in each row state. The core sends it whenever the theme in scope is not the platform's own preset, and always on Win32.
+`TableLook` carries resolved `ColorValue`s, radii and border widths for: background, header, row, hovered row, selected row, selected row without focus, disabled row, separator, alternate row, and the title and detail colour in each row state. The core sends it whenever the theme in scope is not the platform's own preset, and always on Win32. (Wave 7: a backend on Windows with a look of its own, WinUI's, is sent none while the app keeps the Windows theme's table colours: `PlatformMetrics::own_table_look`.)
 
 The backend holds the row count, the rows it was given, and their heights. A `Splice` or `Move` shifts the positions of what it holds and of its selection; removed rows leave the selection silently. After a `Reset` it keeps exactly the rows in `held`, and the core always sends `SelectRows` and the missing rows of the last reported range in the same batch. The headless reference defines the shifts.
 

@@ -110,6 +110,9 @@ mod scroll_indicator;
 /// For a backend that puts its own content in this one's windows; not for
 /// apps.
 #[doc(hidden)]
+pub mod table_rules;
+/// As `table_rules`.
+#[doc(hidden)]
 pub mod text_ranges;
 #[cfg(target_os = "windows")]
 mod win32;

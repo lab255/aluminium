@@ -46,6 +46,7 @@ mod probe {
     mod select_cases;
     mod state_cases;
     mod surface_cases;
+    mod table_cases;
     mod text_cases;
     mod web_cases;
 
@@ -228,6 +229,11 @@ mod probe {
             "surface-looks" => surface_cases::looks(),
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
+            "table" => table_cases::table_case(),
+            "table-heights" => table_cases::heights(),
+            "table-list" => table_cases::list_case(),
+            "table-fling" => table_cases::fling(),
+            "table-looks" => table_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),
