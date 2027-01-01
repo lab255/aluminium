@@ -1,6 +1,6 @@
 // `CellGrid`: a program writes in it through its ref, so a frame costs no render.
 import { isDeepStrictEqual } from 'node:util';
-import { assert, growth, HOST, open, queued, sound, test, texts, until, widgets } from './kit.mjs';
+import { assert, growth, HOST, open, queued, sound, test, texts, TWICE, until, widgets } from './kit.mjs';
 
 const at = (props = {}, more = '') => open(`cells.mjs?props=${encodeURIComponent(JSON.stringify(props))}${more}`);
 const cells = (s) => s.command({ cmd: 'cells' });
@@ -121,11 +121,11 @@ for (const strict of ['', '&strict']) {
   test(`what an effect writes is in the first frame${strict && ', in StrictMode of both'}`, async () => {
     const s = await at({ columns: 20, rows: 3, effect: 'fixed', sizes: false }, strict);
     assert.ok(names(await s.app('since', 0))[0].includes('UpdateCells'));
-    assert.deepEqual(rows(s).filter(Boolean), [`mount ${strict ? 2 : 1}`]);
+    assert.deepEqual(rows(s).filter(Boolean), [`mount ${strict ? TWICE : 1}`]);
     // And in one that comes later.
     await s.app('set', { shown: false });
     await s.app('set', { shown: true });
-    assert.deepEqual(rows(s).filter(Boolean), [`mount ${strict ? 4 : 2}`]);
+    assert.deepEqual(rows(s).filter(Boolean), [`mount ${strict ? 2 * TWICE : 2}`]);
     await sound(s);
   });
 }

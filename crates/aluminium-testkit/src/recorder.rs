@@ -23,8 +23,8 @@ use aluminium_core::protocol::{
     ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
 };
 use aluminium_core::protocol::{
-    WebDownloadAnswer, WebDownloadChange, WebDownloadRequest, WebDownloadState, WebViewFailure,
-    WebViewFailureReason,
+    DownloadsMissed, DownloadsMissedReason, WebDownloadAnswer, WebDownloadChange,
+    WebDownloadRequest, WebDownloadState, WebViewFailure, WebViewFailureReason,
 };
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
@@ -1828,7 +1828,19 @@ impl RecordingTarget {
                         .ok_or_else(|| {
                             format!("the core did not decide navigation {navigation}")
                         })?;
-                    if self.mirror.download_navigations.remove(&navigation) {
+                    let download = self.mirror.download_navigations.remove(&navigation);
+                    if download && !self.core.can_begin_download(*id, false, 0, 0) {
+                        self.event(Event::WebDownloadsMissed {
+                            id: *id,
+                            missed: Box::new(DownloadsMissed {
+                                reason: DownloadsMissedReason::Limit,
+                                count: 1,
+                                url: url.clone(),
+                                origin: None,
+                                trusted: false,
+                            }),
+                        });
+                    } else if download {
                         let download = navigation;
                         self.event(Event::WebDownloadRequested(Box::new(WebDownloadRequest {
                             id: *id,

@@ -1,0 +1,309 @@
+//! What assistive technology can do with a panel of ours beside pressing it:
+//! the patterns of UI Automation for its state, and what is told as that
+//! changes.
+#![allow(non_snake_case)]
+
+use windows_core::{IInspectable, IUnknownImpl, Interface, HRESULT, HSTRING};
+use windows_reference::IReference;
+
+use super::{Peer, Peer_Impl, NOT_ENABLED};
+use crate::bindings::*;
+use crate::kinds::states::{Said, Toggle};
+use crate::xaml::{boxed, Result};
+
+/// `UIA_E_INVALIDOPERATION`.
+const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
+const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
+
+/// The option of a group that a panel draws: an element of its own, as a
+/// radio button is, though the group has the focus and the keys.
+pub(crate) struct Part {
+    pub name: String,
+    /// Its place among the group's, from 1, and how many they are.
+    pub place: (usize, usize),
+    pub is_chosen: bool,
+    pub is_enabled: bool,
+    pub group: UIElement,
+}
+
+impl Peer {
+    fn said(&self) -> Said {
+        self.parts.get().said()
+    }
+
+    /// Do `what`, if the user could.
+    fn if_enabled(&self, what: impl FnOnce() -> Result<()>) -> Result<()> {
+        match self.is_enabled() {
+            true => what(),
+            false => Err(NOT_ENABLED.into()),
+        }
+    }
+
+    fn set_value(&self, value: f64) -> Result<()> {
+        self.if_enabled(|| {
+            let Some(range) = self.said().range.filter(|range| range.is_writable) else {
+                return Err(INVALID_OPERATION.into());
+            };
+            if !range.has(value) {
+                return Err(INVALID_ARGUMENT.into());
+            }
+            match self.parts.get().set_value(&range, value) {
+                true => Ok(()),
+                false => Err(INVALID_OPERATION.into()),
+            }
+        })
+    }
+}
+
+impl Peer_Impl {
+    /// The pattern `of` of this panel now.
+    pub(super) fn pattern(&self, of: PatternInterface) -> Option<Result<IInspectable>> {
+        let parts = self.parts.get();
+        if parts.option().is_some() {
+            let item = of == PatternInterface::SelectionItem;
+            return item.then(|| self.to_interface::<ISelectionItemProvider>().cast());
+        }
+        let said = parts.said();
+        let toggles = said.toggle.is_some();
+        match of {
+            // A check box and a radio button are pressed by their own patterns.
+            PatternInterface::Invoke if parts.is_pressable() && !toggles && !parts.is_radio() => {
+                Some(self.to_interface::<IInvokeProvider>().cast())
+            }
+            PatternInterface::Toggle if toggles => {
+                Some(self.to_interface::<IToggleProvider>().cast())
+            }
+            PatternInterface::SelectionItem if said.selected.is_some() => {
+                Some(self.to_interface::<ISelectionItemProvider>().cast())
+            }
+            PatternInterface::Selection if !parts.options().is_empty() => {
+                Some(self.to_interface::<ISelectionProvider>().cast())
+            }
+            PatternInterface::RangeValue if said.range.is_some() => {
+                Some(self.to_interface::<IRangeValueProvider>().cast())
+            }
+            PatternInterface::Value if said.text.is_some() => {
+                Some(self.to_interface::<IValueProvider>().cast())
+            }
+            _ => None,
+        }
+    }
+
+    /// `peer` as assistive technology has it.
+    fn provider(&self, peer: &AutomationPeer) -> Result<IRawElementProviderSimple> {
+        // SAFETY: called from the object's own methods only.
+        let own = unsafe { self.base.get::<IAutomationPeerProtected>() }?;
+        own.ProviderFromPeer(peer)
+    }
+}
+
+impl IToggleProvider_Impl for Peer_Impl {
+    fn ToggleState(&self) -> Result<ToggleState> {
+        Ok(toggle_state(self.said().toggle))
+    }
+
+    fn Toggle(&self) -> Result<()> {
+        IInvokeProvider_Impl::Invoke(self)
+    }
+}
+
+impl ISelectionItemProvider_Impl for Peer_Impl {
+    fn IsSelected(&self) -> Result<bool> {
+        Ok(match self.parts.get().option() {
+            Some(option) => option.is_chosen,
+            None => self.said().selected == Some(true),
+        })
+    }
+
+    fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+        match self.parts.get().option() {
+            Some(option) => {
+                let group = FrameworkElementAutomationPeer::CreatePeerForElement(&option.group)?;
+                self.provider(&group)
+            }
+            // None to tell of.
+            None => Err(windows_core::Error::empty()),
+        }
+    }
+
+    /// One at a time is selected, so this is no way to add another.
+    fn AddToSelection(&self) -> Result<()> {
+        match self.IsSelected()? {
+            true => Ok(()),
+            false => Err(INVALID_OPERATION.into()),
+        }
+    }
+
+    fn RemoveFromSelection(&self) -> Result<()> {
+        Err(INVALID_OPERATION.into())
+    }
+
+    /// As a click on it.
+    fn Select(&self) -> Result<()> {
+        match self.parts.get().is_pressable() {
+            true => IInvokeProvider_Impl::Invoke(self),
+            false => Err(INVALID_OPERATION.into()),
+        }
+    }
+}
+
+impl ISelectionProvider_Impl for Peer_Impl {
+    fn CanSelectMultiple(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn IsSelectionRequired(&self) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn GetSelection(&self) -> Result<windows_core::Array<IRawElementProviderSimple>> {
+        let mut chosen = Vec::new();
+        if let Some(peer) = self.chosen()? {
+            chosen.push(Some(self.provider(&peer)?));
+        }
+        Ok(windows_core::Array::from_slice(&chosen))
+    }
+}
+
+impl IRangeValueProvider_Impl for Peer_Impl {
+    fn IsReadOnly(&self) -> Result<bool> {
+        let can = self.said().range.is_some_and(|range| range.is_writable);
+        Ok(!(can && self.is_enabled()))
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        Ok(self.said().range.map_or(0.0, |range| range.large))
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        Ok(self.said().range.map_or(0.0, |range| range.max))
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        Ok(self.said().range.map_or(0.0, |range| range.min))
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        Ok(self.said().range.map_or(0.0, |range| range.small))
+    }
+
+    fn Value(&self) -> Result<f64> {
+        Ok(self.said().range.map_or(0.0, |range| range.value))
+    }
+
+    fn SetValue(&self, value: f64) -> Result<()> {
+        self.set_value(value)
+    }
+}
+
+/// The value in words. Setting it takes the number, as text.
+impl IValueProvider_Impl for Peer_Impl {
+    fn IsReadOnly(&self) -> Result<bool> {
+        IRangeValueProvider_Impl::IsReadOnly(self)
+    }
+
+    fn Value(&self) -> Result<HSTRING> {
+        Ok(self.said().text.unwrap_or_default().into())
+    }
+
+    fn SetValue(&self, value: &HSTRING) -> Result<()> {
+        match value.to_string_lossy().trim().parse() {
+            Ok(value) => self.set_value(value),
+            Err(_) => Err(INVALID_ARGUMENT.into()),
+        }
+    }
+}
+
+fn toggle_state(toggle: Option<Toggle>) -> ToggleState {
+    match toggle {
+        Some(Toggle::On) => ToggleState::On,
+        Some(Toggle::Mixed) => ToggleState::Indeterminate,
+        _ => ToggleState::Off,
+    }
+}
+
+/// The peer that assistive technology has asked `element` for, if it has.
+fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
+    FrameworkElementAutomationPeer::FromElement(element).ok()
+}
+
+/// `panel` said `was` and says `now`: tell assistive technology.
+pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) -> Result<()> {
+    if was == now {
+        return Ok(());
+    }
+    let Some(peer) = known_peer(panel) else {
+        return Ok(());
+    };
+    if let (Some(was), Some(now)) = (was.toggle, now.toggle) {
+        if was != now {
+            // As the enum: XAML tells nobody of a plain number.
+            let state = |toggle| IReference::from(toggle_state(Some(toggle)));
+            peer.RaisePropertyChangedEvent(
+                &TogglePatternIdentifiers::ToggleStateProperty()?,
+                &state(was),
+                &state(now),
+            )?;
+        }
+    }
+    if let (Some(was), Some(now)) = (was.range, now.range) {
+        type Range = RangeValuePatternIdentifiers;
+        // The limits first: a client may hold the value against them.
+        for (property, was, now) in [
+            (Range::MinimumProperty()?, was.min, now.min),
+            (Range::MaximumProperty()?, was.max, now.max),
+            (Range::SmallChangeProperty()?, was.small, now.small),
+            (Range::LargeChangeProperty()?, was.large, now.large),
+            (Range::ValueProperty()?, was.value, now.value),
+        ] {
+            if was != now {
+                let (was, now) = (IReference::from(was), IReference::from(now));
+                peer.RaisePropertyChangedEvent(&property, &was, &now)?;
+            }
+        }
+    }
+    if was.text != now.text {
+        let words = |said: &Said| boxed(said.text.as_deref().unwrap_or_default());
+        peer.RaisePropertyChangedEvent(
+            &ValuePatternIdentifiers::ValueProperty()?,
+            &words(was),
+            &words(now),
+        )?;
+    }
+    let selected = |said: &Said| said.selected == Some(true);
+    if selected(was) != selected(now) {
+        tell_selected(&peer, selected(now))?;
+    }
+    Ok(())
+}
+
+fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
+    peer.RaisePropertyChangedEvent(
+        &SelectionItemPatternIdentifiers::IsSelectedProperty()?,
+        &IReference::from(!on),
+        &IReference::from(on),
+    )?;
+    match on {
+        true => peer.RaiseAutomationEvent(AutomationEvents::SelectionItemPatternOnElementSelected),
+        false => Ok(()),
+    }
+}
+
+/// Another of `options` is chosen.
+pub(crate) fn tell_chosen(options: &[UIElement], was: usize, now: usize) -> Result<()> {
+    for (at, on) in [(was, false), (now, true)] {
+        if let Some(peer) = options.get(at).and_then(known_peer) {
+            tell_selected(&peer, on)?;
+        }
+    }
+    Ok(())
+}
+
+/// The options of the group are others now.
+pub(crate) fn tell_options(group: &UIElement) -> Result<()> {
+    match known_peer(group) {
+        Some(peer) => peer
+            .RaiseStructureChangedEvent(AutomationStructureChangeType::ChildrenInvalidated, None),
+        None => Ok(()),
+    }
+}

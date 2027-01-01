@@ -618,6 +618,7 @@ pub fn scenarios() -> Vec<Scenario> {
         split_view(),
         web_view(),
         web_download(),
+        web_download_limit(),
         web_view_failure(),
         web_view_new_url(),
         log_view(),
@@ -3006,6 +3007,34 @@ fn web_download() -> Scenario {
     .expect_shown("page still here")
 }
 
+/// A download above the app's limit never starts, and the app hears of it.
+fn web_download_limit() -> Scenario {
+    Scenario::new("web-download-limit", || {
+        window("Files", || {
+            let result = signal(String::from("waiting"));
+            Column::new()
+                .child(Text::dynamic(move || result.get()).test_id("result"))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|_| NavigationAnswer::Download)
+                        .download_limits(DownloadLimits {
+                            live: 0,
+                            ..Default::default()
+                        })
+                        .on_download(move |_| result.set("asked".into()))
+                        .on_downloads_missed(move |missed| {
+                            result.set(format!("{:?} {}", missed.reason, missed.count))
+                        })
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), "about:blank?report")
+    .expect_text(Locator::test_id("result"), "Limit 1")
+    .expect_shown("Limit 1")
+}
+
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
 /// host does not exist is reported, the page before it stays usable, a
 /// reload after the failure tries that address again, and a reload of a
@@ -4731,15 +4760,16 @@ mod tests {
 
     #[test]
     fn unsupported_navigation_downloads_fail_on_the_result_label() {
-        let scenario = web_download();
-        let mut caps = aluminium_core::headless::headless_capabilities();
-        caps.web_downloads = false;
-        caps.web_navigation_downloads = false;
-        let mut target = crate::HeadlessTarget::with_capabilities(scenario.app(), caps);
-        let failure = crate::scenario::run(&scenario, &mut target).unwrap_err();
-        assert_eq!(failure.step, 1);
-        assert_eq!(failure.kind, FailureKind::Expectation);
-        assert!(failure.message.contains("waiting"), "{failure}");
+        for scenario in [web_download(), web_download_limit()] {
+            let mut caps = aluminium_core::headless::headless_capabilities();
+            caps.web_downloads = false;
+            caps.web_navigation_downloads = false;
+            let mut target = crate::HeadlessTarget::with_capabilities(scenario.app(), caps);
+            let failure = crate::scenario::run(&scenario, &mut target).unwrap_err();
+            assert_eq!(failure.step, 1);
+            assert_eq!(failure.kind, FailureKind::Expectation);
+            assert!(failure.message.contains("waiting"), "{failure}");
+        }
     }
 
     #[test]

@@ -265,6 +265,7 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     "LoadFailed",
     "DownloadRequested",
     "DownloadChanged",
+    "DownloadsMissed",
 ])
 .record(&["url"]);
 

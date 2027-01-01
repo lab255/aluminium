@@ -219,6 +219,7 @@ impl UiCore {
             Event::WebDownloadRequested(request) => self.window_of_widget(request.id),
             Event::SplitChanged(SplitChange { id, .. })
             | Event::WebDownloadChanged(crate::protocol::WebDownloadChange { id, .. })
+            | Event::WebDownloadsMissed { id, .. }
             | Event::NavigationRequested(NavigationRequest { id, .. })
             | Event::WebViewNavigated { id, .. }
             | Event::WebViewTitleChanged { id, .. }
@@ -434,6 +435,10 @@ impl UiCore {
             }
             Event::WebDownloadChanged(change) => {
                 super::downloads::change(&self.inner, change);
+                Flow::Finish
+            }
+            Event::WebDownloadsMissed { id, missed } => {
+                super::downloads::missed(&self.inner, id, *missed);
                 Flow::Finish
             }
             Event::NavigationRequested(request) => self.navigation_requested(request),

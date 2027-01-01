@@ -409,6 +409,20 @@ jobs:
           npm ci --prefix packages/aluminium-react
           node packages/aluminium-react/test/all.mjs
           bun packages/aluminium-react/test/all.mjs
+          # What `alu` has of React is made from these packages.
+          node packages/scripts/react-bundle.mjs --check
+
+      # The same tests on QuickJS, as `alu` has React in it: with the build
+      # that `alu run` has, and with the one that has StrictMode and Fast
+      # Refresh. On one system, as the engine is the same on each.
+      - name: React on QuickJS (headless, Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
+        run: |
+          cargo build --locked -p alu
+          cargo build --locked -p aluminium-js --example test_host
+          export ALUMINIUM_QUICKJS_HOST=target/debug/examples/test_host
+          NODE_ENV=production node packages/aluminium-react/test/all.mjs
+          node packages/aluminium-react/test/all.mjs
 
       - name: Upload the prebuilt Node and Bun libraries
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}

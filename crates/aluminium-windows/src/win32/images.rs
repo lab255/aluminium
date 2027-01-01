@@ -84,8 +84,7 @@ fn decoded(
 pub(super) fn prune_image_cache(shared: &Rc<Win32Content>) {
     let st = shared.state.borrow();
     shared.images.borrow_mut().retain(|path, _| {
-        st.content
-            .widgets
+        st.widgets
             .values()
             .any(|w| w.image.as_ref().is_some_and(|img| &img.source == path))
     });
@@ -120,20 +119,15 @@ pub(super) fn wic_factory(shared: &Rc<Win32Content>) -> Option<IWICImagingFactor
 pub(super) fn refresh_image(shared: &Rc<Win32Content>, id: WidgetId, force: bool) {
     let (hwnd, source, fit, w_px, h_px, bg, symbol) = {
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         let Some(img) = w.image.as_ref() else {
             return;
         };
-        let dpi = st
-            .shell
-            .windows
-            .get(&w.window.0)
-            .map(|d| d.dpi)
-            .unwrap_or(96);
+        let dpi = st.shell.dpi(w.window);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        let palette = super::palette::Palette::of(&st, w.window);
+        let palette = st.shell.palette(w.window);
         let bg = super::behind::behind(&st, id).color(palette.face());
         if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
@@ -161,12 +155,7 @@ pub(super) fn refresh_image(shared: &Rc<Win32Content>, id: WidgetId, force: bool
     };
     let old = {
         let mut st = shared.state.borrow_mut();
-        let Some(img) = st
-            .content
-            .widgets
-            .get_mut(&id.0)
-            .and_then(|w| w.image.as_mut())
-        else {
+        let Some(img) = st.widgets.get_mut(&id.0).and_then(|w| w.image.as_mut()) else {
             return;
         };
         img.size_px = (w_px, h_px);
@@ -201,8 +190,7 @@ pub(super) fn refresh_image(shared: &Rc<Win32Content>, id: WidgetId, force: bool
 pub(super) fn refresh_changed(shared: &Rc<Win32Content>) {
     let images: Vec<WidgetId> = {
         let st = shared.state.borrow();
-        st.content
-            .widgets
+        st.widgets
             .iter()
             .filter(|(_, w)| {
                 w.image

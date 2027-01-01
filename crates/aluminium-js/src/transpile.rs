@@ -15,7 +15,7 @@ use oxc::diagnostics::OxcDiagnostic;
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
 use oxc::span::SourceType;
-use oxc::transformer::{TransformOptions, Transformer};
+use oxc::transformer::{ReactRefreshOptions, TransformOptions, Transformer};
 use std::path::Path;
 
 /// Read `path` and transpile it to plain JavaScript. `.ts` sources are
@@ -33,19 +33,37 @@ pub fn transpile_path(path: &Path) -> Result<String, AluError> {
 /// extension (unknown extensions are treated as TypeScript modules). Errors
 /// are reported as [`AluError::Script`] with `file:line:col` locations.
 pub fn transpile_source(source: &str, file: &Path) -> Result<String, AluError> {
-    transpile(source, file, false).map(|(code, _)| code)
+    transpile(source, file, false, None).map(|(code, _)| code)
 }
 
 /// Transpile like [`transpile_source`], also returning the generated →
 /// original position map used to rewrite runtime stack traces.
 pub(crate) fn transpile_mapped(source: &str, file: &Path) -> Result<(String, LineMap), AluError> {
-    transpile(source, file, true).map(|(code, map)| (code, map.unwrap_or_default()))
+    transpile_for(source, file, None)
+}
+
+/// What a file gets that tells React of its components (Fast Refresh).
+pub(crate) struct Refresh {
+    /// Given the compiled code, what comes at its end: the definitions of
+    /// `$RefreshReg$` and `$RefreshSig$`.
+    pub tail: Box<dyn Fn(&str) -> String>,
+}
+
+/// [`transpile_mapped`], with the calls that tell React of the file's
+/// components if there is a `refresh`.
+pub(crate) fn transpile_for(
+    source: &str,
+    file: &Path,
+    refresh: Option<&Refresh>,
+) -> Result<(String, LineMap), AluError> {
+    transpile(source, file, true, refresh).map(|(code, map)| (code, map.unwrap_or_default()))
 }
 
 fn transpile(
     source: &str,
     file: &Path,
     with_map: bool,
+    refresh: Option<&Refresh>,
 ) -> Result<(String, Option<LineMap>), AluError> {
     let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
@@ -74,9 +92,11 @@ fn transpile(
     }
     let scoping = semantic_ret.semantic.into_scoping();
 
-    // Default options run only the TypeScript transform (plus decorators if
-    // present); no ES down-leveling — QuickJS handles modern JS natively.
-    let options = TransformOptions::default();
+    // Default options run only the TypeScript and JSX transforms (plus
+    // decorators if present); no ES down-leveling — QuickJS handles modern JS
+    // natively.
+    let mut options = TransformOptions::default();
+    options.jsx.refresh = refresh.map(|_| ReactRefreshOptions::default());
     let transformed =
         Transformer::new(&allocator, file, &options).build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.has_errors() {
@@ -102,14 +122,20 @@ fn transpile(
             )
         }))
     });
-    Ok((generated.code, map))
+    let mut code = generated.code;
+    if let Some(refresh) = refresh {
+        let tail = (refresh.tail)(&code);
+        code.push_str(&tail);
+    }
+    Ok((code, map))
 }
 
-/// Is this an extension the loader should transpile before executing?
-pub(crate) fn is_typescript(path: &Path) -> bool {
+/// Is this an extension the loader should transpile before executing: with
+/// types, or with JSX?
+pub(crate) fn is_compiled(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
-        Some("ts" | "mts" | "cts" | "tsx")
+        Some("ts" | "mts" | "cts" | "tsx" | "jsx")
     )
 }
 
@@ -121,10 +147,10 @@ fn render_diagnostics<'d>(
 ) -> String {
     let mut lines = Vec::new();
     for diagnostic in errors {
-        let location = diagnostic
-            .labels
-            .as_slice()
-            .first()
+        // Of a name that is declared twice, the second place is the wrong one.
+        let labels = diagnostic.labels.as_slice();
+        let twice = diagnostic.message.contains("already been declared");
+        let location = if twice { labels.last() } else { labels.first() }
             .map(|label| line_col(source, label.offset() as usize));
         let head = match location {
             Some((line, col)) => format!("{}:{line}:{col}", file.display()),

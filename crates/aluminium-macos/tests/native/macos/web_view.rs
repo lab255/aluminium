@@ -90,6 +90,7 @@ pub const TESTS: &[(&str, fn())] = &[
         downloads::cross_origin_link,
     ),
     ("web_view::download_burst", downloads::burst),
+    ("web_view::download_missed", downloads::missed),
     (
         "web_view::download_cleanup_on_panic",
         downloads::panic_cleanup,

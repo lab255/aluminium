@@ -25,3 +25,4 @@ reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by desig
 
 
 web-download: step 1 expectation — WebKitGTK refuses files until it supports download decisions (owner HOST-10)
+web-download-limit: step 1 expectation — WebKitGTK refuses files until it supports download decisions (owner HOST-10)
