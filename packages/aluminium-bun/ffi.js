@@ -26,6 +26,7 @@ const FUNCTIONS = {
   alu_app_set_event_callback: { args: ['ptr', 'function', 'ptr'], returns: 'i32' },
   alu_app_run: { args: ['ptr', 'u32'], returns: 'i32' },
   alu_winui_check: { args: ['ptr'], returns: 'i32' },
+  alu_winui_stage: { args: ['ptr'], returns: 'i32' },
   alu_winui_prepare: { args: ['ptr'], returns: 'i32' },
   alu_winui_end: { args: ['i32'], returns: 'i32' },
   alu_app_drive_headless: { args: ['ptr', 'ptr'], returns: 'i32' },
@@ -176,6 +177,12 @@ export const capi = {
     if (status === BACKEND) return lastError();
     check(status, 'alu_winui_check');
     return null;
+  },
+  /** Fill a folder with the runtime; the error is for the user. */
+  winuiStage(options) {
+    const status = open().alu_winui_stage(cstring(options));
+    if (status === BACKEND) throw new Error(lastError());
+    check(status, 'alu_winui_stage');
   },
   winuiPrepare: (folder) => check(open().alu_winui_prepare(cstring(folder)), 'alu_winui_prepare'),
   winuiEnd: (code) => check(open().alu_winui_end(code), 'alu_winui_end'),

@@ -43,7 +43,7 @@ function fromUrl(href) {
 }
 
 /** The nearest directory at or above `dir` with a package.json, or null. */
-function packageAbove(dir) {
+export function packageAbove(dir) {
   for (;;) {
     if (existsSync(join(dir, 'package.json'))) return dir;
     const up = dirname(dir);
@@ -54,9 +54,12 @@ function packageAbove(dir) {
 
 const isFolder = (path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
+/** Where in an app's folder the runtime is, for Node's name of a processor. */
+export const runtimeFolder = (arch) => join('winui', `win32-${arch}`);
+
 /** Where the runtime may be for an app that does not say it, the first first. */
 export function runtimePlaces(entry, { arch, execPath }) {
-  const folder = join('winui', `win32-${arch}`);
+  const folder = runtimeFolder(arch);
   const dir = dirname(entry);
   const places = [join(packageAbove(dir) ?? dir, folder)];
   // An app packed into one program has its files beside that.
@@ -89,9 +92,11 @@ export function startWinUi(native, entryUrl, { windows, headless }, process_ = h
   const folder = places.find(isFolder);
   const wrong = folder ? native.winui.check(folder) : `its runtime is not in ${places.join(' or ')}`;
   if (wrong) {
+    const run = { node: 'npx alu-node', bun: 'bunx alu-bun' }[native.host];
+    const named = wanted.runtime ? ` "${wanted.runtime}"` : '';
     throw new Error(
       `this app asks for WinUI (windows.winui), but ${wrong}.\n` +
-        'docs/WINUI.md says how the whole runtime gets there. Ship that folder with the app',
+        `Run \`${run} winui stage${named} --accept-microsoft-licence\` in the app's folder, and ship the folder that it fills whole (docs/WINUI.md)`,
     );
   }
   native.winui.prepare(folder);

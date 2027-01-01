@@ -80,6 +80,7 @@ export function createMainNative(capi) {
     },
     winui: {
       check: (folder) => capi.winuiCheck(folder),
+      stage: (options) => capi.winuiStage(JSON.stringify(options)),
       prepare: (folder) => capi.winuiPrepare(folder),
       end: (code) => capi.winuiEnd(code),
     },

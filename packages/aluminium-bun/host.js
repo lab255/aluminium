@@ -17,6 +17,9 @@ const winui = await (inRepository ? own('winui.js') : import('@able.online/alumi
 
 export const { runEntry, openEntry } = runner;
 export const { winuiArgument } = winui;
+
+/** The `winui` command. */
+export const winuiCli = () => (inRepository ? own('winui-stage.js') : import('@able.online/aluminium/host/winui-stage.js'));
 export const { findNativeLibrary, loadFailure, currentPlatform, cdylibName, PLATFORMS } = platform;
 
 /** The shared part of `dev.js`. */

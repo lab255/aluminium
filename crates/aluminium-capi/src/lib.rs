@@ -923,19 +923,34 @@ pub unsafe extern "C" fn alu_app_run(app: *mut AluApp, backend: u32) -> AluStatu
     })
 }
 
-/// A path the host passed.
-///
 /// # Safety
-/// `folder` is null or a NUL-terminated string.
-unsafe fn folder<'a>(folder: *const c_char) -> Result<&'a Path, Failure> {
-    if folder.is_null() {
-        return Err(null("folder"));
+/// `text` is null, or a string that ends with a NUL and lives for the call.
+unsafe fn text<'a>(text: *const c_char, what: &str) -> Result<&'a str, Failure> {
+    if text.is_null() {
+        return Err(null(what));
     }
     // SAFETY: the caller's contract.
-    let text = unsafe { CStr::from_ptr(folder) };
-    text.to_str()
-        .map(Path::new)
-        .map_err(|e| Failure(AluStatus::Decode, format!("the folder is not UTF-8: {e}")))
+    unsafe { CStr::from_ptr(text) }
+        .to_str()
+        .map_err(|e| Failure(AluStatus::Decode, format!("{what} is not UTF-8: {e}")))
+}
+
+/// Fill a folder with the WinUI runtime that this library is made for, fetched
+/// from nuget.org if this computer has not got it: for a command that the user
+/// gives, never at an app's start. `options_json` is `{ folder, arch ("x64" or
+/// "arm64"), languages (names such as "de-DE"; all, if left out),
+/// acceptMicrosoftLicence }`. Progress goes to stderr, and what the folder has
+/// then to stdout. On Windows only.
+///
+/// # Safety
+/// `options_json` is a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn alu_winui_stage(options_json: *const c_char) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let options = unsafe { text(options_json, "options_json")? };
+        platform::winui::stage(options).map_err(|why| Failure(AluStatus::Backend, why))
+    })
 }
 
 /// Whether `folder` (UTF-8) has the whole WinUI runtime that this library is
@@ -948,8 +963,8 @@ unsafe fn folder<'a>(folder: *const c_char) -> Result<&'a Path, Failure> {
 pub unsafe extern "C" fn alu_winui_check(folder: *const c_char) -> AluStatus {
     guard(|| {
         // SAFETY: the caller's contract.
-        let folder = unsafe { self::folder(folder)? };
-        platform::winui::check(folder).map_err(|why| Failure(AluStatus::Backend, why))
+        let folder = unsafe { text(folder, "folder")? };
+        platform::winui::check(Path::new(folder)).map_err(|why| Failure(AluStatus::Backend, why))
     })
 }
 
@@ -967,9 +982,9 @@ pub unsafe extern "C" fn alu_winui_check(folder: *const c_char) -> AluStatus {
 pub unsafe extern "C" fn alu_winui_prepare(folder: *const c_char) -> AluStatus {
     guard(|| {
         // SAFETY: the caller's contract.
-        let folder = unsafe { self::folder(folder)? };
+        let folder = unsafe { text(folder, "folder")? };
         let failure = |e: AluError| Failure(AluStatus::Backend, e.to_string());
-        platform::winui::prepare(folder).map_err(failure)
+        platform::winui::prepare(Path::new(folder)).map_err(failure)
     })
 }
 

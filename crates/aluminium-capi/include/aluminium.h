@@ -291,6 +291,17 @@ enum AluStatus alu_handle_free(struct AluHandle *handle);
 // [`AluStatus::WrongThread`].
 enum AluStatus alu_app_run(struct AluApp *app, uint32_t backend);
 
+// Fill a folder with the WinUI runtime that this library is made for, fetched
+// from nuget.org if this computer has not got it: for a command that the user
+// gives, never at an app's start. `options_json` is `{ folder, arch ("x64" or
+// "arm64"), languages (names such as "de-DE"; all, if left out),
+// acceptMicrosoftLicence }`. Progress goes to stderr, and what the folder has
+// then to stdout. On Windows only.
+//
+// # Safety
+// `options_json` is a NUL-terminated string.
+enum AluStatus alu_winui_stage(const char *options_json);
+
 // Whether `folder` (UTF-8) has the whole WinUI runtime that this library is
 // made for. [`AluStatus::Backend`] if not, and the last error says what is
 // wrong with it. Loads nothing. From any thread.

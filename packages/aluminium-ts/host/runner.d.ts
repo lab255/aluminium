@@ -90,7 +90,7 @@ export interface MainNative<App = unknown> {
   forward?(app: App, send: (json: string) => void): void;
   capabilities(headless: boolean, winui?: boolean): string;
   run(app: App, headless: boolean, winui?: boolean): void;
-  winui: { check(folder: string): string | null; prepare(folder: string): void; end(code: number): void };
+  winui: { check(folder: string): string | null; prepare(folder: string): void; stage(options: object): void; end(code: number): void };
   drive(app: App): { command(json: string): string; free(): void };
   delivered(app: App): number;
   free(app: App): void;

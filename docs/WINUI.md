@@ -112,8 +112,22 @@ process.exitCode = await run('app.ts', { windows: { winui: true } });
 ```
 
 ```sh
+npx alu-node winui stage --accept-microsoft-licence   # once; read "What you owe" first
 npx alu-node run app.ts --winui
 ```
+
+(`bunx alu-bun` in the same way.) The first command puts the runtime into
+`winui/win32-x64` beside your `package.json`. **Ship that folder whole with your
+app.** It fetches what this computer has not got, 182 MB once for each version,
+says so before it starts, and shows how far it is. No package of ours runs it for
+you when it is installed.
+
+`winui stage <folder>` fills another folder, `--arch arm64` is for another
+processor, and `--languages de-DE,fr-FR` limits WinUI's own texts. If there is no
+folder `winui` yet, the command makes it with a `.gitignore`, so that the runtime
+does not get into your repository; a folder that is there stays as you have it.
+The command runs on Windows only: for a release that is made elsewhere, run it in
+a Windows job of your CI and copy the folder.
 
 Nothing changes in `node.exe` or `bun.exe`, in Windows or in the process's
 environment, and nothing is installed. The setting has no effect on macOS and
@@ -123,7 +137,6 @@ Linux, and none on a run without windows (`headless`).
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
 | Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. It is not an address to download from |
-| How it gets there | `Setup::new().accept_microsoft_licence().for_host().stage(folder, Arch::X64)` in a Rust program. A command in the npm packages is planned |
 | Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
@@ -338,8 +351,8 @@ For Aluminium's own maintainers. `winui-pin.yml` compares the pin with
 nuget.org every week and only reports.
 
 1. `crates/aluminium-winui-setup/pin/packages.txt`: the new versions, with
-   WebView2 at the version WinUI's package names, and the SHA-512 of each
-   package. nuget.org has it in base64 as `packageHash` in the catalogue;
+   WebView2 at the version WinUI's package names, and the bytes
+   and the SHA-512 of each package. nuget.org has it in base64 as `packageHash` in the catalogue;
    compute it from the download too, and compare.
 2. In `crates/aluminium-winui-launch/pin`, a tool outside the workspace, on any
    system: `cargo run -- lists` writes the sizes and SHA-256 of every file into

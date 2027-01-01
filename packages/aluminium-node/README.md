@@ -58,7 +58,8 @@ sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 ```
 
 On Windows, `--winui` or `run('app.ts', { windows: { winui: true } })` asks for
-Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime:
+Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime,
+which `npx alu-node winui stage` puts into its folder:
 [how](https://github.com/lab255/aluminium/blob/main/docs/WINUI.md#turn-it-on).
 
 The library for your system is a package of its own, `@able.online/aluminium-node-<system>`,

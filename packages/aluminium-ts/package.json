@@ -67,6 +67,7 @@
     "host/runner.js",
     "host/runner.d.ts",
     "host/winui.js",
+    "host/winui-stage.js",
     "host/worker.js",
     "host/names.js",
     "host/platform.js",

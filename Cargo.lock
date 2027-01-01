@@ -69,6 +69,7 @@ dependencies = [
  "aluminium-macos",
  "aluminium-windows",
  "aluminium-winui",
+ "aluminium-winui-setup",
  "cbindgen",
  "serde",
  "serde-reflection",

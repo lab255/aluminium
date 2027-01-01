@@ -72,6 +72,58 @@ pub fn capabilities_json(capabilities: &Capabilities) -> String {
 pub mod winui {
     #[cfg(all(target_os = "windows", feature = "winui"))]
     pub use aluminium_winui::in_host::{capabilities, check, end, prepare, run};
+    #[cfg(all(target_os = "windows", feature = "winui"))]
+    pub use fill::stage;
+
+    /// `winui stage` of `alu-node` and `alu-bun`.
+    #[cfg(all(target_os = "windows", feature = "winui"))]
+    mod fill {
+        use aluminium_winui_setup::{version, Arch, Languages, Setup};
+        use serde::Deserialize;
+        use std::path::PathBuf;
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Options {
+            folder: PathBuf,
+            /// Node's name for it.
+            arch: String,
+            /// All, if it does not say.
+            languages: Option<Vec<String>>,
+            accept_microsoft_licence: bool,
+        }
+
+        /// Fill a folder with the runtime, fetched from nuget.org if this
+        /// computer has not got it. Progress goes to stderr, and what the
+        /// folder has then to stdout.
+        pub fn stage(options_json: &str) -> Result<(), String> {
+            let options: Options = serde_json::from_str(options_json).map_err(|e| e.to_string())?;
+            let arch = Arch::named(&options.arch)
+                .ok_or_else(|| format!("no WinUI runtime for {}: x64 or arm64", options.arch))?;
+            let mut setup = Setup::new().for_host().show_progress();
+            if options.accept_microsoft_licence {
+                setup = setup.accept_microsoft_licence();
+            }
+            if let Some(languages) = options.languages {
+                setup = setup.languages(Languages::Only(languages));
+            }
+            let staged = setup
+                .stage(&options.folder, arch)
+                .map_err(|e| e.to_string())?;
+            for note in &staged.notes {
+                eprintln!("note: {note}");
+            }
+            println!(
+                "{}: Windows App SDK {}, {}, {} files, {} bytes. Ship that folder whole with your app",
+                staged.folder.display(),
+                version(),
+                arch.name(),
+                staged.paths.len(),
+                staged.bytes
+            );
+            Ok(())
+        }
+    }
 
     #[cfg(not(all(target_os = "windows", feature = "winui")))]
     pub use absent::*;
@@ -93,6 +145,10 @@ pub mod winui {
 
         pub fn prepare(_folder: &Path) -> Result<(), AluError> {
             Err(AluError::Backend(WHY.into()))
+        }
+
+        pub fn stage(_options_json: &str) -> Result<(), String> {
+            Err(WHY.into())
         }
 
         pub fn capabilities() -> Capabilities {

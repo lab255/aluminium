@@ -135,6 +135,8 @@ mod of_packages {
         pub name: &'static str,
         /// Its exact version.
         pub version: &'static str,
+        /// The size of the `.nupkg`.
+        pub bytes: u64,
         /// The SHA-512 of the `.nupkg`, in hex.
         pub sha512: &'static str,
         /// The SHA-256 of its lists of classes, if it has them: for x64 and
@@ -143,6 +145,14 @@ mod of_packages {
     }
 
     impl Package {
+        /// Where its licence can be read.
+        pub fn licence(&self) -> String {
+            format!(
+                "https://www.nuget.org/packages/{}/{}/License",
+                self.name, self.version
+            )
+        }
+
         /// Where the package has one of Windows' own form with the files for
         /// `arch`, if it does.
         pub(crate) fn inner(&self, arch: Arch) -> Option<String> {
@@ -163,10 +173,11 @@ mod of_packages {
     pub fn packages() -> impl Iterator<Item = Package> {
         lines(PACKAGES).map(|line| {
             let mut words = line.split(' ');
-            let mut word = || words.next().expect("pin/packages.txt: five words a line");
+            let mut word = || words.next().expect("pin/packages.txt: six words a line");
             Package {
                 name: word(),
                 version: word(),
+                bytes: word().parse().expect("pin/packages.txt: a size"),
                 sha512: word(),
                 classes: Some([word(), word()]).filter(|w| *w != ["-"; 2]),
             }

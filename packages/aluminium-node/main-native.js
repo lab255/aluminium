@@ -18,6 +18,7 @@ export default {
   run: (app, headless, winui) => native.run(app, headless, winui),
   winui: {
     check: (folder) => native.winuiCheck(folder),
+    stage: (options) => native.winuiStage(JSON.stringify(options)),
     prepare: (folder) => native.winuiPrepare(folder),
     end: (code) => native.winuiEnd(code),
   },

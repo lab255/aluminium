@@ -327,6 +327,13 @@ pub fn winui_check(folder: String) -> Option<String> {
     aluminium_capi::platform::winui::check(folder.as_ref()).err()
 }
 
+/// Fill a folder with the WinUI runtime (`alu_winui_stage` has the options).
+/// Throws with what is wrong.
+#[napi]
+pub fn winui_stage(options_json: String) -> Result<()> {
+    guard(|| aluminium_capi::platform::winui::stage(&options_json).map_err(failure))
+}
+
 /// Bring WinUI up on this thread from `folder`, for the apps that then run
 /// with `winui`. Throws if it does not start. The process has to call
 /// [`winui_end`] before its end.

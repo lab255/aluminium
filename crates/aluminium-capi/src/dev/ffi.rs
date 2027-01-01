@@ -7,11 +7,11 @@
 //! again, so one of a session that was freed is an error and nothing worse.
 
 use super::{AppLink, DevClient, DevOptions, DevSession, Rights};
-use crate::{app_ref, guard, null, set_error, AluApp, AluStatus, Failure};
+use crate::{app_ref, guard, null, set_error, text, AluApp, AluStatus, Failure};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, CString};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -76,18 +76,6 @@ fn or_zero(f: impl FnOnce() -> Result<u32, Failure>) -> u32 {
         Ok(())
     });
     out
-}
-
-/// # Safety
-/// `text` is null, or a string that ends with a NUL and lives for the call.
-unsafe fn text<'a>(text: *const c_char, what: &str) -> Result<&'a str, Failure> {
-    if text.is_null() {
-        return Err(null(what));
-    }
-    // SAFETY: the caller's contract.
-    unsafe { CStr::from_ptr(text) }
-        .to_str()
-        .map_err(|e| Failure(AluStatus::Decode, format!("{what} is not UTF-8: {e}")))
 }
 
 /// Hand a string over. JSON escapes a NUL, so there is none in it.

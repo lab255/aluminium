@@ -168,7 +168,7 @@ done
 plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
 for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
-  crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,runner}.js,test/winui/app.mjs} \
+  crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,winui-stage,runner}.js,test/winui/app.mjs} \
   packages/aluminium-node/main-native.js packages/aluminium-bun/{main-native,ffi}.js \
   .github/scripts/{run-winui-hosts.sh,{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"

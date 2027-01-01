@@ -4,12 +4,13 @@
 // once, when the process exits. The real thing is CI's "WinUI in Node and Bun".
 // Run: node|bun packages/aluminium-ts/test/winui.test.mjs
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runEntry } from '../host/runner.js';
 import { startWinUi, winuiArgument } from '../host/winui.js';
+import { winuiCommand } from '../host/winui-stage.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'alu-winui-'));
 const folder = (...parts) => {
@@ -29,6 +30,7 @@ function stage({ wrong = null, fails, ...process_ } = {}) {
   const calls = [];
   const exits = [];
   const native = {
+    host: process_.bun ? 'bun' : 'node',
     winui: {
       check: (path) => (calls.push(['check', path]), wrong),
       prepare(path) {
@@ -70,7 +72,8 @@ await test('a run that does not ask for it, has no windows or is not on Windows 
 
 await test('a folder that is not there is named, with every place that was looked in', () => {
   const s = stage();
-  assert.throws(() => s.start(), (e) => e.message.includes(`its runtime is not in ${beside}.`) && e.message.includes('docs/WINUI.md'));
+  assert.throws(() => s.start(), (e) => e.message.includes(`its runtime is not in ${beside}.`) && e.message.includes('`npx alu-node winui stage --accept-microsoft-licence`'));
+  assert.throws(() => stage({ bun: '1.5.0' }).start(), /`bunx alu-bun winui stage --accept/);
   const packed = stage({ execPath: program });
   assert.throws(() => packed.start(), (e) => e.message.includes(`not in ${besideProgram} or ${beside}.`));
   assert.deepEqual([s.calls, packed.calls, s.exits], [[], [], []]);
@@ -104,7 +107,7 @@ await test('a folder that the app names is the only one, by path or file URL', (
     assert.deepEqual(s.calls[1], ['prepare', own]);
   }
   const s = stage();
-  assert.throws(() => s.start({ runtime: 'not/there' }), (e) => e.message.includes(`not in ${resolve('not/there')}.`));
+  assert.throws(() => s.start({ runtime: 'not/there' }), (e) => e.message.includes(`not in ${resolve('not/there')}.`) && e.message.includes(`winui stage "${resolve('not/there')}" --accept`));
 });
 
 await test('what is no folder is refused, on every system', () => {
@@ -165,6 +168,78 @@ await test('--winui and --winui=<folder> are taken out of the arguments', () => 
   assert.deepEqual(winuiArgument(['--winui', 'a.ts']), { rest: ['a.ts'], windows: { winui: true } });
   assert.deepEqual(winuiArgument(['a.ts', '--winui=C:\\x=y']), { rest: ['a.ts'], windows: { winui: { runtime: 'C:\\x=y' } } });
   assert.deepEqual(winuiArgument(['--winui=', '--winuix']).rest, ['--winui=', '--winuix']);
+});
+
+/** `winui <args>` in `cwd`: its exit code, what was staged, what it said. */
+function command(cwd, args, { fails, ...process_ } = {}) {
+  const staged = [];
+  const write = process.stderr.write;
+  let said = '';
+  process.stderr.write = (text) => ((said += text), true);
+  try {
+    const code = winuiCommand('alu-node', args, (options) => {
+      staged.push(options);
+      if (fails) throw new Error(fails);
+    }, { platform: 'win32', arch: 'x64', cwd: () => cwd, ...process_ });
+    return { code, staged, said };
+  } finally {
+    process.stderr.write = write;
+  }
+}
+const ACCEPT = '--accept-microsoft-licence';
+
+await test('winui stage fills the folder that the app looks in, which git does not take', () => {
+  const top = folder('fresh');
+  writeFileSync(join(top, 'package.json'), '{}');
+  const ignore = join(top, 'winui', '.gitignore');
+  const inside = folder('fresh', 'src');
+  const { code, staged } = command(inside, ['stage', ACCEPT]);
+  assert.equal(code, 0);
+  assert.deepEqual(staged, [{ folder: join(top, 'winui', 'win32-x64'), arch: 'x64', acceptMicrosoftLicence: true }]);
+  assert.match(readFileSync(ignore, 'utf8'), /^\*$/m);
+  // A folder that is there is the app's: its file is not touched, nor made.
+  writeFileSync(ignore, 'mine');
+  command(inside, ['stage', ACCEPT]);
+  assert.equal(readFileSync(ignore, 'utf8'), 'mine');
+  rmSync(ignore);
+  command(inside, ['stage', ACCEPT]);
+  assert.equal(existsSync(ignore), false);
+});
+
+await test('winui stage takes a folder, a processor and languages', () => {
+  const { staged } = command(dir, ['stage', 'some where', ACCEPT, '--arch', 'arm64', '--languages', 'de-DE,fr-FR']);
+  assert.deepEqual(staged, [{ folder: join(dir, 'some where'), arch: 'arm64', languages: ['de-DE', 'fr-FR'], acceptMicrosoftLicence: true }]);
+  assert.equal(existsSync(join(dir, 'winui', '.gitignore')), false);
+});
+
+await test('winui stage that fails, or has no consent, leaves nothing', () => {
+  const top = folder('failing');
+  writeFileSync(join(top, 'package.json'), '{}');
+  for (const args of [['stage'], ['stage', ACCEPT]]) {
+    const { code, staged, said } = command(top, args, { fails: 'read the licence' });
+    assert.deepEqual([code, staged.length, said], [1, 1, 'alu-node: read the licence\n']);
+    assert.equal(staged[0].acceptMicrosoftLicence, args.length === 2);
+    assert.equal(existsSync(join(top, 'winui')), false);
+  }
+});
+
+await test('winui stage on another system says where it runs, and does nothing', () => {
+  for (const platform of ['darwin', 'linux']) {
+    const top = folder(platform);
+    writeFileSync(join(top, 'package.json'), '{}');
+    const { code, staged, said } = command(top, ['stage', ACCEPT], { platform });
+    assert.deepEqual([code, staged], [1, []]);
+    assert.ok(said.includes('on Windows only') && said.includes('CI') && said.includes(join('winui', 'win32-x64')), said);
+    assert.equal(existsSync(join(top, 'winui')), false);
+  }
+});
+
+await test('a wrong winui command is told its usage', () => {
+  for (const args of [[], ['fetch'], ['stage', 'a', 'b'], ['stage', '--accept']]) {
+    const { code, staged, said } = command(dir, args);
+    assert.deepEqual([code, staged], [2, []]);
+    assert.match(said, /usage: alu-node winui stage/);
+  }
 });
 
 rmSync(dir, { recursive: true, force: true });

@@ -36,6 +36,8 @@ mod fetch;
 mod manifest;
 #[cfg(feature = "stage")]
 mod pe;
+#[cfg(feature = "stage")]
+mod progress;
 #[cfg(all(test, feature = "stage"))]
 mod reference;
 #[cfg(test)]

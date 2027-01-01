@@ -20,6 +20,7 @@
 //     run(app, headless, winui): void; // blocks; throws on failure
 //     winui: {                        // WinUI on Windows (winui.js):
 //       check(folder): string | null, // what is wrong with its runtime
+//       stage(options): void,         // fill a folder with it; throws
 //       prepare(folder): void,        // before the first run; throws
 //       end(code): void,              // as the last thing of the process
 //     };

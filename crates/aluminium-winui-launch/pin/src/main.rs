@@ -196,13 +196,13 @@ fn lists(unpacked: &Unpacked) -> Result<(), Box<dyn Error>> {
     for line in pin.lines() {
         let words: Vec<&str> = line.split(' ').collect();
         match words[..] {
-            [name, version, sha512, x64, arm64] if unpacked.contains_key(name) => {
+            [name, version, bytes, sha512, x64, arm64] if unpacked.contains_key(name) => {
                 let of = |arch, before| {
                     let folder = unpacked[name].join(runtime(name, arch));
                     classes(&folder.join(CLASSES), before)
                 };
                 let (x64, arm64) = (of("x64", x64)?, of("arm64", arm64)?);
-                new_pin.push_str(&format!("{name} {version} {sha512} {x64} {arm64}\n"));
+                new_pin.push_str(&format!("{name} {version} {bytes} {sha512} {x64} {arm64}\n"));
             }
             _ => new_pin.push_str(&format!("{line}\n")),
         }
