@@ -336,6 +336,20 @@ simulator that has only just started is slow. This launch has the 300 s of a
 scenario and has to pass. When the app hangs, there or later, the
 failure has the last lines of the simulator's log about it.
 
+`simctl` may say nothing of what it does, so the harness looks for itself. The
+app reports its process id first and its exit status last, and its process is
+one of the Mac's:
+
+- An app that has not started within 120 s (or its scenario's time, if that is
+  shorter) is launched once more, and the output says so. Nothing of the scenario has run
+  by then. If it does not start again, the scenario fails.
+- An app that has ended although `simctl` has not returned 10 s later is judged
+  by its report. Without an exit status there it has crashed.
+- An app that runs on until its time is over hangs, and fails.
+
+`cargo test` checks this on Unix with a script in the place of `simctl`, in the
+harness's self-test.
+
 The harness runs one extra self-test on iOS 27 and later. It launches a
 copy of the app without `UIApplicationSceneManifest`. On iOS 17 through 26
 the key opts the app into scenes, so the harness reports that case as
