@@ -10,7 +10,8 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::rows::{TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::{
-    row_inset, table_header_height, ColorToken, ControlState, Space, TextRole, ThemeSnapshot,
+    focused_row, row_inset, table_header_height, ColorToken, ControlState, FocusRow, Space,
+    TextRole, ThemeSnapshot,
 };
 
 /// The size of the mark at the header of the sorted column, points.
@@ -148,6 +149,24 @@ impl RowState {
             Self::Disabled => &look.disabled,
         }
     }
+}
+
+/// The row that shows the focus ring of a table with the focus, at `scale` pixels
+/// for a point. `None`: the ring is round the table, as there is no such row, or
+/// not all of it is in view. The table knows which row the keyboard moves from,
+/// so unlike a composed list's it need not be the only one selected.
+pub fn ring_row(table: &TableState, scale: f64) -> Option<u32> {
+    let row = table.lead.filter(|i| *i < table.count).map(|index| {
+        let top = ((table.top_of(index) - table.offset()) * scale).round();
+        let bottom = top + (f64::from(table.height_of(index)) * scale).round();
+        FocusRow {
+            row: index,
+            selected: true,
+            enabled: table.row(index).is_none_or(|r| r.enabled),
+            whole: top >= 0.0 && bottom <= (table.viewport().1 * scale).round(),
+        }
+    });
+    focused_row(row)
 }
 
 /// The table that `mutation` is about, if it is one about a table's rows.
@@ -321,6 +340,23 @@ mod tests {
         assert_eq!(of(&t, 1, true, true, Some(1)), RowState::Selected);
         assert_eq!(of(&t, 1, true, false, None), RowState::Unfocused);
         assert_eq!(of(&t, 1, false, true, Some(1)), RowState::Disabled);
+    }
+
+    #[test]
+    fn the_ring_is_round_the_lead_row_or_the_table() {
+        let mut t = table(40);
+        let range = RowRange::new(0, 8).unwrap();
+        apply(&mut t, &put(range, 20.0));
+        assert_eq!(ring_row(&t, 1.5), None);
+        t.select(ID, vec![range], Some(4));
+        assert_eq!(ring_row(&t, 1.5), Some(4));
+        // The viewport has five rows.
+        t.select(ID, vec![range], Some(5));
+        assert_eq!(ring_row(&t, 1.5), None);
+        t.scroll_to_offset(10.0);
+        assert_eq!(ring_row(&t, 1.0), None);
+        t.scroll_to_offset(20.0);
+        assert_eq!(ring_row(&t, 1.0), Some(5));
     }
 
     /// A session of one table, whose core answers with rows of `height`.
