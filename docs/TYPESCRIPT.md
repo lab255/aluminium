@@ -51,7 +51,7 @@ module built in and needs no package.
 |---|---|---|
 | macOS | arm64, x64 | macOS 14, or what your Node or Bun needs; tested on 15 and 26 |
 | Linux with glibc | x64, arm64 | Ubuntu 24.04, Debian 13, Fedora 40: GTK 4.14, libadwaita 1.5, WebKitGTK 6.0 and glibc 2.35 |
-| Windows | x64, arm64 | what your Node or Bun needs; the first Bun for arm64 is 1.3.10 |
+| Windows | x64, arm64 | what your Node or Bun needs; on arm64 Bun 1.4 or later, as older ones cannot load a library there |
 
 On Linux the system has to have those libraries: `apt install libgtk-4-1
 libadwaita-1-0 libwebkitgtk-6.0-4` on Debian and Ubuntu, `dnf install gtk4

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { oldestBun } from '../../aluminium-ts/host/platform.js';
 import { run, test } from '../../aluminium-ts/test/harness.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'alu-oldest-'));
@@ -28,7 +29,7 @@ const start = (version, ...args) => {
   });
   return { status, stderr };
 };
-const REFUSED = 'Aluminium needs Bun 1.3.4 or later, and this is Bun 1.3.3: run `bun upgrade`';
+const REFUSED = `Aluminium needs Bun ${oldestBun()} or later, and this is Bun 1.3.3: run \`bun upgrade\``;
 const WAYS = {
   'alu-bun run': [command, 'run', app, '--headless'],
   'alu-bun dev': [command, 'dev', '--headless', app],
@@ -45,7 +46,7 @@ for (const [way, args] of Object.entries(WAYS)) {
     assert.ok(stderr.includes(REFUSED), stderr);
     assert.ok(!stderr.includes('no library'), stderr);
     // The oldest one gets to the library.
-    const oldest = start('1.3.4', ...args);
+    const oldest = start(oldestBun(), ...args);
     assert.equal(oldest.status, 1, oldest.stderr);
     assert.ok(oldest.stderr.includes('no library') && !oldest.stderr.includes('needs Bun'), oldest.stderr);
   });

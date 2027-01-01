@@ -31,7 +31,7 @@ bunx --no-install alu-bun run app.ts --headless   # build and check it without o
 bunx --no-install alu-bun dev app.ts              # show each save in the open window
 ```
 
-Bun 1.3.4 or later, and 1.4 or later with WinUI. It runs `.ts` and `.tsx` files as they are.
+Bun 1.3.4 or later, and 1.4 or later with WinUI or on Windows for arm64. It runs `.ts` and `.tsx` files as they are.
 
 From code, `run(entry)` does what the command does, and `open(entry)` starts the
 app without a window for a test that clicks and types:

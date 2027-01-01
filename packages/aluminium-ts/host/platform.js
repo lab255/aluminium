@@ -132,8 +132,11 @@ export const OLDEST_MACOS = 14;
  */
 export const OLDEST_BUN = '1.3.4';
 
+/** The same for a system: Bun for Windows on arm64 is without bun:ffi before 1.4. */
+export const oldestBun = (platform = process.platform, arch = process.arch) => (platform === 'win32' && arch === 'arm64' ? '1.4.0' : OLDEST_BUN);
+
 /** Why Bun `version` is too old for `what`, which needs `oldest`, or null. */
-export function bunFault(version, { oldest = OLDEST_BUN, what = 'Aluminium' } = {}) {
+export function bunFault(version, { oldest = oldestBun(), what = 'Aluminium' } = {}) {
   const [there, needed] = [version, oldest].map((v) => v.split('.').map((part) => parseInt(part, 10)));
   const differs = needed.findIndex((part, i) => part !== there[i]);
   if (differs < 0 || there[differs] > needed[differs]) return null;
