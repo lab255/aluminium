@@ -938,13 +938,16 @@ fn alt_and_f10_go_to_the_bar_and_back_to_the_content() {
     let (mut driver, _log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
     let field = focus(&mut driver, WidgetKind::TextInput);
     type Leave = (&'static str, fn(&mut Win32TestDriver));
-    let leaves: [Leave; 4] = [
+    let leaves: [Leave; 5] = [
         ("Alt", |d| tap(d, VK_MENU)),
         ("F10", |d| tap(d, VK_F10)),
         ("Escape", |d| tap(d, VK_ESCAPE)),
         ("a click in the content", |d| {
             let at = area_of(d.hwnd(nth(d, WidgetKind::Label, 0)).unwrap());
             click(d, centre(at));
+        }),
+        ("a press the content tells of", |d| {
+            d.session().shared.shell.pressed(W);
         }),
     ];
     for enter in [VK_MENU, VK_F10] {

@@ -805,6 +805,8 @@ does so where it is absent, and 0 is said.
 Version 31 adds `DownloadsMissed` and event mask bit 17; `ALL` is now 196607.
 Version 32 adds the capability `native_controls_preferred`: the automatic control
 style gives the platform's own controls. The published backends all say no.
+Version 33 (ROW-1) adds the prop `AccessibilityActions` of a `Surface`: what assistive
+technology may do with it. The rows of a list have it by themselves.
 
 ## Dev mode
 

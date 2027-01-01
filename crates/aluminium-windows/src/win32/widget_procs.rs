@@ -36,7 +36,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{BST_CHECKED, NMHDR, NMUPDOWN, UDN_DELTAPOS};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetPropW, GetScrollInfo, GetWindowRect,
     SendMessageW, SetPropW, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED,
@@ -198,16 +198,14 @@ pub(super) fn handle_surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // First: it may come while the state is borrowed.
+    if msg == super::window::asked_message() {
+        super::asked::arrived(shared, hwnd, wparam.0);
+        return Some(LRESULT(0));
+    }
     if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
         return Some(result);
     }
-    let clickable = || {
-        let st = shared.state.borrow();
-        st.widget_ids
-            .get(&key(hwnd))
-            .and_then(|id| st.widgets.get(&id.0))
-            .is_some_and(|w| w.clickable)
-    };
     if msg == WM_GETOBJECT {
         if let Some(result) = super::uia_choice::get_object(shared, hwnd, wparam, lparam) {
             return Some(result);
@@ -220,24 +218,13 @@ pub(super) fn handle_surface_message(
             return Some(result);
         }
     }
+    if msg == WM_GETOBJECT {
+        if let Some(result) = super::uia_actions::get_object(shared, hwnd, wparam, lparam) {
+            return Some(result);
+        }
+    }
     if msg == WM_GETOBJECT && surface_acc::serves(shared, hwnd) {
         return surface_acc::get_object(shared, hwnd, wparam, lparam);
-    }
-    if msg == super::window::set_value_message() {
-        // A range surface's UIA SetValue (`uia_provider.rs`).
-        if may_change(shared, hwnd) {
-            super::uia_provider::set_value(shared, hwnd, f64::from_bits(wparam.0 as u64));
-        }
-        return Some(LRESULT(0));
-    }
-    if msg == super::window::invoke_message() {
-        // The default action of a clickable surface's accessible object
-        // (UIA Invoke): one Clicked, if it can still be pressed.
-        let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
-        if let (Some(id), true, true) = (id, clickable(), may_change(shared, hwnd)) {
-            shared.shell.deliver_now(Event::Clicked { id });
-        }
-        return Some(LRESULT(0));
     }
     match msg {
         // The focus visual of a focusable surface (keyboard cues shown or
@@ -263,7 +250,14 @@ pub(super) fn handle_surface_message(
                     };
                     super::list_focus::set(shared, focus);
                 }
-                WM_SETFOCUS => super::list_focus::set(shared, hwnd),
+                WM_SETFOCUS => match super::list_focus::list_of(shared, hwnd) {
+                    // SAFETY: a live window of this thread; nothing is
+                    // borrowed.
+                    Some(list) => unsafe {
+                        let _ = SetFocus(Some(list));
+                    },
+                    None => super::list_focus::set(shared, hwnd),
+                },
                 // SAFETY: a plain query.
                 _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
                 _ => {}

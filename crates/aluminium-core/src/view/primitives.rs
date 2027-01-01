@@ -5,13 +5,13 @@
 
 use super::menu::Menu;
 use super::{
-    Button, Checkbox, Divider, Element, ElementBuilder, ElementKind, Image, IntoReactive,
-    NumberInput, ProgressBar, RadioGroup, Scroll, SecureInput, Select, Slider, Surface, Switch,
-    Text, TextArea, TextInput,
+    Assistive, Button, Checkbox, Divider, Element, ElementBuilder, ElementKind, Image,
+    IntoReactive, NumberInput, ProgressBar, RadioGroup, Scroll, SecureInput, Select, Slider,
+    Surface, Switch, Text, TextArea, TextInput,
 };
 use crate::protocol::{
-    AccessibilityRange, CornerRadii, CursorKind, LinearGradient, PathCommand, PointerEvent,
-    PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
+    AccessibilityAction, AccessibilityActions, AccessibilityRange, CornerRadii, CursorKind,
+    LinearGradient, PathCommand, PointerEvent, PointerMask, Prop, Shadow, ShapePath, Size, Stroke,
 };
 use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
@@ -331,6 +331,33 @@ impl Surface {
         self
     }
 
+    /// Let assistive technology press or select this surface as it does a
+    /// row of a native table: a drawn row ([`Surface::a11y_role`]
+    /// `ListItem`), say. `actions` is what it may ask for, read reactively,
+    /// and `on_action` hears what it asked for. Show what is selected with
+    /// [`Surface::a11y_selected`].
+    ///
+    /// A surface that also has an `on_click` keeps it for the pointer; an
+    /// assistive press is an `on_action` where `actions` has
+    /// [`AccessibilityActions::PRESS`]. Without
+    /// `Capabilities::accessibility_actions` nothing is offered.
+    pub fn a11y_actions(
+        mut self,
+        actions: impl Fn() -> AccessibilityActions + 'static,
+        on_action: impl Fn(AccessibilityAction) + 'static,
+    ) -> Self {
+        let el = self.el_mut();
+        el.push_dynamic(Prop::AccessibilityActions, actions);
+        el.handlers.hear_assistive(move |asked| match asked {
+            Assistive::Act(action, _) => {
+                on_action(action);
+                true
+            }
+            _ => false,
+        });
+        self
+    }
+
     /// Report pointer events with the default mask: press (down, up,
     /// cancel) and drag (moves while this surface holds the capture).
     pub fn on_pointer(self, f: impl Fn(PointerEvent) + 'static) -> Self {
@@ -369,7 +396,13 @@ pub(crate) fn push_a11y_range(
             Prop::AccessibilityRange(None),
             Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range())))),
         );
-        el.handlers.on_adjust = Some(on_adjust);
+        el.handlers.hear_assistive(move |asked| match asked {
+            Assistive::Adjust(value) => {
+                on_adjust(value);
+                true
+            }
+            _ => false,
+        });
         return;
     }
     let r = range.clone();

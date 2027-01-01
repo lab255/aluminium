@@ -33,9 +33,9 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole, Event, WidgetId};
 
 use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
-use super::ui_thread::{on_ui, session_ref, SessionRef};
+use super::asked::{refused, Bound, What};
+use super::state::WidgetData;
 use super::util::{key, text_variant};
-use super::window::set_value_message;
 use super::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR, PCWSTR};
@@ -56,15 +56,12 @@ use windows::Win32::UI::Accessibility::{
     UiaReturnRawElementProvider, UiaRootObjectId, UIA_E_ELEMENTNOTENABLED, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
 };
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// The heading provider. It holds plain data; each call reads the widget
 /// on the UI thread (`ui_thread.rs`), whichever thread COM calls it on.
 #[implement(IRawElementProviderSimple, IInvokeProvider, Agile = false)]
 struct HeadingProvider {
-    /// The heading's window.
-    hwnd: isize,
-    session: SessionRef<Win32Content>,
+    of: Bound,
     /// What the window is: a heading, or a web view's host.
     role: Role,
 }
@@ -76,28 +73,12 @@ pub(super) enum Role {
 }
 
 impl HeadingProvider {
-    fn hwnd(&self) -> HWND {
-        HWND(self.hwnd as *mut _)
-    }
-
-    /// Read the widget's current state on the UI thread: `Err` if the
-    /// window or the session is gone, `Ok(None)` if the window has no
-    /// widget.
+    /// Read the widget's current state on the UI thread: `Err` if it is gone.
     fn with_widget<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Win32Content, WidgetId) -> T + Send + 'static,
-    ) -> Result<Option<T>> {
-        let hwnd = self.hwnd;
-        on_ui(self.session, self.hwnd(), move |shared| {
-            let id = shared
-                .try_state()
-                .ok()?
-                .widget_ids
-                .get(&key(HWND(hwnd as *mut _)))
-                .copied()?;
-            Some(f(shared, id))
-        })
-        .ok_or_else(gone)
+    ) -> Result<T> {
+        self.of.with(move |shared, _, id| Ok(f(shared, id)))
     }
 }
 
@@ -132,16 +113,14 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
     }
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        let clickable = self
-            .with_widget(|shared, id| {
-                shared
-                    .state
-                    .borrow()
-                    .widgets
-                    .get(&id.0)
-                    .is_some_and(|w| w.clickable)
-            })?
-            .unwrap_or(false);
+        let clickable = self.with_widget(|shared, id| {
+            shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id.0)
+                .is_some_and(super::surface_acc::pressable)
+        })?;
         if pattern == UIA_InvokePatternId && clickable && self.role == Role::Heading {
             let invoke: IInvokeProvider = self.to_interface();
             return invoke.cast();
@@ -179,28 +158,20 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                 _ => Value::Empty,
             }
         })?;
-        Ok(value.unwrap_or(Value::Empty).into())
+        Ok(value.into())
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         // SAFETY: the window is live while UIA queries its provider.
-        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+        unsafe { UiaHostProviderFromHwnd(self.of.hwnd()) }
     }
 }
 
 impl IInvokeProvider_Impl for HeadingProvider_Impl {
     fn Invoke(&self) -> Result<()> {
-        // As the clickable surface's MSAA default action: one Clicked,
-        // delivered through the surface's own message handling.
-        // SAFETY: posting to the heading's window.
-        unsafe {
-            PostMessageW(
-                Some(self.hwnd()),
-                super::window::invoke_message(),
-                WPARAM(0),
-                LPARAM(0),
-            )
-        }
+        // As the clickable surface's MSAA default action.
+        self.of
+            .with(|shared, hwnd, id| super::asked::press(shared, hwnd, id))
     }
 }
 
@@ -212,8 +183,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
     Agile = false
 )]
 struct RangeProvider {
-    hwnd: isize,
-    session: SessionRef<Win32Content>,
+    of: Bound,
 }
 
 /// What a range provider reports, read from the widget.
@@ -227,8 +197,8 @@ struct RangeState {
     /// Its words, where it has any.
     words: Option<String>,
     enabled: bool,
-    /// The user may change it now (`set_aside::may_change`).
-    reachable: bool,
+    /// Automation may set the value ([`settable`]).
+    settable: bool,
     /// The user can reach it with the keyboard.
     focusable: bool,
     indeterminate: bool,
@@ -240,25 +210,16 @@ struct RangeState {
 }
 
 impl RangeProvider {
-    fn hwnd(&self) -> HWND {
-        HWND(self.hwnd as *mut _)
-    }
-
-    /// The widget's range state, read on the UI thread: `Err` if the
-    /// window or the session is gone, `Ok(None)` if it is no range now.
+    /// The widget's range state, read on the UI thread: `Err` if it is gone,
+    /// `Ok(None)` if it is no range now.
     fn state(&self) -> Result<Option<RangeState>> {
-        let hwnd = self.hwnd;
-        on_ui(self.session, self.hwnd(), move |shared| {
-            range_state(shared, HWND(hwnd as *mut _))
-        })
-        .ok_or_else(gone)
+        self.of.with(|shared, _, id| Ok(range_state(shared, id)))
     }
 }
 
-/// Range widget `hwnd`'s state (on the UI thread).
-fn range_state(shared: &Win32Content, hwnd: HWND) -> Option<RangeState> {
+/// Range widget `id`'s state (on the UI thread).
+fn range_state(shared: &Win32Content, id: WidgetId) -> Option<RangeState> {
     let st = shared.try_state().ok()?;
-    let id = *st.widget_ids.get(&key(hwnd))?;
     let w = st.widgets.get(&id.0)?;
     let themed = &w.a11y.themed;
     let (min, max) = themed.limits()?;
@@ -270,7 +231,7 @@ fn range_state(shared: &Win32Content, hwnd: HWND) -> Option<RangeState> {
         step: themed.adjustable.as_ref().map(|r| r.step),
         words: themed.words().map(str::to_owned),
         enabled: w.a11y.themed.enabled,
-        reachable: super::set_aside::may_change(shared, hwnd),
+        settable: settable(w),
         focusable: w.focusable && w.a11y.themed.enabled,
         indeterminate: w.indeterminate,
         label: w.a11y.label.clone(),
@@ -327,7 +288,9 @@ pub(super) fn range_changed(
     if !is_range(shared, hwnd) {
         return;
     }
-    let provider = provider(shared, hwnd, Role::Heading);
+    let Some(provider) = provider(shared, hwnd, Role::Heading) else {
+        return;
+    };
     let raise = |property, old: VARIANT, new: VARIANT| {
         // SAFETY: a provider of this thread; UIA takes its own reference.
         let _ = unsafe { UiaRaiseAutomationPropertyChangedEvent(&provider, property, &old, &new) };
@@ -415,11 +378,20 @@ pub(super) fn is_range(shared: &Win32Content, hwnd: HWND) -> bool {
     st.widget_ids
         .get(&key(hwnd))
         .and_then(|id| st.widgets.get(&id.0))
-        .is_some_and(|w| {
-            w.kind == aluminium_core::protocol::WidgetKind::Surface
-                && w.a11y.themed.limits().is_some()
-                && range_role(w.a11y.role).is_some()
-        })
+        .is_some_and(serves_range)
+}
+
+fn serves_range(w: &WidgetData) -> bool {
+    w.kind == aluminium_core::protocol::WidgetKind::Surface
+        && w.a11y.themed.limits().is_some()
+        && range_role(w.a11y.role).is_some()
+}
+
+/// Whether automation may set the value, while the surface is enabled: a
+/// themed slider's, or that of any surface with an `AccessibilityRange`.
+pub(super) fn settable(w: &WidgetData) -> bool {
+    serves_range(w)
+        && (w.a11y.role == Some(AccessibilityRole::Slider) || w.a11y.themed.adjustable.is_some())
 }
 
 impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
@@ -472,38 +444,27 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         // SAFETY: the window is live while UIA queries its provider.
-        unsafe { UiaHostProviderFromHwnd(self.hwnd()) }
+        unsafe { UiaHostProviderFromHwnd(self.of.hwnd()) }
     }
 }
 
 impl RangeProvider {
-    /// Whether automation may set the value: an enabled themed slider, or
-    /// any enabled surface with an `AccessibilityRange`.
-    fn writable(r: &RangeState) -> bool {
-        r.enabled && (r.role == AccessibilityRole::Slider || r.step.is_some())
-    }
-
     /// Set the value to `value`, from the surface's own message handling.
     fn ask(&self, value: f64) -> Result<()> {
-        let Some(r) = self.state()? else {
-            return Err(windows::Win32::Foundation::E_FAIL.into());
-        };
-        // Behind an alert or a dialog the message would be dropped: say so.
-        if !Self::writable(&r) || !r.reachable {
-            return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
-        }
-        if !value.is_finite() || value < r.min || value > r.max {
-            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
-        }
-        // SAFETY: posting to the surface's window.
-        unsafe {
-            PostMessageW(
-                Some(self.hwnd()),
-                set_value_message(),
-                WPARAM(value.to_bits() as usize),
-                LPARAM(0),
-            )
-        }
+        self.of.with(move |shared, hwnd, id| {
+            super::asked::ask(shared, hwnd, id, |w| {
+                if !settable(w) {
+                    return Err(refused(UIA_E_ELEMENTNOTENABLED));
+                }
+                match w.a11y.themed.limits() {
+                    // (A range may have no end.)
+                    Some((min, max)) if value.is_finite() && (min..=max).contains(&value) => {
+                        Ok(Some(What::Value(value)))
+                    }
+                    _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+                }
+            })
+        })
     }
 }
 
@@ -534,7 +495,7 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
         Ok(self.state()?.map_or(0.0, |r| r.value))
     }
     fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
-        Ok((!self.state()?.is_some_and(|r| RangeProvider::writable(&r))).into())
+        Ok((!self.state()?.is_some_and(|r| r.enabled && r.settable)).into())
     }
     fn Maximum(&self) -> Result<f64> {
         Ok(self.state()?.map_or(0.0, |r| r.max))
@@ -585,7 +546,7 @@ fn root_object(
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let provider = provider(shared, hwnd, role);
+    let provider = provider(shared, hwnd, role)?;
     // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
 }
@@ -594,26 +555,18 @@ fn root_object(
 /// view's window. Each call reads the widget on the UI thread
 /// (`ui_thread.rs`): in a single-threaded apartment COM brings it there
 /// (`ProviderOptions_UseComThreading`), in the multithreaded one it is
-/// sent there.
+/// sent there. `None`: the window is no widget's.
 pub(super) fn provider(
     shared: &Rc<Win32Content>,
     hwnd: HWND,
     role: Role,
-) -> IRawElementProviderSimple {
-    if role == Role::Heading && is_range(shared, hwnd) {
-        RangeProvider {
-            hwnd: hwnd.0 as isize,
-            session: session_ref(shared),
-        }
-        .into()
+) -> Option<IRawElementProviderSimple> {
+    let of = Bound::at(shared, hwnd)?;
+    Some(if role == Role::Heading && is_range(shared, hwnd) {
+        RangeProvider { of }.into()
     } else {
-        HeadingProvider {
-            hwnd: hwnd.0 as isize,
-            session: session_ref(shared),
-            role,
-        }
-        .into()
-    }
+        HeadingProvider { of, role }.into()
+    })
 }
 
 /// `SetValue` on range surface `hwnd`'s provider, for the test driver.
@@ -621,7 +574,9 @@ pub(super) fn set_range_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64)
     if !is_range(shared, hwnd) {
         return Err(gone());
     }
-    let range: IRangeValueProvider = provider(shared, hwnd, Role::Heading).cast()?;
+    let range: IRangeValueProvider = provider(shared, hwnd, Role::Heading)
+        .ok_or_else(gone)?
+        .cast()?;
     // SAFETY: a call on a provider of this thread.
     unsafe { range.SetValue(value) }
 }

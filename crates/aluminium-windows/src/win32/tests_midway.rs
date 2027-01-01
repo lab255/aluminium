@@ -318,6 +318,92 @@ fn a_release_that_opens_a_dialog_is_no_click() {
     }
 }
 
+/// The release comes while the app still answers the press, or something before
+/// it, and that answer opens a dialog. A press the app has heard of ends with
+/// `Cancel`, and one it has not is not told at all.
+#[test]
+fn a_release_that_waits_as_the_dialog_comes_is_a_cancel() {
+    let _serial = serial();
+    use PointerPhase::{Cancel, Down, Move, Up};
+    for kind in [WidgetKind::Surface, WidgetKind::CellGrid] {
+        for heard in [true, false] {
+            for answer in Answer::ALL {
+                let pad = Rc::new(Cell::new(HWND::default()));
+                let clicks = Rc::new(Cell::new(0));
+                let (its, counts) = (pad.clone(), clicks.clone());
+                let mut on = midway(move || {
+                    let (of_press, of_go) = (its.clone(), its.clone());
+                    let counts = counts.clone();
+                    let pressed = move |phase| {
+                        if heard && phase == PointerPhase::Down {
+                            send(of_press.get(), WM_MOUSEMOVE, 1, at(60, 9));
+                            send(of_press.get(), WM_LBUTTONUP, 0, at(90, 9));
+                            answer.give();
+                        }
+                    };
+                    let below: View = match kind {
+                        WidgetKind::Surface => Surface::new()
+                            .width(200.0)
+                            .height(40.0)
+                            .on_pointer(move |e| pressed(e.phase))
+                            .on_click(move || counts.set(counts.get() + 1))
+                            .into(),
+                        _ => CellGrid::new(&CellGridHandle::new())
+                            .size(GridSize::Fixed {
+                                columns: 20,
+                                rows: 4,
+                            })
+                            .mouse(CellMouse::Report)
+                            .on_input(move |input| {
+                                if let CellInput::Pointer(e) = input {
+                                    if matches!(e.action, CellPointerAction::Press(_)) {
+                                        pressed(PointerPhase::Down);
+                                    }
+                                }
+                            })
+                            .into(),
+                    };
+                    let go = Button::new("Go").on_click(move || {
+                        send(of_go.get(), WM_LBUTTONDOWN, 1, at(20, 8));
+                        send(of_go.get(), WM_MOUSEMOVE, 1, at(60, 9));
+                        send(of_go.get(), WM_LBUTTONUP, 0, at(90, 9));
+                        answer.give();
+                    });
+                    Column::new().child(go).child(below).into()
+                });
+                pad.set(on.hwnd(kind, 0));
+                on.driver.take_events();
+                match heard {
+                    true => send(pad.get(), WM_LBUTTONDOWN, 1, at(20, 8)),
+                    false => send(on.hwnd(WidgetKind::Button, 0), BM_CLICK, 0, 0),
+                };
+                on.driver.run_for(Duration::from_millis(50));
+                let what = format!("{kind:?}, heard: {heard}, {answer:?}");
+                answer.was_given(&on, &what);
+                let events = on.driver.take_events();
+                let expected: &[PointerPhase] = match (answer.comes(), heard) {
+                    (false, _) => &[Down, Move, Up],
+                    (true, true) => &[Down, Cancel],
+                    (true, false) => &[],
+                };
+                assert_eq!(phases(&events), expected, "{what}");
+                let click = kind == WidgetKind::Surface && !answer.comes();
+                assert_eq!(clicks.get(), u32::from(click), "{what}");
+                // Where the pointer was before the release.
+                if kind == WidgetKind::Surface && heard && answer.comes() {
+                    let told = events.iter().find_map(|e| match e {
+                        Event::Pointer(e) if e.phase == Cancel => Some((e.x, e.y, e.button)),
+                        _ => None,
+                    });
+                    let scale = on.driver.window_scale(W);
+                    let place = (60.0 / scale, 9.0 / scale, Some(PointerButton::Primary));
+                    assert_eq!(told, Some(place), "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// A press held on `hwnd` as the dialog comes ends there. What the pointer
 /// does after goes to nobody, and what `shown` says stays.
 #[track_caller]
@@ -408,15 +494,26 @@ fn a_drag_is_cancelled_as_the_dialog_comes() {
     });
     let hwnd = on.hwnd(WidgetKind::CellGrid, 0);
     send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
-    let pointer = |heard: &RefCell<Vec<CellInput>>| {
+    // (Of the moves only that they are no part of this: the runner's own
+    // pointer may have moved.)
+    let pointer = |heard: &RefCell<Vec<CellInput>>| -> Vec<_> {
         let heard = heard.borrow();
-        let pointer = |input: &&CellInput| matches!(input, CellInput::Pointer(e) if !matches!(e.action, CellPointerAction::Move { .. }));
-        heard.iter().filter(pointer).count()
+        let pointer = |input: &CellInput| match input {
+            CellInput::Pointer(e) if !matches!(e.action, CellPointerAction::Move { .. }) => {
+                Some(e.action)
+            }
+            _ => None,
+        };
+        heard.iter().filter_map(pointer).collect()
     };
-    assert_eq!(pointer(&heard), 1, "{heard:?}");
+    let press = CellPointerAction::Press(PointerButton::Primary);
+    assert_eq!(pointer(&heard), [press], "{heard:?}");
     let told = ends(&mut on, hwnd, "a grid", |_| String::new());
     assert_eq!(ending(&told), [PointerPhase::Cancel]);
-    assert_eq!(pointer(&heard), 1, "{heard:?}");
+    // The program in the grid hears that as a release, once: it would stay in
+    // its drag.
+    let release = CellPointerAction::Release(PointerButton::Primary);
+    assert_eq!(pointer(&heard), [press, release], "{heard:?}");
 }
 
 /// The middle of a native slider's thumb.
@@ -1037,9 +1134,8 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         (middle.left + middle.right) / 2,
         (middle.top + middle.bottom) / 2,
     );
-    let range = super::window::set_value_message();
-    let invoke = super::window::invoke_message();
-    let act = || {
+    let pad_id = super::asked::widget_at(&shared, pad).unwrap();
+    let act = |asked: [usize; 2]| {
         // SAFETY: a plain query of a live window.
         let parent = |hwnd| unsafe { GetParent(hwnd) }.unwrap();
         // The combo box has its choice made before it reports it.
@@ -1064,8 +1160,14 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
         send(pad, WM_NCHITTEST, 0, over);
         send(pad, WM_LBUTTONDOWN, 1, at(5, 5));
         send(pad, WM_LBUTTONUP, 0, at(5, 5));
-        send(pad, range, 0, 0);
-        send(pad, invoke, 0, 0);
+        for number in asked {
+            send(pad, super::window::asked_message(), number, 0);
+        }
+    };
+    // What a client asked of the pad, whose message is on its way.
+    let asked = || {
+        use super::asked::What;
+        [What::Value(0.0), What::Click].map(|what| super::asked::accept(&shared, pad_id, what))
     };
     // A press gives a button the focus first, which is no change of this kind.
     for first in [erase, check, rows[1]] {
@@ -1083,7 +1185,8 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     }
     let before = shown();
     for half in Half::BOTH {
-        half.changing(&shared, act);
+        let asked = asked();
+        half.changing(&shared, || act(asked));
     }
     assert_eq!(capture(), HWND::default());
     let told = changes(&mut on.driver);
@@ -1091,7 +1194,7 @@ fn a_change_sent_while_the_state_is_borrowed_is_refused() {
     let error = on.driver.take_error();
     assert!(error.is_none(), "{error:?}");
     assert_eq!(shown(), before);
-    act();
+    act(asked());
     assert!(!changes(&mut on.driver).is_empty());
     assert_ne!(shown(), before);
 }

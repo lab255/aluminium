@@ -56,10 +56,11 @@ try {
   $files = Get-ChildItem -Recurse -File $clean
   "The folder: $($files.Count) files, $(($files | Measure-Object Length -Sum).Sum) bytes, with the program"
 
-  function Launch([int]$Expected, [string]$Says) {
+  function Launch([int]$Expected, [string]$Says, [string[]]$With = @()) {
     # Through a file: an error line would end this script.
     $log = Join-Path $work 'launch.log'
-    $run = Start-Process (Join-Path $clean $name) -PassThru -NoNewWindow `
+    $arguments = if ($With) { @{ ArgumentList = $With } } else { @{} }
+    $run = Start-Process (Join-Path $clean $name) @arguments -PassThru -NoNewWindow `
       -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $run.Handle # or ExitCode stays empty
     if (-not $run.WaitForExit(60000)) { $run.Kill(); throw 'still running after a minute' }
@@ -69,6 +70,19 @@ try {
     if ($run.ExitCode -ne $Expected) { throw "expected exit code $Expected" }
     if (-not ($said -match [regex]::Escape($Says))) { throw "expected it to say: $Says" }
   }
+
+  # All are files of Microsoft's as Microsoft signed them, whichever of its
+  # packages they came from.
+  $dlls = Get-ChildItem -Recurse -File $clean -Filter *.dll
+  foreach ($dll in $dlls) {
+    $signature = Get-AuthenticodeSignature $dll.FullName
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation,*') {
+      throw "$($dll.Name): $($signature.Status), $($signature.SignerCertificate.Subject)"
+    }
+  }
+  if ($dlls.Count -lt 20) { throw "only $($dlls.Count) DLLs" }
+  "Signed by Microsoft, and valid: $($dlls.Count) DLLs"
 
   'A clean launch, without a network'
   $before = Get-NetFirewallProfile
@@ -93,6 +107,10 @@ try {
   }
   'With all of it again'
   Launch 0 'the character that was typed is in the field'
+  # One text from resources.pri, one from the file of the language.
+  'In German, and in English'
+  Launch 0 'texts: ' 'de-DE', 'Anstieg', 'Aus'
+  Launch 0 'texts: ' 'en-US', 'Increase', 'Off'
 } finally {
   Remove-Item -Recurse -Force $work
 }

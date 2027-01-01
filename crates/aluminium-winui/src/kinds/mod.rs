@@ -62,6 +62,7 @@ pub use windows_only::*;
 
 #[cfg(target_os = "windows")]
 mod windows_only {
+    use std::cell::Cell;
     use std::ops::Deref;
     use std::rc::Rc;
 
@@ -89,13 +90,14 @@ mod windows_only {
     #[derive(Clone)]
     pub struct Tell {
         event: Rc<dyn Fn(Event)>,
-        usable: Usable,
+        unblocked: Usable,
         there: Usable,
         inside: Inside,
         keyboard: Usable,
         in_front: InFront,
         on_screen: OnScreen,
         press_held: Usable,
+        pointer_free: Usable,
         let_go: LetGo,
         covered: InFront,
         drawn: Rc<dyn Drawn>,
@@ -146,18 +148,22 @@ mod windows_only {
             Self::with(event, || true)
         }
 
-        /// `usable`: whether nothing blocks the widget, a dialog say. Asked
+        /// `unblocked`: whether nothing blocks the widget, a dialog say. Asked
         /// from inside XAML.
-        pub fn with(event: impl Fn(Event) + 'static, usable: impl Fn() -> bool + 'static) -> Self {
+        pub fn with(
+            event: impl Fn(Event) + 'static,
+            unblocked: impl Fn() -> bool + 'static,
+        ) -> Self {
             Self {
                 event: Rc::new(event),
-                usable: Rc::new(usable),
+                unblocked: Rc::new(unblocked),
                 there: Rc::new(|| true),
                 inside: Rc::new(|_| true),
                 keyboard: Rc::new(|| true),
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
                 press_held: Rc::new(|| false),
+                pointer_free: Rc::new(|| true),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
@@ -165,8 +171,8 @@ mod windows_only {
         }
 
         /// Whether nothing blocks the widget now.
-        pub(crate) fn is_usable(&self) -> bool {
-            (self.usable)()
+        pub(crate) fn is_unblocked(&self) -> bool {
+            (self.unblocked)()
         }
 
         /// `there`: whether the widget is there still and shows, what it is in
@@ -176,11 +182,17 @@ mod windows_only {
             self
         }
 
-        /// Whether another program may change the widget: nothing blocks it,
-        /// and it is there and shows. That it is enabled is XAML's to say.
-        pub(crate) fn changeable(&self) -> Usable {
-            let (usable, there) = (self.usable.clone(), self.there.clone());
-            Rc::new(move || usable() && there())
+        /// Whether another program may do anything with the widget, also by an
+        /// action that it got before: nothing blocks it, and it is there and
+        /// shows. That it is enabled is XAML's to say.
+        pub(crate) fn usable(&self) -> Usable {
+            let (unblocked, there) = (self.unblocked.clone(), self.there.clone());
+            Rc::new(move || unblocked() && there())
+        }
+
+        /// Whether nothing blocks the widget, to be asked later.
+        pub(super) fn unblocked(&self) -> Usable {
+            self.unblocked.clone()
         }
 
         /// `inside`: whether a window is that of the widget or in it, and not in
@@ -240,6 +252,17 @@ mod windows_only {
             (self.press_held)()
         }
 
+        /// `pointer_free`: whether the pointer is not an open menu's, under which
+        /// it hovers nothing.
+        pub fn when_pointer_free(mut self, pointer_free: impl Fn() -> bool + 'static) -> Self {
+            self.pointer_free = Rc::new(pointer_free);
+            self
+        }
+
+        pub(super) fn is_pointer_free(&self) -> bool {
+            (self.pointer_free)()
+        }
+
         /// `let_go`: the widget held the pointer, and does not any more.
         pub fn when_let_go(mut self, let_go: impl Fn(&PointerRoutedEventArgs) + 'static) -> Self {
             self.let_go = Rc::new(let_go);
@@ -280,13 +303,13 @@ mod windows_only {
         /// A control for the widget. Every one that has an automation action
         /// comes from here, or asks [`usable`](Self::usable) itself.
         pub(crate) fn control<C: Class>(&self) -> Result<C> {
-            C::make(self.usable.clone())
+            C::make(self.usable())
         }
-    }
 
-    impl Tell {
-        pub(crate) fn usable(&self) -> Usable {
-            self.usable.clone()
+        /// One that is a part of the widget as long as `there` says so.
+        pub(crate) fn part<C: Class>(&self, there: Rc<Cell<bool>>) -> Result<C> {
+            let usable = self.usable();
+            C::make(Rc::new(move || there.get() && usable()))
         }
     }
 

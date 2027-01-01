@@ -17,8 +17,9 @@ use super::{pointer, ring, WinUiContent};
 use crate::bindings::{
     Canvas, DependencyObject, DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme,
     FindNextElementOptions, FocusManager, FocusNavigationDirection, FocusState, IFrameworkElement,
-    IPanel, IPointerPoint, IPointerRoutedEventArgs, IUIElement, Panel, PointerRoutedEventArgs,
-    UIElement, UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
+    IPanel, IPointerPoint, IPointerRoutedEventArgs, IUIElement, IXamlRoot4, InputPointerSource,
+    Panel, PointerRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
+    XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -28,6 +29,7 @@ pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
     _pointer: [EventRevoker; 3],
+    _any_press: EventRevoker,
     pub(super) id: WindowId,
     root: Panel,
     /// The widgets are on this one, which has all of the root.
@@ -96,6 +98,15 @@ impl Window {
                 pointer::gone(&of);
             }
         }))?;
+        // Every press, whatever control has it: XAML's controls keep theirs.
+        let island_of = ui.XamlRoot()?.cast::<IXamlRoot4>()?.ContentIsland()?;
+        let source = InputPointerSource::GetForIsland(&island_of)?;
+        let of = content.clone();
+        let any_press = source.PointerPressed(handler!(move || {
+            if let Some(of) = of.upgrade() {
+                of.shell.pressed(id);
+            }
+        }))?;
         // Tab left the last control, or the first one backwards: on at the
         // other end, as in a window of Windows' own.
         let content = content.clone();
@@ -111,6 +122,7 @@ impl Window {
         Ok(Window {
             _take_focus: take_focus,
             _pointer: [pressed, moved, exited],
+            _any_press: any_press,
             id,
             root,
             list,

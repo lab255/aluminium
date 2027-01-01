@@ -556,6 +556,20 @@ impl Shared {
         self.dispatch(Event::FocusChanged { id, focused });
     }
 
+    /// A batch is applied: count the modal surfaces that came and went.
+    pub(super) fn note_modals(&self) {
+        let any = self.widgets.borrow().values().any(|w| w.input.modal);
+        if !any && self.modal_changes.none_shown() {
+            return;
+        }
+        let windows: Vec<_> = self.windows.borrow().keys().copied().collect();
+        let shown = windows.into_iter().map(|window| {
+            let window = WindowId(window);
+            (window, self.top_modal(&self.order(window)))
+        });
+        self.modal_changes.note(shown);
+    }
+
     pub(super) fn top_modal(&self, order: &[WidgetId]) -> Option<WidgetId> {
         let first = *order.first()?;
         self.widgets.borrow()[&first.0].input.modal.then_some(first)
@@ -639,7 +653,7 @@ impl Shared {
         }
         let mut order = self.order(window);
         let mut submitted = false;
-        let modal = self.top_modal(&order);
+        let changes = self.modal_changes.count(window);
         let current = self.focused.get().filter(|id| order.contains(id));
         if let Some(id) = current {
             let kind = self.widgets.borrow()[&id.0].kind;
@@ -677,7 +691,9 @@ impl Shared {
                         self.dispatch(Event::Submitted { id });
                         submitted = true;
                         order = self.order(window);
-                        if modal != self.top_modal(&order) {
+                        // A handler that showed or closed a dialog, or both,
+                        // took the key with it.
+                        if self.modal_changes.count(window) != changes {
                             return true;
                         }
                     }
@@ -690,7 +706,7 @@ impl Shared {
                     });
                     // A key handler can reorder controls or replace the dialog.
                     order = self.order(window);
-                    if self.core.key_consumed() || modal != self.top_modal(&order) {
+                    if self.core.key_consumed() || self.modal_changes.count(window) != changes {
                         return true;
                     }
                     if key == Key::Space

@@ -19,6 +19,9 @@
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench, so CI's seeded 2× self-test covers these too.
+//! `ALUMINIUM_BENCH_SLOW_PLACE=<bytes>` does it twice only in a program whose
+//! code lies so many bytes after a multiple of 64, which is a slowdown that
+//! `bench-place.py` must see through; `print` says where it lies.
 
 use aluminium_core::cells::patch::CellViewport;
 use aluminium_core::headless::HeadlessUi;
@@ -37,7 +40,15 @@ use std::hint::black_box;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+// Not inlined, so that it has an address.
+#[inline(never)]
 fn slowdown() -> u32 {
+    let place = (slowdown as fn() -> u32 as usize % 64).to_string();
+    match std::env::var("ALUMINIUM_BENCH_SLOW_PLACE").as_deref() {
+        Ok("print") => eprintln!("place {place}"),
+        Ok(slow) if slow == place => return 2,
+        _ => {}
+    }
     std::env::var("ALUMINIUM_BENCH_SLOWDOWN")
         .ok()
         .and_then(|v| v.parse().ok())

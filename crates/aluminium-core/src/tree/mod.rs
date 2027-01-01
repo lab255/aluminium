@@ -231,7 +231,13 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 32 (wave 7): `Capabilities` has `native_controls_preferred`: the
 /// automatic control style gives the platform's own controls, also where they
 /// do not follow the theme. No published backend says so.
-pub const PROTOCOL_VERSION: u32 = 32;
+///
+/// Version 33 (wave 7, ROW-1): assistive technology presses and selects the
+/// rows of a composed list. `Prop::AccessibilityActions` and
+/// `Event::AccessibilityAction` are new in the backend protocol; the ops
+/// vocabulary is unchanged, since the core builds such rows itself. (Versions
+/// 29 and 30 were never published.)
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
