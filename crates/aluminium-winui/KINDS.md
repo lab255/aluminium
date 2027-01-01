@@ -353,6 +353,19 @@ input: `kinds_probe first`, `second` and `third`.
   the content takes the pointer from whatever holds it when another window is
   active.
 
+**Behind a dialog that the core draws** in the window (`Prop::Modal`; `content_probe
+modal`, `content/modals.rs`):
+
+- **The window itself has the keyboard** while what had it is behind: XAML keeps its
+  focused element, and would give it what an input method or a program types. For the
+  core that widget has the focus still, and it has it again afterwards, with its
+  selection, if nothing in the dialog had it.
+- **Nothing behind it does anything,** by a key, the pointer, a menu or UI Automation:
+  the peers say that it is disabled, and it does not turn grey. Tab goes round in
+  the dialog.
+- **As it comes,** a press and a drag end, an open list closes, and a draft in a
+  `TextInput` or a `TextArea` is cancelled. One in a `NumberInput` is not yet.
+
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
 
@@ -617,3 +630,79 @@ text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sidewa
   and goes with a press.
 - **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the
   same height, in whole points, also with characters of another font in it.
+
+## 11. `DatePicker` in the page
+
+`kinds/calendar.rs`, WinUI's `CalendarView` with one day chosen. Tested by
+`content_probe calendar`, `calendar-limits`, `calendar-dialog`, `calendar-writes`,
+`calendar-told`, `calendar-ends`, `calendar-more` and `calendar-looks`. Beside the
+runners' own settings the cases ran in Tokyo's zone and in those of UTC+14 and UTC-12,
+with the regions de-DE, en-GB and fr-CA, at 125 % and at 150 %. With ar-SA the days run
+from right to left, so there the cases' own arrow keys go the other way.
+
+- **The fields stay drawn** (`Capabilities::date_picker` is off). WinUI's
+  `CalendarDatePicker` cannot be typed in, and its `TimePicker` has no seconds. Ours
+  has both, so we keep it.
+- **The size** is 300 x 352, which shows six weeks whole. It is the least size too, in
+  the metrics, also where the app asks for a smaller width. What has less room cuts it.
+- **The names of the week's days** wrap in a width that is given. They are told not to,
+  once the template is there.
+- **The chosen day** gets no click (`IsTapEnabled`), and Return and Space on a day are
+  ours: in the control either would take the choice away. So nobody hears that the day
+  went off, not by UI Automation either. If a press began on a day before the app chose
+  that day, the choice is put back.
+- **A press** on a day gives it the focus, not only the click that follows: the core
+  hears of the focus before it hears of the choice.
+- **Return** chooses the day with the focus if it is another one, tells `Submitted`, and
+  goes on to the default button. On the month's name, on the arrows and on a month or a
+  year it is the control's.
+- **Limits** are blacked-out days, not the control's own limits: it has no days outside
+  those, and could not show a chosen one there. The control's own are the years 1 to
+  9999. The chosen day is never blacked out.
+- **Moments and days.** WinRT has moments, and the control shows them in the user's zone.
+  We give it the noon of a day there, and read nothing but the day. The time of day is
+  the one the core gave.
+- **The language** and the first day of the week are those of the user's region, as for
+  the drawn calendar, and change with it. The calendar is always the Gregorian one.
+- **UI Automation.** No class of ours can derive from the peers of the calendar and its
+  days, so ours ask those for what they are (`OurPeer::through`). Each day has its whole
+  date for a name, in the user's language. It can be chosen while nothing blocks the
+  calendar, it is enabled and shows, and the limits have the day. The calendar's value is
+  the date in words.
+
+**Open:** a real screen reader, touch, a window that is laid out from right to left, and
+whether the day that is marked as today changes at midnight or with the zone. Behind a
+dialog UI Automation can still open a month or a year in the overview, as those have no
+peer of ours. That shows other days and chooses none.
+
+## 12. `WebView`
+
+WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
+shown, `content/web.rs` goes between it and the rules, which are
+`aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
+`web-place` and `web-keys`, with pages in files and no network.
+
+- **One set of rules.** What starts when, who decides about a navigation, which page may
+  send messages, how often a page is loaded again: Win32's code does that here too. It
+  knows a page's host by two traits, `PageHost` and `Controller`. Win32's own window for
+  a page is `web_host.rs`.
+- **The rules listen to the page's own object** and not to the control's events: its calls
+  come from the message loop, so the core can be asked at once while the page waits.
+- **Starting.** The control is in the tree before it is asked for its page. All web
+  views of a process share one environment, in the same folder as on Win32.
+- **When the browser ends** there is a new control in the panel, as a control goes with
+  one page. The panel holds the focus until the new page is there and then gives it
+  back, so the next key does not go to another widget, and the app hears of no change.
+  `WebPlace` follows `GotFocus` and `LostFocus` for that: the focus can have left before
+  the rules hear of the end, but the event comes a turn later.
+- **Keys.** The window sees each key before the page does (`offer`). `page_owns` says
+  what stays the page's: what a `TextArea` would use, Space and Return. The others go to
+  the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
+  letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
+- **Tab** goes through the page and out at its end, in both directions.
+- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
+  XAML's window before the page's, each time a document begins and ends its loading.
+  The case `web` lets another program walk through the whole window, which has to come
+  to an end. It finds the page's field twice.
+- **Hidden** pages rest: the control is told, and not only the panel.
+- **Not there yet:** the Edit menu's commands for a page, as on Win32.

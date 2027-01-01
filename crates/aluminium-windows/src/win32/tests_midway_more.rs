@@ -23,6 +23,7 @@ use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
 use super::tests_midway::{at, capture, close_notice, ending, midway, notice, Answer};
 use super::tests_refused_changes::{element, pattern, send};
+use super::text::get_window_text;
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::*;
@@ -470,6 +471,11 @@ fn what_goes_while_the_state_is_borrowed_is_told_after() {
                 send(on.driver.hwnd(here).unwrap(), EM_SETSEL, 0, -1);
                 let seven = Key::Character('7');
                 on.driver.key_press(W, seven, Modifiers::NONE).unwrap();
+                // On a slow machine the press may still be in the queue, and would
+                // come after the focus has gone.
+                let edit = on.driver.hwnd(here).unwrap();
+                on.driver.pump_until(LONG, |_| get_window_text(edit) == "7");
+                assert_eq!(get_window_text(edit), "7", "{half:?}, to {to:?}");
             }
             let hwnd = on.driver.hwnd(there).unwrap();
             half.changing(&shared, || {

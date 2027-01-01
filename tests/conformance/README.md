@@ -16,6 +16,13 @@ cannot capture yet, one per line, with the exact failure and the owner:
 visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 ```
 
+`winui.txt` may also list an app that the WinUI content refuses, with the whole
+message of it:
+
+```text
+<scenario>: start "<message>" — <reason> (owner WS-<n>[, WS-<m>...])
+```
+
 `<scene>` is a scene of `tests/visual.rs` with or without its appearance:
 `visual/showcase-notes.delete-alert` covers `.light` and `.dark`.
 
@@ -30,7 +37,8 @@ as the failure prints it; quote them in the reason) or `refused` (see `docs/TEST
 * A listed scenario that fails at that step with that kind is reported as
   an expected failure.
 * Any other failure fails CI: another step, another kind, and always a
-  process failure (a crash, a panic, a hang, a driver that cannot start).
+  process failure (a crash, a panic, a hang) or a driver that cannot start,
+  unless it is listed in `winui.txt` in the same words.
 * A listed scenario that **passes fails CI** ("UNEXPECTED PASS"). When your
   change makes a scenario pass, delete its line in the same PR; when it
   makes it fail later or differently, update the line.

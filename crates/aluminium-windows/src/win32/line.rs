@@ -20,10 +20,10 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, Rgba, WidgetId,
-    WindowId,
+    Capabilities, ColorValue, DateTime, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, Rgba,
+    WidgetId, WindowId,
 };
-use aluminium_core::{AluError, UiCore};
+use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
 
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -32,6 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The shell's half of a content's test driver.
 pub use super::driver_shell::ShellDriver;
+/// How the user's region writes dates, read from Windows each time.
+pub use super::locale::current as calendar_locale;
 pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;
@@ -45,6 +47,11 @@ pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::MSG;
+
+/// The wall-clock time in the user's zone.
+pub fn local_now() -> DateTime {
+    super::locale::now().unwrap_or_else(|| DefaultMetrics.local_now())
+}
 
 /// What is inside the windows.
 pub trait Content {
@@ -664,6 +671,17 @@ impl Shell {
     /// whose first one comes after it, the shell's too (`annotate.rs`).
     pub fn before_a_web_view(&self) {
         let _ = super::annotate::services(&self.shared().kit);
+    }
+
+    /// Run the body of a callback of WebView2's with its panics contained as in
+    /// a window procedure: the session ends with the first.
+    pub(super) fn protect(&self, body: impl FnOnce()) {
+        super::procs::guarded(Some(self.shared()), || {
+            if !super::procs::panicked(self.shared()) {
+                body();
+            }
+            LRESULT(0)
+        });
     }
 
     /// Window `window`, if it is there and can be looked at now. To be asked at

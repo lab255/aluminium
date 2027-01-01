@@ -139,14 +139,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { key: darwin-arm64, os: macos-15 }
-          - { key: darwin-x64, os: macos-15-intel }
-          - { key: linux-x64-gnu, os: ubuntu-24.04 }
-          - { key: linux-arm64-gnu, os: ubuntu-24.04-arm }
-          - { key: win32-x64-msvc, os: windows-2022 }
-          - { key: win32-arm64-msvc, os: windows-11-arm }
+          - { key: darwin-arm64, os: macos-15, oldest-bun: 1.3.4 }
+          - { key: darwin-x64, os: macos-15-intel, oldest-bun: 1.3.4 }
+          - { key: linux-x64-gnu, os: ubuntu-24.04, oldest-bun: 1.3.4 }
+          - { key: linux-arm64-gnu, os: ubuntu-24.04-arm, oldest-bun: 1.3.4 }
+          - { key: win32-x64-msvc, os: windows-2022, oldest-bun: 1.3.4 }
+          - { key: win32-arm64-msvc, os: windows-11-arm, oldest-bun: 1.4.0 } # the first with bun:ffi there
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       # What an app needs there, and no development files.
@@ -169,16 +169,35 @@ jobs:
       # on Bun: the system lists it by its title, and the app ends with 0.
       - name: Install and use the packages
         shell: bash
-        env:
-          GSK_RENDERER: cairo
-          GDK_BACKEND: ${{ runner.os == 'Linux' && 'x11' || '' }}
-        run: |
-          test=(node packages/scripts/test/install.test.mjs --release npm-release --windows)
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" "${test[@]}"
-          else
-            "${test[@]}"
-          fi
+        run: .github/scripts/npm-install-test.sh
+
+      # The same with the oldest Node and Bun that the packages are for, in the
+      # job that has all the rest already: some minutes, and no other runner.
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22.18.0
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() }}
+        with:
+          bun-version: ${{ matrix.oldest-bun }}
+      - name: The same with the oldest Node and Bun
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: .github/scripts/npm-install-test.sh --versions 22.18.0 ${{ matrix.oldest-bun }}
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ !cancelled() && matrix.key == 'win32-x64-msvc' }}
+        with:
+          bun-version: 1.4.0
+      - name: The same with the oldest Bun for WinUI
+        if: ${{ !cancelled() && matrix.key == 'win32-x64-msvc' }}
+        shell: bash
+        run: .github/scripts/npm-install-test.sh --versions 22.18.0 1.4.0 bun
+      # The tests fetched Microsoft's WinUI runtime, and each deletes it at its end.
+      - name: Delete Microsoft's files
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'alu-install-*' | Remove-Item -Recurse -Force
 
   # The oldest release of each distribution that the documentation names.
   linux:

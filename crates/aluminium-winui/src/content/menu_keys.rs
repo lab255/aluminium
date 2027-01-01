@@ -58,6 +58,26 @@ impl MenuKeys {
     }
 }
 
+impl MenuKeys {
+    /// The key goes to a page, from where none comes back. Whether it is for the
+    /// menu bar of `hwnd`, which is told.
+    pub(super) fn page_key(&self, hwnd: HWND) -> bool {
+        let Some((_, key, with)) = self.passed.get() else {
+            return false;
+        };
+        let is_bars = match key {
+            Key::F(10) => with.is_empty(),
+            Key::Character(_) => with == Modifiers::ALT,
+            _ => false,
+        };
+        if is_bars {
+            self.passed.take();
+            command(hwnd, key, with);
+        }
+        is_bars
+    }
+}
+
 /// Alt alone.
 pub(super) fn menu_bar(hwnd: HWND) {
     post(hwnd, SC_KEYMENU, 0);
