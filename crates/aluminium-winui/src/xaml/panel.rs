@@ -16,6 +16,7 @@ use windows_core::{implement_decl, IInspectable, Interface, Ref, HRESULT, HSTRIN
 
 use super::compose::{composed, Base};
 use super::local::OneThread;
+use super::usable::stood_for;
 use super::Result;
 use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
@@ -74,6 +75,11 @@ pub(crate) trait Parts {
     /// The text that it draws itself, to read and to scroll.
     fn reads(&self) -> Option<Rc<dyn Reads>> {
         None
+    }
+
+    /// What is in it is somewhere else in the tree, and not here too.
+    fn is_elsewhere(&self) -> bool {
+        false
     }
 
     fn is_radio(&self) -> bool {
@@ -375,6 +381,9 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
         if AutomationProperties::GetAccessibilityView(&self.owner()?)? == AccessibilityView::Raw {
             return Ok(Vec::new().into());
         }
+        if self.parts.get().is_elsewhere() {
+            return Ok(Vec::new().into());
+        }
         let options = self.parts.get().options();
         if !options.is_empty() {
             let peers: Result<Vec<_>> = (options.iter())
@@ -383,7 +392,7 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
                 .collect();
             return Ok(peers?.into());
         }
-        self.base()?.GetChildrenCore()
+        stood_for(self.base()?.GetChildrenCore()?)
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {

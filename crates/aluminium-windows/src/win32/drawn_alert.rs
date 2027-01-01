@@ -534,6 +534,7 @@ pub(super) fn open(
         if alert.behavior == AlertBehavior::BlockApp {
             alerts::begin_app_block(shared, Some(owner), Some(popup));
         }
+        alerts::end_press(owner);
         // SAFETY: the alert's live window, enabled again when it closes.
         unsafe {
             let _ = EnableWindow(owner, false);

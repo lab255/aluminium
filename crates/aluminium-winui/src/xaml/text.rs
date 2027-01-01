@@ -20,13 +20,12 @@ use super::fonts::{Font, Installed};
 use super::Result;
 use crate::bindings::{IUIElement, Size as XamlSize, TextBlock, TextWrapping};
 use crate::kinds::calendar;
+use crate::kinds::table::plan::BAR;
 
 /// WinUI's body text.
 pub(crate) const BODY: f32 = 14.0;
 /// WinUI's `ControlHeight`-tall controls.
 const CONTROL_HEIGHT: f32 = 32.0;
-/// How far in from the edge a scroll bar of WinUI's comes, at its widest.
-const BAR: f32 = 13.0;
 
 /// A text, its size, its font, and the width it wraps at.
 type Key = (String, u32, Font, Option<u32>);

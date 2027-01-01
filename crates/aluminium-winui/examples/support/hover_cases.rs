@@ -16,9 +16,9 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UP, POINTER_FLAG_UPDATE, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, SetWindowPos, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, SetWindowPos, HWND_TOP, MSG,
+    PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use super::menu_cases::shown;
@@ -523,6 +523,23 @@ fn windows(d: &Driver) {
         let all = ["inner true", "outer true", "there false"];
         check("and back to this one", said == all, said);
     }
+    // The other one over it: what changes behind is no news for what it hovers.
+    let (at, mut r) = (d.at("inside", 20.0, 10.0), RECT::default());
+    // SAFETY: a plain query.
+    unsafe { GetWindowRect(other, &mut r) }.unwrap();
+    let to = |x: i32, y: i32| {
+        let flags = SWP_NOACTIVATE | SWP_NOSIZE;
+        // SAFETY: a window of this process.
+        unsafe { SetWindowPos(other, Some(HWND_TOP), x, y, 0, 0, flags) }.unwrap();
+    };
+    let over = || to(r.left + at.x - there.x, r.top + at.y - there.y);
+    let all = ["inner false", "outer false", "there true"];
+    d.while_still("the other window comes over it", over, &all, &[]);
+    for change in ["move off", "move back", "hide", "show"] {
+        d.app_does(change, &[]);
+    }
+    let all = ["there false", "outer true", "inner true"];
+    d.while_still("and goes aside", || to(r.left, r.top), &all, &[]);
     // The driver closes its own; the app ends with the last one.
     // SAFETY: a plain message.
     unsafe { PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();

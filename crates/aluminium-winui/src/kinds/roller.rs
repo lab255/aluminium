@@ -42,6 +42,9 @@ pub(super) struct Roller {
     at: Cell<f64>,
     /// Where it was sent, and did not go at once.
     sent: Cell<Option<f64>>,
+    /// The same of the way sideways, for a view that goes it ([`go_across`](Self::go_across)).
+    at_x: Cell<f64>,
+    sent_x: Cell<Option<f64>>,
     /// The end of its way, as it was when the user began to scroll.
     end: Cell<f64>,
     /// The user is scrolling.
@@ -84,11 +87,19 @@ impl Roller {
             whole: Cell::default(),
             at: Cell::default(),
             sent: Cell::default(),
+            at_x: Cell::default(),
+            sent_x: Cell::default(),
             end: Cell::default(),
             is_moving: Cell::default(),
             over: Cell::default(),
             is_busy: Cell::default(),
         })
+    }
+
+    /// The view goes sideways too.
+    pub fn go_across(&self) -> Result<()> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
+        scroll.SetHorizontalScrollBarVisibility(ScrollBarVisibility::Auto)
     }
 
     /// It says that its view changed.
@@ -168,23 +179,47 @@ impl Roller {
         }))
     }
 
+    /// Where the user has scrolled sideways since the last look. No content is so wide
+    /// that its places would not do.
+    pub fn hear_across(&self) -> Result<Option<f64>> {
+        let now = self.view.cast::<IScrollViewer>()?.HorizontalOffset()?;
+        let was = self.at_x.replace(now);
+        if self.sent_x.get().is_some_and(|to| (to - now).abs() <= NEAR) {
+            self.sent_x.set(None);
+            return Ok(None);
+        }
+        Ok((!self.is_over() && (now - was).abs() >= 0.1).then_some(now))
+    }
+
     /// The content has the size `whole`, and the view is at `top` of it. `None`: the
     /// user has it in hand. What is heard next is how far they go from here, and the
     /// last of it brings the two together.
     pub fn put(&self, whole: (f64, f64), top: Option<f64>) -> Result<()> {
+        self.put_both(whole, None, top)
+    }
+
+    /// The same, and it is at `left` of it too.
+    pub fn put_both(&self, whole: (f64, f64), left: Option<f64>, top: Option<f64>) -> Result<()> {
         let resized = self.whole.replace(whole) != whole;
-        if !resized && top.is_none_or(|top| (top - self.at.get()).abs() <= NEAR) {
+        let is_at = |to: Option<f64>, at: &Cell<f64>| to.is_none_or(|to| is_near(to, at.get()));
+        if !resized && is_at(top, &self.at) && is_at(left, &self.at_x) {
             return Ok(());
         }
         if self.is_busy.replace(true) {
             return Ok(());
         }
-        let done = self.put_now(whole, top, resized);
+        let done = self.put_now(whole, left, top, resized);
         self.is_busy.set(false);
         done
     }
 
-    fn put_now(&self, whole: (f64, f64), top: Option<f64>, resized: bool) -> Result<()> {
+    fn put_now(
+        &self,
+        whole: (f64, f64),
+        left: Option<f64>,
+        top: Option<f64>,
+        resized: bool,
+    ) -> Result<()> {
         let scroll = self.view.cast::<IScrollViewer>()?;
         let ui = self.view.cast::<IUIElement>()?;
         if resized {
@@ -193,17 +228,25 @@ impl Roller {
             empty.SetHeight(whole.1)?;
             ui.UpdateLayout()?;
         }
-        let now = scroll.VerticalOffset()?;
-        if let Some(top) = top.filter(|top| (now - top).abs() > NEAR) {
-            scroll.ChangeViewWithOptionalAnimation(None, Some(top), None, true)?;
+        let (x, y) = (scroll.HorizontalOffset()?, scroll.VerticalOffset()?);
+        let to_x = left.filter(|left| !is_near(*left, x));
+        let to_y = top.filter(|top| !is_near(*top, y));
+        if to_x.is_some() || to_y.is_some() {
+            scroll.ChangeViewWithOptionalAnimation(to_x, to_y, None, true)?;
             ui.UpdateLayout()?;
         }
-        let now = scroll.VerticalOffset()?;
-        self.at.set(now);
+        let (x, y) = (scroll.HorizontalOffset()?, scroll.VerticalOffset()?);
+        self.at.set(y);
+        self.at_x.set(x);
         if !self.is_moving.get() {
             self.end.set(scroll.ScrollableHeight()?);
         }
-        self.sent.set(top.filter(|top| (now - top).abs() > NEAR));
+        self.sent.set(top.filter(|top| !is_near(*top, y)));
+        self.sent_x.set(left.filter(|left| !is_near(*left, x)));
         Ok(())
     }
+}
+
+fn is_near(one: f64, other: f64) -> bool {
+    (one - other).abs() <= NEAR
 }

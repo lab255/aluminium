@@ -113,14 +113,15 @@ pub(super) fn passed(content: &WinUiContent, window: WindowId, args: &PointerRou
     };
     // A finger is not where the cursor is, and XAML tells when it goes.
     let by_mouse = place.is_mouse(args).unwrap_or(false);
-    // XAML repeats its last event as what it shows changes, whatever is over
-    // the window by then.
     content.by_mouse.set(by_mouse);
-    let is_there = place.is_usable() && (!by_mouse || cursor(content, &place).is_some());
-    let under = is_there.then(|| under(content, window, at));
+    // XAML repeats its last event as what it shows changes, wherever the mouse
+    // is by then: over another window of ours, it hovers what is there.
+    if by_mouse {
+        return look(content);
+    }
+    let under = place.is_usable().then(|| under(content, window, at));
     set(content, &under.unwrap_or_default());
-    let hovers = !content.hovered.borrow().is_empty();
-    clock(content, by_mouse && hovers);
+    clock(content, false);
 }
 
 /// Where the cursor is in `window`, if it is on the content there and not on

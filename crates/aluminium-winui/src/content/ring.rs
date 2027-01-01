@@ -43,6 +43,11 @@ pub(super) fn pressed(content: &WinUiContent, window: &Window) {
     set_cues(window.hwnd, false);
 }
 
+/// A control of ours in `window` used a key: where it has the focus shows.
+pub(super) fn used(window: &Window) {
+    set_cues(window.hwnd, true);
+}
+
 /// The app has answered the last key: one that it used for something shows
 /// where that was, whichever key it is.
 pub(super) fn answered(content: &WinUiContent) {
@@ -120,7 +125,7 @@ fn focused(content: &WinUiContent) -> Option<(Rc<Window>, Rc<Widget>)> {
 /// None for a control of XAML's.
 fn surface(content: &WinUiContent, widget: &Widget) -> Option<WidgetId> {
     // Ours too, though its keys are not the app's.
-    if widget.kind == WidgetKind::LogView {
+    if matches!(widget.kind, WidgetKind::LogView | WidgetKind::Table) {
         return Some(widget.id);
     }
     // The cursor of a grid says it.
