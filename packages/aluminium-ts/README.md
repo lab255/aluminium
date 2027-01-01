@@ -7,10 +7,10 @@ This package has signals, components and the types. A host runs the app:
 [`@able.online/aluminium-bun`](https://www.npmjs.com/package/@able.online/aluminium-bun) on Bun, or the
 `alu` command, which has this package built in.
 
-> Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
+> A pre-release: `@next` takes the newest one.
 
 ```sh
-npm install @able.online/aluminium @able.online/aluminium-node
+npm install @able.online/aluminium@next @able.online/aluminium-node@next
 ```
 
 ```ts

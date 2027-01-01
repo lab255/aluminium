@@ -28,10 +28,10 @@ An app uses one of the two for its views.
 
 ## Getting started
 
-> **Not published yet.** This does not work before the first release:
+Aluminium is a pre-release, and `@next` takes the newest one:
 
 ```sh
-npm install @able.online/aluminium @able.online/aluminium-react @able.online/aluminium-node react@~19.3.0
+npm install @able.online/aluminium@next @able.online/aluminium-react@next @able.online/aluminium-node@next react@~19.3.0
 npm install --save-dev oxc-transform@~0.165.1 typescript @types/react@~19.3.0
 ```
 
@@ -48,11 +48,11 @@ and have `package.json` start the app, with `"type": "module"`:
 bare `npx alu-node` does not promise: outside of a script it is
 `npx --no-install alu-node dev app.tsx`, and `bunx --no-install alu-bun dev app.tsx`.
 
-On Bun take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`,
+On Bun take `@able.online/aluminium-bun@next` instead of `@able.online/aluminium-node@next`,
 and `alu-bun` in the scripts.
 [TYPESCRIPT.md](TYPESCRIPT.md#install) says which systems there are libraries for.
 
-Until then use it from this repository:
+To work on it, or to try what is not released, use it from this repository:
 
 ```sh
 npm ci --prefix packages/aluminium-react

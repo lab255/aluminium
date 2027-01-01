@@ -4,7 +4,7 @@ React for [Aluminium](https://github.com/lab255/aluminium) apps: components with
 hooks that show native windows and controls. It is React itself, with a renderer
 for Aluminium where `react-dom` has one for HTML. There is no DOM and no CSS.
 
-> Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
+> A pre-release: `@next` takes the newest one.
 
 In an empty folder, `package.json`:
 
@@ -21,7 +21,7 @@ In an empty folder, `package.json`:
 ```
 
 ```sh
-npm install @able.online/aluminium-react @able.online/aluminium-node @able.online/aluminium react@~19.3.0
+npm install @able.online/aluminium-react@next @able.online/aluminium-node@next @able.online/aluminium@next react@~19.3.0
 npm install --save-dev oxc-transform@~0.165.1 typescript @types/react@~19.3.0
 ```
 
@@ -71,8 +71,9 @@ Node runs the files as they are, so there is no `./Row.js`, and it does not gues
 Plain `node app.tsx` stops at `Unknown file extension ".tsx"`: `alu-node` is what
 starts the app, and `oxc-transform` compiles its JSX.
 
-**On Bun** (1.3.4 or later) install with `bun add` and `bun add --dev`, take
-`@able.online/aluminium-bun` instead of `@able.online/aluminium-node`, and write
+**On Bun** (1.3.4 or later, on Windows for arm64 1.4 or later) install with `bun add` and
+`bun add --dev`, take `@able.online/aluminium-bun@next` instead of
+`@able.online/aluminium-node@next`, and write
 `alu-bun` for `alu-node` in the scripts. `bun run dev` needs `oxc-transform`, `bun run start` does not.
 
 **With `alu`**, the command of Aluminium, nothing has to be installed: `alu dev app.tsx`.
