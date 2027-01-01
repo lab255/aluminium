@@ -33,6 +33,7 @@ mod probe {
     mod ends_cases;
     mod field_cases;
     mod font_cases;
+    mod going_cases;
     mod hover_cases;
     mod kept_cases;
     mod kinds_cases;
@@ -67,6 +68,7 @@ mod probe {
     use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
     use aluminium_core::{AluError, UiCore};
     use aluminium_winui::xaml::host::Runtime;
+    use aluminium_winui::xaml::refused_parents;
     use aluminium_winui::WinUiBackend;
     use windows::core::{Interface, BOOL};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -271,6 +273,10 @@ mod probe {
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "after-dialog" => after_cases::after_dialog(),
+            "going-buttons" => going_cases::of_buttons(),
+            "going-page" => going_cases::of_page(),
+            "going-hidden" => going_cases::of_hidden(),
+            "going-scrolled" => going_cases::of_scrolled(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),
             "tree-ends" => tree_cases::ends(),
@@ -323,6 +329,8 @@ mod probe {
         let done = app.run_with(backend);
         let drove = driver.join().is_ok();
         check("the driver came to its end", drove, ());
+        let refused = refused_parents();
+        check("every peer got its parent", refused == 0, refused);
         done.map_err(|error| error.to_string())
     }
 
