@@ -607,7 +607,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 Some(Prop::AccessibilitySelected(_)) => {
                     if let Some((was, now)) = selected {
                         if (was == Some(true)) != now {
-                            usable::tell_chosen(&widget.element, now)?;
+                            usable::tell_chosen(&widget.element, now);
                         }
                     }
                 }

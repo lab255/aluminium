@@ -654,6 +654,13 @@ pub fn far_away() {
             let saw = item.map_or_else(|why| why.message(), |item| name(&item));
             say(&format!("item {n}"), saw, since);
         }
+        // As a client that keeps what it has walked over.
+        let kept: Vec<_> = (1000..1700).map(|row| items.GetItem(row, 0)).collect();
+        let since = Instant::now();
+        let item = items.GetItem(70_000, 0);
+        let saw = item.map_or_else(|why| why.message(), |item| name(&item));
+        say("among many", saw, since);
+        say("many", kept.iter().flatten().count().to_string(), since);
         let holds: IUIAutomationItemContainerPattern =
             has(&grid, UIA_ItemContainerPatternId).unwrap();
         let wanted = VARIANT::from(BSTR::from("Row 99999"));
@@ -686,6 +693,8 @@ fn asks_far(d: &Driver) {
         ("item 1", "Row 99999", 500),
         ("item 2", "Row 12345", 500),
         ("item 3", "Row 50001", 500),
+        ("among many", "Row 70000", 500),
+        ("many", "700", 500),
         ("name", "Row 99999", 2000),
     ] {
         let line = said.iter().find(|line| line[0] == what);

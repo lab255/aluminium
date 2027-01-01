@@ -68,7 +68,7 @@ mod probe {
     use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
     use aluminium_core::{AluError, UiCore};
     use aluminium_winui::xaml::host::Runtime;
-    use aluminium_winui::xaml::refused_parents;
+    use aluminium_winui::xaml::lost_for_others;
     use aluminium_winui::WinUiBackend;
     use windows::core::{Interface, BOOL};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -339,8 +339,8 @@ mod probe {
         let done = app.run_with(backend);
         let drove = driver.join().is_ok();
         check("the driver came to its end", drove, ());
-        let refused = refused_parents();
-        check("every peer got its parent", refused == 0, refused);
+        let lost = lost_for_others();
+        check("nothing for other programs failed", lost == 0, lost);
         done.map_err(|error| error.to_string())
     }
 

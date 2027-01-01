@@ -22,6 +22,7 @@ use super::patterns::{known_peer, INVALID_ARGUMENT, INVALID_OPERATION};
 use super::{Peer, Peer_Impl, NOT_ENABLED};
 use crate::bindings::*;
 use crate::xaml::local::OneThread;
+use crate::xaml::others::raise;
 use crate::xaml::Result;
 
 /// `UIA_E_ELEMENTNOTAVAILABLE`.
@@ -93,17 +94,16 @@ pub(super) fn read<T>(text: &dyn Reads, what: impl FnOnce(&Text<'_>) -> T) -> Re
 
 /// The text of the panel changed, or what is selected in it. No word of it is said for
 /// that: who listens reads what they want to know.
-pub(crate) fn tell_text(panel: &UIElement, text: bool, selection: bool) -> Result<()> {
+pub(crate) fn tell_text(panel: &UIElement, text: bool, selection: bool) {
     let Some(peer) = known_peer(panel).filter(|_| text || selection) else {
-        return Ok(());
+        return;
     };
     if text {
-        peer.RaiseAutomationEvent(AutomationEvents::TextPatternOnTextChanged)?;
+        raise(&peer, AutomationEvents::TextPatternOnTextChanged);
     }
     if selection {
-        peer.RaiseAutomationEvent(AutomationEvents::TextPatternOnTextSelectionChanged)?;
+        raise(&peer, AutomationEvents::TextPatternOnTextSelectionChanged);
     }
-    Ok(())
 }
 
 // --- places ---------------------------------------------------------------------------

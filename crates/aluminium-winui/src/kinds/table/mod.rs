@@ -69,6 +69,7 @@ mod windows_only {
     use crate::kinds::roller::{Rolled, Roller, CLEAR};
     use crate::kinds::surface::{all_round, brush, corners};
     use crate::kinds::{Control, Made, Read, Tell};
+    use crate::xaml::others::for_others;
     use crate::xaml::panel::{self, Parts};
     use crate::xaml::text::Measurer;
     use crate::xaml::usable::Usable;
@@ -555,7 +556,8 @@ mod windows_only {
             }
             self.draw()?;
             self.follow()?;
-            self.tell_assistive()
+            for_others(self.tell_assistive());
+            Ok(())
         }
 
         fn draw(&self) -> Result<()> {

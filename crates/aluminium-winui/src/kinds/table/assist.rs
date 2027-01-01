@@ -29,6 +29,7 @@ use super::windows_only::Table;
 use crate::bindings::*;
 use crate::xaml::compose::{composed, Base};
 use crate::xaml::local::OneThread;
+use crate::xaml::others::{for_others, hears, raise, raise_children};
 use crate::xaml::panel::{
     known_peer, tell_selected, Parts, GONE, INVALID_ARGUMENT, INVALID_OPERATION, NOT_ENABLED,
 };
@@ -658,7 +659,8 @@ impl Table {
         }
     }
 
-    /// It shows something else than before: whoever listens hears of that.
+    /// It shows something else than before: whoever listens hears of that. What fails
+    /// costs that one message: the next change is told as ever.
     pub(super) fn tell_assistive(&self) -> Result<()> {
         let Some(own) = known_peer(&self.panel.cast()?) else {
             return Ok(());
@@ -685,22 +687,20 @@ impl Table {
             )
         };
         *self.peers.told.borrow_mut() = now;
-        let hears = AutomationPeer::ListenerExists;
-        if rows && hears(AutomationEvents::StructureChanged)? {
-            let all = AutomationStructureChangeType::ChildrenInvalidated;
-            own.RaiseStructureChangedEvent(all, None)?;
+        if rows && hears(AutomationEvents::StructureChanged) {
+            raise_children(&own);
         }
         if selects {
             match lead.filter(|_| count == 1) {
-                Some(row) => tell_selected(&self.row_peer(row)?, true)?,
-                None => {
-                    own.RaiseAutomationEvent(AutomationEvents::SelectionPatternOnInvalidated)?
+                Some(row) => {
+                    for_others(self.row_peer(row).map(|row| tell_selected(&row, true)));
                 }
+                None => raise(&own, AutomationEvents::SelectionPatternOnInvalidated),
             }
         }
-        if moves && hears(AutomationEvents::AutomationFocusChanged)? {
+        if moves && hears(AutomationEvents::AutomationFocusChanged) {
             if let Some(peer) = self.focused_peer()? {
-                peer.RaiseAutomationEvent(AutomationEvents::AutomationFocusChanged)?;
+                raise(&peer, AutomationEvents::AutomationFocusChanged);
             }
         }
         Ok(())
