@@ -47,6 +47,7 @@ mod probe {
     mod state_cases;
     mod surface_cases;
     mod table_cases;
+    mod table_cell_cases;
     mod table_header_cases;
     mod table_input_cases;
     mod text_cases;
@@ -253,6 +254,14 @@ mod probe {
             "table-header-keys" => table_header_cases::keys(),
             "table-sideways" => table_header_cases::sideways(),
             "table-header-looks" => table_header_cases::looks(),
+            "table-cells" => table_cell_cases::cells(),
+            "table-cells-plain" => table_cell_cases::cells_plain(),
+            "table-cells-touch" => table_cell_cases::touch(),
+            "table-cells-tab" => table_cell_cases::tab(),
+            "table-cells-kept" => table_cell_cases::kept(),
+            "table-cells-kept-plain" => table_cell_cases::kept_plain(),
+            "table-cells-slider" => table_cell_cases::slider(),
+            "table-cells-looks" => table_cell_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),

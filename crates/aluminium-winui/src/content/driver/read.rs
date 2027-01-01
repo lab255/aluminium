@@ -265,18 +265,28 @@ impl WinUiTestDriver {
                 inside
                     .into_iter()
                     .rev()
-                    .filter_map(|id| self.content_of(id)),
+                    .flat_map(|id| self.content_of(id).into_iter().rev()),
             );
         }
         out
     }
 
     /// What a widget is for those in it.
-    pub(super) fn content_of(&self, id: WidgetId) -> Option<NativeParent> {
-        match self.content.widget(id)?.kind {
-            WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
-            WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
-            _ => None,
+    pub(super) fn content_of(&self, id: WidgetId) -> Vec<NativeParent> {
+        let Some(widget) = self.content.widget(id) else {
+            return Vec::new();
+        };
+        if let Some(table) = widget.control.as_table() {
+            return table
+                .cells()
+                .into_iter()
+                .map(NativeParent::TableCell)
+                .collect();
+        }
+        match widget.kind {
+            WidgetKind::Scroll => vec![NativeParent::ScrollContent(id)],
+            WidgetKind::Surface => vec![NativeParent::SurfaceContent(id)],
+            _ => Vec::new(),
         }
     }
 

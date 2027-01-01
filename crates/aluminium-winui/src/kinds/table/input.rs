@@ -129,8 +129,10 @@ impl Table {
         self.changed();
         let _ = self.hear();
         let row = self.row_at(at);
+        // Not on a control in its cells either. That reads the rows too.
+        let is_own = (self.host.get()).is_none_or(|host| (host.is_own)((at.0 as f32, at.1 as f32)));
         let mut state = self.state.borrow_mut();
-        if !state.released_on(row) {
+        if !is_own || !state.released_on(row) {
             return;
         }
         let also = state.click_activates(press.modifiers, press.count);

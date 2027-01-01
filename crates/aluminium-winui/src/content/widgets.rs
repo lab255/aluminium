@@ -7,8 +7,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
-    NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, ButtonRole, CellKey, ColorValue, Event, Key, ModalToolbar, Modifiers,
+    Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
@@ -239,6 +239,11 @@ pub(super) fn children(
                 Some(widget) => widget.control.children(),
                 None => Ok(None),
             }
+        }
+        NativeParent::TableCell(key) => {
+            let widget = content.widget(key.table);
+            let table = widget.as_ref().and_then(|widget| widget.control.as_table());
+            table.map(|table| table.cell(key)).transpose()
         }
         _ => Ok(None),
     }
@@ -713,11 +718,12 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     ] {
         content.order.borrow_mut().remove(&inside);
     }
+    super::tables::let_go_of(content, id);
     content.shell.gone(id);
-    match (at, children(content, widget.parent)?) {
-        (Some(at), Some(list)) => list.RemoveAt(at as u32),
-        _ => Ok(()),
+    if let (Some(at), Some(list)) = (at, children(content, widget.parent)?) {
+        list.RemoveAt(at as u32)?;
     }
+    super::tables::left_cell(content, widget.parent)
 }
 
 /// The widgets that `widget` is in, from the inside out.
@@ -777,14 +783,18 @@ pub(super) fn show(content: &WinUiContent, wish: &Wish) -> Result<Option<Vec<Wid
         scrolls.push(*id);
     }
     let mut frame = widget.frame.get();
+    let mut parent = widget.parent;
     for (id, around) in &up {
         if let Some(scroll) = around.control.as_scroll() {
             frame.y -= match scrolls.contains(id) {
                 true => scroll.show(frame.y, frame.height)?,
                 false => scroll.offset()?,
             };
+        } else {
+            frame.y += inside_at(around, parent).1;
         }
         frame.y += around.frame.get().y;
+        parent = around.parent;
     }
     Ok(Some(scrolls))
 }
@@ -865,17 +875,41 @@ fn add_key_buttons(content: &WinUiContent, parent: NativeParent, found: &mut Vec
         }
         add_key_buttons(content, NativeParent::SurfaceContent(id), found);
         add_key_buttons(content, NativeParent::ScrollContent(id), found);
+        let cells = w.control.as_table().map(|table| table.cells_in_view());
+        for cell in cells.into_iter().flatten() {
+            add_key_buttons(content, NativeParent::TableCell(cell), found);
+        }
     }
+}
+
+/// Where the place that `parent` counts from is in `around`, which it is of.
+pub(super) fn inside_at(around: &Widget, parent: NativeParent) -> (f32, f32) {
+    match (parent, around.control.as_table()) {
+        (NativeParent::TableCell(key), Some(table)) => table.cell_origin(key),
+        _ => (0.0, -around.scrolled()),
+    }
+}
+
+/// The cell of a table that `widget` is in, however deep: the innermost.
+pub(super) fn cell_around(content: &WinUiContent, widget: &Widget) -> Option<CellKey> {
+    let around = around(content, widget).map(|around| around.parent);
+    let mut parents = std::iter::once(widget.parent).chain(around);
+    parents.find_map(|parent| match parent {
+        NativeParent::TableCell(key) => Some(key),
+        _ => None,
+    })
 }
 
 /// Where `widget` is in its window, by the frames the core gave and how far
 /// what it is in is scrolled.
 pub(super) fn in_window(content: &WinUiContent, widget: &Widget) -> Rect {
     let mut frame = widget.frame.get();
+    let mut parent = widget.parent;
     for around in around(content, widget) {
-        let at = around.frame.get();
-        frame.x += at.x;
-        frame.y += at.y - around.scrolled();
+        let (at, inside) = (around.frame.get(), inside_at(&around, parent));
+        frame.x += at.x + inside.0;
+        frame.y += at.y + inside.1;
+        parent = around.parent;
     }
     frame
 }
