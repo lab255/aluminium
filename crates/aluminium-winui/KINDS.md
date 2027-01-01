@@ -443,6 +443,11 @@ modal`, `content/modals.rs`):
   kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
   To select a button is to press it; of another control it is refused. What has no
   peer of ours does not say so: a label, an image, a group of radio buttons.
+- **What is at a place** (`content_probe at-point`, `at-point-plain` for Win32). WinUI
+  looks for the peer under a point among the children of the one above it. So a peer
+  of ours names as its children the peers of ours that stand in for a control's, and
+  not the control's own: a client gets the same element from a point, from a search,
+  with the focus and by its neighbours. `tree-ends`: they end with their controls.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
 - **What the app offers of a surface** (`AccessibilityActions`, `content_probe

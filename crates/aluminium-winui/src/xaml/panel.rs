@@ -16,6 +16,7 @@ use windows_core::{implement_decl, IInspectable, Interface, Ref, HRESULT, HSTRIN
 
 use super::compose::{composed, Base};
 use super::local::OneThread;
+use super::usable::stood_for;
 use super::Result;
 use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
@@ -383,7 +384,7 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
                 .collect();
             return Ok(peers?.into());
         }
-        self.base()?.GetChildrenCore()
+        stood_for(self.base()?.GetChildrenCore()?)
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {
