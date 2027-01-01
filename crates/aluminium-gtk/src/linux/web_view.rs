@@ -653,8 +653,9 @@ mod imp {
         /// An editing `role` of a menu, in the element of the page that has its
         /// focus, a frame's too. The page hears its own `copy`, `cut` or `paste`
         /// and may refuse it. Nothing where no page stands: while one loads, or
-        /// where WebKit says why there is none.
-        pub(crate) fn edit(&self, role: MenuRole) {
+        /// where WebKit says why there is none. What does it is to be called
+        /// with nothing of the backend borrowed.
+        pub(crate) fn edit(&self, role: MenuRole) -> Option<impl FnOnce()> {
             let command = match role {
                 MenuRole::Undo => "Undo",
                 MenuRole::Cut => "Cut",
@@ -662,15 +663,14 @@ mod imp {
                 MenuRole::Paste => "Paste",
                 MenuRole::Delete => "Delete",
                 MenuRole::SelectAll => "SelectAll",
-                _ => return,
+                _ => return None,
             };
             let stands = {
                 let state = self.state.borrow();
                 state.loads.ready() && state.failed.is_none()
             };
-            if stands {
-                self.view.execute_editing_command(command);
-            }
+            let view = self.view.clone();
+            stands.then(|| move || view.execute_editing_command(command))
         }
 
         /// The URL the view shows.

@@ -715,12 +715,17 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
 /// `role` in the page that `focus` is in, if it is in one.
 #[cfg(feature = "webkit")]
 fn edit_page(shared: &Shared, focus: &gtk4::Widget, role: MenuRole) -> bool {
-    let state = shared.state.borrow();
-    let entry = super::focus::widget_for(&state, focus).and_then(|id| state.widgets.get(&id));
-    let Some(super::native::Native::Web(web)) = entry.map(|entry| &entry.native) else {
-        return false;
+    let edit = {
+        let state = shared.state.borrow();
+        let entry = super::focus::widget_for(&state, focus).and_then(|id| state.widgets.get(&id));
+        let Some(super::native::Native::Web(web)) = entry.map(|entry| &entry.native) else {
+            return false;
+        };
+        web.edit(role)
     };
-    web.edit(role);
+    if let Some(edit) = edit {
+        edit();
+    }
     true
 }
 
