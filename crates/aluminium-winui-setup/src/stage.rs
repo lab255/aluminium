@@ -1,18 +1,14 @@
 //! The runtime's files, put into a program's folder.
 
-use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::deliver::{deliver, Program};
-use crate::fetch::{checked, sha256_of, Source};
+use crate::fetch::{checked, inner_folder, Source};
 use crate::manifest::{self, Server};
 use crate::pe::{self, Pe};
-use crate::pin::{Arch, File, Package, Pin, ENGLISH, RESOURCES};
-use crate::{resources, Error, Languages, Result, Setup};
-
-/// The list of classes in a package.
-const CLASSES: &str = "runtimes-framework/package.appxfragment";
+use crate::pin::{Arch, File, Package, Pin, CLASSES, ENGLISH, MANIFEST};
+use crate::{Error, Languages, Result, Setup};
 
 /// A runtime in a folder.
 #[derive(Debug)]
@@ -20,8 +16,8 @@ const CLASSES: &str = "runtimes-framework/package.appxfragment";
 pub struct Staged {
     /// The folder.
     pub folder: PathBuf,
-    /// The runtime's files in it, with `/` between folders: Microsoft's,
-    /// `resources.pri`, licences and the list of them all. Without programs.
+    /// The runtime's files in it, with `/` between folders: Microsoft's, with
+    /// the licences, and the list of them all. Without programs.
     pub paths: Vec<String>,
     /// Their size in bytes.
     pub bytes: u64,
@@ -35,7 +31,7 @@ pub struct Staged {
 pub(crate) fn runtime_folder(package: &str, arch: Arch) -> String {
     match package {
         "Microsoft.Web.WebView2" => format!("runtimes/win-{}/native_uap", arch.name()),
-        _ => format!("runtimes-framework/win-{}/native", arch.name()),
+        _ => inner_folder(arch),
     }
 }
 
@@ -56,9 +52,6 @@ struct Runtime {
     files: Vec<(&'static str, Vec<u8>)>,
     servers: Vec<Server>,
 }
-
-/// Makes `resources.pri` of its parts, by name.
-type Merge<'a> = &'a dyn Fn(&[(&str, &[u8])]) -> Result<Vec<u8>>;
 
 fn read(file: &Path) -> Result<Vec<u8>> {
     fs::read(file).map_err(|error| Error::File(file.to_path_buf(), error))
@@ -90,55 +83,12 @@ impl Setup {
         if !self.licence {
             return Err(Error::Licence);
         }
-        let pin = Pin::of(arch);
-        let made = pin.files.iter().find(|(file, _)| file.path == RESOURCES);
-        let (made, hash) = made.expect("pin/files.txt has the merged file");
-        // The right one may be there from an earlier stage, beside the parts
-        // it was made of. If it has to be made, what makes it is looked for
-        // before anything is downloaded.
-        let there = merged_before(folder, &pin);
-        let makepri = match (&there, &self.resources) {
-            (None, None) => Some(resources::makepri()?),
-            _ => None,
-        };
-        let from = RefCell::new(PathBuf::from("this folder"));
-        let merge = |parts: &[(&str, &[u8])]| match (&self.resources, &makepri) {
-            (Some(file), _) => {
-                from.replace(file.clone());
-                read(file)
-            }
-            (None, Some(tool)) => {
-                from.replace(tool.clone());
-                let folder = std::path::absolute(folder)
-                    .map_err(|error| Error::File(folder.to_path_buf(), error))?;
-                resources::merge(tool, parts, folder.parent().unwrap_or(&folder))
-            }
-            (None, None) => Ok(there.clone().expect("or there is a tool")),
-        };
-        self.stage_pin(
-            folder,
-            &pin,
-            &Source::nuget(self.cache.clone())?,
-            &|parts| {
-                let merged = merge(parts)?;
-                let found = sha256_of(&merged);
-                if found != *hash || merged.len() as u64 != made.size {
-                    let from = from.borrow().clone();
-                    return Err(Error::Resources(from, merged.len(), found));
-                }
-                Ok(merged)
-            },
-        )
+        let source = Source::nuget(self.cache.clone())?;
+        self.stage_pin(folder, &Pin::of(arch), &source)
     }
 
-    fn stage_pin(
-        &self,
-        folder: &Path,
-        pin: &Pin,
-        source: &Source,
-        merge: Merge<'_>,
-    ) -> Result<(Staged, String)> {
-        let runtime = self.runtime(pin, source, merge)?;
+    fn stage_pin(&self, folder: &Path, pin: &Pin, source: &Source) -> Result<(Staged, String)> {
+        let runtime = self.runtime(pin, source)?;
         let program = self.program.as_deref();
         let (manifest, program) = match program {
             None => (self.merged_manifest(&runtime.servers, pin.arch)?, None),
@@ -147,7 +97,13 @@ impl Setup {
                 (manifest, Some(program))
             }
         };
-        let files: Vec<_> = runtime.files.iter().map(|(p, b)| (*p, &b[..])).collect();
+        let mut files: Vec<_> = runtime.files.iter().map(|(p, b)| (*p, &b[..])).collect();
+        let for_host;
+        if self.host {
+            for_host = manifest::merge(None, &runtime.servers, pin.arch)
+                .map_err(|why| Error::Manifest(MANIFEST.into(), why))?;
+            files.push((MANIFEST, for_host.as_bytes()));
+        }
         let write = |to: &Path| {
             let program = program.as_ref().expect("one that is written");
             embed(&program.bytes, to, &manifest, program.language)
@@ -193,7 +149,7 @@ impl Setup {
         }
     }
 
-    fn runtime(&self, pin: &Pin, source: &Source, merge: Merge<'_>) -> Result<Runtime> {
+    fn runtime(&self, pin: &Pin, source: &Source) -> Result<Runtime> {
         if let Languages::Only(wanted) = &self.languages {
             let known = pin.languages();
             let unknown = |w: &&String| !known.iter().any(|k| k.eq_ignore_ascii_case(w));
@@ -212,14 +168,6 @@ impl Setup {
             runtime.files.extend(files);
             runtime.servers.extend(servers);
         }
-        let parts: Vec<_> = runtime
-            .files
-            .iter()
-            .filter(|(path, _)| path.ends_with(".pri"))
-            .map(|(path, bytes)| (*path, &bytes[..]))
-            .collect();
-        let merged = merge(&parts)?;
-        runtime.files.push((RESOURCES, merged));
         Ok(runtime)
     }
 
@@ -240,13 +188,20 @@ impl Setup {
             Ok((file.path, checked(&from, Some(file.size), hash)?))
         });
         let files = files.collect::<Result<_>>()?;
-        let servers = match package.classes {
+        let servers = match package.classes(pin.arch) {
             None => Vec::new(),
             Some(hash) => {
-                let from = folder.join(CLASSES);
+                let from = folder.join(runtime_folder(package.name, pin.arch));
+                let from = from.join(CLASSES);
                 let text = checked(&from, None, hash)?;
-                manifest::servers(&String::from_utf8_lossy(&text))
-                    .map_err(|why| Error::Manifest(from, why))?
+                let mut servers = manifest::servers(&String::from_utf8_lossy(&text))
+                    .map_err(|why| Error::Manifest(from, why))?;
+                // It has all of the SDK's: machine learning, widgets.
+                servers.retain(|s| {
+                    let mut files = pin.files.iter();
+                    files.any(|(f, _)| f.path.eq_ignore_ascii_case(&s.file))
+                });
+                servers
             }
         };
         Ok((files, servers))
@@ -301,18 +256,6 @@ impl Setup {
         };
         Ok((manifest, prepared))
     }
-}
-
-/// The merged file of an earlier stage, if it and its parts are this pin's.
-fn merged_before(folder: &Path, pin: &Pin) -> Option<Vec<u8>> {
-    let mut merged = None;
-    for (file, hash) in pin.files.iter().filter(|(f, _)| f.path.ends_with(".pri")) {
-        let bytes = checked(&folder.join(file.path), Some(file.size), hash).ok()?;
-        if file.path == RESOURCES {
-            merged = Some(bytes);
-        }
-    }
-    merged
 }
 
 /// A program that a stage takes along.
@@ -405,12 +348,15 @@ fn embed(program: &[u8], to: &Path, manifest: &str, language: u16) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fetch::sha256_of;
     use crate::pin::LIST;
     use crate::scratch::Scratch;
 
     const FRAGMENT: &str = "<Fragment xmlns='http://schemas.microsoft.com/appx/manifest/foundation\
         /windows10'><InProcessServer><Path>a.dll</Path><ActivatableClass \
-        ActivatableClassId='A.One' ThreadingModel='both'/></InProcessServer></Fragment>";
+        ActivatableClassId='A.One' ThreadingModel='both'/></InProcessServer><InProcessServer>\
+        <Path>other.dll</Path><ActivatableClass ActivatableClassId='B.Two' \
+        ThreadingModel='both'/></InProcessServer></Fragment>";
 
     /// A pin of a small package, whose files are in the cache.
     fn small(root: &Path) -> (Pin, Source) {
@@ -428,7 +374,7 @@ mod tests {
             };
             files.push((file, hash));
         }
-        fs::write(folder.join(CLASSES), FRAGMENT).unwrap();
+        fs::write(runtime.join(CLASSES), FRAGMENT).unwrap();
         let pin = Pin {
             name: "small".into(),
             arch: Arch::X64,
@@ -436,16 +382,11 @@ mod tests {
                 name: "Some.Package",
                 version: "1.0",
                 sha512: "",
-                classes: Some(sha256_of(FRAGMENT.as_bytes()).leak()),
+                classes: Some([sha256_of(FRAGMENT.as_bytes()).leak(), ""]),
             }],
             files,
         };
         (pin, Source::nowhere(root.join("cache")))
-    }
-
-    fn joined(parts: &[(&str, &[u8])]) -> Result<Vec<u8>> {
-        let names: Vec<_> = parts.iter().map(|(name, _)| *name).collect();
-        Ok(names.join("+").into_bytes())
     }
 
     fn list(folder: &Path) -> String {
@@ -458,26 +399,45 @@ mod tests {
         let (pin, source) = small(&root);
         let to = root.join("app");
         let all = Setup::new();
-        let (staged, manifest) = all.stage_pin(&to, &pin, &source, &joined).unwrap();
-        assert_eq!(fs::read(to.join(RESOURCES)).unwrap(), b"a.pri+b.pri");
-        assert_eq!(staged.paths.len(), 7);
+        let (staged, manifest) = all.stage_pin(&to, &pin, &source).unwrap();
+        assert_eq!(staged.paths.len(), 6);
         let bytes = staged
             .paths
             .iter()
             .map(|p| fs::read(to.join(p)).unwrap().len());
         assert_eq!(bytes.sum::<usize>() as u64, staged.bytes);
         assert!(manifest.contains("\"A.One\""));
+        // Of a DLL that is not staged.
+        assert!(!manifest.contains("B.Two"));
         // Fewer languages, English always.
         let none = Setup::new().languages(Languages::Only(Vec::new()));
-        none.stage_pin(&to, &pin, &source, &joined).unwrap();
+        none.stage_pin(&to, &pin, &source).unwrap();
         assert_eq!(
             list(&to),
             "# Put here by aluminium-winui-setup: small\n\
-             a.dll\na.pri\nb.pri\nen-us/a.mui\nresources.pri\nwinui-files.txt\n"
+             a.dll\na.pri\nb.pri\nen-us/a.mui\nwinui-files.txt\n"
         );
         let german = Setup::new().languages(Languages::Only(vec!["DE-de".into()]));
-        german.stage_pin(&to, &pin, &source, &joined).unwrap();
+        german.stage_pin(&to, &pin, &source).unwrap();
         assert!(to.join("de-DE/a.mui").exists());
+    }
+
+    /// For a program whose manifest is not ours the folder has one.
+    #[test]
+    fn a_stage_for_a_host_has_a_manifest_and_one_without_takes_it_away() {
+        let root = Scratch::new();
+        let (pin, source) = small(&root);
+        let to = root.join("app");
+        let (staged, _) = Setup::new()
+            .for_host()
+            .stage_pin(&to, &pin, &source)
+            .unwrap();
+        assert!(staged.paths.iter().any(|p| p == MANIFEST));
+        assert!(list(&to).lines().any(|l| l == MANIFEST));
+        let manifest = fs::read_to_string(to.join(MANIFEST)).unwrap();
+        assert!(manifest.contains("\"A.One\""));
+        Setup::new().stage_pin(&to, &pin, &source).unwrap();
+        assert!(!to.join(MANIFEST).exists());
     }
 
     /// With the error the folder stays as it was, whatever the error is.
@@ -486,27 +446,23 @@ mod tests {
         let root = Scratch::new();
         let (pin, source) = small(&root);
         let to = root.join("app");
-        Setup::new().stage_pin(&to, &pin, &source, &joined).unwrap();
+        Setup::new().stage_pin(&to, &pin, &source).unwrap();
         fs::write(to.join("a.dll"), "of an earlier version").unwrap();
         let unknown = Setup::new().languages(Languages::Only(vec!["xx".into()]));
-        let error = unknown.stage_pin(&to, &pin, &source, &joined);
+        let error = unknown.stage_pin(&to, &pin, &source);
         assert!(matches!(error, Err(Error::Language(..))));
         let broken = root.join("app.manifest");
         fs::write(&broken, "<assembly>").unwrap();
-        let error = Setup::new()
-            .manifest(broken)
-            .stage_pin(&to, &pin, &source, &joined);
+        let error = Setup::new().manifest(broken).stage_pin(&to, &pin, &source);
         assert!(matches!(error, Err(Error::Manifest(..))));
-        let error = Setup::new().stage_pin(&to, &pin, &source, &|_| Err(Error::NoCache));
-        assert!(matches!(error, Err(Error::NoCache)));
         // A file of the cache is wrong, and there is no network.
         let cached = root.join("cache/Some.Package.1.0");
-        fs::write(cached.join(CLASSES), "<Fragment/>").unwrap();
-        let error = Setup::new().stage_pin(&to, &pin, &source, &joined);
+        fs::write(cached.join("win-x64").join(CLASSES), "<Fragment/>").unwrap();
+        let error = Setup::new().stage_pin(&to, &pin, &source);
         assert!(matches!(error, Err(Error::Download { .. })));
         let now = fs::read_to_string(to.join("a.dll")).unwrap();
         assert_eq!(now, "of an earlier version");
-        assert_eq!(list(&to).lines().count(), 8);
+        assert_eq!(list(&to).lines().count(), 7);
     }
 
     /// Another pin's files are said to be replaced, by both names.
@@ -515,37 +471,13 @@ mod tests {
         let root = Scratch::new();
         let (mut pin, source) = small(&root);
         let to = root.join("app");
-        let stage = |pin: &Pin| Setup::new().stage_pin(&to, pin, &source, &joined);
+        let stage = |pin: &Pin| Setup::new().stage_pin(&to, pin, &source);
         assert_eq!(stage(&pin).unwrap().0.notes, [""; 0]);
         pin.name = "other".into();
         let notes = stage(&pin).unwrap().0.notes;
         assert_eq!(notes.len(), 1);
         assert!(notes[0].contains("of small,") && notes[0].contains("of other."));
         assert_eq!(stage(&pin).unwrap().0.notes, [""; 0]);
-    }
-
-    /// A part that changed: the merged file made of the old one, right or
-    /// not by its own hash, is not taken again.
-    #[test]
-    fn a_merged_file_counts_only_beside_its_parts() {
-        let root = Scratch::new();
-        let (mut pin, source) = small(&root);
-        let to = root.join("app");
-        let merged = "a.pri+b.pri";
-        pin.files.push((
-            File {
-                package: "-",
-                size: merged.len() as u64,
-                path: RESOURCES,
-            },
-            sha256_of(merged.as_bytes()).leak(),
-        ));
-        assert_eq!(merged_before(&to, &pin), None);
-        Setup::new().stage_pin(&to, &pin, &source, &joined).unwrap();
-        assert_eq!(merged_before(&to, &pin).unwrap(), merged.as_bytes());
-        let part = pin.files.iter().position(|(f, _)| f.path == "a.pri");
-        pin.files[part.unwrap()].1 = sha256_of(b"new").leak();
-        assert_eq!(merged_before(&to, &pin), None);
     }
 
     #[test]

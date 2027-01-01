@@ -16,16 +16,18 @@
     <winrtv1:activatableClass name="Microsoft.Windows.Globalization.ApplicationLanguages" threadingModel="both"/>
   </asmv3:file>
   <asmv3:file name="Microsoft.WindowsAppRuntime.dll">
+    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.Background.BackgroundTaskBuilder" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Security.Authentication.OAuth.OAuth2Manager" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Security.Authentication.OAuth.AuthRequestParams" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Security.Authentication.OAuth.ClientAuthentication" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Security.Authentication.OAuth.OAuth2Manager" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Security.Authentication.OAuth.TokenRequestParams" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.Background.BackgroundTaskBuilder" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.DynamicDependency.AddPackageDependencyOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.DynamicDependency.CreatePackageDependencyOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.DynamicDependency.PackageDependency" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.DynamicDependency.PackageDependencyContext" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.DynamicDependency.PackageDependencyRank" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.Package" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.PackageGraph" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.WindowsAppRuntime.DeploymentManager" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.WindowsAppRuntime.DeploymentResult" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.WindowsAppRuntime.DeploymentInitializeOptions" threadingModel="both"/>
@@ -43,6 +45,9 @@
     <winrtv1:activatableClass name="Microsoft.Windows.AppNotifications.Builder.AppNotificationButton" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.AppNotifications.Builder.AppNotificationProgressBar" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.AppNotifications.Builder.AppNotificationComboBox" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.WindowsAppRuntime.RuntimeCompatibilityOptions" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.BadgeNotifications.BadgeNotificationManager" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.Foundation.DecimalHelper" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.AddPackageOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.EnsureReadyOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.PackageDeploymentManager" threadingModel="both"/>
@@ -57,6 +62,7 @@
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.RegisterPackageOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.RemovePackageOptions" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Management.Deployment.StagePackageOptions" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.Media.Capture.CameraCaptureUI" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.PushNotifications.PushNotificationChannel" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.PushNotifications.PushNotificationCreateChannelResult" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.PushNotifications.PushNotificationActivationInfo" threadingModel="both"/>
@@ -66,15 +72,11 @@
     <winrtv1:activatableClass name="Microsoft.Windows.Security.AccessControl.SecurityDescriptorHelpers" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Storage.ApplicationData" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Storage.ApplicationDataContainer" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.System.EnvironmentManager" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.System.Power.PowerManager" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.Media.Capture.CameraCaptureUI" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.BadgeNotifications.BadgeNotificationManager" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.Foundation.DecimalHelper" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Storage.Pickers.FileOpenPicker" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Storage.Pickers.FileSavePicker" threadingModel="both"/>
     <winrtv1:activatableClass name="Microsoft.Windows.Storage.Pickers.FolderPicker" threadingModel="both"/>
-    <winrtv1:activatableClass name="Microsoft.Windows.ApplicationModel.WindowsAppRuntime.RuntimeCompatibilityOptions" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.System.EnvironmentManager" threadingModel="both"/>
+    <winrtv1:activatableClass name="Microsoft.Windows.System.Power.PowerManager" threadingModel="both"/>
   </asmv3:file>
   <asmv3:file name="CoreMessagingXP.dll">
     <winrtv1:activatableClass name="Microsoft.UI.Dispatching.DispatcherExitDeferral" threadingModel="both"/>

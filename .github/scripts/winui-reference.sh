@@ -15,7 +15,7 @@ arch=$1 programs=${3:-}
 mkdir -p "$2"
 own=$(cd "$2" && pwd)
 crate=$(cd "$(dirname "$0")/../../crates/aluminium-winui-setup" && pwd)
-version=$(awk '$1 == "Microsoft.WindowsAppSDK.WinUI" { print $2 }' "$crate/pin/packages.txt")
+version=$(awk '$1 == "Microsoft.WindowsAppSDK.Runtime" { print $2 }' "$crate/pin/packages.txt")
 test -n "$version"
 echo "Reference: Windows App SDK $version, $arch, unpackaged, self-contained, component WinUI"
 
