@@ -7,14 +7,9 @@
 //! - the rows, in a canvas that does not scroll: each is placed from the top of the
 //!   **view**. From the top of the text, a place in a log of a million lines would
 //!   be a number in which XAML has no single pixels any more;
-//! - WinUI's `ScrollViewer`, for the wheel, a finger, and the bars. What it scrolls
-//!   is empty, and has the size of the text.
+//! - WinUI's `ScrollViewer` (`roller.rs`), for the wheel, a finger, and the bars.
 //!
-//! **Where the view is** is what the lines know (`log_lines.rs`), and the
-//! `ScrollViewer` follows: after each change it is put to the place that the text has
-//! by then. What the user scrolls comes the other way, as the distance from where it
-//! was last: so it counts from the text that they see, also when lines are added
-//! or cut while they scroll.
+//! **Where the view is** is what the lines know (`log_lines.rs`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -34,6 +29,7 @@ use super::log_lines::Lines;
 use super::outline::Clicks;
 use super::pointer::limits;
 use super::ring::{Ring, Strokes};
+use super::roller::{Rolled, Roller};
 use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
@@ -45,14 +41,6 @@ use crate::xaml::Result;
 
 /// A text field's, at rest.
 const FACE: &str = r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" BorderBrush="{ThemeResource TextControlBorderBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"/>"#;
-
-/// What the pointer finds though nothing is there to see.
-const CLEAR: Color = Color {
-    a: 0,
-    r: 0,
-    g: 0,
-    b: 0,
-};
 
 /// Between the edge and the text: a text field's, and more where a bar may come over
 /// it.
@@ -68,15 +56,10 @@ const CORNER: f32 = 4.0;
 /// another one for each column that is scrolled sideways.
 const PART: f32 = 64.0;
 
-/// The places of the `ScrollViewer` are no more exact than this, in points.
-const NEAR: f64 = 1.0;
-
 pub struct LogView {
     panel: Panel,
     look: Rc<Look>,
-    scroll: ScrollViewer,
-    /// What is scrolled.
-    empty: Canvas,
+    scroll: Roller,
     /// The rows in view: what marks the selected text, the text, and the part of it
     /// that is selected.
     rows: Canvas,
@@ -91,16 +74,6 @@ pub struct LogView {
     lines: RefCell<Lines>,
     wrap: Cell<bool>,
     size: Cell<(f64, f64)>,
-    /// The size of what is scrolled.
-    whole: Cell<(f64, f64)>,
-    /// Where the `ScrollViewer` was when it was last looked at.
-    at: Cell<f64>,
-    /// Where it was sent, and did not go at once.
-    sent: Cell<Option<f64>>,
-    /// The end of its way, as it was when the user began to scroll.
-    end: Cell<f64>,
-    /// The user is scrolling.
-    is_moving: Cell<bool>,
     clicks: Cell<Clicks>,
     /// The pointer that selects, with a button down, and where it is.
     held: Cell<Option<(u32, Point)>>,
@@ -110,8 +83,6 @@ pub struct LogView {
     menu: OnceCell<FlyoutBase>,
     /// The app has a menu for it, which the content shows: its own does not come.
     has_menu: Cell<bool>,
-    /// We change the view now: what XAML says of it is nothing the user did.
-    is_busy: Cell<bool>,
     /// The text is another than assistive technology was told of.
     is_new: Cell<bool>,
     /// What is selected, as far as it was told.
@@ -132,8 +103,7 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         view: OnceCell::new(),
     });
     let panel = panel::make(look.clone())?;
-    let scroll = tell.control::<ScrollViewer>()?;
-    let empty = Canvas::new()?;
+    let scroll = Roller::new(&tell)?;
     let rows = Canvas::new()?;
     let marks = Marks::new("TextControlSelectionHighlightColor")?;
     let blocks = Blocks::new(None)?;
@@ -143,35 +113,20 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         parts.Append(&canvas.cast::<UIElement>()?)?;
     }
     let cut = RectangleGeometry::new()?;
-    let clear: Brush = SolidColorBrush::CreateInstanceWithColor(CLEAR)?.cast()?;
-    empty.cast::<IPanel>()?.SetBackground(&clear)?;
-    let place = empty.cast::<IFrameworkElement>()?;
-    place.SetHorizontalAlignment(HorizontalAlignment::Left)?;
-    place.SetVerticalAlignment(VerticalAlignment::Top)?;
-    // The panel has the focus and the name; this is a part of it.
-    let ui = scroll.cast::<IUIElement>()?;
-    ui.SetIsTabStop(false)?;
-    let object = scroll.cast::<DependencyObject>()?;
-    AutomationProperties::SetAccessibilityView(&object, AccessibilityView::Raw)?;
-    scroll
-        .cast::<IScrollViewer>()?
-        .SetVerticalScrollBarVisibility(ScrollBarVisibility::Auto)?;
-    scroll.cast::<IContentControl>()?.SetContent(&empty)?;
     let ui = rows.cast::<IUIElement>()?;
     ui.SetIsHitTestVisible(false)?;
     ui.SetClip(&cut)?;
-    cursor::set(&empty.cast()?, CursorKind::Text)?;
+    cursor::set(&scroll.empty.cast()?, CursorKind::Text)?;
     let timer = DispatcherTimer::new()?;
     timer.SetInterval(AGAIN)?;
     let parts = panel.cast::<IPanel>()?.Children()?;
     parts.Append(&XamlReader::Load(FACE)?.cast::<UIElement>()?)?;
     parts.Append(&rows.cast::<UIElement>()?)?;
-    parts.Append(&scroll.cast::<UIElement>()?)?;
+    parts.Append(&scroll.view.cast::<UIElement>()?)?;
     let kind = Rc::new(LogView {
         panel,
         look,
         scroll,
-        empty,
         rows,
         marks,
         blocks,
@@ -183,17 +138,11 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         lines: RefCell::default(),
         wrap: Cell::new(true),
         size: Cell::default(),
-        whole: Cell::default(),
-        at: Cell::default(),
-        sent: Cell::default(),
-        end: Cell::default(),
-        is_moving: Cell::default(),
         clicks: Cell::default(),
         held: Cell::default(),
         timer,
         menu: OnceCell::new(),
         has_menu: Cell::new(false),
-        is_busy: Cell::default(),
         is_new: Cell::default(),
         told: Cell::default(),
     });
@@ -237,7 +186,7 @@ impl Control for LogView {
                 }
                 self.show_menu()?;
                 self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
-                self.scroll.cast::<IControl>()?.SetIsEnabled(on)?;
+                self.scroll.view.cast::<IControl>()?.SetIsEnabled(on)?;
                 // As XAML's own text is when nothing can be done with it.
                 let canvas = self.rows.cast::<IUIElement>()?;
                 canvas.SetOpacity(if on { 1.0 } else { 0.4 })?;
@@ -299,13 +248,12 @@ impl Control for LogView {
 
 impl LogView {
     fn listen(self: &Rc<Self>) -> Result<Vec<windows_core::EventRevoker>> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let scroll = self.scroll.view.cast::<IScrollViewer>()?;
         let me = Rc::downgrade(self);
         let scrolled =
             scroll.ViewChanged(handler!(move |args: ScrollViewerViewChangedEventArgs| {
-                let moving = args.IsIntermediate().unwrap_or(false);
                 if let Some(me) = me.upgrade() {
-                    me.is_moving.set(moving);
+                    me.scroll.saw(args);
                 }
                 on(&me, |me| {
                     me.hear()?;
@@ -314,7 +262,7 @@ impl LogView {
             }))?;
         // Before it is there and has a size, nobody can scroll it.
         let me = Rc::downgrade(self);
-        let frame = self.scroll.cast::<IFrameworkElement>()?;
+        let frame = self.scroll.view.cast::<IFrameworkElement>()?;
         let sized = frame.SizeChanged(handler!(move || on(&me, Self::show)))?;
         let ui = self.panel.cast::<IUIElement>()?;
         let me = Rc::downgrade(self);
@@ -324,7 +272,7 @@ impl LogView {
                 false => Ok(()),
             });
         }))?;
-        let ui = self.empty.cast::<IUIElement>()?;
+        let ui = self.scroll.empty.cast::<IUIElement>()?;
         macro_rules! pointer {
             ($event:ident, $method:ident) => {{
                 let me = Rc::downgrade(self);
@@ -350,7 +298,7 @@ impl LogView {
 
     /// The bar for the end of long lines, if they are not wrapped.
     fn show_bars(&self) -> Result<()> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let scroll = self.scroll.view.cast::<IScrollViewer>()?;
         let (bar, mode) = match self.wrap.get() {
             true => (ScrollBarVisibility::Disabled, ScrollMode::Disabled),
             false => (ScrollBarVisibility::Auto, ScrollMode::Auto),
@@ -373,37 +321,17 @@ impl LogView {
 
     /// What the user has scrolled since the last look.
     fn hear(&self) -> Result<()> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
-        let (now, was) = (scroll.VerticalOffset()?, self.at.get());
-        if self.sent.get().is_some_and(|to| (to - now).abs() <= NEAR) {
-            self.sent.set(None);
-            self.at.set(now);
+        let Some(rolled) = self.scroll.hear()? else {
             return Ok(());
-        }
-        if (now - was).abs() < 0.1 {
-            return Ok(());
-        }
-        self.at.set(now);
-        let end = scroll.ScrollableHeight()?;
-        // Lines that came while they were on the way down do not keep them from the
-        // end, as long as it is near.
-        let was_end = self.end.get() - NEAR;
-        let at_end =
-            now >= end - NEAR || (now >= was_end && end - now <= scroll.ViewportHeight()?);
-        if !self.is_moving.get() {
-            self.end.set(end);
-        }
+        };
         let font = self.font()?;
         let mut lines = self.lines.borrow_mut();
-        // Its ends are those of the text, also if it is not where the text is.
-        if now <= NEAR && now < was {
-            lines.scroll_to(0.0);
-        } else if at_end && now > was {
-            lines.scroll_to(f64::MAX);
-        } else {
-            lines.scroll_by((now - was) / font.height, |cluster| {
-                columns_of(&font, cluster)
-            });
+        match rolled {
+            Rolled::Start => lines.scroll_to(0.0),
+            Rolled::End => lines.scroll_to(f64::MAX),
+            Rolled::By(points) => {
+                lines.scroll_by(points / font.height, |cluster| columns_of(&font, cluster))
+            }
         }
         Ok(())
     }
@@ -437,13 +365,11 @@ impl LogView {
             }
             let high = lines.rows() as f64 * font.height + TOP + under;
             let whole = ((wide + LEFT + BAR).max(width), high.max(height));
-            // The user has it in hand: what is heard next is how far they go from
-            // here, and the last of it brings the two together.
-            let stays = self.is_moving.get() && !lines.follows();
+            let stays = self.scroll.is_moving() && !lines.follows();
             let top = (!stays).then(|| lines.top() * font.height);
             (whole, top, under)
         };
-        self.scroll_to(whole, top)?;
+        self.scroll.put(whole, top)?;
         self.cut.cast::<IRectangleGeometry>()?.SetRect(Rect {
             x: 1.0,
             y: TOP as f32,
@@ -457,47 +383,14 @@ impl LogView {
         panel::tell_text(&self.panel.cast()?, self.is_new.take(), selected)
     }
 
-    /// Put the `ScrollViewer` where the text is.
-    fn scroll_to(&self, whole: (f64, f64), top: Option<f64>) -> Result<()> {
-        let resized = self.whole.replace(whole) != whole;
-        if !resized && top.is_none_or(|top| (top - self.at.get()).abs() <= NEAR) {
-            return Ok(());
-        }
-        if self.is_busy.replace(true) {
-            return Ok(());
-        }
-        let done = self.scroll_now(whole, top, resized);
-        self.is_busy.set(false);
-        done
-    }
-
-    fn scroll_now(&self, whole: (f64, f64), top: Option<f64>, resized: bool) -> Result<()> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
-        let ui = self.scroll.cast::<IUIElement>()?;
-        if resized {
-            let empty = self.empty.cast::<IFrameworkElement>()?;
-            empty.SetWidth(whole.0)?;
-            empty.SetHeight(whole.1)?;
-            ui.UpdateLayout()?;
-        }
-        let now = scroll.VerticalOffset()?;
-        if let Some(top) = top.filter(|top| (now - top).abs() > NEAR) {
-            scroll.ChangeViewWithOptionalAnimation(None, Some(top), None, true)?;
-            ui.UpdateLayout()?;
-        }
-        let now = scroll.VerticalOffset()?;
-        self.at.set(now);
-        if !self.is_moving.get() {
-            self.end.set(scroll.ScrollableHeight()?);
-        }
-        self.sent.set(top.filter(|top| (now - top).abs() > NEAR));
-        Ok(())
-    }
-
     fn draw(&self, font: &Font, width: f64) -> Result<()> {
         let left = match self.wrap.get() {
             true => 0.0,
-            false => self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?,
+            false => self
+                .scroll
+                .view
+                .cast::<IScrollViewer>()?
+                .HorizontalOffset()?,
         };
         let from = (((left - LEFT) / font.width) as f32 / PART)
             .floor()
@@ -562,7 +455,7 @@ impl LogView {
             }
             _ => {}
         }
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let scroll = self.scroll.view.cast::<IScrollViewer>()?;
         let font = self.font()?;
         let page = self.rows_of_page();
         let rows = match key {
@@ -593,7 +486,7 @@ impl LogView {
         let font = self.font()?;
         self.hear()?;
         // It ends what the wheel began.
-        self.is_moving.set(false);
+        self.scroll.take_over();
         {
             let mut lines = self.lines.borrow_mut();
             match rows.is_finite() {
@@ -610,11 +503,11 @@ impl LogView {
     }
 
     fn go_sideways(&self, to: f64) -> Result<()> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let scroll = self.scroll.view.cast::<IScrollViewer>()?;
         let to = to.clamp(0.0, scroll.ScrollableWidth()?);
         scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
         // Else the next step goes on from where this one did.
-        self.scroll.cast::<IUIElement>()?.UpdateLayout()
+        self.scroll.view.cast::<IUIElement>()?.UpdateLayout()
     }
 
     // --- the selection --------------------------------------------------------
@@ -638,7 +531,7 @@ impl LogView {
         {
             return Ok(());
         }
-        let ui = self.empty.cast::<IUIElement>()?;
+        let ui = self.scroll.empty.cast::<IUIElement>()?;
         // Nothing would tell of its end without the capture.
         if !ui.CapturePointer(&events.Pointer()?)? {
             return Ok(());
@@ -714,7 +607,7 @@ impl LogView {
     fn let_go(&self) -> Result<()> {
         self.held.set(None);
         let stopped = self.timer.Stop();
-        let released = (self.empty.cast::<IUIElement>()?).ReleasePointerCaptures();
+        let released = (self.scroll.empty.cast::<IUIElement>()?).ReleasePointerCaptures();
         self.lines.borrow_mut().release();
         self.show()?;
         stopped.and(released)
@@ -744,7 +637,11 @@ impl LogView {
             (self.lines.borrow_mut()).scroll_by(rows, |cluster| columns_of(&font, cluster));
         }
         if x != 0.0 && !self.wrap.get() {
-            let now = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+            let now = self
+                .scroll
+                .view
+                .cast::<IScrollViewer>()?
+                .HorizontalOffset()?;
             self.go_sideways(now + speed(x, font.width) * font.width)?;
         }
         self.show()?;
@@ -763,7 +660,11 @@ impl LogView {
 
     fn hit(&self, at: Point) -> Result<Hit> {
         let font = self.font()?;
-        let left = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+        let left = self
+            .scroll
+            .view
+            .cast::<IScrollViewer>()?
+            .HorizontalOffset()?;
         let column = (f64::from(at.x) - LEFT + left) / font.width;
         let down = (f64::from(at.y) - TOP) / font.height;
         let lines = self.lines.borrow();
@@ -774,7 +675,7 @@ impl LogView {
 
     fn extend(&self, step: Step) -> Result<()> {
         self.hear()?;
-        self.is_moving.set(false);
+        self.scroll.take_over();
         self.lines.borrow_mut().extend(step);
         self.show()?;
         let column = self.lines.borrow().head_column();
@@ -788,7 +689,10 @@ impl LogView {
         }
         let font = self.font()?;
         let (now, x) = (
-            self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?,
+            self.scroll
+                .view
+                .cast::<IScrollViewer>()?
+                .HorizontalOffset()?,
             f64::from(column) * font.width,
         );
         let room = self.size.get().0 - LEFT - BAR;
@@ -873,7 +777,11 @@ impl Reads for LogView {
 
     fn places(&self, ends: Ends) -> Result<Vec<Rect>> {
         let (font, (width, height)) = (self.font()?, self.size.get());
-        let left = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+        let left = self
+            .scroll
+            .view
+            .cast::<IScrollViewer>()?
+            .HorizontalOffset()?;
         let lines = self.lines.borrow();
         let bottom = (TOP + lines.page() * font.height).min(height);
         let place = |(row, columns): (f64, std::ops::Range<f32>)| {
@@ -898,7 +806,7 @@ impl Reads for LogView {
 
     fn bring(&self, (from, to): Ends, to_top: bool) -> Result<()> {
         self.hear()?;
-        self.is_moving.set(false);
+        self.scroll.take_over();
         let point = if to_top { from } else { to };
         let column = self.lines.borrow_mut().show(point, to_top);
         self.show()?;
@@ -906,7 +814,7 @@ impl Reads for LogView {
     }
 
     fn ways(&self) -> Result<[Way; 2]> {
-        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let scroll = self.scroll.view.cast::<IScrollViewer>()?;
         let across = Way {
             at: scroll.HorizontalOffset()?,
             end: match self.wrap.get() {
@@ -935,7 +843,7 @@ impl Reads for LogView {
             }
             Go::To(part) => {
                 self.hear()?;
-                self.is_moving.set(false);
+                self.scroll.take_over();
                 {
                     let mut lines = self.lines.borrow_mut();
                     let top = lines.most() * part;
@@ -997,7 +905,7 @@ fn columns_of(font: &Font, cluster: &str) -> f32 {
 /// Do `act` for a handler, unless the view is being changed just now. Refused, the
 /// next change shows it.
 fn on(me: &Weak<LogView>, act: impl FnOnce(&LogView) -> Result<()>) {
-    if let Some(me) = me.upgrade().filter(|me| !me.is_busy.get()) {
+    if let Some(me) = me.upgrade().filter(|me| !me.scroll.is_busy()) {
         let _ = act(&me);
     }
 }
