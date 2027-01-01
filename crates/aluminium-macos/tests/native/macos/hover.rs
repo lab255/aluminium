@@ -119,7 +119,6 @@ fn a_tracking_area_is_only_its_rectangle() {
         let [outer, inner] = ["outer", "inner"].map(|id| ids.find_by_test_id(id).unwrap());
         let mut driver = driver(app(told.clone(), covered));
         let window = make_key(&mut driver, WINDOW);
-        told.borrow_mut().clear();
         let [outer, inner] = [outer, inner].map(|id| driver.view(id).unwrap());
         let size = inner.bounds().size;
         let middle = NSPoint::new(size.width / 2.0, size.height / 2.0);
@@ -129,13 +128,17 @@ fn a_tracking_area_is_only_its_rectangle() {
             crossing_event(kind, at, number)
         };
         let hovers = |on: [(&'static str, bool); 2]| if covered { vec![] } else { on.to_vec() };
+        // The real pointer may be over the window, and AppKit have said so.
+        let exited = crossing(NSEventType::MouseExited);
+        inner.mouseExited(&exited);
+        outer.mouseExited(&exited);
+        told.borrow_mut().clear();
         let entered = crossing(NSEventType::MouseEntered);
         inner.mouseEntered(&entered);
         outer.mouseEntered(&entered);
         let both = hovers([("outer", true), ("inner", true)]);
         assert_eq!(told.take(), both, "covered: {covered}");
         // Another window came over the pointer, which is where it was.
-        let exited = crossing(NSEventType::MouseExited);
         inner.mouseExited(&exited);
         outer.mouseExited(&exited);
         let neither = hovers([("inner", false), ("outer", false)]);
@@ -176,6 +179,9 @@ fn an_enter_may_say_where_the_pointer_was() {
     let late = NSPoint::new(390.0, 10.0);
     let entered = crossing_event(NSEventType::MouseEntered, late, window.windowNumber());
     driver.put_pointer(WINDOW, 300.0, 200.0).unwrap();
+    // The real pointer may be over the window, and AppKit have said so.
+    let exited = crossing_event(NSEventType::MouseExited, late, window.windowNumber());
+    view.mouseExited(&exited);
     told.borrow_mut().clear();
     view.mouseEntered(&entered);
     assert_eq!(told.take(), [], "the pointer is not there either");
