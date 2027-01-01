@@ -408,6 +408,7 @@ impl Shared {
             | Event::RowSelectionChanged { id, .. }
             | Event::RowSelectIntent { id, .. }
             | Event::RowsActivated { id, .. }
+            | Event::RowPressed { id, .. }
             | Event::RowMenuRequested { id, .. }
             | Event::SortRequested { id, .. } => *id,
             _ => return false,

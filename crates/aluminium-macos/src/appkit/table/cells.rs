@@ -14,10 +14,10 @@ use aluminium_core::Figures;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, DefinedClass, MainThreadMarker};
+use objc2::{msg_send, DefinedClass};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearanceCustomization, NSColor, NSColorSpace, NSFont, NSLineBreakMode,
-    NSTextAlignment, NSTextField,
+    NSAccessibility, NSAccessibilityStaticTextRole, NSAppearanceCustomization, NSColor,
+    NSColorSpace, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField,
 };
 use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
@@ -127,12 +127,15 @@ pub(in super::super) struct CellLayout {
     drawn_icon: Option<IconKey>,
 }
 
-/// A label for a cell: AppKit's, as the composed list's `Label`s are.
-pub(super) fn label(mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    field.setAccessibilityElement(true);
-    field
+/// `label` as the text of a cell: AppKit's, as the composed list's `Label`s are.
+pub(super) fn set_up_label(label: &NSTextField) {
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    // An element itself, and not through its cell: a client then asks the
+    // view which actions it has. AppKit forgets the role of a text field that
+    // is told so (`AXUnknown`), so that is said too.
+    label.setAccessibilityElement(true);
+    // SAFETY: an AppKit constant.
+    label.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
 }
 
 fn break_mode(truncation: Truncation, lines: u8) -> NSLineBreakMode {
