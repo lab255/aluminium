@@ -50,6 +50,10 @@ pub struct NumberInput {
     before: RefCell<[String; 2]>,
     /// The core wrote during it, and that does not show yet.
     held: Cell<bool>,
+    /// The app gave it a menu, which goes before the field's own.
+    has_menu: Cell<bool>,
+    /// The field's own, while the app's is there.
+    own_menu: RefCell<Option<FlyoutBase>>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
@@ -87,6 +91,8 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         before: RefCell::default(),
         held: Cell::new(false),
         queued: Cell::new(0),
+        has_menu: Cell::new(false),
+        own_menu: RefCell::default(),
     });
     let _ = me.set(Rc::downgrade(&kind));
     let number = kind.control.cast::<INumberBox>()?;
@@ -129,6 +135,11 @@ impl Control for NumberInput {
             }
             Prop::FontSize(size) => {
                 (self.control.cast::<IControl>()?).SetFontSize(size.into())?;
+                return Ok(None);
+            }
+            Prop::ContextMenu(on) => {
+                self.has_menu.set(on);
+                self.show_menu()?;
                 return Ok(None);
             }
             // WinUI has one size, and the docs say so.
@@ -247,6 +258,23 @@ impl NumberInput {
         Ok(vec![changed, loaded, key, steps])
     }
 
+    /// The field's own menu, or none if the app has one for it.
+    fn show_menu(&self) -> Result<()> {
+        let Some(field) = self.field.get() else {
+            return Ok(());
+        };
+        let field = field.cast::<IUIElement>()?;
+        if self.has_menu.get() {
+            // `Err`: it has none, or has given it away already.
+            if let Ok(own) = field.ContextFlyout() {
+                self.own_menu.replace(Some(own));
+            }
+            return field.SetContextFlyout(None::<&FlyoutBase>);
+        }
+        let own = self.own_menu.take();
+        own.map_or(Ok(()), |own| field.SetContextFlyout(&own))
+    }
+
     /// The parts have come.
     fn come(self: &Rc<Self>) -> Result<()> {
         let (mut fields, mut buttons) = (Vec::new(), Vec::new());
@@ -340,6 +368,7 @@ impl NumberInput {
         events.extend([left, started, ended, selecting]);
         self.events.replace(events);
         let _ = self.field.set(field);
+        self.show_menu()?;
         self.show()
     }
 

@@ -270,7 +270,7 @@ fn is_in(content: &WinUiContent, widget: &Widget, (x, y): (f32, f32)) -> bool {
 }
 
 /// The topmost widget at `(x, y)` in `parent` that `takes` what is asked.
-fn topmost(
+pub(super) fn topmost(
     content: &WinUiContent,
     parent: NativeParent,
     (x, y): (f32, f32),

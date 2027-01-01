@@ -1187,7 +1187,8 @@ pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         }
         Prop::ContextMenu(on) => {
             // Text inputs keep the EDIT's own editing menu (it handles
-            // WM_CONTEXTMENU itself), as the contract asks.
+            // WM_CONTEXTMENU itself), as the contract asks; a number
+            // field's is passed over (`subclass.rs`).
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 w.context_menu = on;
             }

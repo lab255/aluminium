@@ -206,7 +206,6 @@ that names it ("not supported yet: …"), it does not run without:
 
 - `TextArea`;
 - web views, log views, tables and cell grids;
-- context menus on widgets;
 - fonts of the app's own and fixed-width figures in a `Text`.
 
 **What is different, and stays so for now:**

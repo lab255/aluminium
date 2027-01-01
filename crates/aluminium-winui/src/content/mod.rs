@@ -20,8 +20,10 @@
 //!
 //! [`start`]: WinUiContent::start
 
+mod asks;
 mod colors;
 mod drawn;
+mod menu_keys;
 mod pointer;
 mod ring;
 mod widgets;
@@ -34,8 +36,8 @@ use std::rc::{Rc, Weak};
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, MSG, SC_CLOSE, SC_KEYMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
+    MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+    WM_UPDATEUISTATE,
 };
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
@@ -49,6 +51,7 @@ use aluminium_windows::line::{
     Shell, Strips, Turn,
 };
 
+use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
 use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
@@ -98,6 +101,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     c.surface_opacity = true;
     c.shapes = true;
     c.shape_gradients = true;
+    c.context_menus = true;
     c
 }
 
@@ -125,6 +129,7 @@ struct WinUiContent {
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
+    menu_keys: MenuKeys,
     /// The window of a surface whose key was told, until the app's answer to it
     /// is looked at.
     asked: Cell<Option<WindowId>>,
@@ -201,6 +206,7 @@ impl WinUiContent {
             batch: Default::default(),
             ring: Default::default(),
             by_key: Cell::new(false),
+            menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
             asked: Cell::new(None),
             shell,
@@ -351,6 +357,7 @@ impl Content for WinUiContent {
     }
 
     fn active(&self, id: WindowId, active: bool) {
+        self.menu_keys.pressed();
         let Some(window) = self.window(id).filter(|_| !active) else {
             return;
         };
@@ -471,7 +478,11 @@ impl Content for WinUiContent {
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
-            Event::KeyDown { id, .. } | Event::AccessibilityAdjusted { id, .. } if late(*id) => {
+            Event::KeyDown { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::ContextMenuRequested { id, .. }
+                if late(*id) =>
+            {
                 return None;
             }
             Event::KeyDown { id, .. } => {
@@ -533,8 +544,19 @@ impl Content for WinUiContent {
         ) {
             self.by_key.set(false);
             self.by_own_key.set(false);
+            self.menu_keys.pressed();
         }
+        let alt_alone = self.menu_keys.see(msg, key);
         let (Some(window), Some((key, modifiers))) = (window, key) else {
+            if let Some(window) = window.filter(|_| alt_alone) {
+                // In an open drop-down it is that one's, and elsewhere it is
+                // the window's anyway.
+                if matches!(self.focus_in(window), Inside::Widget(_)) {
+                    if let Some(window) = self.window(window) {
+                        menu_keys::menu_bar(window.hwnd);
+                    }
+                }
+            }
             return match pre_translate(msg) {
                 true => Offered::Used,
                 false => Offered::Pass { walk: false },
@@ -605,21 +627,7 @@ impl Content for WinUiContent {
             }
             return;
         }
-        // What Windows does with a key and Alt: the menus, and the window's
-        // own commands.
-        let alt = modifiers == Modifiers::ALT;
-        let (command, of) = match key {
-            Key::F(4) if alt => (SC_CLOSE, 0),
-            Key::F(10) if modifiers.is_empty() => (SC_KEYMENU, 0),
-            Key::Space if alt => (SC_KEYMENU, 0x20),
-            Key::Character(c) if alt => (SC_KEYMENU, c as isize),
-            _ => return,
-        };
-        // SAFETY: a live window of this thread; the command is its own.
-        unsafe {
-            let (what, of) = (WPARAM(command as usize), LPARAM(of));
-            let _ = PostMessageW(Some(window.hwnd), WM_SYSCOMMAND, what, of);
-        }
+        menu_keys::command(window.hwnd, key, modifiers);
     }
 
     fn key_target(

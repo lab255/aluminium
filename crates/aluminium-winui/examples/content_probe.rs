@@ -155,9 +155,13 @@ mod probe {
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
             "menu-outside" => menu_cases::outside(),
+            "menu-asked" => menu_cases::asked_in_content(),
+            "menu-asked-plain" => menu_cases::asked_plain(),
+            "menu-keys" => menu_cases::keys(),
+            "menu-keys-plain" => menu_cases::keys_plain(),
             "menu-outside-plain" => menu_cases::outside_plain(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree|menu-outside|menu-outside-plain")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree|menu-outside|menu-outside-plain|menu-asked|menu-asked-plain|menu-keys|menu-keys-plain")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);
