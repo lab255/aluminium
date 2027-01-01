@@ -322,7 +322,9 @@ fn callers_context() -> Option<HANDLE> {
     if handle.is_invalid() || handle.0.is_null() {
         return None;
     }
-    if finds_comctl32() {
+    // `ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION`. The context itself has to
+    // name it: behind all others Windows has one of its own, with version 5.
+    if context_with(2, w!("comctl32.dll")) == Some(handle) {
         return Some(handle);
     }
     // SAFETY: the reference of above.
@@ -330,16 +332,10 @@ fn callers_context() -> Option<HANDLE> {
     None
 }
 
-/// Whether the contexts in force send `comctl32.dll` to a side-by-side one.
-fn finds_comctl32() -> bool {
-    /// `ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION` (WinNT.h).
-    const DLLS: u32 = 2;
-    context_finds(DLLS, w!("comctl32.dll"))
-}
-
-/// Whether the topmost activation context of this thread, or the program's,
-/// has `name` in a section (`ACTIVATION_CONTEXT_SECTION_*`, WinNT.h).
-pub(super) fn context_finds(section: u32, name: PCWSTR) -> bool {
+/// The activation context that has `name` in a section
+/// (`ACTIVATION_CONTEXT_SECTION_*`, WinNT.h): this thread's topmost, or else
+/// the null handle for the program's or Windows' own. `None` if none has it.
+pub(super) fn context_with(section: u32, name: PCWSTR) -> Option<HANDLE> {
     #[link(name = "kernel32")]
     extern "system" {
         fn FindActCtxSectionStringW(
@@ -350,14 +346,26 @@ pub(super) fn context_finds(section: u32, name: PCWSTR) -> bool {
             found: *mut usize,
         ) -> i32;
     }
+    /// `FIND_ACTCTX_SECTION_KEY_RETURN_HACTCTX` (WinBase.h).
+    const RETURN_CONTEXT: u32 = 1;
     // `ACTCTX_SECTION_KEYED_DATA` of 64-bit Windows, 112 bytes: its size
-    // first.
+    // first, the context eighth.
     let mut found = [0usize; 14];
     found[0] = std::mem::size_of_val(&found);
     // SAFETY: `name` ends in a zero; `found` says its own size and is as
-    // aligned as the structure. No flag: no handle comes back that would have
-    // to be released.
-    unsafe { FindActCtxSectionStringW(0, std::ptr::null(), section, name, found.as_mut_ptr()) != 0 }
+    // aligned as the structure. The handle that comes back has a reference,
+    // which goes again at once: it is only compared.
+    unsafe {
+        let data = found.as_mut_ptr();
+        if FindActCtxSectionStringW(RETURN_CONTEXT, std::ptr::null(), section, name, data) == 0 {
+            return None;
+        }
+        let context = HANDLE(found[7] as *mut c_void);
+        if !context.0.is_null() {
+            ReleaseActCtx(context);
+        }
+        Some(context)
+    }
 }
 
 /// Create the comctl32 6.0 activation context: from `shell32.dll`'s

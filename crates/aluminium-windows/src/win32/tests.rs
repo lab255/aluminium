@@ -1179,7 +1179,7 @@ impl CallersContext {
     /// Whether Windows finds the class where this is asked.
     fn is_found() -> bool {
         // ACTIVATION_CONTEXT_SECTION_WINRT_ACTIVATABLE_CLASSES
-        super::comctl::context_finds(12, windows::core::w!("Caller.Class"))
+        super::comctl::context_with(12, windows::core::w!("Caller.Class")).is_some()
     }
 }
 
