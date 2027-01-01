@@ -137,3 +137,127 @@ fn a_page_that_comes_up_late_takes_no_focus() {
     driver.run_for(Duration::from_millis(300));
     assert_eq!(driver.focused(), Some(field));
 }
+
+/// A command of the Edit menu is the page's that has the keyboard, and of the
+/// page's own field: with its own events, which may refuse it. Where a field of
+/// ours has the keyboard, or no page stands, the page hears nothing.
+#[test]
+fn the_edit_menu_works_in_the_page_that_has_the_focus() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let dir = pages();
+    let address = signal(file_url(&dir, "a.html"));
+    let ours = signal(String::from("ours"));
+    let next = signal(String::new());
+    let app = App::new()
+        .window(
+            Window::new("Web", move || {
+                let web = WebView::new(move || address.get());
+                let field = TextInput::new().bind(ours);
+                let go = Button::new("Go").on_click(move || address.set(next.get()));
+                Column::new().child(field).child(go).child(web).into()
+            })
+            .size(480.0, 360.0),
+        )
+        .menu_bar(|| MenuBar::new().menu(Menu::standard_edit()));
+    let mut driver = start(app);
+    // The page's is the system's.
+    driver.use_system_clipboard();
+    let page = nth(&driver, WidgetKind::WebView, 0);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.wait_for_web_page(page, WAIT).expect("the page");
+    bring_to_front(driver.window_hwnd(WindowId(1)).unwrap());
+    let js = |driver: &mut Win32TestDriver, script: &str| {
+        driver.evaluate_js(page, script, WAIT).unwrap()
+    };
+    let ready = "window.log = []; window.refuses = ''; window.f = document.getElementById('field');
+        for (const t of ['keydown', 'keypress', 'keyup', 'copy', 'cut', 'paste'])
+          addEventListener(t, e => {
+            log.push(t + (t.startsWith('key') ? '[' + e.key + e.code + ']' : ''));
+            if (refuses == t) e.preventDefault();
+          }, true); 'ok'";
+    js(&mut driver, ready);
+    // The field's text, what is selected, and what the page heard.
+    let now = |driver: &mut Win32TestDriver| {
+        let script =
+            "f.value + '|' + f.selectionStart + '-' + f.selectionEnd + '|' + log.join(' ')";
+        js(driver, script).trim_matches('"').to_string()
+    };
+    let choose = |driver: &mut Win32TestDriver, item: &str| {
+        let chosen = driver.choose_menu_item(WindowId(1), &["Edit", item]);
+        chosen.unwrap();
+    };
+    let case = |driver: &mut Win32TestDriver, from: (u32, u32), item: &str, want: &str| {
+        driver.perform(page, NativeAction::Focus);
+        let (a, b) = from;
+        let set = format!(
+            "f.value = 'one two'; f.focus(); f.setSelectionRange({a}, {b}); log.length = 0"
+        );
+        js(driver, &set);
+        choose(driver, item);
+        let end = Instant::now() + Duration::from_secs(5);
+        while now(driver) != want && Instant::now() < end {
+            driver.run_for(Duration::from_millis(20));
+        }
+        // What comes too much comes soon.
+        driver.run_for(Duration::from_millis(100));
+        assert_eq!(now(driver), want, "{item}");
+    };
+    let d = &mut driver;
+    case(d, (0, 3), "Copy", "one two|0-3|keydown[] copy");
+    assert_eq!(d.clipboard_text().unwrap().as_deref(), Some("one"));
+    case(d, (3, 3), "Paste", "oneone two|6-6|keydown[] paste");
+    case(d, (0, 4), "Cut", "two|0-0|keydown[] cut");
+    assert_eq!(d.clipboard_text().unwrap().as_deref(), Some("one "));
+    case(d, (0, 3), "Delete", " two|0-0|keydown[]");
+    case(d, (3, 3), "Delete", "one two|3-3|keydown[]");
+    case(d, (3, 3), "Select All", "one two|0-7|keydown[]");
+    js(d, "f.value = ''; f.focus(); document.execCommand('insertText', false, 'typed'); log.length = 0");
+    choose(d, "Undo");
+    let end = Instant::now() + Duration::from_secs(5);
+    while now(d) != "|0-0|keydown[]" && Instant::now() < end {
+        d.run_for(Duration::from_millis(20));
+    }
+    assert_eq!(now(d), "|0-0|keydown[]", "Undo");
+    js(d, "refuses = 'paste'");
+    case(d, (0, 3), "Paste", "one two|0-3|keydown[] paste");
+    // One that takes no key has no command either.
+    js(d, "refuses = 'keydown'");
+    case(d, (0, 3), "Cut", "one two|0-3|keydown[]");
+    js(d, "refuses = ''");
+
+    // The field of ours has the focus.
+    js(
+        d,
+        "f.value = 'one two'; f.focus(); f.setSelectionRange(0, 3); log.length = 0",
+    );
+    d.perform(field, NativeAction::Focus);
+    for item in ["Select All", "Copy", "Cut", "Paste", "Paste", "Undo"] {
+        choose(d, item);
+        d.run_for(Duration::from_millis(100));
+    }
+    assert_eq!(d.clipboard_text().unwrap().as_deref(), Some("ours"));
+    assert_eq!(now(d), "one two|0-3|");
+
+    // Nor one that is to go, while the next one loads: this one never comes.
+    let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    next.set(format!("http://{}/", site.local_addr().unwrap()));
+    let go = nth(d, WidgetKind::Button, 0);
+    d.perform(go, NativeAction::Click);
+    d.perform(page, NativeAction::Focus);
+    assert!(d.pump_until(WAIT, |d| !d.web_view_idle(page)), "it loads");
+    choose(d, "Cut");
+    d.run_for(Duration::from_millis(300));
+    let copied = d.clipboard_text().unwrap();
+    assert_eq!(copied.as_deref(), Some("ours"), "while it loads");
+    assert!(!d.web_view_idle(page), "it loads still");
+    // Nor one that is not there.
+    drop(site);
+    let gone = d.pump_until(WAIT, |d| d.web_view_failures_reported(page) > 0);
+    assert!(gone, "it fails");
+    choose(d, "Cut");
+    d.run_for(Duration::from_millis(100));
+    assert!(d.take_error().is_none());
+}

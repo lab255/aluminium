@@ -253,6 +253,37 @@ fn while_busy(d: &Driver) {
         &mixed,
         &["chosen [2]", "chosen [2, 4]"],
     );
+    // The keys and the clicks come by two ways, and not always in the same order.
+    let others = || {
+        with_control(&[two]);
+        desk::click(four);
+    };
+    for (what, act, lines) in [
+        (
+            "the second with Ctrl",
+            &mixed as &dyn Fn(),
+            ["chosen [2]", "chosen [2, 4]"],
+        ),
+        (
+            "the first with Ctrl",
+            &others,
+            ["chosen [1, 2]", "chosen [4]"],
+        ),
+    ] {
+        let heard = (0..12).map(|_| {
+            desk::click(one);
+            d.settle();
+            let at = d.mark();
+            d.while_busy(act);
+            wait(|| d.since(at).iter().any(|line| line == lines[1]));
+            d.settle();
+            let mut said = d.since(at);
+            said.retain(|line| line.starts_with("chosen"));
+            said
+        });
+        let others: Vec<_> = heard.filter(|said| said[..] != lines[..]).collect();
+        check(&format!("{what}, 12 times"), others.is_empty(), others);
+    }
 }
 
 pub fn busy() {
@@ -422,6 +453,20 @@ pub fn touch() {
             finger(at);
         };
         said("two taps", &twice, &["chosen [4]", "activated [4]"]);
+        // The keys that were down then, not those of when the app comes to it.
+        let two = d.on_row(2);
+        let with_control = || {
+            d.while_busy(|| {
+                desk::key_half(VK_CONTROL, false);
+                std::thread::sleep(Duration::from_millis(40));
+                finger(two);
+                std::thread::sleep(Duration::from_millis(40));
+                desk::key_half(VK_CONTROL, true);
+            });
+        };
+        let lines = ["did busy", "chosen [2, 4]"];
+        said("a tap with Ctrl", &with_control, &lines);
+        said("and one without it", &|| finger(at), &["chosen [4]"]);
         let before = d.row_rect(1);
         let pulls = || {
             let down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;

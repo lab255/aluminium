@@ -1,13 +1,15 @@
 // The packages as somebody gets them: packed, installed by their names with
 // npm and with Bun into an empty project outside this repository, and used
 // there. Staged libraries are needed first (stage.mjs binaries).
-//   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir>] [--windows]
+//   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir> [--published]] [--windows]
 // With --release it takes the tarballs that `stage.mjs release` wrote there.
+// With --published it installs what is on npm, as anybody does, without a login,
+// once npm has the very packages that <dir>/release.json names.
 // With --windows the apps also open real windows, for which it needs a screen.
 // On Windows that is done with WinUI too: Microsoft's runtime is fetched by our
 // command, into the temporary folder that goes at the end.
 //
-// The registry is a small server here. It has our packages, those of the other
+// Without --published the registry is a small server here. It has our packages, those of the other
 // platforms by their manifest alone, and hands every other name on to npm's.
 // `aluminium` there is a package of somebody else: asking for it is an error.
 import assert from 'node:assert/strict';
@@ -32,7 +34,9 @@ const windows = process.platform === 'win32';
 const key = currentPlatform().key;
 const wanted = process.argv.slice(2);
 const released = wanted.includes('--release') ? resolve(wanted.splice(wanted.indexOf('--release'), 2)[1]) : null;
+const published = wanted.includes('--published') && wanted.splice(wanted.indexOf('--published'), 1).length > 0;
 const onScreen = wanted.includes('--windows') && wanted.splice(wanted.indexOf('--windows'), 1).length > 0;
+if (published && !released) throw new Error('--published needs --release <dir>, for what should be on npm');
 const { version: VERSION, packages } = released
   ? JSON.parse(readFileSync(join(released, 'release.json'), 'utf8'))
   : { version: '0.0.0-install.1' }; // Nobody has published this one, so it can only come from here.
@@ -41,7 +45,8 @@ process.on('exit', () => rmSync(scratch, { recursive: true, force: true, maxRetr
 
 /** The environment without what leads to a library or to settings of here. */
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ALUMINIUM_|ALU_|CARGO_|npm_|NODE_PATH$|NODE_OPTIONS$)/i.test(name)));
-Object.assign(env, { npm_config_cache: join(scratch, 'npm-cache'), npm_config_update_notifier: 'false', BUN_INSTALL_CACHE_DIR: join(scratch, 'bun-cache'), ALUMINIUM_WINUI_CACHE: join(scratch, 'winui-cache') });
+// No settings of anybody's: so nobody is logged in.
+Object.assign(env, { npm_config_userconfig: join(scratch, 'no-user-npmrc'), npm_config_globalconfig: join(scratch, 'no-global-npmrc'), npm_config_cache: join(scratch, 'npm-cache'), npm_config_update_notifier: 'false', BUN_INSTALL_CACHE_DIR: join(scratch, 'bun-cache'), ALUMINIUM_WINUI_CACHE: join(scratch, 'winui-cache') });
 
 /** Run a program; resolves to `{ code, out }`. */
 function sh(cwd, command, args, timeout = 180_000) {
@@ -101,15 +106,33 @@ function offer(manifest, file) {
 }
 
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const registry = `http://127.0.0.1:${server.address().port}`;
-const tarballs = released ? packages.map((p) => ({ ...p, file: join(released, p.file) })) : await pack(join(scratch, 'tarballs'), { version: VERSION, open: true });
-for (const host of HOSTS) for (const p of PLATFORMS) offer(atVersion(platformManifest(host, p), VERSION));
-for (const { name, file } of tarballs) {
+const registry = published ? (process.env.ALU_TEST_REGISTRY ?? NPM) : `http://127.0.0.1:${server.address().port}`;
+const tarballs = published ? packages : released ? packages.map((p) => ({ ...p, file: join(released, p.file) })) : await pack(join(scratch, 'tarballs'), { version: VERSION, open: true });
+if (!published) for (const host of HOSTS) for (const p of PLATFORMS) offer(atVersion(platformManifest(host, p), VERSION));
+for (const { name, file } of published ? [] : tarballs) {
   const dir = mkdtempSync(join(scratch, 'manifest-'));
   cpSync(file, join(dir, 'package.tgz'));
   await ok(dir, 'tar', ['-xzf', 'package.tgz', 'package/package.json']);
   offer(JSON.parse(readFileSync(join(dir, 'package', 'package.json'), 'utf8')), file);
   assert.ok(basename(file).startsWith('able.online-aluminium'), `${name} is in ${file}`);
+}
+
+if (published) {
+  test('npm has each package, byte for byte the one of the release, and its tag', async () => {
+    const { tag } = JSON.parse(readFileSync(join(released, 'release.json'), 'utf8'));
+    const faults = await Promise.all(packages.map(async ({ name, integrity }) => {
+      const response = await fetch(`${registry}/${name.replace('/', '%2f')}`);
+      if (!response.ok) return `${name}: ${response.status}`;
+      const { versions, 'dist-tags': tags } = await response.json();
+      const there = versions[VERSION];
+      if (!there) return `${name} has no ${VERSION}, but ${Object.keys(versions).join(', ')}`;
+      if (there.dist.integrity !== integrity) return `${name}@${VERSION} is another one: ${there.dist.integrity}`;
+      if (tags[tag] !== VERSION) return `${name}: ${tag} is ${tags[tag]}`;
+      console.log(`  ${name}@${VERSION}: ${JSON.stringify(tags)}`);
+      return null;
+    }));
+    assert.deepEqual(faults.filter(Boolean), []);
+  });
 }
 
 test('the tarballs are of the packages for npm, and of this platform', () => {
@@ -225,10 +248,13 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     asked.length = 0;
     await ok(dir, tool, [...add, '@able.online/aluminium@next', `${hostName}@next`, '@able.online/aluminium-react@next', `react@${react}`]);
     await ok(dir, tool, [...add, dev, 'typescript@7.0.2', '@types/react@~19.3.0', types]);
-    assert.ok(!asked.includes('aluminium'), `${tool} asked for the package of somebody else`);
+    if (!published) assert.ok(!asked.includes('aluminium'), `${tool} asked for the package of somebody else`);
     assert.ok(!existsSync(join(dir, 'node_modules', 'oxc-transform')), 'the compiler comes only when it is asked for');
+    const ours = readdirSync(join(dir, 'node_modules', '@able.online')).sort();
+    assert.deepEqual(ours, ['aluminium', `aluminium-${host}`, `aluminium-${host}-${key}`, 'aluminium-react']);
+    for (const name of ours) assert.equal(JSON.parse(readFileSync(join(dir, 'node_modules', '@able.online', name, 'package.json'), 'utf8')).version, VERSION, name);
     const fetched = asked.filter((p) => p.startsWith('files/') && /-(darwin|linux|win32)-/.test(p));
-    assert.deepEqual([...new Set(fetched)], [`files/@able.online-aluminium-${host}-${key}-${VERSION}.tgz`]);
+    if (!published) assert.deepEqual([...new Set(fetched)], [`files/@able.online-aluminium-${host}-${key}-${VERSION}.tgz`]);
     const text = readFileSync(join(dir, lock), 'utf8');
     assert.ok(!/node_modules\/aluminium"|"aluminium"|\/aluminium\/-\//.test(text), `${lock} names the package of somebody else`);
     assert.ok(text.includes(VERSION));

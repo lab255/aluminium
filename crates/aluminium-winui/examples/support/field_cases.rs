@@ -1,11 +1,13 @@
 //! `SecureInput` and `NumberInput` in the real content, for `content_probe`:
-//! `secure`, `secure-refused`, `number`, `number-drafts`, `number-steps`,
-//! `fields-asked`, `fields-kept` and `fields-windows`.
+//! `secure`, `secure-refused`, `number`, `number-drafts`, `number-dialog`,
+//! `number-steps`, `fields-asked`, `fields-kept` and `fields-windows`.
 //! Assistive technology does not read a password, so what the field has shows in
 //! what the next letter tells: WinUI has the caret at the start after a write.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
+use aluminium::view::{ModalOverlay, OverlayHandle, OverlayPlacement};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_A, VK_BACK, VK_DOWN, VK_END, VK_NEXT, VK_PRIOR, VK_UP,
@@ -88,6 +90,7 @@ fn view() -> View {
     NUMBER.set(Some(number));
     let watched = signal(5.0);
     WATCHED.set(Some(watched));
+    let dialog: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     // What the app does itself: in a turn of the core's.
     interval(10, move || {
         let ours = |o: &mut String| o.starts_with("app ") || o.starts_with("cross ");
@@ -105,6 +108,16 @@ fn view() -> View {
         let (id, to) = own.split_once(':').expect("a value");
         match id {
             "number" => NUMBER.with_borrow(|n| n.unwrap().set(to.parse().unwrap())),
+            "open" => {
+                let on_top = || Column::new().padding(40.0).child(plain("Top")).into();
+                let shown = ModalOverlay::new(OverlayPlacement::Center, on_top).show();
+                dialog.borrow_mut().replace(shown);
+            }
+            "close" => {
+                if let Some(shown) = dialog.borrow_mut().take() {
+                    shown.close();
+                }
+            }
             "watched" => WATCHED.with_borrow(|n| n.unwrap().set(to.parse().unwrap())),
             "back" => {
                 stopped.set(false);
@@ -816,6 +829,47 @@ pub fn number_drafts() {
                 d.hears(&format!("{what}: nothing is left"), at, lines);
                 d.shows_number(&format!("{what}: it stays"), want);
             }
+        }
+        d.print();
+    });
+}
+
+/// A dialog comes over the number field in the same window. What an input method
+/// has in there is cancelled, and what was typed before that is taken.
+pub fn number_dialog() {
+    fields(|d| {
+        for (what, typed, drafted, written, lines, want) in [
+            ("typed", "7", "", "", &["number 7"] as &[&str], 7.0),
+            ("a draft", "", "7", "", &[], 5.0),
+            ("a draft after a digit", "1", "0", "", &["number 1"], 1.0),
+            ("a draft, and the app writes", "", "7", "9", &[], 9.0),
+        ] {
+            d.acts("app number:5");
+            d.go_to("number");
+            d.key_with(VK_A, VK_CONTROL);
+            desk::type_text(typed);
+            d.settle();
+            let at = d.mark();
+            if !drafted.is_empty() {
+                d.acts(&format!("begin {drafted}"));
+            }
+            if !written.is_empty() {
+                d.acts(&format!("app number:{written}"));
+            }
+            d.acts("app open:now");
+            d.hears(&format!("{what}: as the dialog comes"), at, lines);
+            d.shows_number(&format!("{what}: behind it"), want);
+            if !drafted.is_empty() {
+                d.acts("end now");
+            }
+            d.acts("app close:now");
+            d.hears(&format!("{what}: nothing more comes"), at, lines);
+            d.shows_number(&format!("{what}: it stays"), want);
+            // The field has the focus again, and its value to go on from.
+            let at = d.mark();
+            d.key(VK_UP);
+            let next = format!("number {}", want + 1.0);
+            d.hears(&format!("{what}: a step"), at, &[&next]);
         }
         d.print();
     });

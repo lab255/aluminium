@@ -351,13 +351,14 @@ fn create(
     let parts = match kind {
         // What the content does not declare it has not got.
         WidgetKind::Table if !content.tables.are_on => None,
-        _ => kinds::make(kind, id, tell)?,
+        _ => kinds::make(kind, id, tell.clone())?,
     };
-    let Some(Own(events, control)) = parts else {
+    let Some(Own(mut events, control)) = parts else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
     let element = control.element()?;
+    events.extend(super::wheel::keep_still(kind, &element, tell)?);
     let widget = Rc::new(Widget {
         _events: events,
         loaded: RefCell::new(None),

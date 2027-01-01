@@ -128,6 +128,11 @@ pub(super) fn table(state: &State, heights: bool) -> Table<u32, u32> {
         .disabled(move |_| off.get())
 }
 
+/// A thousand rows, for the other cases.
+pub(super) fn rows() -> Table<u32, u32> {
+    table(&State::new(1000), false)
+}
+
 pub(super) fn around(table: impl Into<View>) -> View {
     Column::new()
         .padding(20.0)

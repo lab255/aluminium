@@ -1,7 +1,7 @@
 //! `CellGrid` in the real content, for `content_probe`: `cells` (what shows, as it
 //! scrolls by itself and by the wheel, and the mouse), `cells-keys` (text, accents, keys
 //! and the focus), `cells-compose` (an input method), `cells-read` (a screen reader), `cells-dialog` (nothing reaches it from
-//! behind a dialog) and `cells-flood` (what a busy program costs).
+//! behind a dialog), `cells-edit` (the Edit menu) and `cells-flood` (what a busy program costs).
 //!
 //! Each line has a colour of its own, so a strip of the screen says which lines are
 //! where.
@@ -687,3 +687,46 @@ pub fn flood() {
 
 static TURNS: AtomicU32 = AtomicU32::new(0);
 static LONGEST: AtomicU32 = AtomicU32::new(0);
+
+/// The commands of the Edit menu, picked with the mouse. The program in the grid
+/// hears of a paste alone.
+pub fn edits() {
+    let handle = CellGridHandle::new();
+    *SENDER.lock().unwrap() = Some(handle.sender());
+    let ui = move || {
+        let grid = CellGrid::new(&handle).label("console").on_input(|input| {
+            if !matches!(input, CellInput::Pointer(_)) {
+                say(format!("{input:?}"));
+            }
+        });
+        let grid = grid.flex_grow(1.0);
+        Column::new().padding(20.0).child(grid).into()
+    };
+    let window = Window::new("Content", ui).size(460.0, 420.0);
+    let app = App::new().menu_bar(menu_cases::edit_bar).window(window);
+    let done = run(app, WinUiBackend::new(), |d| {
+        print(0..3);
+        let r = d.grid_place();
+        let at = d.mark();
+        desk::click(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        });
+        d.told("a press brings the focus", at, &["Focus(true)"]);
+        let at = d.mark();
+        menu_cases::choose(d, 6);
+        let all = copied(|| menu_cases::choose(d, 3));
+        check("all of it is copied", all.contains("line 2"), &all);
+        for nth in [1, 2, 5] {
+            menu_cases::choose(d, nth);
+        }
+        check("the rest copies nothing", desk::clipboard() == all, ());
+        desk::set_clipboard("from elsewhere").unwrap();
+        menu_cases::choose(d, 4);
+        d.settle();
+        let mut said = d.since(at);
+        said.retain(|line| !line.starts_with("Focus"));
+        check("it pastes", said == ["Paste(\"from elsewhere\")"], said);
+    });
+    check("the app ends well", done.is_ok(), done);
+}

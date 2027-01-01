@@ -63,6 +63,10 @@ impl Parts for Look {
     }
 
     fn press(&self) {}
+
+    fn is_elsewhere(&self) -> bool {
+        true
+    }
 }
 
 /// It tells the core nothing itself: the rules do.

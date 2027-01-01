@@ -76,6 +76,8 @@ pub(super) struct Win32Content {
     pub(super) requests: super::asked::Requests,
     /// Those that were shown as the last batch ended (`set_aside.rs`).
     pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
+    /// One of those has gone since a batch was last through.
+    pub(super) modal_went: Cell<bool>,
     /// The widget whose press the app did not hear of, as a dialog came over
     /// it first: nor does it hear that the press is taken away.
     pub(super) unheard_press: Cell<Option<WidgetId>>,
@@ -235,6 +237,7 @@ impl Win32Content {
             transactions: Default::default(),
             set_aside: Default::default(),
             modals_shown: Default::default(),
+            modal_went: Default::default(),
             unheard_press: Default::default(),
             requests: Default::default(),
             focus_seen: Default::default(),
@@ -444,6 +447,10 @@ impl Content for Win32Content {
     fn batch_told(&self) {
         let names = std::mem::take(&mut self.batch.borrow_mut().names);
         names.raise(&self.me());
+        let went = self.modal_went.take();
+        if went || !self.modals_shown.borrow().is_empty() {
+            super::pointer::modals_changed(&self.me(), went);
+        }
     }
 
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
@@ -643,16 +650,30 @@ impl Content for Win32Content {
         // a dialog is not edited by way of the menu either.
         unsafe {
             let focus = GetFocus();
-            let ours = !focus.0.is_null() && {
-                let root = GetAncestor(focus, GA_ROOT);
-                self.try_state().is_ok_and(|st| {
-                    let owner = focus_owner(&st, focus);
-                    st.shell.window_at(root).is_some()
-                        && !owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
-                })
+            if focus.0.is_null() {
+                return;
+            }
+            let (kind, id) = {
+                let Ok(st) = self.try_state() else { return };
+                let owner = focus_owner(&st, focus);
+                if st.shell.window_at(GetAncestor(focus, GA_ROOT)).is_none()
+                    || owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
+                {
+                    return;
+                }
+                let widget = owner.and_then(|id| st.widgets.get(&id.0));
+                (widget.map(|w| w.kind), owner)
             };
-            if ours {
-                command.send(focus);
+            match (kind, id) {
+                (Some(WidgetKind::CellGrid), Some(id)) => {
+                    if let Some((key, with)) = command.in_cells() {
+                        super::cell_grid::keys::to_core(&self.me(), id, key, with);
+                    }
+                }
+                (Some(WidgetKind::WebView), Some(id)) => {
+                    super::web_view::edit(&self.me(), id, command);
+                }
+                _ => command.send(focus),
             }
         }
     }

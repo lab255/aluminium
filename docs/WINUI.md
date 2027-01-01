@@ -1,9 +1,9 @@
 # WinUI's runtime beside your app
 
 > **State.** This is the packaging of an optional WinUI 3 backend for
-> Windows. The backend itself is not released. There is a
-> [preview](#the-backend-a-preview) in the repository; no published crate has
-> it, and staging the runtime changes nothing in how an app looks.
+> Windows. The backend itself is a [preview](#the-backend-a-preview): the npm
+> packages for Node and Bun have it, for apps that ask for it, and no published
+> crate does. Staging the runtime changes nothing in how an app looks.
 > Windows apps draw Fluent over Win32, with nothing to ship.
 
 WinUI 3 is not a part of Windows. Its files, the Windows App SDK's runtime,
@@ -140,7 +140,7 @@ Linux, and none on a run without windows (`headless`).
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
 | Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
-| Which Bun | 1.4 or later; the normal look runs from 1.3.4 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Bun | 1.4 or later; the normal look runs from 1.3.4 on, on Windows for arm64 from 1.4 on too. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
 If a file is missing, or Bun is too old, the app does not start: nothing of
@@ -181,7 +181,7 @@ against its SHA-256 in Aluminium.
 
 `crates/aluminium-winui` puts WinUI's controls into Aluminium's own windows.
 The windows, their menus, toolbars and dialogs stay the ones of the Win32
-backend. It is not published. The libraries for Node and Bun have it, and use it only for
+backend. The crate is not published. The libraries for Node and Bun have it, and use it only for
 an app that [asks for it](#turn-it-on). A Rust app asks for it by name, in a
 checkout of the repository:
 
@@ -226,8 +226,8 @@ others, as on every backend without one.
 - While a finger or a button holds a surface, no other surface in the window can be
   pressed. One of WinUI's own controls still can, with a second finger.
 - While a menu of the window is open, WinUI's own controls still light up under the
-  pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
-  controls of Win32.
+  pointer, and the wheel still scrolls a web page. It turns nothing else then. A press
+  closes the menu and does what it does without one, as with the controls of Win32.
 - A calendar takes 300 x 352 points and never less: a smaller width that your app asks
   for has no effect. Where there is less room, it is cut at the right and at the bottom.
 - A calendar shows the years 1 to 9999, in the Gregorian calendar.
@@ -263,9 +263,11 @@ others, as on every backend without one.
   `Scroll` or round corners cut it.
 - While a page has the keyboard, what one types and edits with goes to the page, and
   so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
-  The commands of the Edit menu do not reach a page when they are picked with the mouse.
-- A screen reader may find a page twice in its window: at its place in the content and
-  once more beside it.
+  A command picked in the Edit menu is the page's too: the page sees one `keydown`
+  with an empty `key` and `code`, and then its own `copy`, `cut` or `paste`.
+- A screen reader finds what is in a page after the window's other widgets. At the page's
+  own place is an empty element with the name that your app gives it. It is told of the
+  focus in a page; a program that asks where the focus is gets the window's content.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

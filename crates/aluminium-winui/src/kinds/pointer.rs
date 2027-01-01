@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, 
 use windows_core::{EventRevoker, Interface};
 
 use super::outline::{Clicks, Limits};
-use super::Tell;
+use super::{keys, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::Result;
@@ -54,6 +54,8 @@ pub struct Pointer {
     hoverable: Cell<bool>,
     /// Where a finger does something else with it: it scrolls.
     leaves_fingers: OnceCell<Leaves>,
+    /// The keys that were down as the last such finger came.
+    finger_keys: Cell<Modifiers>,
     held: Cell<Option<Held>>,
     hovered: Cell<bool>,
     clicks: Cell<Clicks>,
@@ -121,6 +123,8 @@ struct Now {
     /// Any button, those the core has no name for among them.
     any_down: bool,
     is_finger: bool,
+    /// The keys that were down at its time.
+    modifiers: Modifiers,
 }
 
 impl Pointer {
@@ -137,6 +141,7 @@ impl Pointer {
             enabled: Cell::new(true),
             hoverable: Cell::default(),
             leaves_fingers: OnceCell::new(),
+            finger_keys: Cell::new(Modifiers::NONE),
             held: Cell::default(),
             hovered: Cell::default(),
             clicks: Cell::default(),
@@ -258,6 +263,11 @@ impl Pointer {
         Ok(())
     }
 
+    /// The keys that were down as a finger came that does something else with it.
+    pub fn finger_keys(&self) -> Modifiers {
+        self.finger_keys.get()
+    }
+
     pub fn is_hovered(&self) -> bool {
         self.hovered.get()
     }
@@ -316,10 +326,9 @@ impl Pointer {
     }
 
     fn now(&self, args: &PointerRoutedEventArgs) -> Result<Now> {
-        let point = args
-            .cast::<IPointerRoutedEventArgs>()?
-            .GetCurrentPoint(&self.element)?
-            .cast::<IPointerPoint>()?;
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        let point = events.GetCurrentPoint(&self.element)?;
+        let point = point.cast::<IPointerPoint>()?;
         let props = point.Properties()?.cast::<IPointerPointProperties>()?;
         let mut down = Vec::new();
         for (is_down, button) in [
@@ -337,6 +346,7 @@ impl Pointer {
             at: (at.x, at.y),
             time: point.Timestamp()?,
             is_finger: point.PointerDeviceType()? == PointerDeviceType::Touch,
+            modifiers: keys::at(&point, modifiers(&events)?)?,
             any_down: !down.is_empty()
                 || props.IsXButton1Pressed()?
                 || props.IsXButton2Pressed()?,
@@ -369,6 +379,7 @@ impl Pointer {
         };
         let leaves = |leaves: &Leaves| leaves(now.at);
         if now.is_finger && self.leaves_fingers.get().is_some_and(leaves) {
+            self.finger_keys.set(now.modifiers);
             return Ok(());
         }
         let told = self.mask.get().contains(PointerMask::PRESS);
@@ -394,8 +405,13 @@ impl Pointer {
             at: now.at,
         }));
         if told {
-            let modifiers = modifiers(&events)?;
-            self.send(PointerPhase::Down, now.at, Some(button), modifiers, count);
+            self.send(
+                PointerPhase::Down,
+                now.at,
+                Some(button),
+                now.modifiers,
+                count,
+            );
         }
         Ok(())
     }
@@ -422,14 +438,14 @@ impl Pointer {
         }
         events.SetHandled(true)?;
         if !now.down.contains(&held.button) {
-            self.release(args, held, now.at)?;
+            self.release(args, held, &now)?;
             self.tell.let_go(args);
             return Ok(());
         }
         if self.is_elsewhere(now.at) && held.told && self.mask.get().contains(PointerMask::DRAG) {
             self.held.set(Some(Held { at: now.at, ..held }));
-            let modifiers = modifiers(&events)?;
-            self.send(PointerPhase::Move, now.at, Some(held.button), modifiers, 0);
+            let button = Some(held.button);
+            self.send(PointerPhase::Move, now.at, button, now.modifiers, 0);
         }
         Ok(())
     }
@@ -458,7 +474,7 @@ impl Pointer {
         match self.held.get() {
             Some(held) if held.pointer == now.pointer => {
                 events.SetHandled(true)?;
-                self.release(args, held, now.at)?;
+                self.release(args, held, &now)?;
                 self.tell.let_go(args);
                 Ok(())
             }
@@ -466,16 +482,15 @@ impl Pointer {
         }
     }
 
-    fn release(&self, args: &PointerRoutedEventArgs, held: Held, at: (f32, f32)) -> Result<()> {
-        let events = args.cast::<IPointerRoutedEventArgs>()?;
+    fn release(&self, args: &PointerRoutedEventArgs, held: Held, now: &Now) -> Result<()> {
         // First: giving the pointer back tells that it was lost.
         self.held.set(None);
         self.element
             .cast::<IUIElement>()?
             .ReleasePointerCaptures()?;
         if held.told {
-            let (button, modifiers) = (Some(held.button), modifiers(&events)?);
-            self.send(PointerPhase::Up, at, button, modifiers, held.count);
+            let button = Some(held.button);
+            self.send(PointerPhase::Up, now.at, button, now.modifiers, held.count);
         }
         if held.clicks {
             // Without a place nobody can say that it was on the widget.
@@ -575,7 +590,7 @@ pub(super) fn limits() -> Limits {
 }
 
 /// The modifiers now, where there is no event of the pointer's to say.
-pub(super) fn held_down() -> Modifiers {
+fn held_down() -> Modifiers {
     let mut modifiers = Modifiers::NONE;
     for (key, modifier) in [
         (VK_SHIFT, Modifiers::SHIFT),
@@ -592,7 +607,8 @@ pub(super) fn held_down() -> Modifiers {
     modifiers
 }
 
-fn modifiers(events: &IPointerRoutedEventArgs) -> Result<Modifiers> {
+/// The modifiers as XAML hands `events` out, which may be later ([`keys`]).
+pub(super) fn modifiers(events: &IPointerRoutedEventArgs) -> Result<Modifiers> {
     let keys = events.KeyModifiers()?;
     let mut modifiers = Modifiers::NONE;
     for (key, modifier) in [

@@ -2,6 +2,7 @@
 // for nothing, and the app and the core agree on what the app selected. For
 // gone.json.
 import { RowStore, run, signal, Text, ui } from 'aluminium';
+import { busy } from './held.ts';
 
 const all = ['a', 'b', 'c'];
 const store = new RowStore(all);
@@ -18,16 +19,7 @@ const selections = { list, several, table, rows, at };
 const heard = signal<string[]>([]);
 const onSelect = (what: string) => (keys: unknown) => heard.set([...heard.peek(), `${what} ${JSON.stringify(keys)}`]);
 
-/** The app is busy, and what the user does meanwhile waits for it. */
-const busy = (title: string, change: () => void) => ({
-  id: `do.${title}`,
-  title,
-  onInvoke: () => {
-    const until = Date.now() + 100;
-    while (Date.now() < until);
-    change();
-  },
-});
+const item = (title: string, change: () => void) => ({ id: `do.${title}`, title, onInvoke: busy(change) });
 const have = (keys: string[], selected?: string) => {
   heard.set([]);
   store.setAll(keys);
@@ -53,31 +45,31 @@ run(
         {
           group: { title: 'Rows' },
           items: [
-            busy('Reset', () => {
+            item('Reset', () => {
               foot.set([]);
               have(all, 'a');
               for (const many of [several, rows]) many.set(['a', 'c']);
             }),
-            busy('Replace', () => have(['c', 'd'], 'd')),
-            busy('Drop', () => have(['a', 'c'])),
-            busy('Only c', () => have(['c'])),
-            busy('Only a', () => have(['a'])),
+            item('Replace', () => have(['c', 'd'], 'd')),
+            item('Drop', () => have(['a', 'c'])),
+            item('Only c', () => have(['c'])),
+            item('Only a', () => have(['a'])),
             // The rows go in two batches, and only the first one selects.
-            busy('Replace, then only d', () => {
+            item('Replace, then only d', () => {
               have(['c', 'd'], 'd');
               void Promise.resolve().then(() => have(['d']));
             }),
-            busy('New', () => have(['x', 'y'], 'y')),
+            item('New', () => have(['x', 'y'], 'y')),
             // The selection goes in a batch before the one that takes rows.
-            busy('Select c, then drop', () => {
+            item('Select c, then drop', () => {
               have(all, 'c');
               void Promise.resolve().then(() => have(['a', 'c']));
             }),
-            busy('Count', () => count.set(count.peek() + 1)),
-            busy('Clear', () => {
+            item('Count', () => count.set(count.peek() + 1)),
+            item('Clear', () => {
               for (const one of [list, table]) one.set(null);
             }),
-            busy('Foot', () => {
+            item('Foot', () => {
               foot.set([{ key: 'b', title: 'Foot b' }]);
               have(['a', 'c']);
             }),
