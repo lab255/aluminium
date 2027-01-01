@@ -1005,6 +1005,31 @@ fn a_text_write_outside_composition_applies_at_once() {
 
 // ---- surfaces --------------------------------------------------------------
 
+/// Whether `id` was hovered at the end of `events`, if they say.
+fn last_hover(events: &[Event], id: WidgetId) -> Option<bool> {
+    events.iter().rev().find_map(|e| match e {
+        Event::HoverChanged { id: of, hovered } if *of == id => Some(*hovered),
+        _ => None,
+    })
+}
+
+/// Point at the surface `id`, which is hovered then. A window of another
+/// program that lies over the spot for a moment ends the hover. For a user it
+/// comes back when that window goes, as Windows sends a move then, but the
+/// driver drops the moves it did not make: so point at it again.
+fn hover(driver: &mut Win32TestDriver, id: WidgetId) {
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        driver.perform(id, NativeAction::Hover(true));
+        driver.pump(SETTLE);
+        seen.extend(driver.take_events());
+        if last_hover(&seen, id) == Some(true) {
+            return;
+        }
+    }
+    panic!("the surface does not stay hovered: {seen:?}");
+}
+
 #[test]
 fn a_clickable_surface_reports_clicks_hover_and_space() {
     let _serial = serial();
@@ -1037,22 +1062,11 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
     driver.perform(surface, NativeAction::Hover(false));
     driver.pump(SETTLE);
     driver.take_events();
-    driver.perform(surface, NativeAction::Hover(true));
-    driver.pump(SETTLE);
-    let over = driver.take_events();
-    let expected = Event::HoverChanged {
-        id: surface,
-        hovered: true,
-    };
-    assert!(over.contains(&expected), "{over:?}");
+    hover(&mut driver, surface);
     driver.perform(surface, NativeAction::Hover(false));
     driver.pump(SETTLE);
     let left = driver.take_events();
-    let expected = Event::HoverChanged {
-        id: surface,
-        hovered: false,
-    };
-    assert!(left.contains(&expected), "over: {over:?}, then: {left:?}");
+    assert_eq!(last_hover(&left, surface), Some(false), "{left:?}");
 
     // A clickable surface is focusable: Space clicks it.
     driver.perform(surface, NativeAction::Focus);
@@ -1113,16 +1127,7 @@ fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
     let under = nth(&driver, WidgetKind::Surface, 0);
     driver.perform(under, NativeAction::Hover(false));
     driver.pump(SETTLE);
-    driver.perform(under, NativeAction::Hover(true));
-    driver.pump(SETTLE);
-    let over = driver.take_events();
-    assert!(
-        over.contains(&Event::HoverChanged {
-            id: under,
-            hovered: true
-        }),
-        "{over:?}"
-    );
+    hover(&mut driver, under);
     let button = nth(&driver, WidgetKind::Button, 0);
     driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
@@ -1131,13 +1136,10 @@ fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
     let hwnd = driver.hwnd(under).unwrap();
     // SAFETY: posting to a live window of this thread.
     unsafe { PostMessageW(Some(hwnd), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) }.unwrap();
-    let left = Event::HoverChanged {
-        id: under,
-        hovered: false,
-    };
     // Longer than the hover poll's few ticks.
     driver.run_for(Duration::from_secs(1));
     let seen = driver.take_events();
+    let hovered = last_hover(&seen, under);
     let mut point = windows::Win32::Foundation::POINT::default();
     // SAFETY: plain queries, for the failure's message.
     let (under, root) = unsafe {
@@ -1172,7 +1174,7 @@ fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
             .join("\n")
     };
     assert!(
-        seen.contains(&left),
+        hovered == Some(false),
         "the covered surface is still hovered: {seen:?}; the cursor at {point:?}, \
          the surface {:?} at {:?}, under the cursor {under:?} (root {root:?}, ours {:?})\n{layout}",
         hwnd,

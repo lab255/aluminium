@@ -1,5 +1,5 @@
 // @able.online/aluminium-react: React for Aluminium apps. docs/REACT.md is its guide.
-import { Children, createContext, createElement, Fragment, StrictMode, use, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { React } from './version.js';
 import * as aluminium from '@able.online/aluminium';
 import { createScope, effect, untrack } from '@able.online/aluminium/reactive.js';
 import { host, ThemeContext } from './host.js';
@@ -34,6 +34,7 @@ export {
   signal,
 } from '@able.online/aluminium';
 
+const { Children, createContext, createElement, Fragment, StrictMode, use, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
 const seam = aluminium.__renderer;
 
 /** The window that a component is in, as the `@able.online/aluminium` package keeps it. */

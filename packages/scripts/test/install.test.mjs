@@ -323,7 +323,7 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
   test(`${tool}: a React app reloads in dev mode, with the compiler`, async () => {
     const compiler = join(dir, 'node_modules', 'oxc-transform');
     if (!existsSync(compiler)) {
-      await develops('react.tsx', (event, data, line) => line.includes(`npm install --save-dev ${COMPILER}`));
+      await develops('react.tsx', (event, data, line) => line.includes(`${tool === 'bun' ? 'bun add --dev' : 'npm install --save-dev'} ${COMPILER}`));
       await ok(dir, tool, [...add, dev, COMPILER]);
     }
     let result;
@@ -334,6 +334,36 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     });
     writeFileSync(join(dir, 'react.tsx'), REACT);
     assert.deepEqual([result.runtimeErrors, result.lost.remounted], [[], []], JSON.stringify(result));
+  });
+
+  // The README of the React package, to the letter: its files, its commands, its scripts.
+  test(`${tool}: the first app of the README starts, and so does one of two files`, async () => {
+    const readme = readFileSync(join(dir, 'node_modules', '@able.online', 'aluminium-react', 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+    const at = join(scratch, `readme ${tool}`);
+    mkdirSync(at);
+    writeFileSync(join(at, '.npmrc'), `registry=${registry}/\n`);
+    const files = [...readme.matchAll(/`([\w.]+)`[^`\n]*(?:`[^`]+`)?:\n\n```\w+\n([^]*?)```/g)];
+    assert.deepEqual(files.map((f) => f[1]), ['package.json', 'app.tsx', 'tsconfig.json']);
+    for (const [, name, text] of files) writeFileSync(join(at, name), tool === 'bun' ? text.replaceAll('alu-node', 'alu-bun') : text);
+    const installs = [...readme.matchAll(/^npm install (.*)$/gm)].map((m) => m[1]);
+    assert.equal(installs.length, 2);
+    for (const line of installs) {
+      const words = line.split(' ').map((w) => (tool === 'bun' ? w.replace('aluminium-node', 'aluminium-bun').replace('--save-dev', '--dev') : w));
+      await ok(at, tool, [add[0], ...words]);
+    }
+    const script = (name, ...more) => sh(at, tool, ['run', name, ...(more.length > 0 && tool === 'npm' ? ['--'] : []), ...more]);
+    const fine = async () => {
+      for (const [name, ...more] of [['check'], ['start', '--headless']]) {
+        const { code, out } = await script(name, ...more);
+        assert.equal(code, 0, `${name}: ${out}`);
+        assert.ok(!/warning|error/i.test(out), out);
+      }
+    };
+    await fine();
+    writeFileSync(join(at, 'Row.tsx'), "import { Text } from '@able.online/aluminium-react';\nexport const Row = ({ n }: { n: number }) => <Text>row {n}</Text>;\n");
+    const app = files[1][2].replace('\n\n', "\nimport { Row } from './Row.tsx';\n\n").replace('<Button', '<Row n={count} />\n      <Button');
+    writeFileSync(join(at, 'app.tsx'), app);
+    await fine();
   });
 
   /** Run `app` in dev mode until `until(event, data, line)` says so, of what it prints. */

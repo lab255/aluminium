@@ -387,6 +387,18 @@ fn over(inner: &CoreInner, window: WindowId, host: NodeId) -> impl Iterator<Item
     above.filter(move |r| r.window == window && r.is_open())
 }
 
+/// Whether widget `id` is behind a dialog, an alert or a file dialog, so that
+/// the user can do nothing to it.
+pub(super) fn is_behind(inner: &CoreInner, id: WidgetId) -> bool {
+    let Some(window) = inner.window_of_widget(id) else {
+        return false;
+    };
+    inner.presentation.alert_blocks(window)
+        || inner.file_dialogs.values().any(|d| d.window == window)
+        || topmost(inner, window)
+            .is_some_and(|modal| place(inner, window, modal.host, id) == Place::Behind)
+}
+
 fn place(inner: &CoreInner, window: WindowId, host: NodeId, id: WidgetId) -> Place {
     if inner.widget_within(id, host) {
         Place::Inside

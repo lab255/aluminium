@@ -985,12 +985,9 @@ impl AluWindow {
         let Some(event) = super::keyboard::key_event(self, Key::Character('z'), modifiers) else {
             return false;
         };
-        let modal = self
-            .ivars()
-            .shared
-            .upgrade()
-            .and_then(|s| s.topmost_modal(self));
-        super::keyboard::remember_web_key(&event, id, modal.as_ref());
+        let shared = self.ivars().shared.upgrade();
+        let changes = shared.map_or(0, |s| s.modal_changes(self));
+        super::keyboard::remember_web_key(&event, id, changes);
         self.firstResponder()
             .is_some_and(|r| r.performKeyEquivalent(&event))
     }

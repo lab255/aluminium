@@ -1193,6 +1193,34 @@ impl BackendTestDriver for GtkTestDriver {
         }
     }
 
+    /// The Action interface's `DoAction` over AT-SPI. What is refused is what
+    /// is not among its actions, or sent no event.
+    fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: aluminium_core::AccessibilityAction,
+    ) -> aluminium_core::inspect::DriverResult {
+        let name = super::canvas::action_name(action);
+        let all = self.a11y_actions(id)?;
+        let at = all.iter().position(|a| Some(a.as_str()) == name);
+        let at = at.ok_or_else(|| format!("{id} does not offer {action:?}: {all:?}"))?;
+        let heard = |driver: &Self| {
+            let of_it = |e: &&Event| match e {
+                Event::AccessibilityAction { id: on, .. } | Event::Clicked { id: on } => *on == id,
+                _ => false,
+            };
+            let log = driver.shared.event_log.borrow();
+            log.iter().flatten().filter(of_it).count()
+        };
+        let before = heard(self);
+        self.a11y_do_action(id, at as i32)?;
+        if heard(self) > before {
+            Ok(())
+        } else {
+            Err(format!("{id} refused {action:?}"))
+        }
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {
         self.table_rows_in_view_of(id)
     }

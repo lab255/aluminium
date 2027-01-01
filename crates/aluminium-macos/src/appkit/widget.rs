@@ -804,6 +804,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Fill(_)
         | Prop::Gradient(_)
         | Prop::AccessibilityRange(_)
+        | Prop::AccessibilityActions(_)
         | Prop::Stroke(_)) => match &entry.widget {
             NativeWidget::Label(_)
             | NativeWidget::TextInput(_)

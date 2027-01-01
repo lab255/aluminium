@@ -31,6 +31,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use super::app_alert::{EventMonitor, PanelAlert};
 use aluminium_core::protocol::{
@@ -1136,6 +1137,10 @@ pub(super) enum DialogHost {
     App(Rc<dyn Fn(NSModalResponse)>),
 }
 
+/// How long the driver gives a save panel to reach the folder it was told.
+/// The tests wait longer for the answer, so that its message comes first.
+pub(super) const SAVE_FOLDER_LIMIT: Duration = Duration::from_secs(10);
+
 /// A timer in the common modes (which include the modal-panel mode, so it
 /// fires inside `runModal` too) that answers `dialog` once it is on screen:
 /// app-modal once it is the modal window, a sheet once it is its host's
@@ -1149,8 +1154,8 @@ pub(super) fn answer_dialog(
     // Ticks since a key was delivered; see `Answer::Key` below.
     let since_key = Cell::new(None::<u32>);
     let key_tries = Cell::new(0u32);
-    // Ticks a save panel was not in its folder yet; see `Answer::Save`.
-    let elsewhere = Cell::new(0u32);
+    // Since when a save panel is up and not in its folder; see `Answer::Save`.
+    let elsewhere = Cell::new(None::<Instant>);
     let block = StackBlock::new(move |timer: NonNull<NSTimer>| {
         let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
         let app = NSApplication::sharedApplication(mtm);
@@ -1190,9 +1195,11 @@ pub(super) fn answer_dialog(
             return; // an app alert is over it: once that is answered
         }
         if let Answer::Save(panel, folder) = &answer {
-            // For two seconds at most, so a test fails rather than hangs.
-            if !is_in(panel, folder) && elsewhere.get() < 40 {
-                elsewhere.set(elsewhere.get() + 1);
+            // The panel's own process takes it there, which a full machine
+            // delays. Not for ever, so a test fails rather than hangs.
+            let since = elsewhere.get().unwrap_or_else(Instant::now);
+            elsewhere.set(Some(since));
+            if !is_in(panel, folder) && since.elapsed() < SAVE_FOLDER_LIMIT {
                 return;
             }
         }

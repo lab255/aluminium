@@ -92,7 +92,7 @@ export function startWinUi(native, entryUrl, { windows, headless }, process_ = h
   const folder = places.find(isFolder);
   const wrong = folder ? native.winui.check(folder) : `its runtime is not in ${places.join(' or ')}`;
   if (wrong) {
-    const run = { node: 'npx alu-node', bun: 'bunx alu-bun' }[native.host];
+    const run = { node: 'npx --no-install alu-node', bun: 'bunx --no-install alu-bun' }[native.host];
     const named = wanted.runtime ? ` "${wanted.runtime}"` : '';
     throw new Error(
       `this app asks for WinUI (windows.winui), but ${wrong}.\n` +

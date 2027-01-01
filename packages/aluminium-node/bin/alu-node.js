@@ -11,8 +11,8 @@
 import { devCli, winuiArgument, winuiCli } from '../host.js';
 import { open, run } from '../index.js';
 
-const usage = `usage: alu-node run <entry.ts|entry.js> [--headless] [--winui[=<folder>]]
-       alu-node dev <entry.ts|entry.js> [options]
+const usage = `usage: alu-node run <entry.ts|.tsx|.js|.jsx> [--headless] [--winui[=<folder>]]
+       alu-node dev <entry.ts|.tsx|.js|.jsx> [options]
        alu-node winui stage [folder] --accept-microsoft-licence [options]`;
 const [command, ...rest] = process.argv.slice(2);
 const headless = rest.includes('--headless');

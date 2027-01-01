@@ -38,7 +38,8 @@ macro_rules! theirs {
 }
 
 /// The package's files, with [`OURS`] before their names.
-const PACKAGE_FILES: [Module; 5] = ours!["index.js" "host.js" "renderer.js" "rows.js" "ui.js"];
+const PACKAGE_FILES: [Module; 6] =
+    ours!["index.js" "host.js" "renderer.js" "rows.js" "ui.js" "version.js"];
 const PRODUCTION: [Module; 4] =
     theirs!["production": "vendor.js" "react.js" "jsx-runtime.js" "jsx-dev-runtime.js"];
 

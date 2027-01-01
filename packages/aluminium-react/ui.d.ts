@@ -7,37 +7,37 @@
 import type { ui } from '@able.online/aluminium';
 import type { Leaf, Parent, TextOf } from './types.js';
 
-/** A push button. Reports `Invoked` when pressed. */
+/** A push button. Calls `onInvoke` when pressed. */
 export const Button: Leaf<ui.ButtonProps>;
 
-/** A single-line text field. Reports `TextChanged` and `Submitted`. */
+/** A single-line text field. Calls `onInput` and `onSubmit`. */
 export const TextInput: Leaf<ui.TextInputProps, 'text'>;
 
-/** A password field. Reports `TextChanged` and `Submitted`. */
+/** A password field. Calls `onInput` and `onSubmit`. */
 export const SecureInput: Leaf<ui.SecureInputProps, 'text'>;
 
-/** A search field. Reports `TextChanged` and `Submitted`. */
+/** A search field. Calls `onInput` and `onSubmit`. */
 export const SearchField: Leaf<ui.SearchFieldProps, 'text'>;
 
-/** A checkbox with a label. Reports `Toggled`. */
+/** A checkbox with a label. Calls `onToggle`. */
 export const Checkbox: Leaf<ui.CheckboxProps, 'checked'>;
 
-/** An on/off switch. Reports `Toggled`. */
+/** An on/off switch. Calls `onToggle`. */
 export const Switch: Leaf<ui.SwitchProps, 'on'>;
 
-/** A pop-up menu of choices. Reports `SelectionChanged`. */
+/** A pop-up menu of choices. Calls `onSelect`. */
 export const Select: Leaf<ui.SelectProps, 'selected'>;
 
-/** A column of radio buttons. Reports `SelectionChanged`. */
+/** A column of radio buttons. Calls `onSelect`. */
 export const RadioGroup: Leaf<ui.RadioGroupProps, 'selected'>;
 
-/** A segmented control. Reports `SelectionChanged`. */
+/** A segmented control. Calls `onSelect`. */
 export const Segmented: Leaf<ui.SegmentedProps, 'selected'>;
 
-/** A slider over a range. Reports `ValueChanged`. */
+/** A slider over a range. Calls `onChange`. */
 export const Slider: Leaf<ui.SliderProps, 'value'>;
 
-/** A numeric field with a stepper. Reports `ValueChanged`. */
+/** A numeric field with a stepper. Calls `onChange`. */
 export const NumberInput: Leaf<ui.NumberInputProps, 'value'>;
 
 /** A progress bar. */
@@ -46,16 +46,16 @@ export const ProgressBar: Leaf<ui.ProgressBarProps>;
 /** A separator line. */
 export const Divider: Leaf<ui.DividerProps>;
 
-/** A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one. */
+/** A date picker. Calls `onChange`, and with `null` when the user clears an optional one. */
 export const DatePicker: Leaf<ui.DatePickerProps, 'value'>;
 
-/** A time picker. Reports `DateChanged`, whose date means nothing. */
+/** A time picker. Calls `onChange`, whose date means nothing. */
 export const TimePicker: Leaf<ui.TimePickerProps, 'value'>;
 
-/** A date and time picker, without a time zone. Reports `DateChanged`. */
+/** A date and time picker, without a time zone. Calls `onChange`. */
 export const DateTimePicker: Leaf<ui.DateTimePickerProps, 'value'>;
 
-/** A colour picker. Reports `ColorChanged`, and whether the colour is final. */
+/** A colour picker. Calls `onChange`, and whether the colour is final. */
 export const ColorPicker: Leaf<ui.ColorPickerProps, 'value'>;
 
 /** A vertical stack. */
@@ -88,52 +88,52 @@ export const Field: Parent<ui.FieldProps>;
 /** A label beside or above read-only content: a form row that is not a field. */
 export const LabeledContent: Parent<ui.LabeledContentProps>;
 
-/** A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; reports `Invoked` when it is pressed. */
+/** A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; calls `onInvoke` when it is pressed. */
 export const NavigableRow: Leaf<ui.NavigableRowProps>;
 
 /** A titled group box around content. */
 export const Group: Parent<ui.GroupProps>;
 
-/** A placeholder for empty content. Reports `Invoked` when its action is pressed. */
+/** A placeholder for empty content. Calls `onInvoke` when its action is pressed. */
 export const EmptyState: Leaf<ui.EmptyStateProps>;
 
-/** An inline message with a severity. Reports `Invoked` for its action and `Dismissed` for its close button. */
+/** An inline message with a severity. Calls `onInvoke` for its action and `onDismiss` for its close button. */
 export const Banner: Leaf<ui.BannerProps>;
 
 /** A labelled progress bar. */
 export const ProgressView: Leaf<ui.ProgressViewProps>;
 
-/** Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Reports `SplitChanged` when the user drags a divider or collapses a pane. */
+/** Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Calls `onSplitChange` when the user drags a divider or collapses a pane. */
 export const SplitView: Parent<ui.SplitViewProps>;
 
 /** One pane of a `SplitView`, read as data by its split view (outside one, just its content). */
 export const Pane: Parent<ui.PaneProps>;
 
-/** A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page, and each `true` written to `reload` loads the page again (both dropped while the page is not shown, as `WebViewHandle` does). */
+/** A web page. Calls `onNavigate`, `onTitleChange`, `onLoadFailed` and `onMessage` (from the page's script). Each write to `postMessage` sends its text to the page, and each `true` written to `reload` loads the page again (both dropped while the page is not shown, as `WebViewHandle` does). */
 export const WebView: Leaf<ui.WebViewProps>;
 
 /** A scrolling, append-only log. Each write to `append` adds its text at the end, and each `true` written to `clear` empties it, in the order of the writes and including those made before the log is shown. */
 export const LogView: Leaf<ui.LogViewProps>;
 
-/** A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer), `CellsResized` (how many whole cells fit) and `CellsCleared` (the user chose Clear: empty your own screen and send a whole frame). */
+/** A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Calls `onInput` (what the user typed, pasted or did with the pointer), `onResize` (how many whole cells fit) and `onClear` (the user chose Clear: empty your own screen and send a whole frame). */
 export const CellGrid: Leaf<ui.CellGridProps>;
 
 /** A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing. */
 export const Icon: Leaf<ui.IconProps>;
 
-/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
+/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `onInvoke` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
 export const Surface: Parent<ui.SurfaceProps>;
 
 /** Text, in a role of the theme's type scale and a colour of its palette. */
 export const Text: TextOf<ui.TextProps>;
 
-/** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and reports `Toggled`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
+/** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and calls `onToggle`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
 export const NavigationSplit: Leaf<ui.NavigationSplitProps, 'detailShown'>;
 
-/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one. */
+/** Sections of destinations with one selection. Calls `onSelect` with the destination's key when the user chooses one. */
 export const Sidebar: Leaf<ui.SidebarProps, 'selected'>;
 
-/** Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches. */
+/** Peer views, one current. Each tab's content is kept while another is current. Calls `onSelect` with the tab's key when the user switches. */
 export const Tabs: Parent<ui.TabsProps, 'selected'>;
 
 /** Leading and trailing status items along the bottom of a window. Not shown on GNOME, which has no status bars. */

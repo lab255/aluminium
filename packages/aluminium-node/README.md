@@ -26,9 +26,9 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 ```
 
 ```sh
-npx alu-node run app.ts              # in a window
-npx alu-node run app.ts --headless   # build and check it without one, for CI
-npx alu-node dev app.ts              # show each save in the open window
+npx --no-install alu-node run app.ts              # in a window
+npx --no-install alu-node run app.ts --headless   # build and check it without one, for CI
+npx --no-install alu-node dev app.ts              # show each save in the open window
 ```
 
 Node 22.18 or later. Node reads TypeScript but no JSX: an app with `.tsx` or `.jsx`
@@ -59,7 +59,7 @@ sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 
 On Windows, `--winui` or `run('app.ts', { windows: { winui: true } })` asks for
 Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime,
-which `npx alu-node winui stage` puts into its folder:
+which `npx --no-install alu-node winui stage` puts into its folder:
 [how](https://github.com/lab255/aluminium/blob/main/docs/WINUI.md#turn-it-on).
 
 The library for your system is a package of its own, `@able.online/aluminium-node-<system>`,

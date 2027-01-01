@@ -26,9 +26,9 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 ```
 
 ```sh
-bunx alu-bun run app.ts              # in a window
-bunx alu-bun run app.ts --headless   # build and check it without one, for CI
-bunx alu-bun dev app.ts              # show each save in the open window
+bunx --no-install alu-bun run app.ts              # in a window
+bunx --no-install alu-bun run app.ts --headless   # build and check it without one, for CI
+bunx --no-install alu-bun dev app.ts              # show each save in the open window
 ```
 
 Bun 1.2 or later, and 1.4 or later with WinUI. It runs `.ts` and `.tsx` files as they are.
@@ -56,9 +56,13 @@ sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4   # Debian, Ubuntu
 sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 ```
 
+On macOS the controls have the look of the system that the program was built for,
+and that program is Bun: Bun 1.3 is built for macOS 15, so the look is the one from
+before macOS 26. A Node that is built for a newer system shows the newer one.
+
 On Windows, `--winui` or `run('app.ts', { windows: { winui: true } })` asks for
 Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime,
-which `bunx alu-bun winui stage` puts into its folder:
+which `bunx --no-install alu-bun winui stage` puts into its folder:
 [how](https://github.com/lab255/aluminium/blob/main/docs/WINUI.md#turn-it-on).
 
 The library for your system is a package of its own, `@able.online/aluminium-bun-<system>`,

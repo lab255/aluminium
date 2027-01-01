@@ -72,8 +72,8 @@ await test('a run that does not ask for it, has no windows or is not on Windows 
 
 await test('a folder that is not there is named, with every place that was looked in', () => {
   const s = stage();
-  assert.throws(() => s.start(), (e) => e.message.includes(`its runtime is not in ${beside}.`) && e.message.includes('`npx alu-node winui stage --accept-microsoft-licence`'));
-  assert.throws(() => stage({ bun: '1.5.0' }).start(), /`bunx alu-bun winui stage --accept/);
+  assert.throws(() => s.start(), (e) => e.message.includes(`its runtime is not in ${beside}.`) && e.message.includes('`npx --no-install alu-node winui stage --accept-microsoft-licence`'));
+  assert.throws(() => stage({ bun: '1.5.0' }).start(), /`bunx --no-install alu-bun winui stage --accept/);
   const packed = stage({ execPath: program });
   assert.throws(() => packed.start(), (e) => e.message.includes(`not in ${besideProgram} or ${beside}.`));
   assert.deepEqual([s.calls, packed.calls, s.exits], [[], [], []]);

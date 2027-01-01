@@ -1025,10 +1025,16 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
     if !is_open(shared) {
         return;
     }
-    // Not a report that comes late, of the focus the menu borrowed.
+    // Not a report that comes late, of the focus the menu borrowed. The caller
+    // may be in the middle of a handler: the app hears of it after that.
     if shared.lend().is_some() {
-        dismiss(shared);
+        end_soon(shared, End::Dismissed);
     }
+}
+
+/// A press that came by no message of this thread's, and was not on the menu.
+pub(super) fn pressed_outside(shared: &Shared) {
+    end_soon(shared, End::Dismissed);
 }
 
 /// Whether `hwnd` is a popup of an open menu.

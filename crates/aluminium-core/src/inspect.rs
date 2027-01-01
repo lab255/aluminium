@@ -639,6 +639,20 @@ pub trait BackendTestDriver {
         Err(missing_hook("adjust_accessibility"))
     }
 
+    /// Ask surface `id` for `action` as an assistive client does, through the
+    /// platform's accessibility interface (`accessibilityPerformPress` and
+    /// `accessibilitySelected`, UIA `Invoke` and `SelectionItem`, the
+    /// AT-SPI Action). `Err` where that interface does not offer it, or
+    /// refuses it, as for a disabled surface.
+    fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: crate::protocol::AccessibilityAction,
+    ) -> DriverResult {
+        let _ = (id, action);
+        Err(missing_hook("perform_accessibility"))
+    }
+
     /// Table `id`'s native selection: its ranges at the backend's revision
     /// and its lead row.
     fn table_selection(&self, id: WidgetId) -> DriverResult<TableSelectionSnapshot> {

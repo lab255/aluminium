@@ -24,7 +24,7 @@ pub struct RadioGroup {
     tell: Tell,
     group: RadioButtons,
     items: RefCell<Vec<String>>,
-    rows: RefCell<Vec<RadioButton>>,
+    rows: RefCell<Vec<Row>>,
     font: Cell<Option<f32>>,
     /// The choice both sides know. With no items it is 0, and the control
     /// shows none.
@@ -34,6 +34,9 @@ pub struct RadioGroup {
     /// The rows change: a choice XAML makes meanwhile is nobody's.
     filling: Cell<bool>,
 }
+
+/// A row, and whether it is still one: another program may keep it.
+type Row = (RadioButton, Rc<Cell<bool>>);
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<RadioGroup>> {
     let group: RadioButtons = XamlReader::Load(WITHOUT_MARGIN)?.cast()?;
@@ -92,7 +95,7 @@ impl Control for RadioGroup {
             Prop::FontSize(size) => {
                 self.font.set(Some(size));
                 let rows = self.rows.borrow().clone();
-                for row in rows {
+                for (row, _) in rows {
                     row.cast::<IControl>()?.SetFontSize(size.into())?;
                 }
             }
@@ -123,15 +126,16 @@ impl Control for RadioGroup {
 }
 
 impl RadioGroup {
-    fn row(&self, text: &str) -> Result<RadioButton> {
-        let row: RadioButton = self.tell.control()?;
+    fn row(&self, text: &str) -> Result<Row> {
+        let there = Rc::new(Cell::new(true));
+        let row: RadioButton = self.tell.part(there.clone())?;
         // Its own least width is 120.
         row.cast::<IFrameworkElement>()?.SetMinWidth(0.0)?;
         row.cast::<IContentControl>()?.SetContent(&boxed(text))?;
         if let Some(size) = self.font.get() {
             row.cast::<IControl>()?.SetFontSize(size.into())?;
         }
-        Ok(row)
+        Ok((row, there))
     }
 
     /// The rows stay as far as they go, and only their texts change: a row
@@ -139,17 +143,18 @@ impl RadioGroup {
     fn refill(&self, items: &[String]) -> Result<()> {
         let mut rows = self.rows.borrow().clone();
         let list = self.group.cast::<IRadioButtons>()?.Items()?;
-        for (row, text) in rows.iter().zip(items) {
+        for ((row, _), text) in rows.iter().zip(items) {
             row.cast::<IContentControl>()?.SetContent(&boxed(text))?;
         }
         for text in items.iter().skip(rows.len()) {
             let row = self.row(text)?;
-            list.Append(&row.cast::<windows_core::IInspectable>()?)?;
+            list.Append(&row.0.cast::<windows_core::IInspectable>()?)?;
             rows.push(row);
         }
         let gone = rows.split_off(items.len());
         let mut focused = false;
-        for row in &gone {
+        for (row, there) in &gone {
+            there.set(false);
             focused |= row.cast::<IUIElement>()?.FocusState()? != FocusState::Unfocused;
         }
         for _ in &gone {
@@ -158,7 +163,7 @@ impl RadioGroup {
         let chosen = rows.get(self.known.get()).cloned();
         self.rows.replace(rows);
         self.show()?;
-        if let (true, Some(row)) = (focused, chosen) {
+        if let (true, Some((row, _))) = (focused, chosen) {
             // The group gives the focus of a row that went to its first one,
             // in its next layout: so that comes now, and ours after it.
             let group = self.group.cast::<IUIElement>()?;

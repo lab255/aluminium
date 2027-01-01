@@ -76,6 +76,7 @@
     "host/dev-cli.js",
     "host/dev-watch.js",
     "host/jsx.js",
+    "host/missing.js",
     "host/dev-mode.d.ts",
     "dev.js",
     "README.md",

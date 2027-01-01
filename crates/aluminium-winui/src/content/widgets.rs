@@ -191,6 +191,7 @@ fn create(
     let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
     let keyboard = content.me.clone();
+    let shell = content.shell.clone();
     // Another one may have its number later.
     let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
     let own = made.clone();
@@ -214,6 +215,7 @@ fn create(
             let content = pressing.upgrade();
             content.is_some_and(|content| super::pointer::is_held(&content, window))
         })
+        .when_pointer_free(move || !shell.has_menu())
         .when_there(move || {
             let (Some(content), Some(own)) = (there.upgrade(), own.get()) else {
                 return false;

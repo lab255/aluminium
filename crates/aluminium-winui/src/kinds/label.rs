@@ -24,7 +24,7 @@ pub struct Label {
     selects: RefCell<Option<EventRevoker>>,
     text: TextBlock,
     me: Weak<Label>,
-    usable: Usable,
+    unblocked: Usable,
     /// What is selected, as far as the user or a program could do that.
     selected: RefCell<Option<[TextPointer; 2]>>,
     selectable: Cell<bool>,
@@ -63,7 +63,7 @@ pub fn make(tell: Tell) -> Result<Made<Label>> {
         selects: RefCell::default(),
         text,
         me: me.clone(),
-        usable: tell.usable(),
+        unblocked: tell.unblocked(),
         selected: RefCell::default(),
         selectable: Cell::new(false),
         has_menu: Cell::new(false),
@@ -229,7 +229,7 @@ impl Label {
             let Some(me) = me.upgrade() else {
                 return;
             };
-            match (me.usable)() {
+            match (me.unblocked)() {
                 true => me.keep_selection(),
                 // Refused, there is nothing else to do about it.
                 false => _ = me.restore_selection(),

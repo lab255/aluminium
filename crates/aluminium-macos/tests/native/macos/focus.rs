@@ -137,6 +137,17 @@ pub fn key(
     key_code: u16,
     flags: NSEventModifierFlags,
 ) -> Retained<NSEvent> {
+    key_down(window, characters, key_code, flags, false)
+}
+
+/// [`key`], and whether it is the repeat of a key that is held.
+pub fn key_down(
+    window: &NSWindow,
+    characters: &str,
+    key_code: u16,
+    flags: NSEventModifierFlags,
+    repeats: bool,
+) -> Retained<NSEvent> {
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         NSEventType::KeyDown,
         NSPoint::new(0.0, 0.0),
@@ -146,7 +157,7 @@ pub fn key(
         None,
         &NSString::from_str(characters),
         &NSString::from_str(characters),
-        false,
+        repeats,
         key_code,
     )
     .expect("key event")

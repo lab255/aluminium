@@ -629,15 +629,32 @@ impl Shell {
     }
 
     /// Something was hidden, or a modal surface came: a menu whose widget the
-    /// user does not reach any more ends ([`Content::bounds`]).
+    /// user does not reach any more ends ([`Content::bounds`]), and the app
+    /// hears of it in a later turn.
     pub fn hidden(&self) {
         super::menus::close_out_of_reach(self.shared());
     }
 
     /// A web page got the focus. If the user pressed it, that was outside of
-    /// an open menu.
+    /// an open menu, which ends: the app hears of it in a later turn.
     pub fn page_focused(&self) {
         super::drawn_menu::page_focused(self.shared());
+    }
+
+    /// Whether a menu of the shell's is open. The pointer is the menu's then,
+    /// and hovers nothing else. The shell sees to that where it comes by
+    /// messages to windows of this thread; elsewhere the content does.
+    pub fn has_menu(&self) -> bool {
+        super::drawn_menu::is_open(self.shared())
+    }
+
+    /// The pointer was pressed in the content of `window`, and no message said
+    /// so: an open menu ends, and so does the keyboard's turn in the menu bar.
+    /// The press goes on to what is there. An app hears of the end in a later
+    /// turn.
+    pub fn pressed(&self, window: WindowId) {
+        super::drawn_menu::pressed_outside(self.shared());
+        super::drawn_menu_bar::leave(self.shared(), window);
     }
 
     /// The content is about to make a web view. Every content calls this
