@@ -1,5 +1,5 @@
 // The cases of the review of the experiment (RX-0), on the package.
-import { assert, click, labelled, open, queued, sound, test, texts, type, until, widgets } from './kit.mjs';
+import { assert, click, labelled, open, queued, sound, test, texts, TWICE, type, until, widgets } from './kit.mjs';
 
 const enter = (query) => open(`review.mjs?${query}`);
 const order = (s) => widgets(s).filter((w) => w.kind === 'Button' && w.parent.window === 1).sort((a, b) => a.frame[1] - b.frame[1]);
@@ -48,7 +48,7 @@ test('an op is refused in each of three turns', async () => {
 for (const asOne of [true, false]) {
   test(`two windows: events before the app hears of the refusal, ${asOne ? 'in one batch' : 'as they come'}`, async () => {
     const s = await enter('two');
-    assert.deepEqual((await s.app('log')).sort(), ['+leaf', '+leaf', '+window', '+window', '-leaf', '-window'].sort());
+    assert.deepEqual((await s.app('log')).sort(), ['+leaf', '+window', ...(TWICE === 2 ? ['+leaf', '+window', '-leaf', '-window'] : [])].sort());
     await s.app('clearLog');
     await s.app('inject', 0, 0);
     await queued(s, [() => s.app('turn'), click('b0'), click('dismiss'), click('dismiss'), { cmd: 'close', window: 2 }, click('dismiss'), click('a0')], { asOne });

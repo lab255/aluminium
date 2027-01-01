@@ -6,9 +6,11 @@ import { log, offer, params } from './tools.mjs';
 
 const name = params.get('with');
 const api = {};
+/** By its name, or where the test has put it for a host that finds no packages. */
+const library = (name) => import(params.has('bundles') ? `${params.get('bundles')}/${name.split('/').at(-1)}.js` : name);
 const libraries = {
   async jotai() {
-    const { atom, createStore, Provider, useAtom, useAtomValue } = await import('jotai');
+    const { atom, createStore, Provider, useAtom, useAtomValue } = await library('jotai');
     const store = createStore();
     const count = atom(0);
     const double = atom((get) => get(count) * 2);
@@ -26,7 +28,7 @@ const libraries = {
     return h(Provider, { store }, h(Uses));
   },
   async zustand() {
-    const { create } = await import('zustand');
+    const { create } = await library('zustand');
     const use = create((set) => ({ n: 0, add: (by) => set((s) => ({ n: s.n + by })) }));
     api.outside = () => use.getState().add(10);
     api.state = () => use.getState().n;
@@ -40,7 +42,7 @@ const libraries = {
     return h(Uses);
   },
   async query() {
-    const { QueryClient, QueryClientProvider, useMutation, useQuery } = await import('@tanstack/react-query');
+    const { QueryClient, QueryClientProvider, useMutation, useQuery } = await library('@tanstack/react-query');
     let server = 0;
     const client = new QueryClient();
     api.outside = () => ((server += 10), client.invalidateQueries());
