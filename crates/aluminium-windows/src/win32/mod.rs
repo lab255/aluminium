@@ -252,7 +252,7 @@ mod uia_provider;
 mod uia_scroll;
 mod util;
 mod web_host;
-mod web_view;
+pub mod web_view;
 mod widget_focus;
 mod widget_keys;
 mod widget_look;

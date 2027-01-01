@@ -560,7 +560,7 @@ pub(super) fn create_widget(
                 unsafe { drop(Rc::from_raw(raw)) };
             }
         }
-        WidgetKind::WebView if web_host => super::web_view::created(shared, id, hwnd),
+        WidgetKind::WebView if web_host => super::web_host::created(shared, id, hwnd),
         WidgetKind::LogView => super::log_view::created(shared, id, hwnd),
         _ => {}
     }

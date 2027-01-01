@@ -100,7 +100,7 @@ pub(super) struct Win32Content {
     /// The cell grids (`cell_grid/`).
     pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
     /// The web views (`web_view.rs`).
-    pub(super) web: RefCell<super::web_view::WebViews>,
+    pub(super) web: RefCell<super::web_view::WebViews<Win32Content>>,
     /// The log views (`log_view.rs`).
     pub(super) logs: RefCell<super::log_view::Logs>,
 }

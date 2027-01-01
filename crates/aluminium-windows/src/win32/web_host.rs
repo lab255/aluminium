@@ -1,34 +1,211 @@
-//! The window that holds a web view's page; what the page may do and when it
-//! starts is `web_view.rs`.
+//! Where Win32 shows a web view's page ([`PageHost`]; the rules are
+//! `web_view.rs`).
 //!
+//! * **Hosting.** The widget's window is a plain host of its own class; the
+//!   WebView2 controller is created inside it and kept at its client size, so
+//!   frames, sibling order and `Hidden` work as for any widget.
 //! * **Focus.** A web view takes keyboard focus like a control: focusing
 //!   the host moves focus into the page (`MoveFocus`), web content keeps
 //!   it (the focus reporter treats a web view as focusable), and tabbing
 //!   out of the page continues to the window's next or previous tab stop.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use aluminium_core::protocol::WidgetId;
 
+use super::line::Shell;
 use super::procs::{guarded, panicked};
-use super::web_view::timer;
+use super::web_view::{self, hosts, Answered, Controller, PageHost, WebViews};
 use super::Win32Content;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, FocusChangedEventHandler,
+    MoveFocusRequestedEventHandler,
+};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::Foundation::{GetLastError, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, RegisterClassW,
-    SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA, WINDOW_STYLE, WM_GETOBJECT, WM_MOVE,
-    WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
+    DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
+    KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
+    WINDOW_STYLE, WM_GETOBJECT, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_SETFOCUS, WM_SHOWWINDOW,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The host window's class.
 pub(super) const HOST_CLASS: PCWSTR = w!("AluminiumWebView");
+
+/// The window that shows a web view.
+pub(super) struct HostWindow {
+    hwnd: HWND,
+    /// The app asked for focus before the controller existed.
+    focus_wanted: Cell<bool>,
+    /// `NotifyParentWindowPositionChanged` calls WebView2 accepted, for
+    /// the test driver.
+    position_notices: Cell<usize>,
+}
+
+/// The host window `hwnd` of web view `id` exists.
+pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND) {
+    let host = Rc::new(HostWindow {
+        hwnd,
+        focus_wanted: Cell::new(false),
+        position_notices: Cell::new(0),
+    });
+    web_view::created(shared, id, host);
+}
+
+impl Controller for ICoreWebView2Controller {
+    fn webview(&self) -> windows::core::Result<ICoreWebView2> {
+        // SAFETY: a controller of this thread.
+        unsafe { self.CoreWebView2() }
+    }
+
+    fn show(&self, on: bool) {
+        // SAFETY: a controller of this thread.
+        let _ = unsafe { self.SetIsVisible(on) };
+    }
+
+    fn close(&self) {
+        // SAFETY: a controller of this thread (its browser may be gone).
+        let _ = unsafe { self.Close() };
+    }
+}
+
+impl PageHost for Win32Content {
+    type Env = ICoreWebView2Environment;
+    type Controller = ICoreWebView2Controller;
+    type Host = Rc<HostWindow>;
+
+    fn web(&self) -> &RefCell<WebViews<Self>> {
+        &self.web
+    }
+
+    fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
+    fn start_environment(self: &Rc<Self>, done: Answered<Self::Env>) -> windows::core::Result<()> {
+        // WebView2 needs a single-threaded apartment on this thread.
+        super::util::session_com(&self.kit);
+        let mut done = Some(done);
+        let handler =
+            CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
+                if let Some(done) = done.take() {
+                    done(result.and(env.ok_or_else(|| E_POINTER.into())));
+                }
+                Ok(())
+            }));
+        let folder = web_view::user_data_folder();
+        let options: ICoreWebView2EnvironmentOptions =
+            CoreWebView2EnvironmentOptions::default().into();
+        // SAFETY: the folder string outlives the call (WebView2 copies it).
+        unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(
+                PCWSTR::null(),
+                PCWSTR(folder.as_ptr()),
+                &options,
+                &handler,
+            )
+        }
+    }
+
+    fn make_controller(
+        self: &Rc<Self>,
+        env: &Self::Env,
+        _id: WidgetId,
+        host: &Self::Host,
+        done: Answered<Self::Controller>,
+    ) -> windows::core::Result<()> {
+        let mut done = Some(done);
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                if let Some(done) = done.take() {
+                    done(result.and(controller.ok_or_else(|| E_POINTER.into())));
+                }
+                Ok(())
+            },
+        ));
+        // SAFETY: host is a live window of this thread.
+        unsafe { env.CreateCoreWebView2Controller(host.hwnd, &handler) }
+    }
+
+    fn adopt(self: &Rc<Self>, id: WidgetId, host: &Self::Host, controller: &Self::Controller) {
+        let weak = Rc::downgrade(self);
+        let mut token = 0i64;
+        // SAFETY (block): COM calls on objects of this thread; the handlers
+        // are 'static closures holding only a weak session reference.
+        unsafe {
+            let _ = controller.add_MoveFocusRequested(
+                &MoveFocusRequestedEventHandler::create(web_view::handler(
+                    &weak,
+                    id,
+                    move_focus_requested,
+                )),
+                &mut token,
+            );
+            // Focus moving in or out of the page happens in the browser
+            // process: report it now rather than at the next message.
+            let _ = controller.add_GotFocus(
+                &FocusChangedEventHandler::create(web_view::bare_handler(&weak, id, got_focus)),
+                &mut token,
+            );
+            let _ = controller.add_LostFocus(
+                &FocusChangedEventHandler::create(web_view::bare_handler(&weak, id, lost_focus)),
+                &mut token,
+            );
+            let mut rect = RECT::default();
+            let _ = GetClientRect(host.hwnd, &mut rect);
+            let _ = controller.SetBounds(rect);
+            let _ = controller.SetIsVisible(IsWindowVisible(host.hwnd).as_bool());
+        }
+    }
+
+    fn attached(self: &Rc<Self>, _id: WidgetId, host: &Self::Host, controller: &Self::Controller) {
+        // Unless the focus has moved on since, or a dialog came over it.
+        // SAFETY: a plain query.
+        if host.focus_wanted.take() && unsafe { GetFocus() } == host.hwnd {
+            // SAFETY: a controller of this thread.
+            let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
+    }
+
+    fn alarm(
+        self: &Rc<Self>,
+        _id: WidgetId,
+        host: &Self::Host,
+        timer: usize,
+        after: Option<Duration>,
+    ) -> bool {
+        let hwnd = Some(host.hwnd);
+        // SAFETY: timers of a live window of this thread.
+        unsafe {
+            match after {
+                Some(after) => SetTimer(hwnd, timer, (after.as_millis() as u32).max(1), None) != 0,
+                None => KillTimer(hwnd, timer).is_ok(),
+            }
+        }
+    }
+}
+
+/// A timer of the host `hwnd` ran out.
+fn timer(shared: &Rc<Win32Content>, hwnd: HWND, timer: usize) {
+    if !web_view::TIMERS.contains(&timer) {
+        return;
+    }
+    // SAFETY: a timer of this live window.
+    let _ = unsafe { KillTimer(Some(hwnd), timer) };
+    let found = hosts(shared).into_iter().find(|h| h.1.hwnd == hwnd);
+    if let Some((id, ..)) = found {
+        web_view::rang(shared, id, timer);
+    }
+}
 
 /// The window style of a web view's host.
 pub(super) fn style() -> WINDOW_STYLE {
@@ -118,16 +295,13 @@ unsafe extern "system" fn host_proc(
     })
 }
 
-fn controller_of(shared: &Win32Content, host: HWND) -> Option<ICoreWebView2Controller> {
-    let web = shared.web.try_borrow().ok()?;
-    web.views
-        .values()
-        .find(|v| v.host == host)
-        .and_then(|v| v.controller.clone())
+fn controller_of(shared: &Rc<Win32Content>, host: HWND) -> Option<ICoreWebView2Controller> {
+    let mut all = hosts(shared).into_iter();
+    all.find(|h| h.1.hwnd == host)?.2
 }
 
 /// Keep the page at the host's client size.
-pub(super) fn fit(shared: &Win32Content, host: HWND) {
+fn fit(shared: &Rc<Win32Content>, host: HWND) {
     if let Some(controller) = controller_of(shared, host) {
         let mut rect = RECT::default();
         // SAFETY: plain query; the controller belongs to this thread.
@@ -142,31 +316,22 @@ pub(super) fn fit(shared: &Win32Content, host: HWND) {
 /// every web view at or under it is told, as WebView2 requires, so its
 /// accessibility bounds and dialogs follow (`NotifyParentWindowPosition-
 /// Changed`).
-pub(super) fn moved(shared: &Win32Content, moved: HWND) {
-    let controllers: Vec<(u64, ICoreWebView2Controller)> = {
-        let Ok(web) = shared.web.try_borrow() else {
-            return;
-        };
-        web.views
-            .iter()
-            .filter(|(_, v)| {
-                // SAFETY: plain window-manager queries on live windows.
-                v.host == moved || unsafe { IsChild(moved, v.host) }.as_bool()
-            })
-            .filter_map(|(&id, v)| Some((id, v.controller.clone()?)))
-            .collect()
-    };
-    for (id, controller) in controllers {
+pub(super) fn moved(shared: &Rc<Win32Content>, moved: HWND) {
+    for (_, host, controller) in hosts(shared) {
+        // SAFETY: a plain window-manager query on live windows.
+        let under = host.hwnd == moved || unsafe { IsChild(moved, host.hwnd) }.as_bool();
         // Counted only when the call itself succeeds, so the test driver
         // sees the call WebView2 received, not the intent to make it.
-        if notify_parent_moved(&controller) {
-            if let Ok(mut web) = shared.web.try_borrow_mut() {
-                if let Some(v) = web.views.get_mut(&id) {
-                    v.position_notices += 1;
-                }
-            }
+        if under && controller.is_some_and(|controller| notify_parent_moved(&controller)) {
+            host.position_notices.set(host.position_notices.get() + 1);
         }
     }
+}
+
+/// `NotifyParentWindowPositionChanged` calls for widget `id` so far.
+pub(super) fn position_notices(shared: &Rc<Win32Content>, id: WidgetId) -> Option<usize> {
+    let found = hosts(shared).into_iter().find(|h| h.0 == id);
+    found.map(|(_, host, _)| host.position_notices.get())
 }
 
 /// Tell `controller` its parent window moved; whether WebView2 took it.
@@ -175,7 +340,7 @@ fn notify_parent_moved(controller: &ICoreWebView2Controller) -> bool {
     unsafe { controller.NotifyParentWindowPositionChanged() }.is_ok()
 }
 
-fn show(shared: &Win32Content, host: HWND, visible: bool) {
+fn show(shared: &Rc<Win32Content>, host: HWND, visible: bool) {
     if let Some(controller) = controller_of(shared, host) {
         // SAFETY: a controller of this thread.
         let _ = unsafe { controller.SetIsVisible(visible) };
@@ -183,7 +348,7 @@ fn show(shared: &Win32Content, host: HWND, visible: bool) {
 }
 
 /// The host got focus: hand it to the page.
-fn focus_page(shared: &Win32Content, host: HWND) {
+fn focus_page(shared: &Rc<Win32Content>, host: HWND) {
     if !super::set_aside::in_reach(shared, host) {
         // Behind a dialog the host loses the focus again (`set_aside.rs`),
         // which the page would take after that.
@@ -195,10 +360,9 @@ fn focus_page(shared: &Win32Content, host: HWND) {
             let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
         }
         None => {
-            if let Ok(mut web) = shared.web.try_borrow_mut() {
-                if let Some(v) = web.views.values_mut().find(|v| v.host == host) {
-                    v.focus_wanted = true;
-                }
+            let found = hosts(shared).into_iter().find(|h| h.1.hwnd == host);
+            if let Some((_, host, _)) = found {
+                host.focus_wanted.set(true);
             }
         }
     }
@@ -210,7 +374,7 @@ pub(super) fn create_params(shared: &Rc<Win32Content>) -> *const c_void {
     Rc::into_raw(shared.clone()) as *const c_void
 }
 
-pub(super) fn move_focus_requested(
+fn move_focus_requested(
     shared: &Rc<Win32Content>,
     id: WidgetId,
     args: ICoreWebView2MoveFocusRequestedEventArgs,
@@ -222,9 +386,10 @@ pub(super) fn move_focus_requested(
     if reason != COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT && !previous {
         return;
     }
-    let Some(host) = shared.web.borrow().views.get(&id.0).map(|v| v.host) else {
+    let Some((_, host, _)) = hosts(shared).into_iter().find(|h| h.0 == id) else {
         return;
     };
+    let host = host.hwnd;
     // SAFETY: plain window-manager calls on live windows of this thread;
     // the next tab stop is the one Tab would go to.
     unsafe {
@@ -236,21 +401,11 @@ pub(super) fn move_focus_requested(
     }
 }
 
-pub(super) fn got_focus(shared: &Rc<Win32Content>, id: WidgetId) {
+fn got_focus(shared: &Rc<Win32Content>, id: WidgetId) {
     shared.shell.page_focused();
-    focus_changed(shared, id);
+    lost_focus(shared, id);
 }
 
-pub(super) fn focus_changed(shared: &Rc<Win32Content>, _id: WidgetId) {
+fn lost_focus(shared: &Rc<Win32Content>, _id: WidgetId) {
     shared.shell.deliver_queued();
-}
-
-/// `NotifyParentWindowPositionChanged` calls for widget `id` so far.
-pub(super) fn position_notices(shared: &Win32Content, id: WidgetId) -> Option<usize> {
-    shared
-        .web
-        .borrow()
-        .views
-        .get(&id.0)
-        .map(|v| v.position_notices)
 }
