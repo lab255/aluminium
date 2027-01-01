@@ -141,12 +141,28 @@ impl Kept {
     }
 }
 
-/// Something else of `target`'s window is about to have the focus: what has it
-/// now, behind a dialog, has it back later as it was ([`repay`]).
-pub(super) fn lend(shared: &Shared, target: &gtk4::Widget) {
-    if !has_modals(shared) {
-        return;
+/// What lost the focus to something else of its window, as it was.
+pub(super) struct Lent {
+    window: WindowId,
+    kept: Kept,
+    /// What took it: a popover's panel, which has the focus first. Once that
+    /// has gone, the other has it back as it was. `None` for a dialog, which
+    /// covers what is behind it.
+    taker: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+}
+
+impl Lent {
+    /// The popover is there still.
+    fn is_open(&self) -> bool {
+        let taker = self.taker.as_ref().and_then(|taker| taker.upgrade());
+        taker.is_some_and(|taker| taker.root().is_some())
     }
+}
+
+/// Something else of `target`'s window is about to have the focus: what has it
+/// now has it back later as it was ([`repay`]), if that is a dialog's, or gone
+/// by then.
+pub(super) fn lend(shared: &Shared, target: &gtk4::Widget) {
     let window = target.root().and_downcast::<gtk4::ApplicationWindow>();
     let Some(window) = window else { return };
     let Some(focus) = gtk4::prelude::RootExt::focus(&window) else {
@@ -157,22 +173,39 @@ pub(super) fn lend(shared: &Shared, target: &gtk4::Widget) {
         let mut windows = state.windows.iter();
         windows.find(|(_, w)| w.window == window).map(|(id, _)| *id)
     };
-    if let Some(id) = id.filter(|id| keys::is_behind_modal(shared, *id, &focus)) {
-        shared.lent.borrow_mut().push((id, Kept::of(&focus)));
-    }
+    let Some(id) = id else { return };
+    let taker = match has_modals(shared) && keys::is_behind_modal(shared, id, &focus) {
+        true => None,
+        false if focus.is::<gtk4::Text>() || focus.is::<gtk4::TextView>() => {
+            Some(target.downgrade())
+        }
+        false => return,
+    };
+    let kept = Kept::of(&focus);
+    let mut lent = shared.lent.borrow_mut();
+    lent.retain(|lent| lent.kept.view().as_ref() != Some(&focus));
+    lent.push(Lent {
+        window: id,
+        kept,
+        taker,
+    });
 }
 
-/// Give the focus to `target` as it had it, if a dialog, now closed, took it
-/// from there. Whether one did.
+/// Give the focus to `target` as it had it, if a dialog or a popover, now
+/// closed, took it from there. Whether one did.
 pub(super) fn repay(shared: &Shared, target: &gtk4::Widget) -> bool {
     let view = inner(target);
     let kept = {
         let mut lent = shared.lent.borrow_mut();
-        let ours = |(_, kept): &(WindowId, Kept)| kept.view().as_ref() == Some(&view);
+        let ours = |lent: &Lent| lent.kept.view().as_ref() == Some(&view);
         let Some(at) = lent.iter().position(ours) else {
             return false;
         };
-        lent.remove(at).1
+        let lent = lent.remove(at);
+        if lent.is_open() {
+            return false;
+        }
+        lent.kept
     };
     kept.give_back();
     true
@@ -238,8 +271,11 @@ pub(super) fn is_ended(shared: &Shared, widget: &gtk4::Widget) -> bool {
 /// Set aside the focus widget of each window when it is behind a modal
 /// surface, or give the focus back to what was, when it no longer is.
 pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
+    shared.lent.borrow_mut().retain(|lent| match lent.taker {
+        Some(_) => lent.is_open(),
+        None => keys::topmost_modal(shared, lent.window).is_some(),
+    });
     if !has_modals(shared) && shared.set_aside.borrow().is_empty() {
-        shared.lent.borrow_mut().clear();
         return;
     }
     let windows: Vec<(WindowId, gtk4::Window)> = {
@@ -258,9 +294,6 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
         }
         let was = take(shared, id);
         let modal = keys::topmost_modal(shared, id);
-        if modal.is_none() {
-            shared.lent.borrow_mut().retain(|(window, _)| *window != id);
-        }
         let behind = |view: &gtk4::Widget| keys::is_behind_modal(shared, id, view);
         let now = match (modal, focus) {
             (Some(modal), Some(focus)) if behind(&focus) => {
@@ -282,7 +315,11 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
             (Some(modal), Some(_)) => {
                 let kept = was.and_then(|was| was.view);
                 let mut lent = shared.lent.borrow_mut();
-                lent.extend(kept.map(|kept| (id, kept)));
+                lent.extend(kept.map(|kept| Lent {
+                    window: id,
+                    kept,
+                    taker: None,
+                }));
                 Some(SetAside::nothing(id, modal))
             }
             (modal, None) => {

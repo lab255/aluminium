@@ -193,9 +193,9 @@ pub(crate) struct Shared {
     syncing_focus: Cell<bool>,
     /// What lost GTK's focus to a modal surface over it, by window.
     set_aside: RefCell<Vec<behind::SetAside>>,
-    /// What had the focus until something in a dialog took it
+    /// What had the focus until something in a dialog or a popover took it
     /// (`behind.rs`).
-    lent: RefCell<Vec<(WindowId, behind::Kept)>>,
+    lent: RefCell<Vec<behind::Lent>>,
     /// The pointer button, or finger, that is down.
     held: pointer::Held,
     modal_changes: aluminium_core::modals::ModalChanges,
