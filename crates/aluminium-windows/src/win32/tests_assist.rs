@@ -822,6 +822,9 @@ fn a_dialog_that_came_and_went_makes_it_late() {
     let hwnd = driver.hwnd(one).unwrap();
     for dialog in [true, false] {
         for what in [What::Action(Action::Select), What::Click, What::Value(1.0)] {
+            // (One of these makes a number field of it.)
+            let role = Prop::AccessibilityRole(AccessibilityRole::Group);
+            set(&mut driver, one, role);
             driver.pump(SETTLE);
             driver.take_events();
             let shared = driver.session().shared.clone();
