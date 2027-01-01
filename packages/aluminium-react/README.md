@@ -85,7 +85,8 @@ Node has to be 22.18 or later. Linux needs GTK 4, libadwaita and WebKitGTK:
 
 React 19.3, any patch release. The renderer uses `react-reconciler` 0.34, which
 goes with React 19.3 and no other minor version, so a new minor version of React
-needs a new version of this package.
+needs a new version of this package. With another one the app does not start, and the
+error names the React to install.
 
 ## More
 

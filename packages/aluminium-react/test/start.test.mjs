@@ -119,3 +119,35 @@ test('an app that is started without its host says by what to start it', () => {
   assert.equal(status, 1);
   assert.ok(said.includes(`start it with \`${HOST === 'bun' ? 'bunx --no-install alu-bun' : 'npx --no-install alu-node'} run <file>\`, or by a script in package.json`), said);
 }, { except: { quickjs: 'this is for Node and Bun' } });
+
+test('another React than the package is for is refused at the start, with both versions', () => {
+  const real = ['react', 'react-reconciler', 'scheduler', '@able.online/aluminium-react'];
+  const build = read('node_modules/react/cjs/react.development.js');
+  const { version } = JSON.parse(read('node_modules/react/package.json'));
+  const startWith = (other, change = (text) => text) => {
+    const text = change(build).replaceAll(`"${version}"`, `"${other}"`);
+    assert.ok(text.includes(`"${other}"`));
+    return start({ 'app.tsx': APP, 'Row.tsx': ROW, 'node_modules/react/cjs/react.development.js': text }, { real });
+  };
+  const refused = (other) => [1, `alu: this is React ${other}, and this version of @able.online/aluminium-react works only with React 19.3. Install that: ${add} ${REACT}\n`];
+  assert.deepEqual(startWith('19.2.9'), refused('19.2.9'));
+  assert.deepEqual(startWith('19.4.0'), refused('19.4.0'));
+  // An older one does not have all that is used here, nor the insides that the reconciler reads.
+  assert.deepEqual(startWith('18.3.1', (text) => text.replaceAll('exports.use =', 'exports.unused =').replaceAll('exports.__CLIENT_INTERNALS', 'exports.__SECRET_INTERNALS')), refused('18.3.1'));
+  assert.deepEqual(startWith('19.3.99'), [0, '']);
+}, reads);
+
+test('a prop that is not there: first what is meant, and where the element is written', () => {
+  const [status, said] = start({ 'app.tsx': APP.replace('<Row n={n} />', '(\n    <Row n={n} />\n  )'), 'Row.tsx': ROW.replace('<Text>', '<><Text colour="red">').replace('</Text>', '</Text></>') });
+  assert.equal(status, 1);
+  const lines = said.split('\n');
+  assert.ok(lines[0].endsWith(`uncaught error in a React component: ${HOST === 'quickjs' ? '' : 'TypeError: '}<Text> has no prop 'colour': did you mean 'color'?`), said);
+  // The production build, which `alu run` has, does not know where: there it is the component's place.
+  if (HOST === 'quickjs') assert.equal(lines[1], 'in the components', said);
+  assert.match(said.slice(said.indexOf('\n'), said.indexOf('\nrefused')), /\n +at .*Row.*~\/Row\.tsx:2:/, said);
+  if (HOST !== 'quickjs') assert.match(lines[1], /^ +at .*Row.*~\/Row\.tsx:2:/, said);
+  const at = (text) => lines.findIndex((line) => line.startsWith(text));
+  assert.ok(at('in the components') > 0 && at('refused') > at('in the components'), said);
+  assert.equal(said.split("has no prop 'colour'").length, 2, said);
+  assert.doesNotMatch(lines.slice(0, at('refused')).join('\n'), /host\.js|renderer\.js/);
+});

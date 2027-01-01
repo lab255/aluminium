@@ -62,7 +62,8 @@ cargo build -p aluminium-node -p aluminium-capi   # the core, for Node and Bun
 An app may have any patch release of React 19.3. A renderer uses parts of React
 that change between minor releases, so `react-reconciler` and `scheduler` are
 pinned exactly, and another minor version of React needs a new version of this
-package.
+package. With another React an app ends at the start, in an error that names both
+versions and what to install.
 
 A `.tsx` file runs as it is, on Bun and on Node:
 
@@ -260,7 +261,9 @@ elements such as `<button>`.
   without a render.
 * **A wrong prop, child or slot throws while React renders**, before the window
   changes. An error boundary catches it; without one the window is left empty and
-  the error is reported.
+  the error is reported: with a prop that may be meant (`onClick` is `onInvoke`
+  here), and, with React's development build, the place where the element is
+  written.
 * **A ref** gives the component's handle: `focus()`, and for some kinds more
   (`append` of a `LogView`, `reload` of a `WebView`, `scrollTo` of a `List` or a `Table`,
   `update` and `requestFrame` of a `CellGrid`). `autoFocus` gives the

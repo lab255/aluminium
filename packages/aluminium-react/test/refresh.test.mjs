@@ -193,7 +193,10 @@ test('a version that throws as it renders is refused with its place, and nothing
     assert.deepEqual([app.ids(), app.texts()], before);
     // What the binding does not take is found as well.
     const props = await app.save({ 'app.tsx': COUNTER.replace('label="More"', 'lable="More"') }, { outcome: 'failed' });
-    assert.match(props.errors[0].message, /has no prop 'lable'/);
+    assert.equal(props.errors[0].message, "<Button> has no prop 'lable': did you mean 'label'?");
+    // Where the element is written: the place of a refused prop is not in the stack of its error.
+    const { path, line } = props.errors[0].at;
+    assert.deepEqual([path, line], ['app.tsx', 9]);
     await app.do(click('More'));
     assert.ok(app.texts().includes('Count: 7'), app.texts().join());
     assert.deepEqual(app.log.filter((l) => l.includes('effect')), []);

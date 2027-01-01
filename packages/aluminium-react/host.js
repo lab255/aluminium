@@ -1,7 +1,9 @@
 // A component of the catalogue: ui.js has one line for each kind.
-import { createContext, createElement, use } from 'react';
+import { React } from './version.js';
 import { __renderer as seam } from '@able.online/aluminium';
 import { SLOT, THEME } from './renderer.js';
+
+const { createContext, createElement, use } = React;
 
 /** The theme of a `ThemeScope` for the components directly in it, or null. */
 export const ThemeContext = createContext(null);
@@ -21,7 +23,7 @@ export function host(kind) {
     let { children } = given;
     if (main === null && all.length > 0) {
       if (children !== undefined && children !== null) {
-        throw new TypeError(`<${kind}> takes its views as props: ${all.map((s) => s.name).join(', ')}`);
+        throw new seam.Refusal(`<${kind}> takes its views as props: ${all.map((s) => s.name).join(', ')}`);
       }
       children = [];
       for (const { name } of all) {
