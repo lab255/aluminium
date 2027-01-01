@@ -15,7 +15,8 @@
 #                        it otherwise (Cargo.lock) is found on main
 #   winui_content=true   run the cases of the WinUI preview: on a push to main
 #                        and on a pull request, a draft too, that changes the
-#                        preview, the line to it in aluminium-windows, the
+#                        preview, the line to it in aluminium-windows, what
+#                        Node and Bun have for it, the
 #                        job's scripts or ci.yml
 #   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
 #                        builds the visual runner, `native` only takes the
@@ -73,7 +74,7 @@ changes() { [[ ${CHANGED_UNKNOWN:-} == true ]] || grep -qE "$1" <<<"${CHANGED:-}
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
 winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
-content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-(sdk/src|setup/(src|pin))/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|\.github/scripts/((test-)?run-winui-content\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
+content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-(sdk/src|setup/(src|pin))/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|crates/aluminium-capi/src/platform\.rs$|packages/aluminium-ts/(host/(winui|winui-stage|runner)\.js$|test/winui/)|packages/aluminium-(node|bun)/(main-native|ffi)\.js$|\.github/scripts/((test-)?run-winui-content\.sh|run-winui-hosts\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }

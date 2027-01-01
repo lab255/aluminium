@@ -136,10 +136,15 @@ impl Driver {
     /// The app says exactly `lines` after `at`, apart from the focus: WinUI
     /// gives it to a button that another program presses.
     pub(super) fn does(&self, what: &str, at: usize, lines: &[&str]) {
+        let heard = || {
+            let mut said = self.since(at);
+            said.retain(|line| !line.starts_with("focus") && !line.starts_with("did"));
+            said
+        };
+        // A key can take longer to the app than the quiet of `settle`.
+        wait(|| heard().len() >= lines.len());
         self.settle();
-        let mut said = self.since(at);
-        said.retain(|line| !line.starts_with("focus") && !line.starts_with("did"));
-        check(what, said == lines, said);
+        check(what, heard() == lines, heard());
     }
 
     /// Give an order and wait until it was taken.

@@ -279,7 +279,7 @@ pub fn private_mb() -> u64 {
 
 // --- windows -----------------------------------------------------------------
 
-fn describe(hwnd: HWND) -> String {
+pub fn describe(hwnd: HWND) -> String {
     let mut class = [0u16; 128];
     let mut r = RECT::default();
     // SAFETY: buffers are valid for writes.

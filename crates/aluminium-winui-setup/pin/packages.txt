@@ -1,7 +1,7 @@
 # The Windows App SDK an app ships with this version of Aluminium: package,
-# version, SHA-512 of the .nupkg on nuget.org, SHA-256 of the list of classes in
+# version, bytes and SHA-512 of the .nupkg on nuget.org, SHA-256 of the list of classes in
 # it for x64 and for arm64 (AppxManifest.xml of the runtime's own package
 # inside; it has WebView2's too).
 # After a change: docs/WINUI.md, "Moving the pin".
-Microsoft.WindowsAppSDK.Runtime 2.7.2 9bc721700a687019ac629a9b05655c3ca6be8d41bc5d921578a5afa8ee627fcd1b1809d8f6871cea30d8e0e37633443ebffca689219665965425bcf8f067371e 05e3874a746ab67993c5a3742ae1dccc78d6c07259036064c790a2c808a7b781 f12c772013d076853a529b0a00b5429678bbb86dd6ed801a297629d431cf8d5f
-Microsoft.Web.WebView2 1.0.3719.77 0a9abb1068228e208dd258354654d9b99711933ca8fd4494f5c1093123e1e851b83cb8e64c4a49e4d2ae26a434e8e36755501109c4cb7f7d488e3845254ac0a7 - -
+Microsoft.WindowsAppSDK.Runtime 2.7.2 172694115 9bc721700a687019ac629a9b05655c3ca6be8d41bc5d921578a5afa8ee627fcd1b1809d8f6871cea30d8e0e37633443ebffca689219665965425bcf8f067371e 05e3874a746ab67993c5a3742ae1dccc78d6c07259036064c790a2c808a7b781 f12c772013d076853a529b0a00b5429678bbb86dd6ed801a297629d431cf8d5f
+Microsoft.Web.WebView2 1.0.3719.77 8971244 0a9abb1068228e208dd258354654d9b99711933ca8fd4494f5c1093123e1e851b83cb8e64c4a49e4d2ae26a434e8e36755501109c4cb7f7d488e3845254ac0a7 - -

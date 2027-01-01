@@ -110,16 +110,19 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
 /// and `AccessibilityRequired` on any widget, and on a surface the themed
 /// control state (`Enabled`, `Checked`, `Value`, `Range`,
 /// `AccessibilityRange`, `Items`, `Selected`), which a native widget shows
-/// itself, and what may be done with it (`AccessibilityActions`).
+/// itself, and what may be done with it (`AccessibilityActions`), which a
+/// table has too, for its rows.
 pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
     match prop {
         Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
+        Prop::AccessibilityActions(_) => {
+            matches!(kind, WidgetKind::Surface | WidgetKind::Table)
+        }
         Prop::Enabled(_)
         | Prop::Checked(_)
         | Prop::Value(_)
         | Prop::Range { .. }
         | Prop::AccessibilityRange(_)
-        | Prop::AccessibilityActions(_)
         | Prop::Items(_)
         | Prop::Selected(_)
         | Prop::Text(_) => kind == WidgetKind::Surface,

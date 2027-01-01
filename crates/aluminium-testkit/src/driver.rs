@@ -1306,6 +1306,14 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        self.shadow.press_table_row(id, index)?;
+        BackendTestDriver::press_table_row(&mut self.driver, id, index).map_err(refused)?;
+        self.driver.pump(self.settle);
+        self.retire();
+        Ok(())
+    }
+
     fn click_table_row(
         &mut self,
         id: WidgetId,
@@ -1719,6 +1727,10 @@ impl BackendTestDriver for HeadlessDriver {
 
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
         self.target.table_rows_in_view(id)
+    }
+
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        self.target.press_table_row(id, index)
     }
 
     fn click_table_row(

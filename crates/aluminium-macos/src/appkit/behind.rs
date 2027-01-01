@@ -436,6 +436,7 @@ impl Shared {
             | Event::RowSelectionChanged { id, .. }
             | Event::RowSelectIntent { id, .. }
             | Event::RowsActivated { id, .. }
+            | Event::RowPressed { id, .. }
             | Event::RowMenuRequested { id, .. }
             | Event::SortRequested { id, .. } => *id,
             _ => return false,
@@ -453,7 +454,7 @@ impl Shared {
     }
 
     /// Whether widget `id` of `window` is behind a modal surface.
-    fn is_behind(&self, window: &NSWindow, id: WidgetId) -> bool {
+    pub(super) fn is_behind(&self, window: &NSWindow, id: WidgetId) -> bool {
         self.before_modal(window).contains(&self.outermost(id))
     }
 

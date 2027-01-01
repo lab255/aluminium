@@ -42,45 +42,53 @@ pub enum Unusable {
     NoManifest(PathBuf),
 }
 
-impl fmt::Display for Unusable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const STEP: &str = "Build the app with aluminium-winui-setup, or run `alu winui stage`, \
-                            and ship every file it puts beside the program (docs/WINUI.md)";
+impl Unusable {
+    /// What is wrong, without what to do about it: for a host that has a
+    /// command of its own for that.
+    pub fn reason(&self) -> String {
         match self {
-            Self::NotWindows => write!(f, "WinUI runs on Windows only"),
+            Self::NotWindows => "WinUI runs on Windows only".into(),
             Self::Processor(name) => {
-                write!(f, "there is no WinUI runtime for this processor ({name})")
+                format!("there is no WinUI runtime for this processor ({name})")
             }
-            Self::NoFolder(why) => write!(f, "the program's folder is not known: {why}"),
-            Self::Missing(file) => write!(
-                f,
-                "the WinUI runtime is not complete: {} is missing. {STEP}",
+            Self::NoFolder(why) => format!("the program's folder is not known: {why}"),
+            Self::Missing(file) => format!(
+                "the WinUI runtime is not complete: {} is missing",
                 file.display()
             ),
             Self::Other {
                 file,
                 size,
                 expected,
-            } => write!(
-                f,
+            } => format!(
                 "the WinUI runtime is not the one this program was built for: {} has {size} \
-                 bytes, not {expected}. {STEP}",
+                 bytes, not {expected}",
                 file.display()
             ),
             Self::Version {
                 folder,
                 found,
                 expected,
-            } => write!(
-                f,
-                "{} has the WinUI runtime {found}, and this program was built for {expected}. \
-                 {STEP}",
+            } => format!(
+                "{} has the WinUI runtime {found}, and this program was built for {expected}",
                 folder.display()
             ),
-            Self::NoManifest(program) => write!(
-                f,
-                "the manifest of {} does not name WinUI's classes. {STEP}",
+            Self::NoManifest(program) => format!(
+                "the manifest of {} does not name WinUI's classes",
                 program.display()
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Unusable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason())?;
+        match self {
+            Self::NotWindows | Self::Processor(_) | Self::NoFolder(_) => Ok(()),
+            _ => f.write_str(
+                ". Build the app with aluminium-winui-setup, or run `alu winui stage`, \
+                 and ship every file it puts beside the program (docs/WINUI.md)",
             ),
         }
     }

@@ -7,11 +7,11 @@ use aluminium_core::protocol::{WidgetId, WindowId};
 
 use objc2::rc::Retained;
 use objc2::DefinedClass;
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSAccessibility, NSView};
 use objc2_foundation::{NSInteger, NSPoint};
 
 use super::super::app::Shared;
-use super::view::AluTableView;
+use super::view::{AluCellText, AluCellView, AluTableView};
 use super::Inner;
 
 fn missing(id: WidgetId) -> String {
@@ -50,6 +50,30 @@ pub(in super::super) fn selection(
 
 pub(in super::super) fn rows_in_view(shared: &Shared, id: WidgetId) -> Result<Vec<u32>, String> {
     read(shared, id, |t| t.state.rows_in_view())
+}
+
+/// The texts of row `index` of table `id` that show and offer the press of the
+/// row, in the columns' order.
+pub(in super::super) fn pressed_texts(
+    shared: &Shared,
+    id: WidgetId,
+    index: u32,
+) -> Result<Vec<Retained<AluCellText>>, String> {
+    let view = view_of(shared, id)?;
+    let cells = (0..view.numberOfColumns()).filter_map(|column| {
+        let cell = view.viewAtColumn_row_makeIfNecessary(column, index as NSInteger, false)?;
+        cell.downcast::<AluCellView>().ok()
+    });
+    let texts = cells.flat_map(|cell| {
+        let ivars = cell.ivars();
+        [ivars.title.clone(), ivars.detail.clone()]
+    });
+    let press = objc2::sel!(accessibilityPerformPress);
+    let offers = |text: &Retained<AluCellText>| {
+        // SAFETY: any selector may be asked about.
+        !text.isHidden() && unsafe { text.isAccessibilitySelectorAllowed(press) }
+    };
+    Ok(texts.filter(offers).collect())
 }
 
 pub(in super::super) fn presented(
@@ -327,6 +351,28 @@ impl super::super::driver::MacosTestDriver {
             Ok(())
         } else {
             Err(format!("window {} could not become key", window.0))
+        }
+    }
+
+    /// The texts of row `index` of table `id` that assistive technology can
+    /// press the row by.
+    pub fn table_presses(&self, id: WidgetId, index: u32) -> Result<Vec<String>, String> {
+        let texts = pressed_texts(&self.shared, id, index)?;
+        Ok(texts.iter().map(|t| t.stringValue().to_string()).collect())
+    }
+
+    /// Press row `index` of table `id` by the first text of it that offers
+    /// that, as assistive technology does.
+    pub(in super::super) fn press_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        use aluminium_core::inspect::BackendTestDriver;
+        let texts = pressed_texts(&self.shared, id, index)?;
+        let text = texts.first();
+        let text = text.ok_or_else(|| format!("row {index} of table {id} offers no press"))?;
+        let taken = text.accessibilityPerformPress();
+        self.pump(SETTLE);
+        match taken {
+            true => Ok(()),
+            false => Err(format!("table {id} refused the press of row {index}")),
         }
     }
 

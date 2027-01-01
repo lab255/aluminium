@@ -11,12 +11,14 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::AccessibilityRole;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+use aluminium_core::{show_alert, AlertOptions, WidgetId, WidgetKind, WindowId};
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::sel;
-use objc2_app_kit::{NSAccessibility, NSTableView, NSView};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityStaticTextRole, NSTableCellView, NSTableView, NSView,
+};
 
 use super::behind::inside;
 use super::common::{driver, find_text, make_key, only, SETTLE};
@@ -48,6 +50,18 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "assist::a_group_that_offers_is_an_element",
         a_group_that_offers_is_an_element,
+    ),
+    (
+        "assist::a_native_row_is_pressed_by_its_text",
+        a_native_row_is_pressed_by_its_text,
+    ),
+    (
+        "assist::a_native_press_is_offered_while_it_does_something",
+        a_native_press_is_offered_while_it_does_something,
+    ),
+    (
+        "assist::a_native_press_under_a_dialog_is_refused",
+        a_native_press_under_a_dialog_is_refused,
     ),
 ];
 
@@ -324,4 +338,144 @@ fn a_group_that_offers_is_an_element() {
         .collect();
     assert_eq!(there, [true, false], "{}", driver.a11y_tree());
     assert_eq!(driver.a11y_tree().matches("  group").count(), 1);
+}
+
+/// The rows 0 to 2, of which `off` is disabled, in a table with a detail under
+/// the name, or in a list.
+fn native_rows(columns: bool, off: Signal<u32>) -> View {
+    type Row = (u32, bool);
+    let items = move || (0..3).map(|i| (i, i == off.get())).collect::<Vec<Row>>();
+    let name = |row: &Row| format!("Machine {}", row.0);
+    let tells = |keys| ACTIVATED.with_borrow_mut(|all| all.push(keys));
+    let rows: View = if columns {
+        use aluminium_core::components::content::Cell;
+        Table::new(items, |row: &Row| row.0)
+            .label("list")
+            .column(TableColumn::new("name", "Name", move |row: &Row| {
+                Cell::text(name(row)).detail("here")
+            }))
+            .column(TableColumn::new("cpu", "CPU", |row: &Row| {
+                Cell::number(format!("{}%", row.0))
+            }))
+            .disabled(|row: &Row| row.1)
+            .selection(signal(None))
+            .on_activate(tells)
+            .into()
+    } else {
+        let row = move |row: &Row| ListRow::new(name(row)).disabled(row.1);
+        List::new(items, |row: &Row| row.0, row)
+            .label("list")
+            .selection(signal(None))
+            .build_rows(BuildRows::Visible)
+            .on_activate(tells)
+            .into()
+    };
+    Column::new().height(200.0).child(rows).into()
+}
+
+/// Every text of an enabled row takes the press, and the row is selected and
+/// activated once, with the focus on the table. A cell offers none: a client
+/// that presses one is told that it failed, though it did not.
+fn a_native_row_is_pressed_by_its_text() {
+    for columns in [true, false] {
+        let mut driver = boot(move || {
+            let field = TextInput::new().a11y_label("field");
+            let rows = native_rows(columns, signal(2));
+            Column::new().child(field).child(rows).into()
+        });
+        let window = make_key(&mut driver, WindowId(1));
+        driver.perform(labelled(&driver, "field"), NativeAction::Focus);
+        driver.pump(SETTLE);
+        let id = only(&driver, WidgetKind::Table);
+        let texts: &[&str] = match columns {
+            true => &["Machine 1", "here", "1%"],
+            false => &["Machine 1"],
+        };
+        assert_eq!(driver.table_presses(id, 1).unwrap(), texts);
+        assert_eq!(driver.table_presses(id, 2).unwrap(), [""; 0]);
+        let table = driver.view(id).unwrap();
+        let table: Retained<NSTableView> = inside(&table).expect("a table");
+        let cell = table.viewAtColumn_row_makeIfNecessary(0, 1, false);
+        let cell = cell.expect("a cell").downcast::<NSTableCellView>();
+        let cell = cell.expect("a cell view");
+        // SAFETY: an outlet the cell sets itself.
+        let text = unsafe { cell.textField() }.expect("its text");
+        // SAFETY: an AppKit constant.
+        let role = unsafe { NSAccessibilityStaticTextRole };
+        assert_eq!(text.accessibilityRole().as_deref(), Some(role));
+        let row = table.rowViewAtRow_makeIfNecessary(1, false);
+        assert!(!cell.accessibilityPerformPress());
+        assert!(!row.expect("a row").accessibilityPerformPress());
+        driver.press_table_row(id, 1).unwrap();
+        assert_eq!(ACTIVATED.take(), [[1]], "{columns}");
+        let selection = driver.table_selection(id).unwrap();
+        assert_eq!((selection.ranges.len(), selection.lead), (1, Some(1)));
+        assert_eq!(place(&driver, &window), "list");
+    }
+}
+
+/// The press goes as the table offers it no more, or is disabled, or its row
+/// is, and comes back.
+fn a_native_press_is_offered_while_it_does_something() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let off = signal(2);
+    let mut driver = boot(move || native_rows(false, off));
+    let id = only(&driver, WidgetKind::Table);
+    let offers = |driver: &MacosTestDriver| {
+        [1, 2].map(|row| !driver.table_presses(id, row).unwrap().is_empty())
+    };
+    assert_eq!(offers(&driver), [true, false]);
+    off.set(1);
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    assert_eq!(offers(&driver), [false, true]);
+    for (prop, offered) in [
+        (Prop::AccessibilityActions(Actions::NONE), false),
+        (Prop::AccessibilityActions(Actions::PRESS), true),
+        (Prop::Enabled(false), false),
+        (Prop::Enabled(true), true),
+    ] {
+        let what = format!("{prop:?}");
+        driver.apply(vec![Mutation::SetProp { id, prop }]);
+        assert_eq!(offers(&driver), [false, offered], "{what}");
+    }
+}
+
+/// Under an in-window dialog, or an alert of the platform, a row is not
+/// pressed, and it is again once that has gone.
+fn a_native_press_under_a_dialog_is_refused() {
+    for alert in [false, true] {
+        let mut driver = boot(move || {
+            let cover = Button::new("Cover").on_click(move || {
+                if alert {
+                    return show_alert(AlertOptions::new("Sure?"), |_| ());
+                }
+                let over = || Text::new("Over").into();
+                SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+            });
+            let rows = native_rows(true, signal(2));
+            Column::new().child(cover).child(rows).into()
+        });
+        let id = only(&driver, WidgetKind::Table);
+        if alert {
+            driver.hold_next_alert();
+        }
+        driver.perform(only(&driver, WidgetKind::Button), NativeAction::Click);
+        driver.pump(SETTLE);
+        driver.press_table_row(id, 1).unwrap_err();
+        assert_eq!(ACTIVATED.take(), [[0; 0]; 0], "{alert}");
+        if alert {
+            let window = driver.window(WindowId(1)).expect("the window");
+            let sheet = window.attachedSheet().expect("the alert is up");
+            window.endSheet(&sheet);
+        } else {
+            SHOWN.take().expect("it is shown").close();
+            let batch = driver.core().flush();
+            driver.apply(batch);
+        }
+        driver.run_for(Duration::from_millis(500));
+        driver.press_table_row(id, 1).unwrap();
+        assert_eq!(ACTIVATED.take(), [[1]], "{alert}");
+    }
 }

@@ -31,6 +31,7 @@ pub struct Setup {
     pub(crate) host: bool,
     pub(crate) cache: Option<PathBuf>,
     pub(crate) program: Option<PathBuf>,
+    pub(crate) progress: bool,
     folder: Option<PathBuf>,
 }
 
@@ -91,6 +92,13 @@ impl Setup {
     /// Programs staged there earlier stay.
     pub fn program(mut self, file: impl Into<PathBuf>) -> Self {
         self.program = Some(file.into());
+        self
+    }
+
+    /// Tell stderr what is downloaded: how much before it starts, and how far
+    /// it is. For a command; cargo does not show what a build script says.
+    pub fn show_progress(mut self) -> Self {
+        self.progress = true;
         self
     }
 
@@ -282,14 +290,17 @@ impl fmt::Display for Error {
     /// One line: cargo shows no more of a build script's error.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Licence => write!(
-                f,
-                "the WinUI runtime is Microsoft's, and an app that ships it has duties under \
-                 Microsoft's licence: https://www.nuget.org/packages/Microsoft.WindowsAppSDK.Runtime/{}/License \
-                 (docs/WINUI.md names them). Accept it with .accept_microsoft_licence() in \
-                 build.rs, or --accept-microsoft-licence on alu's command line",
-                pin::version()
-            ),
+            Self::Licence => {
+                let licences: Vec<_> = pin::packages().map(|p| p.licence()).collect();
+                write!(
+                    f,
+                    "the WinUI runtime is Microsoft's, and an app that ships it has duties under \
+                     Microsoft's licences: {} (docs/WINUI.md names them). Accept them with \
+                     --accept-microsoft-licence on the command line, or with \
+                     .accept_microsoft_licence() in build.rs",
+                    licences.join(" and ")
+                )
+            }
             Self::Target(why) => write!(f, "WinUI: this target is not supported: {why}"),
             Self::NoCache => write!(
                 f,
@@ -333,7 +344,10 @@ impl fmt::Display for Error {
             ),
             Self::Program(file, why) => write!(f, "{} cannot be staged: {why}", file.display()),
             Self::ProgramNeedsWindows => {
-                write!(f, "WinUI's classes can be added to a program on Windows only")
+                write!(
+                    f,
+                    "WinUI's classes can be added to a program on Windows only"
+                )
             }
             Self::OwnFolderOnly => write!(
                 f,
@@ -402,6 +416,9 @@ mod tests {
         let setup = Setup::new().cache(folder.join("cache"));
         let error = setup.stage(&folder.join("stage"), Arch::X64).unwrap_err();
         assert!(matches!(error, Error::Licence), "{error}");
+        for package in crate::packages() {
+            assert!(error.to_string().contains(&package.licence()), "{error}");
+        }
         let package = crate::packages().next().unwrap();
         assert!(matches!(
             setup.unpack(&package, &folder),

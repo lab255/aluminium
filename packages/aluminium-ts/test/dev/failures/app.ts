@@ -1,6 +1,6 @@
 // A version that does not start leaves the one that runs alone.
 import { onReload, run, signal, Text, ui } from 'aluminium';
-import { label } from './lib';
+import { label } from './lib.ts';
 
 const log: string[] = ((globalThis as { log?: string[] }).log ??= []);
 onReload(() => log.push('cleaned up'));

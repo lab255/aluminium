@@ -108,6 +108,8 @@ pub struct LogView {
     timer: DispatcherTimer,
     /// Its own, which it offers as long as it is enabled.
     menu: OnceCell<FlyoutBase>,
+    /// The app has a menu for it, which the content shows: its own does not come.
+    has_menu: Cell<bool>,
     /// We change the view now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
     /// The text is another than assistive technology was told of.
@@ -190,6 +192,7 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         held: Cell::default(),
         timer,
         menu: OnceCell::new(),
+        has_menu: Cell::new(false),
         is_busy: Cell::default(),
         is_new: Cell::default(),
         told: Cell::default(),
@@ -232,13 +235,18 @@ impl Control for LogView {
                 if !on {
                     self.leave_off()?;
                 }
-                let menu = self.menu.get().filter(|_| on);
-                (self.panel.cast::<IUIElement>()?).SetContextFlyout(menu)?;
+                self.show_menu()?;
                 self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
                 self.scroll.cast::<IControl>()?.SetIsEnabled(on)?;
                 // As XAML's own text is when nothing can be done with it.
                 let canvas = self.rows.cast::<IUIElement>()?;
                 canvas.SetOpacity(if on { 1.0 } else { 0.4 })?;
+            }
+            // To show it is the content's.
+            Prop::ContextMenu(on) => {
+                self.has_menu.set(on);
+                self.show_menu()?;
+                return Ok(Some(prop));
             }
             // It has no other.
             Prop::FontFamily(Family::Mono | Family::System) => {}
@@ -811,6 +819,13 @@ impl LogView {
         }
     }
 
+    /// Its own menu, or none: the app has one for it, or nobody can use the log.
+    fn show_menu(&self) -> Result<()> {
+        let comes = self.look.is_enabled.get() && !self.has_menu.get();
+        let menu = self.menu.get().filter(|_| comes);
+        self.panel.cast::<IUIElement>()?.SetContextFlyout(menu)
+    }
+
     /// Copy and Select All, as a text has them.
     fn offer_menu(self: &Rc<Self>) -> Result<[windows_core::EventRevoker; 3]> {
         let menu = MenuFlyout::new()?;
@@ -836,10 +851,9 @@ impl LogView {
                 false => Visibility::Collapsed,
             });
         }))?;
-        let ui = self.panel.cast::<IUIElement>()?;
         let menu = menu.cast::<FlyoutBase>()?;
-        ui.SetContextFlyout(&menu)?;
         let _ = self.menu.set(menu);
+        self.show_menu()?;
         Ok([copying, choosing, opening])
     }
 }

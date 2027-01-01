@@ -1,6 +1,6 @@
 // What pinned code asks for itself, and what it calls for a version that is over.
 import { invokeCommand, keep, run, signal, ui } from 'aluminium';
-import { Link } from './pinned/link';
+import { Link } from './pinned/link.ts';
 
 const version = 'one';
 const log: string[] = ((globalThis as { log?: string[] }).log ??= []);

@@ -205,14 +205,20 @@ test('a version that throws as it renders is refused with its place, and nothing
 test('a file is imported by its whole name in dev mode too: what it takes, `run` takes', () =>
   inDevMode({ 'app.tsx': COUNTER, 'Row.tsx': 'export const row = 1;\n' }, async (app) => {
     const written = (name) => COUNTER.replace('\n\n', `\nimport { row } from '${name}';\n\n`).replace('Count:', 'Row {row}:');
-    // Bun finds it by itself.
-    if (HOST === 'bun') await app.save({ 'app.tsx': written('./Row.js') });
-    else {
-      const { errors } = await app.save({ 'app.tsx': written('./Row.js') }, { outcome: 'failed' });
-      assert.deepEqual([errors[0].kind, errors[0].message, errors[0].at.line], ['resolve', "cannot find './Row.js', but './Row.tsx' is there: import it by that name", 3]);
+    // What each host finds by itself, without dev mode too.
+    const finds = { node: [], quickjs: ['./Row'], bun: ['./Row', './Row.js'] }[HOST];
+    for (const name of ['./Row', './Row.js']) {
+      if (finds.includes(name)) {
+        await app.save({ 'app.tsx': written(name) });
+        assert.ok(app.texts().includes('Row 1: 5'), app.texts().join());
+        await app.save({ 'app.tsx': COUNTER });
+        continue;
+      }
+      const { errors } = await app.save({ 'app.tsx': written(name) }, { outcome: 'failed' });
+      assert.deepEqual([errors[0].kind, errors[0].message, errors[0].at.line], ['resolve', `cannot find '${name}', but './Row.tsx' is there: import it by that name`, 3]);
       assert.ok(app.texts().includes('Count: 5'), app.texts().join());
-      await app.save({ 'app.tsx': written('./Row.tsx') });
     }
+    await app.save({ 'app.tsx': written('./Row.tsx') });
     assert.ok(app.texts().includes('Row 1: 5'), app.texts().join());
   }));
 

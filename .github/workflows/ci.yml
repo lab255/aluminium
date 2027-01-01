@@ -270,6 +270,13 @@ jobs:
             cp "$exe" "conformance-bin/$test${{ runner.os == 'Windows' && '.exe' || '' }}"
           done
 
+      # Here and not in `test`, which optimises our crates: this measures the
+      # frames of a debug build, as apps are built on the way, and fails if
+      # there are others.
+      - name: The stack a debug build needs
+        if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
+        run: cargo test -p aluminium-testkit --test stack_depth --locked
+
       # `macos-oldest` runs a part of them on the oldest macOS. `test` builds the
       # same program again, beside this job.
       - name: Collect the AppKit backend's native tests (macOS)
@@ -524,6 +531,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     # About 45 minutes on macOS and Windows, 26 on Linux.
     timeout-minutes: 75
+    env:
+      # Our slow crates optimised, with debug assertions and overflow checks
+      # as ever. Their frames are then half as large, so `check` runs the test
+      # of the stack's depth, unoptimised.
+      OPTIMISED: .github/optimised-tests.toml
+      ALUMINIUM_STACK_DEPTH: skip
     steps:
       - uses: actions/checkout@v4
         with:
@@ -580,9 +593,9 @@ jobs:
         run: |
           read -r -a packages <<<"$PACKAGES"
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- cargo test "${packages[@]}" --locked
+            dbus-run-session -- cargo test --config "$OPTIMISED" "${packages[@]}" --locked
           else
-            cargo test "${packages[@]}" --locked
+            cargo test --config "$OPTIMISED" "${packages[@]}" --locked
           fi
 
       # The Test step ran the visual snapshots headless: every scene's
@@ -606,11 +619,11 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 'gtk' }}
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: "1"
-        run: dbus-run-session -- cargo test -p aluminium-gtk --no-default-features --locked
+        run: dbus-run-session -- cargo test --config "$OPTIMISED" -p aluminium-gtk --no-default-features --locked
 
       - name: Test aluminium-core --features wire (Linux)
         if: ${{ !cancelled() && matrix.part == 'core' }}
-        run: cargo test -p aluminium-core --features wire --locked
+        run: cargo test --config "$OPTIMISED" -p aluminium-core --features wire --locked
 
       # Dev mode is a default feature; a build without it has none of it.
       - name: Build and test without dev mode (Linux)
@@ -1407,10 +1420,14 @@ jobs:
     needs: plan
     if: needs.plan.outputs.winui_content == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
       - name: Runner self-test
         shell: bash
         run: .github/scripts/test-run-winui-content.sh
@@ -1418,7 +1435,8 @@ jobs:
         shell: bash
         run: |
           cargo build --locked -p aluminium-winui-sdk -p aluminium-winui \
-            --bins --example content_probe --example kinds_probe
+            --bins --example content_probe --example kinds_probe --example host_drive
+          cargo build --locked -p aluminium-node -p aluminium-capi --lib
       - name: Put them beside WinUI's files, with its manifest
         shell: bash
         run: |
@@ -1442,6 +1460,11 @@ jobs:
         env:
           RUST_BACKTRACE: 1
         run: .github/scripts/run-winui-content.sh target/winui-content
+      # The packages and the libraries that an app's `windows.winui` uses.
+      - name: WinUI in Node and Bun
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: .github/scripts/run-winui-hosts.sh 'target/winui hosts'
       - name: Delete Microsoft's files
         if: always()
         shell: bash

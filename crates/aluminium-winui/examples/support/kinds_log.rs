@@ -468,7 +468,22 @@ fn off(stage: &Stage, log: &dyn Control) -> Result<usize, Box<dyn std::error::Er
     desk::right_click(place(60, 60));
     wait(700);
     check("and does not come", !menu.IsOpen()?, "");
-    enable(true)?;
+    // The app has one, which the content shows: this one stays away, whatever else
+    // changes.
+    log.set(Prop::ContextMenu(true))?;
+    for on in [false, true] {
+        enable(on)?;
+        desk::right_click(place(60, 60));
+        wait(700);
+        let what = format!("nor beside the app's, enabled: {on}");
+        let none = ui.ContextFlyout().is_err();
+        check(&what, none && !menu.IsOpen()?, "");
+    }
+    log.set(Prop::ContextMenu(false))?;
+    desk::right_click(place(60, 60));
+    wait(700);
+    check("without the app's it comes", menu.IsOpen()?, "");
+    menu.Hide()?;
     Ok(wrong)
 }
 

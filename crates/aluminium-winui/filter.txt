@@ -259,6 +259,10 @@ Microsoft.UI.Xaml.Automation.Peers.ComboBoxItemDataAutomationPeer::{CreateInstan
 // What a label that is cut in the middle gives the clipboard.
 Microsoft.UI.Xaml.Controls.TextBlock::{SelectedText,SelectionStart,SelectionEnd,SelectionFlyout,SelectAll,Select,SelectionChanged,Inlines}
 Microsoft.UI.Xaml.UIElement::{ContextFlyout}
+// The app's menu of a widget.
+Microsoft.UI.Xaml.UIElement::{ContextRequested,RightTapped}
+Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs::{GetPosition,Handled}
+Microsoft.UI.Xaml.Input.ContextRequestedEventArgs::{TryGetPosition,Handled}
 Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase::{Opening}
 Microsoft.UI.Xaml.Input.StandardUICommand::{CreateInstanceWithKind}
 Microsoft.UI.Xaml.Input.StandardUICommandKind

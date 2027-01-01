@@ -10,6 +10,7 @@ import { findNativeLibrary, loadFailure, cdylibName } from './host.js';
 const FORMAT_JSON = 1;
 const STATUS = ['Ok', 'NullPointer', 'InvalidArgument', 'Decode', 'Op', 'Closed', 'WrongThread', 'Backend', 'Panic'];
 export const OK = 0;
+const BACKEND = 7;
 export const CLOSED = 5;
 
 /** The functions of the C ABI that every build of the library has. */
@@ -24,6 +25,10 @@ const FUNCTIONS = {
   alu_app_apply: { args: ['ptr', 'ptr', 'usize'], returns: 'i32' },
   alu_app_set_event_callback: { args: ['ptr', 'function', 'ptr'], returns: 'i32' },
   alu_app_run: { args: ['ptr', 'u32'], returns: 'i32' },
+  alu_winui_check: { args: ['ptr'], returns: 'i32' },
+  alu_winui_stage: { args: ['ptr'], returns: 'i32' },
+  alu_winui_prepare: { args: ['ptr'], returns: 'i32' },
+  alu_winui_end: { args: ['i32'], returns: 'i32' },
   alu_app_drive_headless: { args: ['ptr', 'ptr'], returns: 'i32' },
   alu_driver_command: { args: ['ptr', 'ptr', 'usize', 'ptr', 'ptr'], returns: 'i32' },
   alu_driver_free: { args: ['ptr'], returns: 'i32' },
@@ -166,6 +171,21 @@ export const capi = {
   },
   setEventCallback: (app, callback) => check(open().alu_app_set_event_callback(app, callback, null), 'alu_app_set_event_callback'),
   run: (app, backend) => check(open().alu_app_run(app, backend), 'alu_app_run'),
+  /** What is wrong with the WinUI runtime in `folder`, or null. */
+  winuiCheck(folder) {
+    const status = open().alu_winui_check(cstring(folder));
+    if (status === BACKEND) return lastError();
+    check(status, 'alu_winui_check');
+    return null;
+  },
+  /** Fill a folder with the runtime; the error is for the user. */
+  winuiStage(options) {
+    const status = open().alu_winui_stage(cstring(options));
+    if (status === BACKEND) throw new Error(lastError());
+    check(status, 'alu_winui_stage');
+  },
+  winuiPrepare: (folder) => check(open().alu_winui_prepare(cstring(folder)), 'alu_winui_prepare'),
+  winuiEnd: (code) => check(open().alu_winui_end(code), 'alu_winui_end'),
   free: (app) => check(open().alu_app_free(app), 'alu_app_free'),
   driveHeadless(app) {
     const c = open();

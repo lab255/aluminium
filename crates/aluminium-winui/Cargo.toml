@@ -19,6 +19,9 @@ unicode-segmentation = "1.12"
 aluminium = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Whether a folder has the whole runtime. Without its default features: it
+# fetches nothing here.
+aluminium-winui-setup = { path = "../aluminium-winui-setup", version = "0.1", default-features = false }
 # Win32 (windows, messages, activation contexts): the version the workspace
 # uses.
 windows = { workspace = true, features = [

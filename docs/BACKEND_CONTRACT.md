@@ -3292,6 +3292,37 @@ selected is the app's next `AccessibilitySelected`. It needs the
 * **WinUI (preview):** not there yet: `accessibility_actions` is off.
 * **UIKit:** no surface is an accessibility element there yet.
 
+### Rows of a native table
+
+A native `Table` widget (a `Table`, or a `List` of visible rows) takes the same
+prop, and of it only `PRESS`: its rows may be pressed, since the list activates
+them. (`Prop::TableActivates` is another thing: whether Return would activate
+a row now.) Selecting is the native table's own, and not in the prop. When a
+client presses a row, the backend sends `Event::RowPressed { id, revision, row }`
+once and changes nothing itself.
+
+* **What the core does** is what it does for a drawn row: the focus to the
+  table first, if it has it not, and in a later turn that row is selected
+  alone and activated. A table that selects nothing activates it. What is
+  said above on dialogs, on a press the pointer holds and on late actions
+  holds here too. The row is found by its id, or as it stood at `revision`.
+* **Offered** while the prop has `PRESS`, and the table and the row are enabled.
+  Otherwise no client may be told of a press.
+* **A control in a cell keeps its own press**: pressing it is not a press of
+  the row.
+* **AppKit: the press is on the texts of the cells, not on the row.** `AXRow`
+  and `AXCell` are AppKit's own stand-ins: the row passes no press on, and the
+  cell answers each one with an error (-25205), also one that was done, after
+  which a client may press again. So the title and the detail of a text cell,
+  which are static texts, have `AXPress`, and each activates the row once. A row
+  whose cells are all built views has no press on macOS: its controls have
+  theirs. Selecting is `AXSelected` of the `AXRow`, as AppKit gives it.
+* **Win32:** `Invoke` on the row's `DataItem` or `ListItem`. It is posted to the
+  table's window, and asked again there by the row's id.
+* **GTK:** the action `row.press` on GTK's row widget, in a list and in a column
+  view. GTK uses those widgets again for other rows, so the row is looked up
+  when the action comes.
+
 ## Announcements
 
 `Capabilities::announcements`. `Mutation::Announce { window, message,
@@ -3517,6 +3548,7 @@ list-item roles), and `Table` a table (`AccessibilityRole::Table`) of rows
 | `Event::RowsVisible` / `RowWanted` | the visible range at a revision / one row the backend needs out of view (for an accessibility client or `ScrollToRow`) |
 | `Event::RowSelectionChanged` | a native click or drag selected rows; a click in a table that does not select sends empty ranges with the clicked row as `lead` |
 | `Event::RowSelectIntent` | a key that moves or extends the selection, or Select All; the core decides and answers with `SelectRows` and `ScrollToRow` |
+| `Event::RowPressed` | assistive technology pressed a row, which `Prop::AccessibilityActions` offers; the core focuses, selects and activates ([Rows of a native table](#rows-of-a-native-table)) |
 | `Event::RowsActivated` | the activation's targets as they were at the key press or click: one `RowRef`, or ranges at the event's revision |
 | `Event::LocateRow` | turn an id, a name or an identifier into a position |
 | `Event::RowMenuRequested`, `RowHeld`, `TableTypeSelect`, `ColumnResized`, `ColumnMoved`, `SortRequested` | a context menu, a native interaction the core cannot see, type-select text, column changes, a header click (the core picks the direction) |
@@ -4094,7 +4126,7 @@ indicator and paints.
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
-| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 33; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
+| `accessibility_actions` | `Prop::AccessibilityActions` and its events (wire 33, and 34 for the rows of a `Table`; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target

@@ -8,7 +8,10 @@
 //!   virtualized lists expose): a `ListItem` or a `DataItem` with
 //!   SelectionItem, ScrollItem and VirtualizedItem, named by the row's
 //!   accessibility label (its first cell's text when it has none), placed
-//!   by `PositionInSet` and `SizeOfSet` among all the rows. A table row's
+//!   by `PositionInSet` and `SizeOfSet` among all the rows. While the table
+//!   offers the press of its rows (`AccessibilityActions`), an enabled row has
+//!   Invoke: what it asks for is done from the table's own message handling
+//!   (`asked.rs`). A table row's
 //!   children are its cells, `Text` with GridItem and TableItem.
 //! * A row not held yet is still reachable: `Grid.GetItem` and
 //!   `FindItemByProperty` (through the core's `LocateRow`) name any row,
@@ -22,9 +25,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aluminium_core::protocol::{
-    Modifiers, RowAlign, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
+    AccessibilityAction, Modifiers, RowAlign, RowId, RowQuery, RowRef, TableSelection,
+    TableSemantics, WidgetId,
 };
 
+use super::super::asked::{ask, What};
 use super::super::modals::Began;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::super::util::text_variant as text;
@@ -75,7 +80,7 @@ struct TableRef {
 
 /// A row, by its id once known, else by its index at `revision`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct RowKey {
+pub(in super::super) struct RowKey {
     index: u32,
     id: Option<RowId>,
 }
@@ -152,7 +157,7 @@ fn index_of(shared: &Win32Content, id: WidgetId, key: RowKey) -> Result<u32> {
 }
 
 /// The key of the row at `index` now.
-fn key_at(shared: &Win32Content, id: WidgetId, index: u32) -> Option<RowKey> {
+pub(in super::super) fn key_at(shared: &Win32Content, id: WidgetId, index: u32) -> Option<RowKey> {
     read(shared, id, |t| {
         (index < t.state.count).then(|| RowKey {
             index,
@@ -238,6 +243,56 @@ fn semantics(shared: &Win32Content, id: WidgetId) -> Option<TableSemantics> {
 
 fn is_grid(shared: &Win32Content, id: WidgetId) -> bool {
     semantics(shared, id) == Some(TableSemantics::Table)
+}
+
+/// Whether table `id` offers the press of its rows.
+fn offers_press(shared: &Win32Content, id: WidgetId) -> bool {
+    let Ok(st) = shared.try_state() else {
+        return false;
+    };
+    let w = st.widgets.get(&id.0);
+    w.is_some_and(|w| w.a11y.actions.offers(AccessibilityAction::Press))
+}
+
+/// Row `key` of table `id` where it is now, and the revision of that, if it is
+/// there and enabled.
+pub(in super::super) fn pressable(
+    shared: &Win32Content,
+    id: WidgetId,
+    key: RowKey,
+) -> Option<(u64, RowRef)> {
+    let index = index_of(shared, id, key).ok()?;
+    read(shared, id, |t| {
+        let enabled = t.state.row(index).is_none_or(|row| row.enabled);
+        enabled.then(|| (t.state.revision, RowRef::new(index, key.id)))
+    })
+    .flatten()
+}
+
+/// The object of row `index` of table `id`.
+pub(in super::super) fn row(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    index: u32,
+) -> Result<IRawElementProviderSimple> {
+    let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
+    let key = key_at(shared, id, index).ok_or_else(gone)?;
+    let table = TableRef {
+        hwnd: hwnd.0 as isize,
+        session: session_ref(shared),
+        id,
+    };
+    Ok(table.row(key).into())
+}
+
+/// Press row `index` of table `id` as a client does, by the pattern it has.
+pub(in super::super) fn press(shared: &Rc<Win32Content>, id: WidgetId, index: u32) -> Result<()> {
+    let row = row(shared, id, index)?;
+    // SAFETY: plain calls on a live object.
+    unsafe {
+        let press = row.GetPatternProvider(UIA_InvokePatternId)?;
+        press.cast::<IInvokeProvider>()?.Invoke()
+    }
 }
 
 /// Whether the user may change the table now.
@@ -735,6 +790,7 @@ impl IItemContainerProvider_Impl for Root_Impl {
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
+    IInvokeProvider,
     ISelectionItemProvider,
     IScrollItemProvider,
     IVirtualizedItemProvider,
@@ -796,6 +852,14 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             Ok(read(shared, id, |t| t.state.selects() != TableSelection::None).unwrap_or(false))
         })?;
         match (self.column, pattern) {
+            (None, p) if p == UIA_InvokePatternId => {
+                let offered = self.table.run(|shared, id| Ok(offers_press(shared, id)))?;
+                if offered && self.read()?.enabled {
+                    self.to_interface::<IInvokeProvider>().cast()
+                } else {
+                    none()
+                }
+            }
             (None, p) if p == UIA_SelectionItemPatternId && selects => {
                 self.to_interface::<ISelectionItemProvider>().cast()
             }
@@ -1015,6 +1079,27 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
         Ok(self.table.root().into())
+    }
+}
+
+impl IInvokeProvider_Impl for Item_Impl {
+    fn Invoke(&self) -> Result<()> {
+        let key = self.key;
+        self.table.run(move |shared, id| {
+            // By its id from here on.
+            let row = read_row(shared, id, key)?;
+            let key = key_at(shared, id, row.index).ok_or_else(gone)?;
+            let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
+            ask(shared, hwnd, id, |w| {
+                if !w.a11y.actions.offers(AccessibilityAction::Press) {
+                    Err(invalid())
+                } else if !row.enabled {
+                    Err(not_enabled())
+                } else {
+                    Ok(Some(What::Row(key)))
+                }
+            })
+        })
     }
 }
 

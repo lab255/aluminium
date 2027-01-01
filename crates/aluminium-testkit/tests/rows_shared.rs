@@ -293,3 +293,17 @@ fn a_context_menu_acts_on_the_selection_or_the_row_the_same_on_both_lists() {
         );
     }
 }
+
+#[test]
+fn an_assistive_press_selects_and_activates_the_same_on_both_lists() {
+    for multiple in [false, true] {
+        let mut steps = vec![click("Alpha", Modifiers::NONE)];
+        steps.push(Step::PressRow {
+            list: list(),
+            key: "Gamma".into(),
+        });
+        steps.extend(selected(&["Gamma"]));
+        steps.push(shown("activated: Gamma"));
+        on_both("rows-shared-press", all_greek(multiple), steps);
+    }
+}
