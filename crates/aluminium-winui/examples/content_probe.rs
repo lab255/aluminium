@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "windows")]
 #[path = "support"]
 mod probe {
+    mod after_cases;
     mod area_cases;
     mod assist_cases;
     mod calendar_cases;
@@ -269,6 +270,7 @@ mod probe {
             "table-cells-looks" => table_cell_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "after-dialog" => after_cases::after_dialog(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),
             "tree-ends" => tree_cases::ends(),

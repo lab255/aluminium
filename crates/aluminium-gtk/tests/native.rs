@@ -15,6 +15,9 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/after_dialog.rs"]
+mod after_dialog;
+#[cfg(target_os = "linux")]
 #[path = "native/alert_behavior.rs"]
 mod alert_behavior;
 #[cfg(target_os = "linux")]
@@ -133,6 +136,7 @@ fn main() {
                 composition::CASES,
                 menu_focus::CASES,
                 conformance::CASES,
+                after_dialog::CASES,
                 primitives::CASES,
                 review_c::CASES,
                 phase_d::CASES,
