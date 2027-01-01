@@ -134,7 +134,11 @@ pub(super) fn on_screen(
 }
 
 /// The same place in the units of the core, as `window` is now.
-fn from_screen(content: &WinUiContent, window: WindowId, (x, y): (i32, i32)) -> Option<(f32, f32)> {
+pub(super) fn from_screen(
+    content: &WinUiContent,
+    window: WindowId,
+    (x, y): (i32, i32),
+) -> Option<(f32, f32)> {
     let window = content.window(window)?;
     let place = window.placed.get()?;
     let mut at = POINT { x, y };
@@ -146,7 +150,7 @@ fn from_screen(content: &WinUiContent, window: WindowId, (x, y): (i32, i32)) -> 
 }
 
 /// Whether a press and the hover go through a `kind` to what is behind it.
-fn lets_through(kind: WidgetKind) -> bool {
+pub(super) fn lets_through(kind: WidgetKind) -> bool {
     matches!(
         kind,
         WidgetKind::Label
@@ -155,88 +159,6 @@ fn lets_through(kind: WidgetKind) -> bool {
             | WidgetKind::ProgressBar
             | WidgetKind::Scroll
     )
-}
-
-/// The surfaces that the pointer at `at` is over: the topmost widget that
-/// something comes of, and what it is in.
-fn under(content: &WinUiContent, window: WindowId, at: (f32, f32)) -> Vec<Rc<Widget>> {
-    let wants = |widget: &Widget| match widget.control.pointer() {
-        Some(pointer) => pointer.is_wanted(),
-        None => !lets_through(widget.kind),
-    };
-    let id = topmost(content, NativeParent::Window(window), at, &wants);
-    let Some(widget) = id.and_then(|id| content.widget(id)) else {
-        return Vec::new();
-    };
-    let around: Vec<_> = widgets::around(content, &widget).collect();
-    [widget].into_iter().chain(around).collect()
-}
-
-/// The pointer moved in `window`. XAML tells what it draws in front that it is
-/// there, and what that is in: what is behind a label hears of it here.
-pub(super) fn passed(content: &WinUiContent, window: WindowId, args: &PointerRoutedEventArgs) {
-    let Some(Ok(at)) = content.window(window).map(|window| window.at(args)) else {
-        return;
-    };
-    let under = under(content, window, at);
-    let was = content.behind.take();
-    for id in &was {
-        if !under.iter().any(|widget| widget.id == *id) {
-            left(content, *id);
-        }
-    }
-    let mut now = Vec::new();
-    for widget in under {
-        let Some(pointer) = widget.control.pointer() else {
-            continue;
-        };
-        if was.contains(&widget.id) || (pointer.is_hoverable() && !pointer.is_hovered()) {
-            pointer.over();
-            now.push(widget.id);
-        }
-    }
-    content.behind.borrow_mut().extend(now);
-}
-
-/// The pointer is not in any window of XAML's any more.
-pub(super) fn gone(content: &WinUiContent) {
-    for id in content.behind.take() {
-        left(content, id);
-    }
-}
-
-fn left(content: &WinUiContent, id: WidgetId) {
-    if let Some(widget) = content.widget(id) {
-        if let Some(pointer) = widget.control.pointer() {
-            pointer.left();
-        }
-    }
-}
-
-/// XAML says that the pointer left widget `id`: whether it only went on to
-/// something before it that lets it through.
-pub(super) fn is_covered(
-    content: &WinUiContent,
-    window: WindowId,
-    id: WidgetId,
-    args: &PointerRoutedEventArgs,
-) -> bool {
-    let Some(Ok(at)) = content.window(window).map(|window| window.at(args)) else {
-        return false;
-    };
-    let front = topmost(content, NativeParent::Window(window), at, &|_| true);
-    let Some(front) = front.and_then(|front| content.widget(front)) else {
-        return false;
-    };
-    let is_own = front.id == id || widgets::around(content, &front).any(|around| around.id == id);
-    let stays = !is_own
-        && under(content, window, at)
-            .iter()
-            .any(|widget| widget.id == id);
-    if stays && !content.behind.borrow().contains(&id) {
-        content.behind.borrow_mut().push(id);
-    }
-    stays
 }
 
 /// The pointer of `args` is let go of by what held it. XAML does not tell what

@@ -3,7 +3,10 @@
 //!
 //! **A click is decided late**, as on a surface (`kinds/pointer.rs`): a release over the
 //! row that was pressed goes into the queue as what it may become, and when its turn
-//! comes the content asks the table ([`Table::told`]). Until then nothing is selected
+//! comes the content asks the table ([`Table::told`]). The user may have clicked again
+//! by then, as the app's thread may be busy, and XAML may bring several inputs at once. So
+//! each click is kept with its own row and keys (`TableState::keep_click`), and the
+//! queue has its number. Until then nothing is selected
 //! here. So a dialog that the app opens before leaves the table and the core alike, and
 //! a row that it takes away is not clicked.
 
@@ -31,20 +34,36 @@ pub(super) struct Press {
 /// table gets to.
 const UNDECIDED: u64 = u64::MAX;
 
-fn selects(id: WidgetId) -> Event {
+/// With the click's number where a row would be.
+fn selects(id: WidgetId, click: u32) -> Event {
     Event::RowSelectionChanged {
         id,
         revision: UNDECIDED,
         ranges: Vec::new(),
-        lead: None,
+        lead: Some(RowRef::new(click, None)),
     }
 }
 
-fn activates(id: WidgetId) -> Event {
+fn activates(id: WidgetId, click: u32) -> Event {
     Event::RowsActivated {
         id,
         revision: UNDECIDED,
-        targets: ActivationTargets::Ranges(Vec::new()),
+        targets: ActivationTargets::Row(RowRef::new(click, None)),
+    }
+}
+
+/// The number of the click that `event` stands for.
+fn undecided(event: &Event) -> Option<u32> {
+    match event {
+        Event::RowSelectionChanged { revision, lead, .. } if *revision == UNDECIDED => {
+            lead.as_ref().map(|click| click.index)
+        }
+        Event::RowsActivated {
+            revision,
+            targets: ActivationTargets::Row(click),
+            ..
+        } if *revision == UNDECIDED => Some(click.index),
+        _ => None,
     }
 }
 
@@ -95,7 +114,6 @@ impl Table {
     fn press(&self, at: (f64, f64), modifiers: Modifiers, count: u32) {
         // On the row that they see.
         let _ = self.hear();
-        self.click.set(None);
         self.on_head.set(None);
         self.head_press(at, count);
         let row = self.row_at(at);
@@ -111,16 +129,18 @@ impl Table {
         self.changed();
         let _ = self.hear();
         let row = self.row_at(at);
-        let state = self.state.borrow();
+        let mut state = self.state.borrow_mut();
         if !state.released_on(row) {
             return;
         }
         let also = state.click_activates(press.modifiers, press.count);
+        let Some(click) = state.keep_click(press.modifiers, press.count) else {
+            return;
+        };
         drop(state);
-        self.click.set(Some(press));
-        (self.tell)(selects(self.id));
+        (self.tell)(selects(self.id, click));
         if also {
-            (self.tell)(activates(self.id));
+            (self.tell)(activates(self.id, click));
         }
     }
 
@@ -165,7 +185,6 @@ impl Table {
     /// What is under way ends, and nothing comes of it.
     pub(super) fn end_press(&self, hidden: bool) {
         self.pointer.cancel(hidden);
-        self.click.set(None);
     }
 
     /// A key while the table has the focus. Whether it is the table's.
@@ -203,21 +222,25 @@ impl Table {
     /// The turn of `event`, one of the table's: as the core gets it. `may`: nothing
     /// came between, and the user can still do something with the table.
     pub(crate) fn told(&self, event: Event, may: bool) -> Option<Event> {
-        let click = match &event {
-            Event::RowSelectionChanged { revision, .. } if *revision == UNDECIDED => {
-                self.click.get()
-            }
-            Event::RowsActivated { revision, .. } if *revision == UNDECIDED => self.click.take(),
-            _ => return may.then_some(event),
+        let Some(number) = undecided(&event) else {
+            return may.then_some(event);
         };
-        let click = click.filter(|_| may)?;
         let mut state = self.state.borrow_mut();
+        let is_last = matches!(event, Event::RowsActivated { .. });
+        let click = match is_last {
+            true => state.take_click(number),
+            false => state.kept_click(number),
+        };
+        let click = click?;
+        if !may || !click.activates {
+            state.take_click(number);
+        }
         // The app may have moved it, or taken it away.
-        let index = state.clicked_now()?;
-        if let Event::RowsActivated { id, .. } = event {
+        let index = click.row.filter(|_| may)?;
+        if is_last {
             let row = RowRef::new(index, state.row(index).map(|row| row.id));
             return Some(Event::RowsActivated {
-                id,
+                id: self.id,
                 revision: state.revision,
                 targets: ActivationTargets::Row(row),
             });

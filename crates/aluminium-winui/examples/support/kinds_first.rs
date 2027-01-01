@@ -244,7 +244,7 @@ pub fn all() -> Outcome {
     good &= check("silent when it is gone", told.silent(), told.take());
 
     beat("progress bar");
-    let made = progress_bar::make()?;
+    let made = progress_bar::make(&Tell::new(|_| ()))?;
     let bar = made.kind.clone();
     place(&root, &bar.element()?, [40.0, 40.0, 200.0, 3.0])?;
     // The value comes before the range it is in.

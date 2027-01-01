@@ -155,6 +155,26 @@ pub fn move_to(at: POINT) {
     send(&[input]);
 }
 
+/// The left button down, where the pointer is.
+pub fn press_here() {
+    send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+    std::thread::sleep(Duration::from_millis(40));
+}
+
+/// A move of one pixel, and another one back.
+pub fn nudge() {
+    let mut at = POINT::default();
+    // SAFETY: a plain query.
+    unsafe { GetCursorPos(&mut at) }.unwrap();
+    for by in [1, 0] {
+        move_to(POINT {
+            x: at.x + by,
+            y: at.y,
+        });
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 pub fn release() {
     send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
@@ -512,7 +532,15 @@ pub fn set_clipboard(text: &str) -> Outcome {
     // SAFETY: the memory is as long as the text with its end, and is the
     // clipboard's after the call.
     unsafe {
-        OpenClipboard(None)?;
+        // Another program may have it for a moment, one that looks at each text
+        // that is copied say.
+        let end = Instant::now() + Duration::from_secs(2);
+        while let Err(why) = OpenClipboard(None) {
+            if Instant::now() > end {
+                return Err(why.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         EmptyClipboard()?;
         let global = GlobalAlloc(GMEM_MOVEABLE, (wide.len() + 1) * 2)?;
         let to = GlobalLock(global).cast::<u16>();

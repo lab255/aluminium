@@ -14,7 +14,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::{WidgetId, WidgetKind};
 use aluminium_macos::{LogStats, MacosTestDriver};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSScrollView, NSTextView};
+use objc2_app_kit::{NSControl, NSScrollView, NSTextView};
 
 use super::common::{driver, find_text, only, wait_for, QUIET, SETTLE};
 
@@ -298,11 +298,15 @@ fn trimming_keeps_the_line_the_user_is_reading_in_view() {
 
 fn ten_thousand_lines_cost_only_what_is_appended() {
     let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(10_000));
-    let button = find_text(&driver, "Run");
+    let run = find_text(&driver, "Run");
+    let run = driver.view(run).expect("the button");
+    let run = run.downcast_ref::<NSControl>().expect("a control");
     let mut appended = 0u64;
     let mut batches = 0u64;
     // The time each batch takes to dispatch and apply (not the loop
-    // pumping between batches, which depends on the machine's load).
+    // pumping between batches, which depends on the machine's load). The
+    // button's action is sent as a click sends it, but without the click:
+    // `performClick:` shows the button pressed for 0.2 s, which hid the cost.
     let mut costs = Vec::new();
     for chunk in 0..120 {
         let text = numbered(chunk * 100, chunk * 100 + 100);
@@ -315,7 +319,9 @@ fn ten_thousand_lines_cost_only_what_is_appended() {
             }
         }));
         let start = Instant::now();
-        driver.perform(button, NativeAction::Click);
+        // SAFETY: sending a control's own action to its own target is what a
+        // click does.
+        assert!(unsafe { run.sendAction_to(run.action(), run.target().as_deref()) });
         costs.push(start.elapsed());
         driver.pump(Duration::from_millis(5));
     }
@@ -346,7 +352,7 @@ fn ten_thousand_lines_cost_only_what_is_appended() {
 /// about what one did on an almost empty log, and nine batches in ten are
 /// quick. Medians and a percentile, not a mean or the worst batch: a shared
 /// CI machine can stall for seconds in any one of them (2.016 s once, where
-/// the worst is 0.25 s otherwise), while a log that rewrites or lays out
+/// the worst is some 10 ms otherwise), while a log that rewrites or lays out
 /// all its text slows every batch.
 fn responsive(costs: &[Duration]) -> Result<(), String> {
     let at = |costs: &[Duration], percent: usize| {

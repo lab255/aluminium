@@ -461,6 +461,7 @@ pub fn looks() {
             };
             assert!(wait(|| d.text_rect("Row 0").is_some()), "no row");
             desk::click(d.on_head(40.0));
+            desk::move_to(d.on_head(50.0));
             shot("hovered");
             desk::press(d.on_head(160.0));
             shot("pressed");

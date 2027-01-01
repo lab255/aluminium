@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{EventRevoker, Interface};
 
-use super::{asks, menu_keys, pointer, ring, tables, WinUiContent};
+use super::{asks, hover, menu_keys, pointer, ring, tables, WinUiContent};
 use crate::bindings::{
     Canvas, ContextRequestedEventArgs, DependencyObject,
     DesktopWindowXamlSourceTakeFocusRequestedEventArgs, DoubleTappedRoutedEventArgs, ElementTheme,
@@ -90,14 +90,14 @@ impl Window {
                 ring::pressed(&of, &window);
             }
             // The move there may be in it.
-            pointer::passed(&of, id, args);
+            hover::passed(&of, id, args);
             // An event XAML cannot say anything about any more is no event.
             let _ = pointer::pressed(&of, id, args);
         }))?;
         let of = content.clone();
         let moved = ui.PointerMoved(handler!(move |args: PointerRoutedEventArgs| {
             let Some(of) = of.upgrade() else { return };
-            pointer::passed(&of, id, args);
+            hover::passed(&of, id, args);
             if let Some(widget) = pointer::target(&of, id, args) {
                 let _ = widget.control.pointer().map(|p| p.hovered_at(args));
             }
@@ -105,7 +105,7 @@ impl Window {
         let of = content.clone();
         let exited = ui.PointerExited(handler!(move || {
             if let Some(of) = of.upgrade() {
-                pointer::gone(&of);
+                hover::gone(&of, id);
             }
         }))?;
         // Every press, whatever control has it: XAML's controls keep theirs.
@@ -270,6 +270,13 @@ impl Window {
             .GetCurrentPoint(&self.list.cast::<UIElement>()?)?;
         let at = point.cast::<IPointerPoint>()?.Position()?;
         Ok((at.x, at.y))
+    }
+
+    /// Whether the pointer of `args` is the mouse's.
+    pub(super) fn is_mouse(&self, args: &PointerRoutedEventArgs) -> Result<bool> {
+        let args = args.cast::<IPointerRoutedEventArgs>()?;
+        let point = args.GetCurrentPoint(&self.list.cast::<UIElement>()?)?;
+        Ok(point.cast::<IPointerPoint>()?.PointerDeviceType()? == PointerDeviceType::Mouse)
     }
 
     /// Where the pointer asks for a menu with `args`, in the same units. `None`:

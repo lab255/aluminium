@@ -322,6 +322,11 @@ input: `kinds_probe first`, `second` and `third`.
   `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
   are ours as long as the label is cut, and the selection's bar for touch is off.
   A selection that another program makes behind a dialog is put back at once.
+- `FontFamily` and `Figures` of a control of XAML's (`content_probe kinds-fonts`) are set
+  on the control, and its texts have them from there. A kind that draws its own text
+  keeps its font (`LogView`: the one with fixed width): no app fails for a font.
+  A field of XAML's does not heed the figures. It may keep a font's file open until
+  the program ends.
 - Fonts of a `Label` (`xaml/fonts.rs`; the measurer uses the same): a face of the
   app's own is asked for by an address among XAML's resources that nobody has. The
   resource manager then asks us, and gets the path of a file with the registered
@@ -400,8 +405,22 @@ modal`, `content/modals.rs`):
   Win32: nothing can press it but XAML.
 - The hover goes the same way: a surface behind a label hears that the pointer
   came and left, and nothing as it goes from the one to the other.
-- What the pointer was over when something else took it, XAML does not tell that it
-  left. The content ends such a hover as the pointer is let go of.
+- **What is hovered, the content says too** (`content/hover.rs`, `content_probe
+  hover-still` and the others of that name): what the pointer is over by the core's
+  frames, against what was told. What starts together is told from the outside in, as
+  by the other backends. A view that goes, comes or moves under a pointer that rests,
+  and a sibling, an overlay or a dialog over it, count at once, both ways.
+- Of another program's window over a resting pointer, of our window moved from under
+  it, of a menu, an open list and the end of an alert, XAML tells with the next move;
+  of scrolling, when it has come to rest. So the content looks every 50 ms while the
+  mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
+  at once then. It comes back with the next move.
+- XAML repeats the last event of the pointer as what it shows changes, also while the
+  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
+  content itself. A finger is not where the cursor is, and is not looked for.
+- Nothing behind the topmost dialog that the core draws is hovered, wherever the
+  pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
+  back as it goes, with no move.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows
@@ -419,10 +438,18 @@ modal`, `content/modals.rs`):
   drawn radio group are elements of their own in a `Selection`. A value that a
   client sets on a drawn slider reaches the core as a press on the track, or as
   `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
-  list a row belongs to (`SelectionContainer` is empty), and that a control of
-  XAML's or a label is selected (`AccessibilitySelected`).
-- `AccessibilityActions` is not there yet (`accessibility_actions` is off, so the
-  core sends none): a row of a drawn list is not pressed or selected from there.
+  list a row belongs to (`SelectionContainer` is empty).
+- **A control of XAML's that is one of several** (`AccessibilitySelected`; `content_probe
+  kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
+  To select a button is to press it; of another control it is refused. What has no
+  peer of ours does not say so: a label, an image, a group of radio buttons.
+- **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
+  while the bar has no value. Without a name from the app that word is the name.
+- **What the app offers of a surface** (`AccessibilityActions`, `content_probe
+  rows-asked`): a press by `Invoke`, and `SelectionItem` with what it selects, adds
+  and takes away. What is not offered is refused, as on Win32; nothing but the
+  event comes of the rest, and what is late or not offered any more by its turn is
+  dropped. A row that is given the focus hands it to its list.
 - `Material` has no effect: the background is all there is.
 
 ## 5. `TextInput` and `Scroll`
@@ -443,14 +470,14 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   edit says so in its turn (`discarded_text`), and the core writes again.
 - **The end of a composition has its place in the queue, and its text later.**
   `TextCompositionEnded` comes with the last draft in the field, also when it
-  was cancelled. The next change, or the end's own turn, settles it: it was
-  cancelled if its last draft is empty, or if the text changes after it to the
-  one from before, with or without what was selected then. A write by UI
-  Automation and a command of the Edit menu settle it before they change
-  anything: they are edits of their own, also back to the text from before. A key
-  or a paste into the field is not told apart so. It comes in a turn after the
-  end's; were it in the same one and brought back exactly that text, it would
-  count as the cancellation.
+  was cancelled or another text was chosen. The next change, or the end's own
+  turn, settles it, as one edit: it was cancelled if its last draft is empty, or
+  if the text is then the one from before without what was selected. The whole
+  text from before, with what was selected, is a choice of the user's that
+  happens to be the same. A write by UI Automation and a command of the Edit menu
+  settle it before they change anything: they are edits of their own, also back
+  to the text from before. A key or a paste into the field is not told apart so,
+  but comes in a turn after the end's.
 - **A field that loses the focus ends its composition**, whichever comes first,
   that or XAML's event. An end without a start does nothing.
 - **`composing` answers for the field with the focus** only.
@@ -745,9 +772,9 @@ data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used
 again, `kinds/table/input.rs` what the user does with the rows, `kinds/table/head.rs` what
 they do with the header (its sums are in `kinds/table/columns.rs`), and `content/tables.rs` asks
 the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
-`table-fling`, `table-looks`, `table-press`, `table-keys`, `table-menu`, `table-touch`,
-`table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
-`table-sideways` and `table-header-looks`. Four of them are there with `-plain` too: the same with
+`table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
+`table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
+`table-sideways` and `table-header-looks`. Five of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
@@ -774,6 +801,8 @@ keyboard do with all that. Controls in cells and UI Automation are still to come
   alone. Released on the row that was pressed it is a click, which is queued and decided when
   its turn comes: a row that the app took away meanwhile is not clicked, and a dialog that came
   ends it. Until then nothing is selected in the view either, so it and the core never differ.
+  The user may click again before that turn, so each click is kept with its own row and keys
+  (`TableState::keep_click`).
 - **A finger** scrolls. Only its tap is a click, at the end of it (`Tapped` and `DoubleTapped`,
   at the root of the window, as one of them goes to whatever XAML finds there).
 - **Keys** go by the core's table of them (`TableState::key`), before XAML has them. One that

@@ -122,9 +122,8 @@ mod windows_only {
         pub(super) is_focused: Cell<bool>,
         /// Where the pointer is over it.
         pub(super) over: Cell<Option<(f64, f64)>>,
-        /// The press that is not over, and the click that is not told yet.
+        /// The press that is not over.
         pub(super) press: Cell<Option<Press>>,
-        pub(super) click: Cell<Option<Press>>,
         /// The same of the header: what is under the pointer there, and whether the
         /// pointer says that it is an edge.
         pub(super) grab: Cell<Option<Grab>>,
@@ -219,7 +218,6 @@ mod windows_only {
             is_focused: Cell::default(),
             over: Cell::default(),
             press: Cell::default(),
-            click: Cell::default(),
             grab: Cell::default(),
             head_over: Cell::default(),
             edge_cursor: Cell::default(),

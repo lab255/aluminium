@@ -23,7 +23,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
+    AccessibilityAction, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase,
+    WidgetId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -222,6 +223,12 @@ impl Pointer {
         (self.tell)(Event::AccessibilityAdjusted { id, value });
     }
 
+    /// Assistive technology asks for `action`.
+    pub fn act(&self, action: AccessibilityAction) {
+        let id = self.id;
+        (self.tell)(Event::AccessibilityAction { id, action });
+    }
+
     /// As a press at `at`, and its end. `false`: not while the user holds
     /// another in the window.
     pub fn press_at(&self, at: (f32, f32)) -> bool {
@@ -259,7 +266,8 @@ impl Pointer {
         self.hoverable.get()
     }
 
-    /// The pointer is over it, behind something that lets it through.
+    /// The pointer is over it, or over something that is in it or that lets
+    /// it through.
     pub fn over(&self) {
         self.hover(self.hoverable.get());
     }
@@ -505,8 +513,10 @@ impl Pointer {
         }
     }
 
-    fn entered(&self, _args: &PointerRoutedEventArgs) -> Result<()> {
-        self.hover(self.hoverable.get());
+    fn entered(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        if !self.tell.came(args) {
+            self.over();
+        }
         Ok(())
     }
 
@@ -520,7 +530,7 @@ impl Pointer {
     }
 
     fn hover(&self, hovered: bool) {
-        // The next move after the menu tells it (`content/pointer.rs`).
+        // The next move after the menu tells it (`content/hover.rs`).
         if hovered && !self.tell.is_pointer_free() {
             return;
         }
