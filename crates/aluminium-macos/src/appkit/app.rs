@@ -472,6 +472,8 @@ pub(super) struct Shared {
     /// The widgets that are or were modal surfaces, and what lost the focus to one
     /// (`behind.rs`).
     pub(super) modals: RefCell<Vec<WidgetId>>,
+    pub(super) modal_changes: aluminium_core::modals::ModalChanges,
+    pub(super) held_key: RefCell<Option<super::keyboard::HeldKey>>,
     pub(super) set_aside: RefCell<Vec<super::behind::SetAside>>,
     /// What had the focus is losing it to a modal surface now: what was typed
     /// or composed in it before is taken still.
@@ -613,6 +615,8 @@ impl Shared {
             services: RefCell::new(super::services::Services::new(options.test_driver)),
             tables: RefCell::default(),
             modals: RefCell::default(),
+            modal_changes: Default::default(),
+            held_key: RefCell::default(),
             set_aside: RefCell::default(),
             setting_aside: Cell::new(false),
             presses: RefCell::default(),
@@ -697,6 +701,7 @@ impl Shared {
             )
         };
         // Before the app is told anything.
+        self.note_modals();
         self.mark_covered_presses();
         // First of all: until the core hears it, it holds the app's writes.
         self.settle_ended_compositions();

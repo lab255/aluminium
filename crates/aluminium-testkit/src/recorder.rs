@@ -1338,6 +1338,7 @@ pub struct RecordingTarget {
     armed: Armed,
     /// Each web view's page title, as the page last set it.
     page_titles: HashMap<WidgetId, String>,
+    modal_changes: aluminium_core::modals::ModalChanges,
 }
 
 impl RecordingTarget {
@@ -1371,6 +1372,7 @@ impl RecordingTarget {
             scales: HashMap::new(),
             armed: Armed::default(),
             page_titles: HashMap::new(),
+            modal_changes: Default::default(),
         };
         let batch = target.core.init();
         target.log.push_str("> init\n");
@@ -1996,6 +1998,10 @@ impl RecordingTarget {
         let focus_requests = self.mirror.take_focus_requests();
         self.mirror
             .assert_document_order(self.core.document_order());
+        // Before anything of this batch is told, as `HeadlessUi` does.
+        let windows = self.mirror.windows.keys();
+        let shown = windows.map(|window| (*window, self.topmost_modal(*window)));
+        self.modal_changes.note(shown);
         // The headless reference's order after a batch: closed context
         // menus, the press and the capture of a hidden widget, then focus.
         for (id, opening) in self.mirror.take_closed_menus() {
@@ -2289,6 +2295,7 @@ impl RecordingTarget {
     fn press_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
         let plain = modifiers.is_empty();
         let modal = self.topmost_modal(window);
+        let changes = self.modal_changes.count(window);
         if let Some(id) = self.hears_keys(window) {
             let w = &self.mirror.widgets[&id];
             let (kind, clickable, focusable, composing, checked) =
@@ -2313,8 +2320,8 @@ impl RecordingTarget {
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                     // One key, one owner: a submit handler that showed or
-                    // closed a modal took the key with it.
-                    if self.topmost_modal(window) != modal {
+                    // closed a modal, or both, took the key with it.
+                    if self.modal_changes.count(window) != changes {
                         return;
                     }
                 }
@@ -2330,6 +2337,9 @@ impl RecordingTarget {
                 }
                 WidgetKind::Surface if focusable => {
                     self.event(Event::KeyDown { id, key, modifiers });
+                    if self.core.key_consumed() || self.modal_changes.count(window) != changes {
+                        return;
+                    }
                     if clickable
                         && key == Key::Space
                         && plain
@@ -2349,7 +2359,7 @@ impl RecordingTarget {
                         return;
                     }
                     self.event(Event::KeyDown { id, key, modifiers });
-                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                    if self.core.key_consumed() || self.modal_changes.count(window) != changes {
                         return;
                     }
                 }

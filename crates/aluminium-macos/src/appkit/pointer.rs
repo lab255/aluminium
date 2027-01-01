@@ -334,7 +334,7 @@ impl Shared {
             Some(true) => self.cancel_pointer(),
             None => {}
         }
-        self.end_covered_cells();
+        self.end_lost_cells();
     }
 
     /// `window` resigned key: the system took the pointer away from it.
@@ -352,6 +352,7 @@ impl Shared {
         } else if ours(pressed) {
             self.drop_press();
         }
+        self.end_cells(|view, _| view.window().is_some_and(|w| std::ptr::eq(&*w, window)));
         self.forget_presses(window);
     }
 

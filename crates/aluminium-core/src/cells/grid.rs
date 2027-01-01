@@ -485,6 +485,16 @@ struct Drag {
     moved: bool,
 }
 
+/// A press that was reported as input.
+#[derive(Clone, Copy, Debug)]
+struct Pressed {
+    /// The grid's widget then: a press goes with it, and nothing ends it.
+    id: crate::protocol::WidgetId,
+    button: PointerButton,
+    /// The row and the column it was last reported in.
+    cell: (u16, u16),
+}
+
 /// Rate limit of announcements.
 #[derive(Default)]
 struct Spoken {
@@ -509,6 +519,8 @@ struct UiState {
     first_line: u64,
     selection: Option<Selection>,
     drag: Option<Drag>,
+    /// The press the program was told of, until it is told of its release.
+    pressed: Option<Pressed>,
     /// The cell a reported pointer was last in.
     pointer_cell: Option<(u16, u16)>,
     focused: bool,
@@ -1298,39 +1310,60 @@ impl GridCore {
 
     fn pointer(&self, p: PointerEvent) {
         let (row, column) = self.cell_at(p.x, p.y);
-        let dragging = self.st.borrow().drag.is_some();
+        let (dragging, pressed) = {
+            let st = self.st.borrow();
+            (st.drag.is_some(), st.pressed.filter(|its| its.id == p.id))
+        };
         let (report, selectable, copy_on_select) = {
             let config = self.config.borrow();
             (
-                // A selecting drag goes on selecting to its end.
+                // A selecting drag goes on selecting to its end, and a press
+                // that was reported is to its own, with Shift too.
                 config.mouse() == CellMouse::Report
                     && config.interactive()
-                    && !p.modifiers.contains(Modifiers::SHIFT)
+                    && (pressed.is_some() || !p.modifiers.contains(Modifiers::SHIFT))
                     && !dragging,
                 config.options.selectable,
                 config.options.copy_on_select,
             )
         };
-        if report {
-            let action = match p.phase {
-                PointerPhase::Down => p.button.map(CellPointerAction::Press),
-                PointerPhase::Up => p.button.map(CellPointerAction::Release),
-                PointerPhase::Move => {
+        if report || pressed.is_some() {
+            let cell = (row, column);
+            let (action, (row, column)) = match (p.phase, pressed) {
+                (PointerPhase::Down, _) if report => {
+                    let Some(button) = p.button else { return };
                     let mut st = self.st.borrow_mut();
-                    let moved = st.pointer_cell != Some((row, column));
-                    st.pointer_cell = Some((row, column));
-                    moved.then_some(CellPointerAction::Move { held: p.button })
+                    let id = p.id;
+                    st.pressed = Some(Pressed { id, button, cell });
+                    st.pointer_cell = Some(cell);
+                    (CellPointerAction::Press(button), cell)
                 }
-                _ => None,
+                (PointerPhase::Move, _) if report => {
+                    let mut st = self.st.borrow_mut();
+                    if st.pointer_cell.replace(cell) == Some(cell) {
+                        return;
+                    }
+                    if let Some(pressed) = &mut st.pressed {
+                        pressed.cell = cell;
+                    }
+                    (CellPointerAction::Move { held: p.button }, cell)
+                }
+                // A program that hears a press and no release stays in its
+                // drag: it hears one however the press ends, and whatever the
+                // pointer does in the grid by then.
+                (PointerPhase::Up, Some(pressed)) => {
+                    (CellPointerAction::Release(pressed.button), cell)
+                }
+                (PointerPhase::Cancel, Some(pressed)) => {
+                    (CellPointerAction::Release(pressed.button), pressed.cell)
+                }
+                _ => return,
             };
-            if let Some(action) = action {
-                self.send_input(CellInput::Pointer(CellPointer::new(
-                    action,
-                    row,
-                    column,
-                    p.modifiers,
-                )));
+            if matches!(action, CellPointerAction::Release(_)) {
+                self.st.borrow_mut().pressed = None;
             }
+            let input = CellPointer::new(action, row, column, p.modifiers);
+            self.send_input(CellInput::Pointer(input));
             return;
         }
         if !selectable {
