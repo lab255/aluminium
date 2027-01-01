@@ -6,7 +6,7 @@
 //! it is compiled and tested on every host.
 
 use aluminium_core::protocol::{
-    ColorValue, Event, Mutation, RowLook, RowSeparators, TableLook, WidgetId,
+    ColorValue, ColumnId, Event, Mutation, RowLook, RowSeparators, TableLook, WidgetId,
 };
 use aluminium_core::rows::{TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::{
@@ -16,6 +16,9 @@ use aluminium_core::theme::{
 
 /// The size of the mark at the header of the sorted column, points.
 pub const SORT_MARK: f32 = 12.0;
+
+/// How near a column's edge, in points, the header's pointer resizes it.
+const EDGE: f32 = 4.0;
 
 /// What a table's look takes from its theme.
 #[derive(Clone, PartialEq, Debug)]
@@ -167,6 +170,53 @@ pub fn ring_row(table: &TableState, scale: f64) -> Option<u32> {
         }
     });
     focused_row(row)
+}
+
+/// The column whose header is at `x` of the view, in points, and whether `x` is on
+/// its trailing edge (a resizable column's).
+pub fn header_at(table: &TableState, x: f64) -> Option<(usize, bool)> {
+    let model = table.model.as_ref()?;
+    let x = x + table.sideways();
+    let mut left = 0.0;
+    for (i, c) in model.columns.iter().enumerate() {
+        let right = left + f64::from(table.width_of(i));
+        if (right - x).abs() <= f64::from(EDGE) && c.resizable {
+            return Some((i, true));
+        }
+        if x >= left && x < right {
+            return Some((i, false));
+        }
+        left = right;
+    }
+    None
+}
+
+/// A column being resized from the header, as it was before.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Resize {
+    pub column: ColumnId,
+    width: f32,
+    min: f32,
+    max: Option<f32>,
+}
+
+impl Resize {
+    /// Of column `index`.
+    pub fn of(table: &TableState, index: usize) -> Option<Self> {
+        let c = table.model.as_ref()?.columns.get(index)?;
+        Some(Self {
+            column: c.id,
+            width: table.width_of(index),
+            min: c.min,
+            max: c.max,
+        })
+    }
+
+    /// Its width when its edge has gone `by` points.
+    pub fn by(&self, by: f32) -> f32 {
+        let width = (self.width + by).max(self.min);
+        self.max.map_or(width, |max| width.min(max))
+    }
 }
 
 /// The table that `mutation` is about, if it is one about a table's rows.
@@ -321,6 +371,36 @@ mod tests {
             id: ID,
             rows: (range.first..range.first + range.count).map(row).collect(),
         }
+    }
+
+    /// Two columns of 100 and 60, of which the second has its width for good.
+    fn two_columns() -> TableState {
+        let mut t = table(4);
+        let mut first = TableColumnSpec::new(ColumnId(1), "Name", 100.0);
+        (first.min, first.max) = (40.0, Some(150.0));
+        let mut second = TableColumnSpec::new(ColumnId(2), "Size", 60.0);
+        second.resizable = false;
+        t.set_model(ID, TableModel::new(vec![first, second], 20.0));
+        t
+    }
+
+    #[test]
+    fn a_header_has_an_edge_on_both_sides_of_it() {
+        let mut t = two_columns();
+        let hits = [0.0, 95.9, 96.0, 104.0, 104.1, 159.0, 161.0].map(|x| header_at(&t, x));
+        let (first, second) = (Some((0, false)), Some((1, false)));
+        let edge = Some((0, true));
+        assert_eq!(hits, [first, first, edge, edge, second, second, None]);
+        t.set_viewport(80.0, 100.0);
+        t.scroll_sideways_to(50.0);
+        assert_eq!(header_at(&t, 50.0), edge);
+    }
+
+    #[test]
+    fn a_column_is_resized_within_its_bounds() {
+        let of = Resize::of(&two_columns(), 0).unwrap();
+        assert_eq!(of.column, ColumnId(1));
+        assert_eq!([-80.0, 7.5, 80.0].map(|by| of.by(by)), [40.0, 107.5, 150.0]);
     }
 
     #[test]
