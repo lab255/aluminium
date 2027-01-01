@@ -38,3 +38,8 @@ export async function windowsOf(pid) {
   }));
   return mine.filter((title) => title !== null);
 }
+
+/** Whether the process `pid` has the library `name` loaded, on Windows. */
+export async function hasLoaded(pid, name) {
+  return (await read('tasklist.exe', ['/m', name, '/fo', 'csv', '/nh', '/fi', `PID eq ${pid}`])).trim().startsWith('"');
+}

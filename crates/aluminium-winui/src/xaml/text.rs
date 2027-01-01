@@ -6,17 +6,19 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use aluminium_core::fonts::generation;
-use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
+use aluminium_core::metrics::{CalendarLocale, ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, FontFamily, FontMetrics, HeuristicMeasurer, Rgba, Size, SystemColor,
-    TextMeasurer, TextStyle, WidgetKind,
+    Appearance, ControlSize, DateParts, DateStyle, DateTime, FontFamily, FontMetrics,
+    HeuristicMeasurer, Rgba, Size, SystemColor, TextMeasurer, TextStyle, WidgetKind,
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, Edges, PlatformMetrics};
+use aluminium_windows::line;
 use windows_core::Interface;
 
 use super::fonts::{Font, Installed};
 use super::Result;
 use crate::bindings::{IUIElement, Size as XamlSize, TextBlock, TextWrapping};
+use crate::kinds::calendar;
 
 /// WinUI's body text.
 pub(crate) const BODY: f32 = 14.0;
@@ -225,8 +227,25 @@ impl PlatformMetrics for Metrics {
             // The two arrows take 76, and there is a short number before them.
             WidgetKind::NumberInput => fluent(base).with_min_size(112.0, CONTROL_HEIGHT),
             WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 3.0).with_min_size(0.0, 3.0),
+            // A calendar that is smaller is cut: no layout makes it so by itself.
+            WidgetKind::DatePicker => base.with_min_size(calendar::SIZE.0, calendar::SIZE.1),
             _ => base,
         }
+    }
+
+    fn date_picker_size(&self, parts: DateParts, style: DateStyle, size: ControlSize) -> Size {
+        match style {
+            DateStyle::Calendar => Size::new(calendar::SIZE.0, calendar::SIZE.1),
+            _ => DefaultMetrics.date_picker_size(parts, style, size),
+        }
+    }
+
+    fn calendar_locale(&self) -> CalendarLocale {
+        line::calendar_locale()
+    }
+
+    fn local_now(&self) -> DateTime {
+        line::local_now()
     }
 
     /// WinUI's bar lies over the content, 13 in from the edge at its widest.

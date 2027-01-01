@@ -229,6 +229,18 @@ impl Control for TextInput {
         self.composing.get().is_some() || self.turns.borrow().iter().any(ends)
     }
 
+    /// XAML has no word for it. So the composition ends here, and the text is
+    /// what it was; what XAML says of the end later finds none.
+    fn abandon(&self) -> Result<()> {
+        if self.composing.get().is_none() {
+            return Ok(());
+        }
+        let [before, ..] = self.before.borrow().clone();
+        self.ended();
+        self.open_end(|end| end.is(before.clone(), true));
+        self.put(&before)
+    }
+
     fn edit(&self, command: Edit) -> Result<()> {
         self.close_end();
         edit(&self.field.cast()?, command)
@@ -321,10 +333,15 @@ pub(super) fn without_draft(field: &TextBox, text: String) -> [String; 3] {
 
 /// Whether it is Return, with no other key held.
 pub(super) fn is_enter(args: &KeyRoutedEventArgs) -> bool {
-    let plain = [VK_SHIFT, VK_CONTROL, VK_MENU]
+    args.Key() == Ok(VirtualKey::Enter) && is_plain()
+}
+
+/// Whether the key that is pressed now has no other one held with it.
+pub(super) fn is_plain() -> bool {
+    let up = [VK_SHIFT, VK_CONTROL, VK_MENU]
         // SAFETY: a plain query.
         .map(|key| unsafe { GetKeyState(i32::from(key.0)) } >= 0);
-    args.Key() == Ok(VirtualKey::Enter) && plain == [true; 3]
+    up == [true; 3]
 }
 
 impl TextInput {

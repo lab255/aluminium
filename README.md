@@ -153,8 +153,8 @@ the contract's invariants on every batch.
   editor setup.
 * [docs/REACT.md](docs/REACT.md) — React components on native widgets, on Node
   and Bun.
-* [docs/WINUI.md](docs/WINUI.md) — packaging WinUI's runtime beside an app
-  (the backend that will use it is not released).
+* [docs/WINUI.md](docs/WINUI.md) — WinUI on Windows, a preview, and packaging
+  its runtime beside an app.
 * [docs/NOTICES.md](docs/NOTICES.md) — the licences an app has to pass on when
   you ship it.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.

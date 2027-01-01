@@ -5,10 +5,11 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bunFault } from './platform.js';
 
 /** From this version on, Bun's main thread has an `exit` event also after a
  *  worker used `process`. WinUI has to be ended there. */
-const OLDEST_BUN = [1, 4];
+const OLDEST_BUN = '1.4';
 
 /** What the functions here need to know of the process; a test passes its own. */
 const here = () => ({
@@ -68,11 +69,8 @@ export function runtimePlaces(entry, { arch, execPath }) {
 }
 
 function refuseOldBun(bun) {
-  if (bun === undefined) return;
-  const [major, minor] = bun.split('.').map(Number);
-  const [needMajor, needMinor] = OLDEST_BUN;
-  if (major > needMajor || (major === needMajor && minor >= needMinor)) return;
-  throw new Error(`this app asks for WinUI (windows.winui), which needs Bun ${OLDEST_BUN.join('.')} or later, and this is Bun ${bun}`);
+  const fault = bun === undefined ? null : bunFault(bun, { oldest: OLDEST_BUN, what: 'this app asks for WinUI (windows.winui), which' });
+  if (fault) throw new Error(fault);
 }
 
 /** The adapters whose WinUI this process ends at its exit. */

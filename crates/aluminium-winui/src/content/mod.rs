@@ -5,7 +5,9 @@
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
 //! * `pointer`: whose a press is; `ring`: a surface's focus ring.
+//! * `modals`: what is behind a dialog that the core draws.
 //! * `widgets`: the widgets and their order; what every kind has.
+//! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
 //! **When what runs.** XAML calls handlers of ours from inside its own code.
@@ -23,9 +25,12 @@
 mod asks;
 mod colors;
 mod drawn;
+pub(crate) mod driver;
 mod menu_keys;
+mod modals;
 mod pointer;
 mod ring;
+mod web;
 mod widgets;
 pub(crate) mod windows;
 
@@ -36,8 +41,8 @@ use std::rc::{Rc, Weak};
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
-    WM_UPDATEUISTATE,
+    DispatchMessageW, MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
 };
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, TextTabPress,
@@ -57,6 +62,7 @@ use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
+use aluminium_windows::web_view::{self, WebViews};
 use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
@@ -103,6 +109,10 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     c.shape_gradients = true;
     c.context_menus = true;
     c.log_view = true;
+    // The month in the page. The fields for a date or a time are drawn.
+    c.calendar = true;
+    c.calendar_limits = true;
+    c.modal_surfaces = true;
     // One that changes shows what it would have been made with. `Classic`
     // is `Auto`, there as in a scroll view.
     c.text_area_scroll_bars_after_creation = true;
@@ -118,6 +128,12 @@ struct WinUiContent {
     /// The children of each parent in document order, as XAML has them.
     order: RefCell<HashMap<NativeParent, Vec<WidgetId>>>,
     windows: RefCell<HashMap<u32, Rc<Window>>>,
+    /// The surfaces that are modal, shown or not, and which of them showed
+    /// after the last batch.
+    modals: RefCell<Vec<WidgetId>>,
+    modals_shown: RefCell<Vec<WidgetId>>,
+    /// The focus of each window with one.
+    aside: RefCell<HashMap<u32, modals::Aside>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
     /// The surfaces the pointer is over that XAML does not tell so: something
@@ -130,6 +146,7 @@ struct WinUiContent {
     unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
     ring: RefCell<ring::Shown>,
+    web: RefCell<WebViews<WinUiContent>>,
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
@@ -185,6 +202,10 @@ impl Drop for InHandler {
 
 impl WinUiContent {
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring)?)
+    }
+
+    fn make(shell: Shell, measuring: Measuring) -> Result<Rc<WinUiContent>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
@@ -205,12 +226,16 @@ impl WinUiContent {
             elements: Default::default(),
             order: Default::default(),
             windows: Default::default(),
+            modals: Default::default(),
+            modals_shown: Default::default(),
+            aside: Default::default(),
             texts: Default::default(),
             behind: Default::default(),
             presses: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
             ring: Default::default(),
+            web: Default::default(),
             by_key: Cell::new(false),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
@@ -222,6 +247,11 @@ impl WinUiContent {
         let geometry = Geometry(content.me.clone());
         content.shell.core().set_native_geometry(geometry);
         Ok(content)
+    }
+
+    /// Itself: it is called, so it is there.
+    fn me(&self) -> Rc<Self> {
+        self.me.upgrade().expect("the content that is called")
     }
 
     fn window(&self, id: WindowId) -> Option<Rc<Window>> {
@@ -354,7 +384,10 @@ impl Content for WinUiContent {
     }
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
-        declared(offered)
+        let mut c = declared(offered);
+        c.web_view = web_view::runtime_available();
+        c.web_view_failures = c.web_view;
+        c
     }
 
     fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {
@@ -407,6 +440,7 @@ impl Content for WinUiContent {
         self.order
             .borrow_mut()
             .remove(&NativeParent::Window(window));
+        self.aside.borrow_mut().remove(&window.0);
         let window = self.windows.borrow_mut().remove(&window.0);
         drop(window); // with nothing borrowed
     }
@@ -414,6 +448,9 @@ impl Content for WinUiContent {
     /// All of XAML's but the runtime: an island goes before the window it is
     /// in.
     fn stop(&self) {
+        if let Some(me) = self.me.upgrade() {
+            web_view::release_all(&me);
+        }
         let widgets = self.widgets.take();
         self.elements.take();
         self.order.take();
@@ -479,7 +516,9 @@ impl Content for WinUiContent {
         Ok(touched.into_iter().map(WindowId).collect())
     }
 
-    fn before_focus(&self) {}
+    fn before_focus(&self) {
+        modals::came(self);
+    }
 
     fn batch_told(&self) {}
 
@@ -488,6 +527,13 @@ impl Content for WinUiContent {
     /// back.
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
         ring::answered(self);
+        // Also after a change of the user's region.
+        if let Event::EnvironmentChanged(_) = event {
+            let widgets: Vec<_> = self.widgets.borrow().values().cloned().collect();
+            for widget in widgets {
+                self.report(widget.control.region());
+            }
+        }
         let late = |id| self.is_late(began, id);
         // A number field's step is a value only now: the app may have answered
         // to what was typed before it, also so that there is no step any more.
@@ -598,6 +644,10 @@ impl Content for WinUiContent {
                 let Some(widget) = self.widget(id) else {
                     return Offered::left(key, modifiers);
                 };
+                // The window has the keyboard in a moment.
+                if modals::is_behind(self, &widget) {
+                    return Offered::NotTaken(Deliver::Never);
+                }
                 if widget.control.is_composing() {
                     return Offered::Pass { walk: true };
                 }
@@ -610,7 +660,9 @@ impl Content for WinUiContent {
                     (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
                     return Offered::Used;
                 }
-                if widgets::owns_return(widget.kind, key, modifiers) {
+                let of_page =
+                    widget.kind == WidgetKind::WebView && widgets::page_owns(key, modifiers);
+                if of_page || widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
                 match widget.control.tab(key, modifiers) {
@@ -626,7 +678,8 @@ impl Content for WinUiContent {
                     // In `walk`, if nothing takes it.
                     Some(TextTabPress::Leaves { .. }) | None => {}
                 }
-                match focused_key(widget.kind, key, modifiers) {
+                let own = widget.control.own_key(key, modifiers);
+                match own.unwrap_or_else(|| focused_key(widget.kind, key, modifiers)) {
                     FocusedKey::Consumed => Offered::Pass { walk: true },
                     FocusedKey::ThenContinue => Offered::NotTaken(Deliver::Before),
                     FocusedKey::Continue => Offered::left(key, modifiers),
@@ -644,6 +697,7 @@ impl Content for WinUiContent {
             let widget = self.widget(id)?;
             let click = widget.control.keys()?.click;
             let has = self.focused(widget.window) == Ok(Some(id));
+            let has = has && !modals::is_behind(self, &widget);
             Some(click && has && widgets::can_focus(self, id))
         };
         let taken = clicks && modifiers.is_empty() && still() == Some(true);
@@ -705,13 +759,23 @@ impl Content for WinUiContent {
                 return true;
             }
         }
+        let of_page = matches!(self.focus_in(id), Inside::Widget(id)
+            if self.widget(id).is_some_and(|widget| widget.kind == WidgetKind::WebView));
+        if of_page && self.menu_keys.page_key(window.hwnd) {
+            // The page has the key and not the character, which it would type.
+            // SAFETY: a message of this thread's queue.
+            unsafe { DispatchMessageW(msg) };
+            return true;
+        }
         pre_translate(msg)
     }
 
-    fn keep_in_reach(&self) {}
+    fn keep_in_reach(&self) {
+        modals::keep_in_reach(self);
+    }
 
-    fn holds(&self, _window: WindowId) -> bool {
-        false
+    fn holds(&self, window: WindowId) -> bool {
+        modals::holds(self, window)
     }
 
     /// XAML keeps the focused element of an island that lost the keyboard. Its
@@ -741,7 +805,7 @@ impl Content for WinUiContent {
         let now = match self.focus_in(window) {
             Inside::Widget(id) if self.is_label(id) => None,
             Inside::Widget(id) | Inside::Open(id) => Some(id),
-            Inside::Nothing => None,
+            Inside::Nothing => modals::focused(self, window).filter(|id| !self.is_label(*id)),
             Inside::Else => return Err(InUse),
         };
         if self.is_left_composing(now) || self.is_left_typed(now) {
@@ -758,6 +822,9 @@ impl Content for WinUiContent {
         let Some(widget) = self.widget(widget) else {
             return Focused::Moved;
         };
+        if modals::ask(self, &widget) {
+            return Focused::SetAside;
+        }
         // XAML shows its ring after a key, if it knows of it.
         let state = match self.by_own_key.get() {
             true => FocusState::Keyboard,
@@ -774,11 +841,11 @@ impl Content for WinUiContent {
     fn focus_told(&self, _widget: WidgetId, _gained: bool, _by_pointer: bool) {}
 
     fn lend(&self) -> Option<Lent> {
-        None
+        web::lend(self)
     }
 
-    fn still_lent(&self, _page: &Lent) -> bool {
-        false
+    fn still_lent(&self, page: &Lent) -> bool {
+        web::still_lent(self, page)
     }
 
     fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {
@@ -791,8 +858,8 @@ impl Content for WinUiContent {
         self.shell.window_at(windows::owner_of_popup(hwnd)?)
     }
 
-    fn modal(&self, _window: WindowId) -> Result<Modal, InUse> {
-        Ok(Modal::default())
+    fn modal(&self, window: WindowId) -> Result<Modal, InUse> {
+        Ok(modals::modal(self, window))
     }
 
     fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse> {
@@ -803,7 +870,8 @@ impl Content for WinUiContent {
         let windows = self.windows.borrow().keys().copied().collect::<Vec<_>>();
         for window in windows.into_iter().map(WindowId) {
             if let Inside::Widget(id) = self.focus_in(window) {
-                if let Some(widget) = self.widget(id) {
+                let widget = self.widget(id);
+                if let Some(widget) = widget.filter(|widget| !modals::is_behind(self, widget)) {
                     // Nothing to paste, or nothing to undo.
                     let _ = widget.control.edit(command);
                 }

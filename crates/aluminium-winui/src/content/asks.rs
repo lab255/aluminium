@@ -39,7 +39,10 @@ pub(super) fn asked(
     };
     // Behind a dialog too: nothing else shows a menu there.
     args.SetHandled(true)?;
-    if content.shell.blocked(window) {
+    let Some(widget) = content.widget(id) else {
+        return Ok(());
+    };
+    if !widgets::is_unblocked(content, &widget) {
         return Ok(());
     }
     // A finger that is still down has pressed no surface. XAML's controls hear
@@ -49,9 +52,6 @@ pub(super) fn asked(
             widget.control.cancel(false);
         }
     }
-    let Some(widget) = content.widget(id) else {
-        return Ok(());
-    };
     let frame = widgets::in_window(content, &widget);
     let (x, y) = match at {
         Some((x, y)) => (x - frame.x, y - frame.y),
