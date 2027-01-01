@@ -4,22 +4,24 @@
 use std::cell::Cell;
 use std::rc::Weak;
 
-use aluminium_core::protocol::{WidgetId, WindowId};
+use aluminium_core::protocol::{Modifiers, WidgetId, WindowId};
 use aluminium_windows::line::{Place, Shell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, IsWindowEnabled, VK_SHIFT,
+    GetFocus, GetKeyState, IsWindowEnabled, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
 use windows_core::{EventRevoker, Interface};
 
-use super::{pointer, ring, WinUiContent};
+use super::{asks, menu_keys, pointer, ring, WinUiContent};
 use crate::bindings::{
-    Canvas, DependencyObject, DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme,
-    FindNextElementOptions, FocusManager, FocusNavigationDirection, FocusState, IFrameworkElement,
-    IPanel, IPointerPoint, IPointerRoutedEventArgs, IUIElement, IXamlRoot4, InputPointerSource,
-    Panel, PointerRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
-    XamlSourceFocusNavigationReason,
+    Canvas, ContextRequestedEventArgs, DependencyObject,
+    DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme, FindNextElementOptions,
+    FocusManager, FocusNavigationDirection, FocusState, IContextRequestedEventArgs,
+    IFrameworkElement, IPanel, IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs,
+    IUIElement, IXamlRoot4, InputPointerSource, KeyRoutedEventArgs, Panel, Point,
+    PointerRoutedEventArgs, RightTappedRoutedEventArgs, UIElement, UIElementCollection,
+    VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -28,7 +30,8 @@ use crate::xaml::{usable, Result};
 pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
-    _pointer: [EventRevoker; 3],
+    _pointer: [EventRevoker; 5],
+    _key: EventRevoker,
     _any_press: EventRevoker,
     pub(super) id: WindowId,
     root: Panel,
@@ -104,7 +107,30 @@ impl Window {
         let of = content.clone();
         let any_press = source.PointerPressed(handler!(move || {
             if let Some(of) = of.upgrade() {
+                of.menu_keys.pressed();
                 of.shell.pressed(id);
+            }
+        }))?;
+        let of = content.clone();
+        let asked = ui.ContextRequested(handler!(move |args: ContextRequestedEventArgs| {
+            if let Some(of) = of.upgrade() {
+                let _ = asks::asked(&of, id, args);
+            }
+        }))?;
+        let of = content.clone();
+        let tapped = ui.RightTapped(handler!(move |args: RightTappedRoutedEventArgs| {
+            if let Some(of) = of.upgrade() {
+                let _ = asks::tapped(&of, id, args);
+            }
+        }))?;
+        let of = content.clone();
+        let key = ui.KeyDown(handler!(move |args: KeyRoutedEventArgs| {
+            let (Some(of), Ok(key)) = (of.upgrade(), args.Key()) else {
+                return;
+            };
+            let unused = of.menu_keys.unused(key.0);
+            if let (Some((key, with)), Some(window)) = (unused, of.window(id)) {
+                menu_keys::command(window.hwnd, key, with);
             }
         }))?;
         // Tab left the last control, or the first one backwards: on at the
@@ -121,7 +147,8 @@ impl Window {
         ))?;
         Ok(Window {
             _take_focus: take_focus,
-            _pointer: [pressed, moved, exited],
+            _pointer: [pressed, moved, exited, asked, tapped],
+            _key: key,
             _any_press: any_press,
             id,
             root,
@@ -198,6 +225,20 @@ impl Window {
             .cast::<IPointerRoutedEventArgs>()?
             .GetCurrentPoint(&self.list.cast::<UIElement>()?)?;
         let at = point.cast::<IPointerPoint>()?.Position()?;
+        Ok((at.x, at.y))
+    }
+
+    /// Where the pointer asks for a menu with `args`, in the same units. `None`:
+    /// the keyboard does.
+    pub(super) fn asked_at(&self, args: &IContextRequestedEventArgs) -> Result<Option<(f32, f32)>> {
+        let mut at = Point::default();
+        let by_pointer = args.TryGetPosition(&self.list.cast::<UIElement>()?, &mut at)?;
+        Ok(by_pointer.then_some((at.x, at.y)))
+    }
+
+    /// Where the right button or a long press ended, in the same units.
+    pub(super) fn tapped_at(&self, args: &IRightTappedRoutedEventArgs) -> Result<(f32, f32)> {
+        let at = args.GetPosition(&self.list.cast::<UIElement>()?)?;
         Ok((at.x, at.y))
     }
 
@@ -294,6 +335,18 @@ pub(crate) fn is_or_has(window: HWND, hwnd: HWND) -> bool {
 pub(super) fn is_shift_down() -> bool {
     // SAFETY: a plain query.
     unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
+}
+
+/// What of the keyboard counts for Tab, now.
+pub(super) fn tab_modifiers() -> Modifiers {
+    // SAFETY: a plain query.
+    let control = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 };
+    let held = [
+        (control, Modifiers::CONTROL),
+        (is_shift_down(), Modifiers::SHIFT),
+    ];
+    let held = held.into_iter().filter(|(down, _)| *down);
+    held.fold(Modifiers::NONE, |all, (_, one)| all | one)
 }
 
 /// The window that `hwnd` belongs to, if it is a popup of XAML's.

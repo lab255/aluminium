@@ -44,7 +44,14 @@ fn view() -> View {
         .padding(20.0)
         .spacing(10.0)
         .child(button("press").on_click(|| hear("clicked press".into())))
-        .child(button("save").on_click(|| hear("clicked save".into())))
+        .child(
+            button("save")
+                .on_click(|| hear("clicked save".into()))
+                .context_menu(|| {
+                    say("asked save");
+                    Menu::new("").item(MenuItem::new("Do", || {}))
+                }),
+        )
         .child(
             Checkbox::new("Check")
                 .control_style(native)
@@ -142,6 +149,8 @@ fn act(what: &str) -> windows::core::Result<()> {
                 .cast::<IUIAutomationSelectionItemPattern>()
         };
         match id {
+            // The menu of the button.
+            "save" if with == "menu" => it.cast::<IUIAutomationElement3>()?.ShowContextMenu(),
             "rows" => {
                 let rows: Result<Vec<_>, _> = ["A", "B", "C"].into_iter().map(named).collect();
                 ROWS.set(rows?);
@@ -301,6 +310,14 @@ pub fn late() {
         // More than one that is not told.
         let shows = ("slider", "2");
         d.late("press, slider 7, slider 9", &["clicked press"], shows);
+
+        // The request for a menu is late like all else.
+        d.late("press, save menu", &["clicked press"], ("slider", "2"));
+        let at = d.mark();
+        d.turn("save menu");
+        d.told("a menu is asked for alone", at, &["asked save"]);
+        d.key(VK_ESCAPE);
+        d.settle();
 
         // A key does two things as well: the field's, then the button's.
         d.click("field");

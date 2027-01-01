@@ -2,12 +2,14 @@
 //! that comes before its turn is held back, by the shell's account of it. From
 //! outside nobody can hit that moment.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Mutation, Prop, TextEdit, UntoldValues, WidgetId};
 use aluminium_winui::bindings::*;
+use aluminium_winui::handler;
 use aluminium_winui::kinds::{number_input, text_input, Control, Tell};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F10, VK_SHIFT};
 use windows_core::Interface;
 
 use super::desk;
@@ -91,6 +93,43 @@ pub fn number() -> Result<(), Box<dyn std::error::Error>> {
     good &= check("and after the last value", step == Some(value(8.0)), step);
     let said = told.take();
     good &= check("no more is told", said.is_empty(), said);
+
+    // The app gives it a menu and takes it away, twice. Then the field's own
+    // comes up again, and the content, which would tell the app, hears nothing.
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let ui = root.cast::<IUIElement>()?;
+    let _asked = ui.ContextRequested(handler!(move || count.set(count.get() + 1)))?;
+    for (what, on, heard, shown) in [
+        ("at first", None, 0, true),
+        ("with the app's menu", Some(true), 1, false),
+        ("without it again", Some(false), 0, true),
+        ("with it again", Some(true), 1, false),
+        ("and without", Some(false), 0, true),
+    ] {
+        // Said twice, it is the same.
+        for on in on.into_iter().chain(on) {
+            control.set(Prop::ContextMenu(on))?;
+        }
+        asked.set(0);
+        element
+            .cast::<IUIElement>()?
+            .Focus(FocusState::Programmatic)?;
+        wait(200);
+        desk::key_with(VK_F10, Some(VK_SHIFT));
+        wait(500);
+        let open = VisualTreeHelper::GetOpenPopupsForXamlRoot(&ui.XamlRoot()?)?;
+        let open = (&open).into_iter().count() > 0;
+        let saw = (asked.get(), open);
+        let is_it = saw == (heard, shown);
+        good &= check(&format!("its own menu, {what}"), is_it, saw);
+        if open {
+            desk::key_with(VK_ESCAPE, None);
+            wait(300);
+        }
+    }
+    let said = told.take();
+    good &= check("a menu is nothing it tells", said.is_empty(), said);
     match good {
         true => Ok(()),
         false => Err("something is wrong".into()),

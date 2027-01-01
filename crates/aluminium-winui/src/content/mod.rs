@@ -20,8 +20,10 @@
 //!
 //! [`start`]: WinUiContent::start
 
+mod asks;
 mod colors;
 mod drawn;
+mod menu_keys;
 mod pointer;
 mod ring;
 mod widgets;
@@ -34,12 +36,12 @@ use std::rc::{Rc, Weak};
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, MSG, SC_CLOSE, SC_KEYMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
+    MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+    WM_UPDATEUISTATE,
 };
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
-    WidgetKind, WindowId,
+    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, TextTabPress,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
@@ -49,6 +51,7 @@ use aluminium_windows::line::{
     Shell, Strips, Turn,
 };
 
+use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
 use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
@@ -64,6 +67,46 @@ pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
 
 fn error(what: impl std::fmt::Display) -> AluError {
     AluError::Backend(format!("aluminium-winui: {what}"))
+}
+
+/// What the content adds to what the shell offers.
+pub(crate) fn declared(offered: Capabilities) -> Capabilities {
+    let mut c = offered;
+    c.sibling_order = true;
+    c.hidden = true;
+    c.accessibility = true;
+    c.focus = true;
+    c.key_equivalents = true;
+    c.button_roles = true;
+    c.button_styles = true;
+    c.tooltips = true;
+    c.text_truncation = true;
+    c.selectable_text = true;
+    c.font_weights = true;
+    c.slider_step = true;
+    c.overlay_scroll_bars = true;
+    c.ime_composition = true;
+    c.surface_pointer = true;
+    c.key_events = true;
+    c.surface_key_equivalents = true;
+    c.surface_button_roles = true;
+    c.surface_accessibility_state = true;
+    // WinUI's own controls, though they have one size.
+    c.native_controls_preferred = true;
+    c.accessibility_range = true;
+    c.pointer_events = true;
+    c.cursors = true;
+    c.surface_corner_radii = true;
+    c.surface_shadow = true;
+    c.surface_opacity = true;
+    c.shapes = true;
+    c.shape_gradients = true;
+    c.context_menus = true;
+    c.log_view = true;
+    // One that changes shows what it would have been made with. `Classic`
+    // is `Auto`, there as in a scroll view.
+    c.text_area_scroll_bars_after_creation = true;
+    c
 }
 
 struct WinUiContent {
@@ -90,6 +133,7 @@ struct WinUiContent {
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
+    menu_keys: MenuKeys,
     /// The window of a surface whose key was told, until the app's answer to it
     /// is looked at.
     asked: Cell<Option<WindowId>>,
@@ -105,6 +149,8 @@ struct Batch {
     touched: HashSet<u32>,
     /// What it asks for that this backend has not got.
     missing: Vec<String>,
+    /// The widgets that show their changes at its end.
+    unsettled: Vec<WidgetId>,
     /// The widgets to be scrolled into view.
     show: Vec<WidgetId>,
     /// The widget that had the focus as it began, and its window.
@@ -140,7 +186,7 @@ impl Drop for InHandler {
 impl WinUiContent {
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
         // All that can fail comes before the core hears of anything.
-        let runtime = crate::xaml::app::prepare()?;
+        let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
         let held = shell.clone();
         around(Some(Rc::new(move || {
@@ -166,6 +212,7 @@ impl WinUiContent {
             batch: Default::default(),
             ring: Default::default(),
             by_key: Cell::new(false),
+            menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
             asked: Cell::new(None),
             shell,
@@ -255,6 +302,24 @@ impl WinUiContent {
         Ok(())
     }
 
+    /// What Tab, which is pressed now, does in the text area with the focus.
+    /// `None`: there is none, or its input method has the key.
+    fn text_tab(&self, window: WindowId) -> Option<TextTabPress> {
+        let Inside::Widget(id) = self.focus_in(window) else {
+            return None;
+        };
+        let control = self.widget(id)?.control.clone();
+        let press = control.tab(Key::Tab, windows::tab_modifiers())?;
+        (!control.is_composing()).then_some(press)
+    }
+
+    /// The focus on, or `back`, from the control of `window` that has it.
+    fn step(&self, window: WindowId, back: bool) {
+        if let Some(window) = self.window(window) {
+            self.report(window.step(back));
+        }
+    }
+
     fn is_label(&self, id: WidgetId) -> bool {
         self.widget(id).is_some_and(|w| w.kind == WidgetKind::Label)
     }
@@ -289,37 +354,7 @@ impl Content for WinUiContent {
     }
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
-        let mut c = offered;
-        c.sibling_order = true;
-        c.hidden = true;
-        c.accessibility = true;
-        c.focus = true;
-        c.key_equivalents = true;
-        c.button_roles = true;
-        c.button_styles = true;
-        c.tooltips = true;
-        c.text_truncation = true;
-        c.selectable_text = true;
-        c.font_weights = true;
-        c.slider_step = true;
-        c.overlay_scroll_bars = true;
-        c.ime_composition = true;
-        c.surface_pointer = true;
-        c.key_events = true;
-        c.surface_key_equivalents = true;
-        c.surface_button_roles = true;
-        c.surface_accessibility_state = true;
-        // WinUI's own controls, though they have one size.
-        c.native_controls_preferred = true;
-        c.accessibility_range = true;
-        c.pointer_events = true;
-        c.cursors = true;
-        c.surface_corner_radii = true;
-        c.surface_shadow = true;
-        c.surface_opacity = true;
-        c.shapes = true;
-        c.shape_gradients = true;
-        c
+        declared(offered)
     }
 
     fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {
@@ -346,6 +381,7 @@ impl Content for WinUiContent {
     }
 
     fn active(&self, id: WindowId, active: bool) {
+        self.menu_keys.pressed();
         let Some(window) = self.window(id).filter(|_| !active) else {
             return;
         };
@@ -414,6 +450,7 @@ impl Content for WinUiContent {
         let Batch {
             touched,
             mut missing,
+            unsettled,
             show,
             focused,
         } = self.batch.take();
@@ -429,6 +466,9 @@ impl Content for WinUiContent {
             if !widgets::can_hold_focus(self, id) {
                 self.park_focus(window);
             }
+        }
+        for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {
+            widget.control.settle().map_err(error)?;
         }
         for id in show {
             let moved = Vec::new();
@@ -466,7 +506,11 @@ impl Content for WinUiContent {
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
-            Event::KeyDown { id, .. } | Event::AccessibilityAdjusted { id, .. } if late(*id) => {
+            Event::KeyDown { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::ContextMenuRequested { id, .. }
+                if late(*id) =>
+            {
                 return None;
             }
             Event::KeyDown { id, .. } => {
@@ -528,8 +572,19 @@ impl Content for WinUiContent {
         ) {
             self.by_key.set(false);
             self.by_own_key.set(false);
+            self.menu_keys.pressed();
         }
+        let alt_alone = self.menu_keys.see(msg, key);
         let (Some(window), Some((key, modifiers))) = (window, key) else {
+            if let Some(window) = window.filter(|_| alt_alone) {
+                // In an open drop-down it is that one's, and elsewhere it is
+                // the window's anyway.
+                if matches!(self.focus_in(window), Inside::Widget(_)) {
+                    if let Some(window) = self.window(window) {
+                        menu_keys::menu_bar(window.hwnd);
+                    }
+                }
+            }
             return match pre_translate(msg) {
                 true => Offered::Used,
                 false => Offered::Pass { walk: false },
@@ -557,6 +612,19 @@ impl Content for WinUiContent {
                 }
                 if widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
+                }
+                match widget.control.tab(key, modifiers) {
+                    Some(TextTabPress::Types) => {
+                        self.report(widget.control.type_tab());
+                        return Offered::Used;
+                    }
+                    Some(TextTabPress::Nothing) => return Offered::Used,
+                    Some(TextTabPress::LeavesFirst { forward }) => {
+                        self.step(window, !forward);
+                        return Offered::Used;
+                    }
+                    // In `walk`, if nothing takes it.
+                    Some(TextTabPress::Leaves { .. }) | None => {}
                 }
                 match focused_key(widget.kind, key, modifiers) {
                     FocusedKey::Consumed => Offered::Pass { walk: true },
@@ -600,21 +668,7 @@ impl Content for WinUiContent {
             }
             return;
         }
-        // What Windows does with a key and Alt: the menus, and the window's
-        // own commands.
-        let alt = modifiers == Modifiers::ALT;
-        let (command, of) = match key {
-            Key::F(4) if alt => (SC_CLOSE, 0),
-            Key::F(10) if modifiers.is_empty() => (SC_KEYMENU, 0),
-            Key::Space if alt => (SC_KEYMENU, 0x20),
-            Key::Character(c) if alt => (SC_KEYMENU, c as isize),
-            _ => return,
-        };
-        // SAFETY: a live window of this thread; the command is its own.
-        unsafe {
-            let (what, of) = (WPARAM(command as usize), LPARAM(of));
-            let _ = PostMessageW(Some(window.hwnd), WM_SYSCOMMAND, what, of);
-        }
+        menu_keys::command(window.hwnd, key, modifiers);
     }
 
     fn key_target(
@@ -644,6 +698,12 @@ impl Content for WinUiContent {
         if tab && unsafe { GetFocus() } == window.hwnd {
             window.enter(windows::is_shift_down());
             return true;
+        }
+        if tab {
+            if let Some(TextTabPress::Leaves { forward }) = self.text_tab(id) {
+                self.step(id, !forward);
+                return true;
+            }
         }
         pre_translate(msg)
     }

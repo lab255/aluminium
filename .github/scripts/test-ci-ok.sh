@@ -48,6 +48,10 @@ ok "no bench planned, bench skipped"      0 "$(needs success "$ALL" true false s
 ok "linux draft, native+bench skipped"    0 "$(needs success "$LINUX" false false success skipped skipped)"
 ok "linux draft, check failed"            1 "$(needs success "$LINUX" false false failure skipped skipped)"
 ok "linux draft, check skipped"           1 "$(needs success "$LINUX" false false skipped skipped skipped)"
+ok "linux draft with native, succeeds"    0 "$(needs success "$LINUX" true false success success skipped | jq '."macos-oldest".result = "skipped"')"
+for result in failure cancelled skipped; do
+  ok "linux draft with native, $result"   1 "$(needs success "$LINUX" true false success "$result" skipped | jq '."macos-oldest".result = "skipped"')"
+done
 ok "captures only, all succeed"          1 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = "true"')"
 ok "captures output empty"                0 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = ""')"
 ok "docs only, all three skipped"         0 "$(needs success '[]' false false skipped skipped skipped)"
@@ -155,16 +159,16 @@ plan "ready, core change"            "$ALL true true false"           pull_reque
 plan "ready, bench change"           "$ALL true true true"            pull_request      false ""              "$benches"
 plan "ready, bench script"           "$ALL true true true"            pull_request      false ""              "$ci"
 plan "ready, tests only"             "$ALL true false false"          pull_request      false ""              "tests/visual/scenes/x.scenes"
-plan "draft, core change"            "$LINUX false false false"       pull_request      true  ""              "$core"
-plan "draft, backend change"         "$LINUX false false false"       pull_request      true  ""              "$backend"
-plan "draft, old native label"       "$LINUX false false false"       pull_request      true  native          "$backend"
+plan "draft, core change"            "$LINUX true false false"        pull_request      true  ""              "$core"
+plan "draft, backend change"         "$LINUX true false false"        pull_request      true  ""              "$backend"
+plan "draft, old native label"       "$LINUX false false false"       pull_request      true  native          Cargo.lock
 plan "draft, full-ci label"          "$ALL true true false"           pull_request      true  $'x\nfull-ci'   "$backend"
-plan "draft, full-ci-ish label"      "$LINUX false false false"       pull_request      true  "full-ci-ish"   "$backend"
+plan "draft, full-ci-ish label"      "$LINUX true false false"        pull_request      true  "full-ci-ish"   "$backend"
 plan "draft, no changes listed"      "$LINUX false false false"       pull_request      true  ""              ""
 plan "ready, iPad"                   "ios=true $ALL true true false" pull_request false $'x\nios-simulator\ny' "$core"
 plan "ready, iPad near miss"         "$ALL true true false" pull_request false ios-simulator-old "$core"
 plan "draft, full and iPad"          "ios=true $ALL true true false" pull_request true $'full-ci\nios-simulator' "$core"
-plan "draft, iPad"                   "$LINUX false false false" pull_request true ios-simulator "$core"
+plan "draft, iPad"                   "$LINUX true false false" pull_request true ios-simulator "$core"
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
 winui=crates/aluminium-winui-setup/pin/packages.txt
@@ -174,10 +178,12 @@ for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml
   .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
   plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
 done
-plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
+plan "draft, ci.yml" "winui=true winui_content=true $LINUX true false false" pull_request true "" .github/workflows/ci.yml
 for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
-  .github/scripts/{{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
+  crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,winui-stage,runner}.js,test/winui/app.mjs} \
+  packages/aluminium-node/main-native.js packages/aluminium-bun/{main-native,ffi}.js \
+  .github/scripts/{run-winui-hosts.sh,{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
 plan "draft, WinUI setup"            "winui=true winui_content=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/src/stage.rs
@@ -187,7 +193,16 @@ CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true
 CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"
 plan "draft, the preview's notes"    "$LINUX false false false" pull_request true "" crates/aluminium-winui/README.md
 plan "draft, the rest of Win32"      "$LINUX false false false" pull_request true "" crates/aluminium-windows/src/win32/app.rs
-plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+plan "draft, not WinUI's"            "$LINUX true false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+for file in crates/aluminium-gtk/{src/lib.rs,tests/native.rs,Cargo.toml} crates/aluminium-core/src/layout.rs \
+  crates/aluminium-testkit/{src/examples/mod.rs,tests/visual.rs,build.rs} vendor/taffy/src/lib.rs \
+  examples/gallery-rs/src/main.rs tests/conformance/expected-fail/linux.txt tests/visual/scenes/x.scenes; do
+  plan "draft, $file" "$LINUX true false false" pull_request true "" "$file"
+done
+for file in crates/aluminium-{macos,windows,ios,js}/src/lib.rs crates/aluminium-testkit/benches/rows.rs \
+  crates/aluminium-gtk/README.md packages/aluminium-ts/index.js Cargo.lock .github/scripts/ci-plan.sh; do
+  plan "draft, $file" "$LINUX false false false" pull_request true "" "$file"
+done
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
 plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
@@ -247,9 +262,9 @@ done
 # Linux's three other configurations are tested, each in one part, and a test
 # that fails is never waved through.
 test_job=$(awk '/^  test:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
-for run in 'cargo test -p aluminium-gtk --no-default-features --locked' \
-  'cargo test -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
-  'cargo test "${packages[@]}" --locked'; do
+for run in 'cargo test --config "$OPTIMISED" -p aluminium-gtk --no-default-features --locked' \
+  'cargo test --config "$OPTIMISED" -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
+  'cargo test --config "$OPTIMISED" "${packages[@]}" --locked'; do
   grep -qF -- "$run" <<<"$test_job" || fail "the test job does not run: $run"
 done
 [[ $(grep -oE "cancelled\(\) && matrix.part == '[a-z]+'" <<<"$test_job" | cut -d"'" -f2 | xargs) == "gtk core core" ]] \
@@ -258,6 +273,15 @@ done
 check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
   || fail "check has no more time on main than on a pull request"
+# `test` optimises our crates and nothing else, and leaves the stack's depth to
+# `check`, which optimises nothing.
+if grep -vE '^(#.*|\[profile\.dev\.package\.[a-z-]+\]|opt-level = 1)?$' "$here/../optimised-tests.toml"; then
+  fail "optimised-tests.toml sets more than opt-level"
+fi
+grep -qxF '      ALUMINIUM_STACK_DEPTH: skip' <<<"$test_job" || fail "the test job measures the stack of optimised code"
+grep -qxF '        run: cargo test -p aluminium-testkit --test stack_depth --locked' <<<"$check_job" \
+  || fail "the check job does not measure the stack"
+if grep -nE 'optimised|OPT_LEVEL|ALUMINIUM_STACK_DEPTH' <<<"$check_job"; then fail "the check job optimises"; fi
 if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
 # A push plans for everything since main's last green run, and for all of it
 # when that is not known. That needs the history.

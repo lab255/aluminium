@@ -14,18 +14,19 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{CellKey, RowRange, TableLook, WidgetId};
+use aluminium_core::protocol::{CellKey, Event, RowRange, TableLook, WidgetId};
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
-    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
+    MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
-    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSView,
+    NSAccessibility, NSBackgroundStyle, NSBezierPath, NSClipView, NSColor,
+    NSControlTextEditingDelegate, NSEvent, NSResponder, NSScrollView, NSTableCellView,
+    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
+    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -260,6 +261,8 @@ pub(in super::super) struct TableIvars {
     /// Whether rows can be selected at all (`TableSelection::None` takes
     /// clicks without selecting).
     pub(super) selects: Cell<bool>,
+    /// The press of a row is offered (`AccessibilityActions`).
+    pub(super) pressed: Cell<bool>,
     /// Placeholders a callback built: a row it did not hold.
     pub(super) misses: Cell<u64>,
     /// The hosts of hosted cells, one per `CellKey` (`WAVE6.md` §2.1,
@@ -524,6 +527,7 @@ impl AluTableView {
             estimate: Cell::new(24.0),
             syncing: Cell::new(false),
             selects: Cell::new(false),
+            pressed: Cell::new(false),
             misses: Cell::new(0),
             hosts: RefCell::new(HashMap::new()),
             layer: RefCell::new(None),
@@ -847,14 +851,98 @@ impl AluRowView {
 }
 
 // ---------------------------------------------------------------------------
+// The text of a cell
+
+define_class!(
+    // SAFETY: NSTextField has no subclassing requirements; no `Drop` impl.
+    #[unsafe(super(NSTextField, objc2_app_kit::NSControl, NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTableCellText"]
+    /// AppKit's label, and where assistive technology presses the row: its
+    /// `AXPress` is there while the table offers it and the row is enabled.
+    ///
+    /// It is not on the row or the cell. Their elements are AppKit's own
+    /// stand-ins for the views: the row's passes no press or custom action on,
+    /// and the cell's passes the press on and then tells the client that it
+    /// failed (-25205), whatever the view answers, and a client that sees that
+    /// may press again.
+    pub(in super::super) struct AluCellText;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for AluCellText {}
+
+    // SAFETY: the methods it overrides are below.
+    unsafe impl NSAccessibility for AluCellText {}
+
+    impl AluCellText {
+        // SAFETY: overrides NSView's method with the same signature; the
+        // argument is a selector.
+        #[unsafe(method(isAccessibilitySelectorAllowed:))]
+        fn is_accessibility_selector_allowed(&self, selector: Sel) -> bool {
+            if selector == sel!(accessibilityPerformPress) {
+                self.row_press().is_some()
+            } else {
+                // SAFETY: the superclass implementation, same argument.
+                unsafe { msg_send![super(self), isAccessibilitySelectorAllowed: selector] }
+            }
+        }
+
+        // SAFETY: as above, without arguments.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            self.press_row()
+        }
+    }
+);
+
+impl AluCellText {
+    /// An empty one.
+    fn empty(_mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSTextField's convenience constructor makes an instance of
+        // the receiving class, which has no instance variables of its own.
+        let text: Retained<Self> =
+            unsafe { msg_send![Self::class(), labelWithString: objc2_foundation::ns_string!("")] };
+        super::cells::set_up_label(&text);
+        text
+    }
+
+    /// Press the row it is in; whether that was taken.
+    fn press_row(&self) -> bool {
+        let Some((shared, pressed)) = self.row_press() else {
+            return false;
+        };
+        let taken = !shared.refuses(&pressed);
+        shared.dispatch(pressed);
+        taken
+    }
+
+    /// The press of the row it is in, if that may be pressed now.
+    fn row_press(&self) -> Option<(Rc<Shared>, Event)> {
+        // SAFETY: plain reads of this view's ancestors.
+        let cell = unsafe { self.superview() }?
+            .downcast::<AluCellView>()
+            .ok()?;
+        let mut above = unsafe { cell.superview() };
+        let table = loop {
+            match above?.downcast::<AluTableView>() {
+                Ok(table) => break table,
+                // SAFETY: as above.
+                Err(view) => above = unsafe { view.superview() },
+            }
+        };
+        super::row_press(&table, cell.shows().0?)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The cell view
 
 pub(in super::super) struct CellViewIvars {
     /// The icon: a layer-backed view showing the symbol as its layer's
     /// contents, as a composed row's `Image` does (`lists-pair`).
     pub(super) icon: Retained<NSView>,
-    pub(super) title: Retained<NSTextField>,
-    pub(super) detail: Retained<NSTextField>,
+    pub(super) title: Retained<AluCellText>,
+    pub(super) detail: Retained<AluCellText>,
     /// What it shows: the row's id (none for a placeholder) and index.
     pub(super) shows: Cell<(Option<aluminium_core::protocol::RowId>, u32)>,
     pub(super) layout: RefCell<super::cells::CellLayout>,
@@ -919,8 +1007,8 @@ impl AluCellView {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let icon = NSView::new(mtm);
         icon.setWantsLayer(true);
-        let title = super::cells::label(mtm);
-        let detail = super::cells::label(mtm);
+        let title = AluCellText::empty(mtm);
+        let detail = AluCellText::empty(mtm);
         let this = Self::alloc(mtm).set_ivars(CellViewIvars {
             icon: icon.clone(),
             title: title.clone(),

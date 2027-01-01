@@ -1115,6 +1115,12 @@ changes nothing: the one before runs on, and the error is printed with its
 place and the lines around it. The title says ` — dev`, and ` — error` while
 there is one to look at.
 
+**An import means what it means without dev mode.** What `run` takes on a host,
+`dev` takes there, and no more. So on Node an import names the whole file
+(`./row.ts`), in `alu` the ending may be left out, and Bun also finds
+`./row.js` for a `row.ts`, and `./row/index.ts` for `./row`. The one form that
+all three and `tsc` take is the whole name.
+
 What is run again is all of the app's own code: every module under the
 entry file's directory (`--root` for another one). The window's nodes are then
 patched with what the new code draws, as a `Dyn` does.
@@ -1355,8 +1361,12 @@ or from code, `import { run } from '@able.online/aluminium-node'` (or
 `'@able.online/aluminium-bun'`) and `process.exitCode = await run('app.ts')`. Exit
 codes are those of `alu run`. Node strips the types itself (Node 22.18 or
 later; CI runs the current LTS); Bun runs TypeScript natively (1.2 or
-later). Under these hosts the app has the runtime's whole standard library
+later, and 1.4 or later with WinUI). Under these hosts the app has the runtime's whole standard library
 (`fetch`, `fs`, npm packages), unlike under `alu run`.
+
+On Windows, `{ windows: { winui: true } }` or `--winui` asks for Microsoft's
+WinUI controls, a preview for which your app ships Microsoft's runtime:
+[WinUI's runtime beside your app](WINUI.md#turn-it-on).
 
 | Host | Engine | Reaches the core through |
 |---|---|---|
@@ -1393,7 +1403,12 @@ code and checks that the resize took effect before the loop ended.
 The worker writes `console` output synchronously (a worker's own stdout
 goes through the main thread, which is in the run loop). An uncaught error
 in the app is reported with the `aluminium:` prefix, as under `alu run`,
-and makes the exit code 1. A worker that exits while the app runs (app
+and makes the exit code 1. Once the app has ended (its last window closed,
+or the backend returned), its timers run on until the worker is gone, a
+moment later; under `alu run` they stop with the app. A timer that then uses
+a signal of a window that is closed is not reported and leaves the exit code
+as it is. Anything else it throws is, and so is a promise that fails: clear a
+timer of a window in `onCleanup`. A worker that exits while the app runs (app
 code calling `process.exit`, say) can no longer answer its windows: its
 exit hook ends the app natively (`alu_handle_quit`), the run returns at
 once, and the exit code is 1.

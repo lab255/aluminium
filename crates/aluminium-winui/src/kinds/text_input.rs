@@ -1,4 +1,4 @@
-//! `TextInput`: WinUI's `TextBox`.
+//! `TextInput` and `TextArea`: WinUI's `TextBox`, with one line or with more.
 //!
 //! XAML tells of a change at once (`TextChanging`), so each edit is told in its
 //! place among what else the user does.
@@ -9,17 +9,23 @@
 //! the field has half a character, is held here, never applied, and the last
 //! edit says so when its turn has come (`discarded_text`): the core then says
 //! what the field is to show.
+//!
+//! In a `TextArea` Return is a letter, Tab may be one, and the text comes and goes
+//! with the ends of lines that each side has (`lines.rs`).
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
+use aluminium_core::protocol::{
+    Event, Key, Modifiers, Prop, TextEdit, TextTabKey, TextTabPress, WidgetId,
+};
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
-use super::{middle, Control, Made, Read, Tell};
+use super::{lines, middle, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::{usable, Result};
@@ -44,9 +50,18 @@ pub struct TextInput {
     composing: Cell<Option<bool>>,
     /// The text before the composition, and without what was selected then,
     /// whose place the draft takes.
-    before: RefCell<[String; 2]>,
+    before: RefCell<[String; 3]>,
     /// The core's text is being put in.
     writing: Cell<bool>,
+    /// The box is the core's.
+    in_chrome: Cell<bool>,
+    area: Option<Area>,
+}
+
+/// What a field with more than one line has besides.
+#[derive(Default)]
+struct Area {
+    tab_key: Cell<TextTabKey>,
 }
 
 /// An edit in the queue.
@@ -61,7 +76,7 @@ enum Turn {
 struct End {
     /// The last draft was empty.
     emptied: bool,
-    before: [String; 2],
+    before: [String; 3],
     /// The text as XAML said that it is over.
     draft: String,
     /// The text after it, and whether it was cancelled, once that is known.
@@ -85,6 +100,22 @@ impl End {
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
+    make_with(id, tell, None)
+}
+
+/// A `TextArea`.
+pub fn make_area(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
+    let made = make_with(id, tell, Some(Area::default()))?;
+    let field = &made.kind.field;
+    let text = field.cast::<ITextBox>()?;
+    text.SetAcceptsReturn(true)?;
+    text.SetTextWrapping(TextWrapping::Wrap)?;
+    // WinUI has none in a field unless it is asked to.
+    ScrollViewer::SetVerticalScrollBarVisibility(field, ScrollBarVisibility::Auto)?;
+    Ok(made)
+}
+
+fn make_with(id: WidgetId, tell: Tell, area: Option<Area>) -> Result<Made<TextInput>> {
     let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
     let its = me.clone();
     let field = usable::text_box(tell.usable(), move || {
@@ -105,6 +136,8 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
         composing: Cell::new(None),
         before: RefCell::default(),
         writing: Cell::new(false),
+        in_chrome: Cell::new(false),
+        area,
     });
     let _ = me.set(Rc::downgrade(&kind));
     let events = kind.listen()?;
@@ -116,13 +149,27 @@ impl Control for TextInput {
         self.field.cast()
     }
 
+    fn in_chrome(&self) -> Result<()> {
+        self.in_chrome.set(true);
+        strip(&self.field.cast()?)
+    }
+
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
         match prop {
             Prop::Text(text) => self.write(&text)?,
+            Prop::TextTabKey(key) if self.area.is_some() => {
+                (self.area.iter()).for_each(|area| area.tab_key.set(key));
+            }
+            // The bar over the text is the only one: `Classic` is `Auto` then,
+            // as the capabilities say, and a change to `Overlay` or back shows
+            // what was there.
+            Prop::ScrollBars(_) if self.area.is_some() => {}
             Prop::Placeholder(text) => {
                 (self.field.cast::<ITextBox>()?).SetPlaceholderText(&text)?;
             }
             Prop::FontSize(size) => self.field.cast::<IControl>()?.SetFontSize(size.into())?,
+            // In the core's box it has none of its own, whatever comes later.
+            Prop::Borderless(_) if self.in_chrome.get() => {}
             Prop::Borderless(plain) => dress(&self.field.cast()?, plain)?,
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
@@ -133,7 +180,7 @@ impl Control for TextInput {
 
     fn read(&self) -> Result<Read> {
         Ok(Read {
-            text: Some(self.field.cast::<ITextBox>()?.Text()?),
+            text: Some(self.lines(&self.field.cast::<ITextBox>()?.Text()?).into()),
             ..Read::default()
         })
     }
@@ -186,6 +233,23 @@ impl Control for TextInput {
         self.close_end();
         edit(&self.field.cast()?, command)
     }
+
+    fn tab(&self, key: Key, modifiers: Modifiers) -> Option<TextTabPress> {
+        let editable = self.field.cast::<IControl>().and_then(|f| f.IsEnabled());
+        let area = self.area.as_ref()?;
+        (area.tab_key.get()).press(key, modifiers, editable == Ok(true))
+    }
+
+    fn type_tab(&self) -> Result<()> {
+        if !self.tell.is_unblocked() {
+            return Ok(());
+        }
+        self.close_end();
+        let field = self.field.cast::<ITextBox>()?;
+        field.SetSelectedText("\t")?;
+        // What was put in is selected.
+        field.Select(field.SelectionStart()? + field.SelectionLength()?, 0)
+    }
 }
 
 /// A command of the Edit menu, for the field of any kind.
@@ -206,24 +270,53 @@ pub(super) fn dress(field: &IFrameworkElement, plain: bool) -> Result<()> {
     if !plain {
         return field.SetResources(None);
     }
-    let model: IFrameworkElement = XamlReader::Load(PLAIN)?.cast()?;
+    give(field, PLAIN)
+}
+
+fn give(field: &IFrameworkElement, model: &str) -> Result<()> {
+    let model: IFrameworkElement = XamlReader::Load(model)?.cast()?;
     let resources = model.Resources()?;
     // A dictionary has one owner.
     model.SetResources(None)?;
     field.SetResources(&resources)
 }
 
+/// The same inside the box that the core draws, which has the room beside the text
+/// too. Above and under the text there is as much as ever, so it stays in the middle.
+pub(super) fn strip(field: &IFrameworkElement) -> Result<()> {
+    // With the focus the border gets another width, of its sides too.
+    let focused =
+        r#"<Thickness x:Key="TextControlBorderThemeThicknessFocused">0,1,0,1</Thickness>"#;
+    let end = "</TextBox.Resources>";
+    give(field, &PLAIN.replace(end, &format!("{focused}{end}")))?;
+    let control = field.cast::<IControl>()?;
+    let sides = |top, bottom| Thickness {
+        left: 0.0,
+        top,
+        right: 0.0,
+        bottom,
+    };
+    control.SetPadding(sides(5.0, 6.0))?;
+    control.SetBorderThickness(sides(1.0, 1.0))
+}
+
 /// `text`, which `field` has, and the same without what is selected there: what
-/// a composition that is cancelled leaves.
-pub(super) fn without_draft(field: &TextBox, text: String) -> [String; 2] {
-    let cut = || {
+/// a composition that is cancelled leaves. The last one still has the end of the
+/// line that the selection ends with: what is typed does not replace that.
+pub(super) fn without_draft(field: &TextBox, text: String) -> [String; 3] {
+    let selected = || {
         let field = field.cast::<ITextBox>().ok()?;
         let from = usize::try_from(field.SelectionStart().ok()?).ok()?;
-        let to = from + usize::try_from(field.SelectionLength().ok()?).ok()?;
-        middle::without(&text, from, to)
+        let length = usize::try_from(field.SelectionLength().ok()?).ok()?;
+        Some((from, from + length))
     };
-    let cut = cut().unwrap_or_else(|| text.clone());
-    [text, cut]
+    let (from, to) = selected().unwrap_or_default();
+    let last = to.checked_sub(1).filter(|last| *last >= from);
+    let end = last.filter(|last| text.encode_utf16().nth(*last) == Some(u16::from(b'\n')));
+    let without = |to| middle::without(&text, from, to).unwrap_or_else(|| text.clone());
+    let cut = [without(to), without(end.unwrap_or(to))];
+    let [all, line] = cut;
+    [text, all, line]
 }
 
 /// Whether it is Return, with no other key held.
@@ -235,8 +328,8 @@ pub(super) fn is_enter(args: &KeyRoutedEventArgs) -> bool {
 }
 
 impl TextInput {
-    /// The text now, and without what is selected.
-    fn without_draft(&self) -> [String; 2] {
+    /// The text now, and as a draft over it may leave it.
+    fn without_draft(&self) -> [String; 3] {
         without_draft(&self.field, self.known.borrow().clone())
     }
 
@@ -246,6 +339,11 @@ impl TextInput {
         let Some(text) = self.text() else {
             return;
         };
+        // XAML may have it with other characters than it was given, or with fewer.
+        if self.writing.get() {
+            self.known.replace(text);
+            return;
+        }
         self.settle_end(&text);
         if self.open_end(|_| ()).is_some() {
             return;
@@ -336,7 +434,12 @@ impl TextInput {
         let loaded = (self.field.cast::<IFrameworkElement>()?).Loaded(handler!(move || {
             if let Some(me) = me.upgrade().filter(|_| !are_in.replace(true)) {
                 (me.field.cast())
-                    .and_then(|field| usable::stand_in_buttons(&field, me.tell.usable()))
+                    .and_then(|field| {
+                        if me.in_chrome.get() {
+                            usable::leave_out_clear_button(&field)?;
+                        }
+                        usable::stand_in_buttons(&field, me.tell.usable())
+                    })
                     .expect("the buttons of a text field");
             }
         }))?;
@@ -383,7 +486,9 @@ impl TextInput {
         let me = Rc::downgrade(self);
         let key = self.field.cast::<IUIElement>()?.KeyDown(handler!(
             move |args: KeyRoutedEventArgs| {
-                let me = me.upgrade().filter(|_| is_enter(args));
+                let me = me
+                    .upgrade()
+                    .filter(|me| me.area.is_none() && is_enter(args));
                 if let Some(me) = me.filter(|me| !me.is_composing()) {
                     (me.tell)(Event::Submitted { id: me.id });
                 }
@@ -396,6 +501,7 @@ impl TextInput {
 
     /// The core writes `text`.
     fn write(&self, text: &str) -> Result<()> {
+        let text = &*self.lines(text);
         self.told.replace(text.into());
         if self.composing.get().is_some() || self.text().is_none() {
             self.held.set(true);
@@ -436,7 +542,16 @@ impl TextInput {
                 .map(|| std::mem::transmute(text))
         }
         .ok()?;
-        String::from_utf16(&text).ok()
+        let text = String::from_utf16(&text).ok()?;
+        Some(self.lines(&text).into())
+    }
+
+    /// `text` with the ends of lines that the core has.
+    fn lines<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.area {
+            Some(_) => lines::of_app(text),
+            None => text.into(),
+        }
     }
 }
 

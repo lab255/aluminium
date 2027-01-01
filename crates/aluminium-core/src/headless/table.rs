@@ -626,6 +626,29 @@ impl HeadlessUi {
         true
     }
 
+    /// Assistive technology presses row `index` of table `id`
+    /// (`Event::RowPressed`). `Err` where the row offers no press, or it may
+    /// not be done now: the table or the row is disabled, or out of reach.
+    pub fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        let w = self.widgets.get(&id).ok_or(format!("{id} is gone"))?;
+        if !w.wave6.actions.offers(AccessibilityAction::Press) {
+            return Err(format!("the rows of {id} offer no press"));
+        }
+        let (enabled, table) = (w.enabled, self.table(id));
+        if !enabled || table.row(index).is_some_and(|r| !r.enabled) {
+            return Err(format!("row {index} of {id} is disabled"));
+        }
+        if index >= table.count {
+            return Err(format!("{id} has no row {index}"));
+        }
+        if self.is_out_of_reach(id) {
+            return Err(format!("{id} is hidden, or behind a modal surface"));
+        }
+        let (revision, row) = (table.revision, RowRef::new(index, self.row_id(id, index)));
+        self.event(Event::RowPressed { id, revision, row });
+        Ok(())
+    }
+
     /// The user double-clicks row `index`: a click, then the activation of
     /// the row that was clicked, wherever the click's own handlers moved it.
     /// A row or a table they removed activates nothing. With

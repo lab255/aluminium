@@ -15,6 +15,24 @@ export interface DriverCommand {
  */
 export type Entry = string | { readonly href: string };
 
+/** What an app asks of Windows. Without effect on other systems. */
+export interface WindowsOptions {
+  /**
+   * **Preview.** Microsoft's WinUI controls in place of the ones Aluminium
+   * draws. Default: off. Its runtime is in a folder that you ship with the
+   * app (docs/WINUI.md): with `true`, `winui/win32-x64` or `winui/win32-arm64`
+   * beside the app's `package.json`, or first beside the program, for an app
+   * packed into one; with `runtime`, the folder that you name, by its path or
+   * its `file:` URL. A relative path is taken from the process's current
+   * directory, not from the app's file. It is not an address to download from:
+   * nothing is.
+   *
+   * Without the whole runtime the app does not start, and says what is
+   * missing. Bun has to be 1.4 or later.
+   */
+  winui?: boolean | { runtime: string | { readonly href: string } };
+}
+
 /** `run` options. */
 export interface RunOptions {
   /**
@@ -22,6 +40,8 @@ export interface RunOptions {
    * return. Default: the platform's native backend.
    */
   headless?: boolean;
+  /** What the app asks of Windows, without effect on other systems. */
+  windows?: WindowsOptions;
   /**
    * Dev mode: what `devMode()` of the host's `dev` module returned. The
    * session then has the app's errors: they are not printed, and do not
@@ -70,7 +90,9 @@ export interface MainNative<App = unknown> {
   createApp(): { app: App; handle: number };
   applyOps(app: App, json: string): void;
   forward?(app: App, send: (json: string) => void): void;
-  run(app: App, headless: boolean): void;
+  capabilities(headless: boolean, winui?: boolean): string;
+  run(app: App, headless: boolean, winui?: boolean): void;
+  winui: { check(folder: string): string | null; prepare(folder: string): void; stage(options: object): void; end(code: number): void };
   drive(app: App): { command(json: string): string; free(): void };
   delivered(app: App): number;
   free(app: App): void;

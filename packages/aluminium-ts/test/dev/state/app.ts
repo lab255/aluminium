@@ -1,6 +1,6 @@
 // What the widgets hold themselves, which no signal has.
 import { effect, keep, run, Scroll, signal, Text, ui } from 'aluminium';
-import { label } from './label';
+import { label } from './label.ts';
 
 const count = signal(0);
 const said = signal('');

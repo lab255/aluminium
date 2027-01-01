@@ -1,4 +1,4 @@
-//! [`Win32TestDriver`] and the alerts and context menus it leaves up: the
+//! [`ShellDriver`] and the alerts and context menus it leaves up: the
 //! pump that returns under one ([`super::driver_fiber`]), and reading back what is on screen.
 
 use std::time::{Duration, Instant};
@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::protocol::WindowId;
 
 use super::alerts::{self, ArmedAlert};
-use super::driver::{pump_loop, Win32TestDriver};
 use super::driver_fiber::PumpFiber;
+use super::driver_shell::{pump_loop, ShellDriver};
 use super::menus::{self, ArmedMenu};
 
 use windows::Win32::Foundation::HWND;
@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 /// How long a pump waits at most for a held `NonBlocking` alert to open.
 const HELD_OPENS: Duration = Duration::from_secs(5);
 
-impl Win32TestDriver {
+impl ShellDriver {
     /// Arm the next alert to stay up, unanswered, so a test can read it
     /// back ([`alert_titles`](Self::alert_titles)), capture it or use the
     /// app under it, whatever the alert blocks. The next answer armed while
@@ -35,7 +35,7 @@ impl Win32TestDriver {
     /// Automation), or as an alert drawn inside its window does (its title,
     /// which is also its dialog's name).
     pub fn alert_titles(&self, window: WindowId) -> Vec<String> {
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         let read = |dialog| {
             if let Some(title) = super::drawn_alert::title_of(&shared, dialog) {
                 return title;
@@ -50,7 +50,7 @@ impl Win32TestDriver {
 
     /// The task dialogs of the alerts on screen for `window`, front first.
     pub fn alert_dialogs(&self, window: WindowId) -> Vec<HWND> {
-        alerts::dialogs_of(&self.session().shared, window)
+        alerts::dialogs_of(&self.session.shared, window)
     }
 
     /// Drawn alert `dialog` (one of [`alert_dialogs`](Self::alert_dialogs))
@@ -62,7 +62,7 @@ impl Win32TestDriver {
         &self,
         dialog: HWND,
     ) -> Option<aluminium_core::inspect::WindowCapture> {
-        super::drawn_alert::render(&self.session().shared, dialog)
+        super::drawn_alert::render(&self.session.shared, dialog)
     }
 
     /// Arm the next context menu to stay up, so a test can read it back
@@ -73,7 +73,7 @@ impl Win32TestDriver {
     /// goes to it; unanswered, it ends with its widget or the driver,
     /// unreported.
     pub fn hold_next_context_menu(&mut self) {
-        self.session()
+        self.session
             .shared
             .context_responses
             .borrow_mut()
@@ -83,15 +83,15 @@ impl Win32TestDriver {
 
     /// The window of the context menu held over `window`.
     pub fn held_context_menu(&self, window: WindowId) -> Option<HWND> {
-        menus::held_popup(&self.session().shared, window)
+        menus::held_popup(&self.session.shared, window)
     }
 
     /// The items the context menu held over `window` shows, from the menu
     /// itself: separators left out, a submenu's title followed by ` ▸`.
     pub fn held_context_menu_items(&self, window: WindowId) -> Option<Vec<String>> {
         self.held_context_menu(window).map(|popup| {
-            super::drawn_menu::titles(&self.session().shared, popup)
-                .unwrap_or_else(|| super::driver::popup_menu_items(popup))
+            super::drawn_menu::titles(&self.session.shared, popup)
+                .unwrap_or_else(|| super::driver_menus::popup_menu_items(popup))
         })
     }
 
@@ -100,24 +100,24 @@ impl Win32TestDriver {
     /// where on the screen its top left corner is. Empty while there is
     /// none, or a native one.
     pub fn drawn_menu_images(&self) -> Vec<(aluminium_core::inspect::WindowCapture, (i32, i32))> {
-        super::drawn_menu::pictures(&self.session().shared)
+        super::drawn_menu::pictures(&self.session.shared)
     }
 
     /// The items of the drawn context menu opened last, as
     /// [`held_context_menu_items`](Self::held_context_menu_items) gives
     /// them, also once it is closed.
     pub fn last_drawn_menu_items(&self) -> Option<Vec<String>> {
-        super::drawn_menu::last_titles(&self.session().shared)
+        super::drawn_menu::last_titles(&self.session.shared)
     }
 
     /// Forget it: [`last_drawn_menu_items`](Self::last_drawn_menu_items) is
     /// `None` until another opens.
     pub fn forget_drawn_menu(&mut self) {
-        super::drawn_menu::forget_titles(&self.session().shared);
+        super::drawn_menu::forget_titles(&self.session.shared);
     }
 
     pub(super) fn arm_alert(&mut self, armed: ArmedAlert) {
-        let shared = &self.session().shared;
+        let shared = &self.session.shared;
         shared
             .alert_responses
             .borrow_mut()
@@ -130,7 +130,7 @@ impl Win32TestDriver {
     /// a held alert with a thread of its own is up.
     pub(super) fn pump_under_alerts(&mut self, max: Duration) {
         self.pump_on_a_fiber(max);
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         let deadline = Instant::now() + HELD_OPENS;
         while alerts::held_one_is_opening(&shared)
             && !shared.quit.get()
@@ -141,7 +141,7 @@ impl Win32TestDriver {
     }
 
     fn pump_on_a_fiber(&mut self, max: Duration) {
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         let deadline = Instant::now() + max;
         alerts::offer_answers(&shared);
         super::drawn_alert::answer_now(&shared);
@@ -150,7 +150,7 @@ impl Win32TestDriver {
         loop {
             let under_an_alert = self.fiber.is_some();
             if !under_an_alert {
-                let (of_fiber, driving) = (shared.shell.shared.clone(), self.driving_pointer);
+                let (of_fiber, driving) = (shared.clone(), self.driving_pointer);
                 self.fiber = (alerts::may_hold(&shared)
                     || menus::may_hold(&shared)
                     || super::drawn_menu_bar::may_hold(&shared))
@@ -158,7 +158,7 @@ impl Win32TestDriver {
                 .flatten();
             }
             let Some(fiber) = &self.fiber else {
-                return pump_loop(&shared.shell.shared, self.driving_pointer, deadline);
+                return pump_loop(&shared, self.driving_pointer, deadline);
             };
             match fiber.resume() {
                 Ok(false) => return, // an alert or a menu is up and waits
@@ -176,7 +176,7 @@ impl Win32TestDriver {
     }
 }
 
-impl Drop for Win32TestDriver {
+impl Drop for ShellDriver {
     /// End an alert held up, and the pump under it, while the session is
     /// whole: its windows close through the core, as without one, which
     /// takes their dialogs down unreported.
@@ -184,10 +184,10 @@ impl Drop for Win32TestDriver {
         let Some(fiber) = self.fiber.take() else {
             return;
         };
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         shared.quit.set(true); // no further alert opens
         menus::end_held(&shared);
-        super::close_open_windows(&shared.shell.shared);
+        super::close_open_windows(&shared);
         let dialog = shared.alerts.borrow().dialog;
         if let Some(dialog) = dialog {
             // With no window, or one that refused to close.

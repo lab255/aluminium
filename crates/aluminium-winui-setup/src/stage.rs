@@ -83,7 +83,8 @@ impl Setup {
         if !self.licence {
             return Err(Error::Licence);
         }
-        let source = Source::nuget(self.cache.clone())?;
+        let mut source = Source::nuget(self.cache.clone())?;
+        source.progress = self.progress;
         self.stage_pin(folder, &Pin::of(arch), &source)
     }
 
@@ -162,6 +163,7 @@ impl Setup {
             files: Vec::new(),
             servers: Vec::new(),
         };
+        source.announce(&pin.packages);
         for package in &pin.packages {
             let (files, servers) =
                 source.package(package, |folder| self.of_package(pin, package, folder))?;
@@ -381,6 +383,7 @@ mod tests {
             packages: vec![Package {
                 name: "Some.Package",
                 version: "1.0",
+                bytes: 0,
                 sha512: "",
                 classes: Some([sha256_of(FRAGMENT.as_bytes()).leak(), ""]),
             }],

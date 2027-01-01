@@ -85,7 +85,11 @@ pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
 mod driver_front;
-pub(crate) mod driver_kinds;
+mod driver_kinds;
+mod driver_lent;
+mod driver_menus;
+pub(crate) mod driver_session;
+pub(crate) mod driver_shell;
 pub(crate) mod driver_toolbar;
 mod driver_widgets;
 mod environment;
@@ -144,6 +148,8 @@ mod tests_announcements;
 mod tests_appearance;
 #[cfg(test)]
 mod tests_assist;
+#[cfg(test)]
+mod tests_assist_rows;
 #[cfg(test)]
 mod tests_buttons;
 #[cfg(test)]
@@ -485,7 +491,7 @@ impl Session {
         // status menus) from the start: the initial batch can already
         // carry `SetClipboardText` or `OpenUrl` (from `App::on_start`).
         if test_boundaries {
-            driver_kinds::arm(&session.shared);
+            driver_session::arm(&session.shared);
         }
 
         // Initial batch; `pump` reveals the windows only after the whole

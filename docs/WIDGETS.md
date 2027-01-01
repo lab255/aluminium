@@ -688,18 +688,22 @@ no-op, so the caret and selection survive typing into a bound area.
 Backends: AppKit `NSTextView` as the document view of a bezel-bordered
 `NSScrollView` (plain text, undo enabled); GTK `GtkTextView` in a framed
 `GtkScrolledWindow`; Win32 `EDIT` with `ES_MULTILINE`, `ES_AUTOVSCROLL`,
-`ES_WANTRETURN`, and a vertical scrollbar; iOS `UITextView`.
+`ES_WANTRETURN`, and a vertical scrollbar, or in the WinUI preview a
+`TextBox`; iOS `UITextView`.
 
 Quirks:
 
 * Line breaks are always `\n` in the API. Win32 multi-line `EDIT`s store
   CRLF internally; the backend converts in both directions (including in
   the controlled-input equality guard), so `bind`/`on_input` never see a
-  `\r`.
+  `\r`. The WinUI preview's `TextBox` ends a line with one `\r`; its
+  backend converts too.
 * `enabled(|| false)` disables *editing*, not the widget: on AppKit the
   text stays selectable and copyable, on GTK it stays scrollable — the
   backends deliberately avoid the platform's fully-insensitive state so
-  long content remains readable.
+  long content remains readable. On Windows, with either content, the
+  whole area is disabled, as its other controls are: its text can be
+  neither scrolled nor selected.
 * GTK: `GtkTextView` has no Pango attribute API, so `font_size` is applied
   through a per-widget CSS provider (CSS `pt` and Pango points are the
   same unit, so text measurement still agrees).

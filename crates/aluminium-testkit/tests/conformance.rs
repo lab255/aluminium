@@ -53,7 +53,8 @@
 //! on purpose on the UIKit backend itself, which must fail; the same one
 //! unbroken from an app that crashes as it exits, which must fail too; and
 //! from an app without `UIApplicationSceneManifest` in its `Info.plist`,
-//! which must pass.
+//! which must pass. Outside the simulator, on Unix, a script stands in for
+//! `simctl` and gives the troubles that it has given.
 //!
 //! Arguments are substring filters on scenario names; `--list` lists them. In
 //! the simulator a filter that matches no scenario fails the run.
@@ -71,7 +72,8 @@ use aluminium_testkit::{
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write as _};
 use std::panic::{self, AssertUnwindSafe};
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -84,6 +86,12 @@ const SCENARIO_TIMEOUT: Duration = Duration::from_secs(90);
 /// a page's dialogs, one after another, each with UIKit's animations: over a
 /// minute on a fast Mac. A simulator that has only just started is slow too.
 const SIMULATOR_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long an app in the simulator may take to start, if its scenario has as
+/// long. A first launch on a CI runner has taken 44 s.
+const START_LIMIT: Duration = Duration::from_secs(120);
+/// How long `simctl` has to say that an app has ended, which it does within two
+/// seconds or so. Then the harness goes by what it has seen itself.
+const END_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The wall-clock budget for the native loop to go idle after each action.
 #[cfg(any(
@@ -100,6 +108,11 @@ thread_local! {
     /// What the test kit said on a child's stderr, to print after its
     /// result: a scenario that passed can have been slow.
     static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The time spent on a launch that came to nothing.
+    static LOST: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// In the harness's check of itself: the script that stands in for
+    /// `simctl`, and what goes wrong with it.
+    static STAND_IN: RefCell<Option<(PathBuf, &'static str)>> = const { RefCell::new(None) };
 }
 
 fn main() {
@@ -115,6 +128,7 @@ fn main() {
     #[cfg(target_os = "ios")]
     {
         app_exit::report_at_exit();
+        report(&format!("{STARTED}{}", std::process::id()));
         aluminium_mobile::run_tests(|| app_exit::exit(run_all()));
     }
     #[cfg(not(target_os = "ios"))]
@@ -305,27 +319,85 @@ const NO_MANIFEST_BUNDLE_VAR: &str = "ALUMINIUM_IOS_BUNDLE_WITHOUT_MANIFEST";
 /// The command that runs a child in the simulator, and passes its output on
 /// until it ends.
 fn simulator_command(bundle_var: &str) -> Result<Command, String> {
-    let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} is not set"));
-    let mut command = Command::new("xcrun");
+    let mut command = simctl();
     command
-        .args([
-            "simctl",
-            "launch",
-            "--console",
-            "--terminate-running-process",
-        ])
-        .args([var(DEVICE_VAR)?, var(bundle_var)?]);
+        .args(["launch", "--console", "--terminate-running-process"])
+        .args([simulator_var(DEVICE_VAR)?, simulator_var(bundle_var)?]);
     Ok(command)
+}
+
+fn simctl() -> Command {
+    STAND_IN.with_borrow(|stand_in| match stand_in {
+        Some((script, trouble)) => {
+            let mut command = Command::new("sh");
+            command.arg(script).arg(trouble);
+            command
+        }
+        None => {
+            let mut command = Command::new("xcrun");
+            command.arg("simctl");
+            command
+        }
+    })
+}
+
+fn simulator_var(name: &str) -> Result<String, String> {
+    if STAND_IN.with_borrow(Option::is_some) {
+        return Ok(name.to_string());
+    }
+    std::env::var(name).map_err(|_| format!("{name} is not set"))
+}
+
+/// What the harness sees of an app in the simulator without `simctl`.
+enum Seen {
+    NotStarted,
+    Runs,
+    Ended,
+}
+
+/// By the app's `report`, and by its process: that is one of the Mac's.
+fn app(report: &Path) -> Seen {
+    let text = std::fs::read(report).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let pid = text.lines().find_map(|l| l.strip_prefix(STARTED));
+    match pid.and_then(|pid| pid.parse().ok()) {
+        None => Seen::NotStarted,
+        Some(pid) if runs(pid) && !text.lines().any(|l| l.starts_with(EXIT)) => Seen::Runs,
+        Some(_) => Seen::Ended,
+    }
+}
+
+#[cfg(unix)]
+fn runs(pid: i32) -> bool {
+    // SAFETY: signal 0 is none, it only asks.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(not(unix))]
+fn runs(_: i32) -> bool {
+    unreachable!("the simulator is on a Mac")
 }
 
 /// End the test app: it is not `simctl`'s child, so it outlives it.
 fn terminate_in_simulator(bundle_var: &str) {
-    if let (Ok(device), Ok(bundle)) = (std::env::var(DEVICE_VAR), std::env::var(bundle_var)) {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "terminate", &device, &bundle])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    let (Ok(device), Ok(bundle)) = (simulator_var(DEVICE_VAR), simulator_var(bundle_var)) else {
+        return;
+    };
+    let child = simctl()
+        .args(["terminate", &device, &bundle])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // The simulator may hang as a whole.
+    let Ok(mut child) = child else { return };
+    let started = Instant::now();
+    while let Ok(None) = child.try_wait() {
+        if started.elapsed() > END_PATIENCE {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -334,17 +406,19 @@ fn terminate_in_simulator(bundle_var: &str) {
 /// may hang as a whole, so it is not waited for.
 fn simulator_log() -> String {
     const LINES: usize = 60;
-    let Ok(device) = std::env::var(DEVICE_VAR) else {
-        return format!("{DEVICE_VAR} is not set");
+    let device = match simulator_var(DEVICE_VAR) {
+        Ok(device) => device,
+        Err(e) => return e,
     };
+    let mut command = simctl();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let wanted = concat!(
             r#"process == "conformance" OR (process == "runningboardd" "#,
             r#"AND eventMessage CONTAINS "aluminium.conformance")"#
         );
-        let output = Command::new("xcrun")
-            .args(["simctl", "spawn", &device, "log", "show", "--last", "6m"])
+        let output = command
+            .args(["spawn", &device, "log", "show", "--last", "6m"])
             .args(["--style", "compact", "--predicate", wanted])
             .stdin(Stdio::null())
             .output();
@@ -426,6 +500,8 @@ const OUTCOME: &str = "@@conformance-outcome";
 /// What the test app reports last, while it exits with this status: `simctl
 /// launch` ends with 0 however the app ends.
 const EXIT: &str = "@@conformance-exit ";
+/// What the test app reports first, with its process id.
+const STARTED: &str = "@@conformance-started ";
 /// A line the test app reports for each test it ran besides its scenario, with
 /// the test's name.
 const RAN: &str = "@@conformance-ran ";
@@ -627,7 +703,43 @@ fn timeout(simulator: bool) -> Duration {
 /// Run one scenario in a child process, so a panic (which can leave the
 /// core's reactive runtime unusable), a crash or a hang affects only that
 /// scenario. `fault` makes a self-test child fail on purpose.
+///
+/// An app that the simulator has not started is launched once more, and a note
+/// says so: nothing of the scenario has run. Any other trouble is the outcome.
 fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
+    let started = Instant::now();
+    if let Some(outcome) = launch(name, mode, fault) {
+        return outcome;
+    }
+    let lost = started.elapsed();
+    LOST.set(lost);
+    note(format!(
+        "the simulator had not started the app after {:.1}s: launched once more",
+        lost.as_secs_f32()
+    ));
+    launch(name, mode, fault).unwrap_or_else(|| {
+        Outcome::Failed(Failure::process(
+            "did not start (launched twice)",
+            format!("the simulator's log:\n{}", simulator_log()),
+        ))
+    })
+}
+
+fn note(text: String) {
+    NOTES.with_borrow_mut(|notes| notes.push(text));
+}
+
+/// How a child came to its end.
+enum End {
+    /// Its process told (in the simulator, `simctl`'s).
+    Exited(ExitStatus),
+    /// The app in the simulator is gone, and `simctl` has not told.
+    Gone,
+    Hung,
+}
+
+/// `None`: the simulator has not started the app.
+fn launch(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Option<Outcome> {
     let process = |what: String, message: String| Outcome::Failed(Failure::process(what, message));
     let simulator = mode == Mode::Simulator;
     // Which app of the simulator's: the one without a manifest is a case of
@@ -645,7 +757,7 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     let mut command = match command {
         Ok(command) => command,
-        Err(e) => return process("no test binary".into(), e),
+        Err(e) => return Some(process("no test binary".into(), e)),
     };
     // `simctl` gives the app the variables with this prefix.
     let var = |name: &str| match simulator {
@@ -697,7 +809,7 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
     };
     let mut child: Child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return process("could not start".into(), e.to_string()),
+        Err(e) => return Some(process("could not start".into(), e.to_string())),
     };
     let group = group::attach(&child);
     // Drain both pipes on threads so a chatty child cannot block. A helper
@@ -727,26 +839,51 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             .map(|p| Box::new(p) as Box<dyn Read + Send>),
     );
     let started = Instant::now();
-    let status = loop {
+    let kill = |child: &mut Child| {
+        group.kill();
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    // Since when the app is gone, by the harness's own look at it.
+    let mut gone: Option<Instant> = None;
+    let mut looked = started;
+    let end = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() > limit => {
-                group.kill();
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => break End::Exited(status),
+            Ok(None) => {}
             Err(e) => {
                 group.kill();
-                return process("lost".into(), e.to_string());
+                return Some(process("lost".into(), e.to_string()));
             }
         }
+        let over = started.elapsed() > limit;
+        if simulator && (over || looked.elapsed() > Duration::from_millis(200)) {
+            looked = Instant::now();
+            match app(&report) {
+                Seen::NotStarted if over || started.elapsed() > START_LIMIT => {
+                    kill(&mut child);
+                    terminate_in_simulator(bundle_var);
+                    return None;
+                }
+                Seen::Ended if gone.get_or_insert(looked).elapsed() > limit.min(END_PATIENCE) => {
+                    kill(&mut child);
+                    note("simctl had not said that the app ended: its report counts".into());
+                    break End::Gone;
+                }
+                _ => {}
+            }
+        }
+        // One that is gone has ended in time.
+        if gone.is_none() && over {
+            kill(&mut child);
+            break End::Hung;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     };
     // The child is done; nothing it started may outlive it.
     group.kill();
     let mut log = String::new();
-    if simulator && status.is_none() {
+    if simulator && matches!(end, End::Hung) {
         // One that hangs on purpose has nothing to explain.
         if !matches!(fault, Some(("hang", _))) {
             log = format!("\nthe simulator's log:\n{}", simulator_log());
@@ -768,16 +905,20 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(20)..].join("\n")
     };
-    let Some(status) = status else {
-        return process(
-            format!("hung (killed after {:.1}s)", limit.as_secs_f32()),
-            format!("stderr:\n{}{log}", tail(&stderr)),
-        );
+    // In the simulator `simctl`'s own status says nothing of the app's.
+    let status = match end {
+        End::Hung => {
+            return Some(process(
+                format!("hung (killed after {:.1}s)", limit.as_secs_f32()),
+                format!("stderr:\n{}{log}", tail(&stderr)),
+            ));
+        }
+        End::Exited(status) if !simulator => Some(status),
+        End::Exited(_) | End::Gone => None,
     };
-    let ended = if simulator {
-        "no exit status".to_string()
-    } else {
-        status.to_string()
+    let ended = match status {
+        Some(status) => status.to_string(),
+        None => "no exit status".to_string(),
     };
     let stdout = if simulator {
         let text = std::fs::read(&report).unwrap_or_default();
@@ -796,12 +937,12 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             before,
             after.lines().next().and_then(|code| code.parse().ok()),
         ),
-        _ => (stdout.as_str(), status.code().filter(|_| !simulator)),
+        _ => (stdout.as_str(), status.and_then(|status| status.code())),
     };
     let reported = stdout
         .split_once(&format!("{OUTCOME}\n"))
         .map(|(_, rest)| rest.split_once('\n').unwrap_or((rest, "")));
-    match (reported, code) {
+    Some(match (reported, code) {
         (Some(("passed", _)), Some(0)) => Outcome::Passed,
         (Some((head, message)), Some(1)) if head != "passed" => {
             match parse_failure(head, message.trim_end()) {
@@ -820,7 +961,7 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
             format!("crashed: exited with {ended} without an outcome"),
             format!("stderr:\n{}", tail(&stderr)),
         ),
-    }
+    })
 }
 
 /// A child's failure line: `step <n> <kind>` or `process <what>`.
@@ -1143,6 +1284,11 @@ fn first_launch() -> Result<(), String> {
     let started = Instant::now();
     let outcome = spawn(SELF_TEST, Mode::Simulator, Some(("pass", timeout(true))));
     let took = started.elapsed().as_secs_f32();
+    // Its own, not the first case's.
+    LOST.take();
+    for note in NOTES.take() {
+        println!("the app's first launch: {note}");
+    }
     match outcome {
         Outcome::Passed => {
             println!("the app's first launch took {took:.1}s");
@@ -1206,6 +1352,88 @@ const SIMULATOR_CASE_LIMIT: Duration = Duration::from_secs(40);
 /// helper left alive (holding the pipes until the deadline) fails the case.
 const SELF_TEST_CASE_LIMIT: Duration = Duration::from_millis(4_500);
 
+/// Stands in for `simctl`: `sh <this> <trouble> launch ...`. The app is this
+/// test itself, and says that it starts and ends as the one in the simulator.
+const SIMCTL_STAND_IN: &str = r#"
+trouble=$1 command=$2
+[ "$command" = launch ] || { echo "stand-in: $command"; exit 0; }
+eval "$(env | sed -n 's/^SIMCTL_CHILD_\([A-Z_]*\)=.*/export \1="$SIMCTL_CHILD_\1"/p')"
+export ALUMINIUM_CONFORMANCE=headless
+echo launch >>"$0.launches"
+case $trouble in
+never) exec sleep 60 ;;
+late) [ "$(wc -l <"$0.launches")" -gt 1 ] || exec sleep 60 ;;
+esac
+sh -c 'echo "@@conformance-started $$" >>"$ALUMINIUM_CONFORMANCE_REPORT"
+    [ "$1" != killed ] || kill -KILL $$
+    exec "$0"' "$APP" "$trouble"
+code=$?
+[ "$trouble" = killed ] || echo "@@conformance-exit $code" >>"$ALUMINIUM_CONFORMANCE_REPORT"
+exec sleep 60
+"#;
+
+/// What goes wrong with the simulator, the fault of the app in it, how that
+/// must be judged, and how often the app must have been launched.
+const SIMCTL_CASES: [(&str, &str, &str, usize); 5] = [
+    // `simctl` never returns, although the app has ended.
+    ("silent", "listed", "step 1 missing-hook a11y_tree", 1),
+    ("silent", "hang", "hung (killed after 3.0s)", 1),
+    (
+        "killed",
+        "listed",
+        "crashed: exited with no exit status without an outcome",
+        1,
+    ),
+    // The first launch starts nothing, or every one.
+    ("late", "listed", "step 1 missing-hook a11y_tree", 2),
+    ("never", "listed", "did not start (launched twice)", 2),
+];
+
+/// The launches in a simulator that gives trouble, with a stand-in for it.
+/// Returns what is wrong.
+fn simctl_self_test() -> Vec<String> {
+    let case = |(trouble, fault, want, launches): (&'static str, &str, &str, usize)| {
+        let script = std::env::temp_dir().join(format!(
+            "aluminium-simctl-{}-{trouble}-{fault}",
+            std::process::id()
+        ));
+        let counted = PathBuf::from(format!("{}.launches", script.display()));
+        let app = std::env::current_exe().map_err(|e| e.to_string())?;
+        let text = format!("APP='{}'\n{SIMCTL_STAND_IN}", app.display());
+        std::fs::write(&script, text).map_err(|e| e.to_string())?;
+        STAND_IN.set(Some((script.clone(), trouble)));
+        let limit = Duration::from_secs(3);
+        let outcome = spawn(SELF_TEST, Mode::Simulator, Some((fault, limit)));
+        let count = std::fs::read_to_string(&counted).unwrap_or_default();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&counted);
+        let have = match &outcome {
+            Outcome::Passed => "passed".to_string(),
+            Outcome::Failed(failure) => failure.cause.to_string().replace("process failure: ", ""),
+        };
+        let count = count.lines().count();
+        let noted = NOTES
+            .take()
+            .iter()
+            .any(|n| n.contains("launched once more"));
+        if have == want && count == launches && noted == (launches > 1) {
+            return Ok(());
+        }
+        Err(format!(
+            "judged {have:?} after {count} launches (said: {noted}), \
+             expected {want:?} after {launches}"
+        ))
+    };
+    std::thread::scope(|scope| {
+        let cases = SIMCTL_CASES.map(|c| (c, scope.spawn(move || case(c))));
+        let judged = cases.into_iter().map(|((trouble, fault, ..), run)| {
+            let result = run.join().unwrap_or_else(|_| Err("panicked".into()));
+            result.map_err(|e| format!("self-test, simctl {trouble:?}, app {fault:?}: {e}"))
+        });
+        judged.filter_map(Result::err).collect()
+    })
+}
+
 /// Run each self-test case's child and check the verdict on it.
 fn self_test(mode: Mode) -> Result<(), String> {
     if mode == Mode::Simulator {
@@ -1254,7 +1482,10 @@ fn self_test(mode: Mode) -> Result<(), String> {
             _ => SIMULATOR_CHILD_LIMIT,
         };
         let outcome = spawn(scenario, mode, Some((fault, limit)));
-        let took = started.elapsed();
+        for note in NOTES.take() {
+            println!("self-test {scenario} {fault:?}: {note}");
+        }
+        let took = started.elapsed().saturating_sub(LOST.take());
         if std::env::var_os("ALUMINIUM_CONFORMANCE_SELF_TEST_TIMES").is_some() {
             eprintln!("self-test {scenario} {fault:?}: {:.2}s", took.as_secs_f32());
         }
@@ -1283,6 +1514,9 @@ fn self_test(mode: Mode) -> Result<(), String> {
                 case_limit.as_secs()
             ));
         }
+    }
+    if cfg!(unix) && mode != Mode::Simulator {
+        problems.extend(simctl_self_test());
     }
     if problems.is_empty() {
         println!("self-test: the verdict accepts only the listed failures ({checked} cases)");

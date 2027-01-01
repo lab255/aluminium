@@ -21,8 +21,12 @@ use aluminium_core::AluError;
 pub mod bindings;
 #[cfg(target_os = "windows")]
 mod content;
+#[cfg(target_os = "windows")]
+pub mod in_host;
 #[doc(hidden)]
 pub mod kinds;
+#[cfg(any(target_os = "windows", test))]
+mod limit;
 #[cfg(target_os = "windows")]
 pub mod xaml;
 
@@ -65,7 +69,7 @@ impl WinUiBackend {
     #[cfg(target_os = "windows")]
     pub fn prepare() -> Result<Self, AluError> {
         Ok(Self {
-            runtime: Some(xaml::app::prepare()?),
+            runtime: Some(xaml::app::prepare(None)?),
             ..Self::default()
         })
     }
@@ -112,7 +116,7 @@ impl Backend for WinUiBackend {
     #[cfg(target_os = "windows")]
     fn run(mut self, core: UiCore) -> Result<(), AluError> {
         if self.runtime.is_none() {
-            self.runtime = Some(xaml::app::prepare()?);
+            self.runtime = Some(xaml::app::prepare(None)?);
         }
         match self.in_shell {
             true => content::run(core),

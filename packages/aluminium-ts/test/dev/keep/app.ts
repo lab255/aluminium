@@ -1,6 +1,6 @@
 // What outlives a reload, and what ends with the version that made it.
 import { keep, onReload, run, signal, Text, ui } from 'aluminium';
-import { connect } from './pinned/connection';
+import { connect } from './pinned/connection.ts';
 
 const log: string[] = ((globalThis as { log?: string[] }).log ??= []);
 const version = 'one';

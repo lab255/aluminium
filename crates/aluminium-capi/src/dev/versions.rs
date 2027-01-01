@@ -87,8 +87,46 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What may be left out at the end of a module's name, in the order it is tried.
+/// What may be left out at the end of a module's name on QuickJS, in the
+/// order it is tried (`resolve_with_extensions` in `aluminium-js`).
 const ENDS: [&str; 4] = [".ts", ".js", ".tsx", ".jsx"];
+/// The same on Bun.
+const BUN_ENDS: [&str; 9] = [
+    ".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json",
+];
+
+/// The files that the import `specifier` may mean on `host`, in the order that
+/// the host itself looks for them: dev mode takes what `run` takes, and no more.
+fn spellings(host: &str, specifier: &str) -> Vec<String> {
+    let with = |stem: &str, ends: &[&str]| -> Vec<String> {
+        ends.iter().map(|end| format!("{stem}{end}")).collect()
+    };
+    let mut all = vec![specifier.to_string()];
+    match host {
+        "quickjs" if Path::new(specifier).extension().is_none() => {
+            all.extend(with(specifier, &ENDS));
+        }
+        "bun" => {
+            let is_dir = matches!(specifier.rsplit('/').next(), Some("" | "." | ".."));
+            if !is_dir {
+                all.extend(with(specifier, &BUN_ENDS));
+                // TypeScript's own way to name what a file is compiled to.
+                if let Some(stem) = specifier
+                    .strip_suffix(".js")
+                    .or_else(|| specifier.strip_suffix(".jsx"))
+                {
+                    all.extend(with(stem, &[".ts", ".tsx", ".mts"]));
+                } else if let Some(stem) = specifier.strip_suffix(".mjs") {
+                    all.push(format!("{stem}.mts"));
+                }
+            }
+            let index = format!("{}/index", specifier.trim_end_matches('/'));
+            all.extend(with(&index, &BUN_ENDS));
+        }
+        _ => {}
+    }
+    all
+}
 
 /// Whether a file with this name can be a module that is replaced.
 pub(crate) fn is_module(path: &str) -> bool {
@@ -251,73 +289,47 @@ impl Root {
         Some(text)
     }
 
-    /// The module that `specifier` (`./x`, `../x.ts`) names in `from`: as it
-    /// is written, then with each of [`ENDS`]. With `js_is_ts` a name written
-    /// with `.js` or `.jsx` is also that of the TypeScript it would be compiled
-    /// from: Bun takes it so without dev mode too, and no other host does.
-    pub fn resolve(
-        &self,
-        version: &mut Version,
-        from: &str,
-        specifier: &str,
-        js_is_ts: bool,
-    ) -> Found {
+    /// The module that `specifier` (`./x`, `../x.ts`) names in `from`, for an
+    /// app on `host`: what [`spellings`] has of it, in that order.
+    pub fn resolve(&self, version: &mut Version, from: &str, specifier: &str, host: &str) -> Found {
         let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let Some(base) = inside(format!("{dir}/{specifier}").trim_start_matches('/')) else {
-            // Outside the root: the host's own business, if it is there.
-            let file = self.file(dir).join(specifier);
-            for end in [""].into_iter().chain(ENDS) {
-                let mut name = file.clone().into_os_string();
-                name.push(end);
-                if let Ok(file) = PathBuf::from(name).canonicalize() {
-                    if file.is_file() {
-                        return Found::File(file);
-                    }
+        let mut tried = Vec::new();
+        for name in spellings(host, specifier) {
+            let Some(path) = inside(format!("{dir}/{name}").trim_start_matches('/')) else {
+                // Outside the root: the host's own business, if it is there.
+                let file = self.file(dir).join(name);
+                match file.canonicalize() {
+                    Ok(file) if file.is_file() => return Found::File(file),
+                    _ => tried.push(normal(&file).display().to_string()),
                 }
-            }
-            return Found::Nothing(vec![normal(&file).display().to_string()]);
-        };
-        let mut tried = vec![base.clone()];
-        if base
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| !name.contains('.'))
-            || !is_module(&base)
-        {
-            tried.extend(ENDS.map(|end| format!("{base}{end}")));
-        } else if js_is_ts {
-            if let Some(stem) = base.strip_suffix(".js") {
-                tried.extend([format!("{stem}.ts"), format!("{stem}.tsx")]);
-            } else if let Some(stem) = base.strip_suffix(".jsx") {
-                tried.push(format!("{stem}.tsx"));
-            }
-        }
-        for path in &mut tried {
-            let Some(is) = self.canonical(version, path) else {
                 continue;
             };
-            path.clone_from(&is.path);
-            let file = self.file(path);
+            let Some(is) = self.canonical(version, &path) else {
+                tried.push(path);
+                continue;
+            };
+            let path = is.path;
+            let file = self.file(&path);
             // What the app does not replace: pinned, or behind a link that
             // leads out of the root.
-            let stays = is.outside || self.is_pinned(path);
-            if stays && !version.removed.contains(path) && file.is_file() {
-                if is_module(path) {
+            let stays = is.outside || self.is_pinned(&path);
+            if stays && !version.removed.contains(&path) && file.is_file() {
+                if is_module(&path) {
                     let text = std::fs::read_to_string(&file).unwrap_or_default();
-                    version.pinned.insert(path.clone(), text_digest(&text));
+                    version.pinned.insert(path, text_digest(&text));
                 }
                 return Found::File(file);
             }
-            if stays {
-                continue;
-            }
-            if is_module(path) {
-                if self.read(version, path).is_some() {
-                    return Found::Module(path.clone());
+            if !stays {
+                if is_module(&path) {
+                    if self.read(version, &path).is_some() {
+                        return Found::Module(path);
+                    }
+                } else if file.is_file() {
+                    return Found::File(file);
                 }
-            } else if file.is_file() {
-                return Found::File(file);
             }
+            tried.push(path);
         }
         Found::Nothing(tried)
     }
@@ -325,7 +337,10 @@ impl Root {
     /// The name by which to import the file that `specifier`, which led to
     /// nothing in `from`, may have meant: `./Row.tsx` for `./Row.js`.
     pub fn nearby(&self, version: &Version, from: &str, specifier: &str) -> Option<String> {
-        let stem = ENDS.iter().find_map(|end| specifier.strip_suffix(end))?;
+        let stem = ENDS
+            .iter()
+            .find_map(|end| specifier.strip_suffix(end))
+            .unwrap_or(specifier);
         let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
         [".ts", ".tsx", ".js", ".jsx"].iter().find_map(|end| {
             let name = format!("{stem}{end}");
@@ -390,7 +405,13 @@ pub(crate) fn not_found(
     } else if let Some(name) = nearby {
         format!("cannot find '{specifier}', but '{name}' is there: import it by that name")
     } else {
-        format!("cannot find '{specifier}' (tried {})", tried.join(", "))
+        // Bun looks for some twenty files.
+        let more = if tried.len() > 5 { ", …" } else { "" };
+        let first = &tried[..tried.len().min(5)];
+        format!(
+            "cannot find '{specifier}' (tried {}{more})",
+            first.join(", ")
+        )
     };
     DevError {
         at: Some(Place {
@@ -489,9 +510,9 @@ mod tests {
         assert_eq!((at.path.as_str(), at.line, at.column), ("a.ts", 3, 10));
     }
 
-    #[test]
-    fn a_js_name_is_that_of_a_ts_file_only_where_the_host_takes_it_so() {
-        // There is no `ui` on the disk.
+    /// What `specifier` in `ui/app.ts` leads to on `host`, where there are
+    /// these files, which the disk does not have.
+    fn led(host: &str, specifier: &str, files: &[&str]) -> Result<String, Option<String>> {
         let root = Root {
             dir: Path::new(env!("CARGO_MANIFEST_DIR"))
                 .canonicalize()
@@ -499,24 +520,88 @@ mod tests {
             ..Root::default()
         };
         let mut version = Version::default();
-        version.set("ui/Row.tsx", Some("export const n = 1;"));
-        let mut found =
-            |name: &str, js_is_ts| match root.resolve(&mut version, "ui/app.tsx", name, js_is_ts) {
-                Found::Module(path) => Ok(path),
-                Found::File(file) => panic!("{file:?}"),
-                Found::Nothing(tried) => Err((tried, root.nearby(&version, "ui/app.tsx", name))),
-            };
+        for file in files {
+            version.set(file, Some("export const n = 1;"));
+        }
+        match root.resolve(&mut version, "ui/app.ts", specifier, host) {
+            Found::Module(path) => Ok(path),
+            Found::File(file) => panic!("{file:?}"),
+            Found::Nothing(_) => Err(root.nearby(&version, "ui/app.ts", specifier)),
+        }
+    }
+
+    #[test]
+    fn an_import_means_what_it_means_to_the_host_without_dev_mode() {
+        let row = ["ui/Row.tsx"];
+        let hint = || Err(Some("./Row.tsx".to_string()));
+        for host in ["node", "quickjs", "bun"] {
+            assert_eq!(led(host, "./Row.tsx", &row), Ok("ui/Row.tsx".into()));
+            assert_eq!(led(host, "./Gone.js", &row), Err(None));
+            assert_eq!(led(host, "../b.ts", &["b.ts"]), Ok("b.ts".into()));
+        }
         for name in ["./Row.js", "./Row.jsx"] {
-            assert_eq!(found(name, true), Ok("ui/Row.tsx".into()));
-            let (tried, nearby) = found(name, false).unwrap_err();
-            assert_eq!(tried.len(), 1, "{tried:?}");
-            assert_eq!(nearby.as_deref(), Some("./Row.tsx"));
+            assert_eq!(led("node", name, &row), hint());
+            assert_eq!(led("quickjs", name, &row), hint());
+            assert_eq!(led("bun", name, &row), Ok("ui/Row.tsx".into()));
         }
-        for js_is_ts in [true, false] {
-            assert_eq!(found("./Row.tsx", js_is_ts), Ok("ui/Row.tsx".into()));
-            assert_eq!(found("./Gone.js", js_is_ts).unwrap_err().1, None);
+        assert_eq!(led("node", "./Row", &row), hint());
+        for host in ["quickjs", "bun"] {
+            assert_eq!(led(host, "./Row", &row), Ok("ui/Row.tsx".into()));
         }
-        version.set("ui/Row.tsx", None);
-        assert_eq!(root.nearby(&version, "ui/app.tsx", "./Row.js"), None);
+        // Each looks in an order of its own.
+        let both = ["ui/Row.ts", "ui/Row.tsx"];
+        assert_eq!(led("quickjs", "./Row", &both), Ok("ui/Row.ts".into()));
+        assert_eq!(led("bun", "./Row", &both), Ok("ui/Row.tsx".into()));
+        // A name with a dot in it has an ending to QuickJS.
+        let dotted = ["ui/a.b.ts"];
+        assert_eq!(
+            led("quickjs", "./a.b", &dotted),
+            Err(Some("./a.b.ts".into()))
+        );
+        assert_eq!(led("bun", "./a.b", &dotted), Ok("ui/a.b.ts".into()));
+        // And only Bun has an `index`.
+        let index = ["ui/Row/index.ts", "ui/index.ts"];
+        assert_eq!(led("bun", "./Row", &index), Ok("ui/Row/index.ts".into()));
+        assert_eq!(led("bun", ".", &index), Ok("ui/index.ts".into()));
+        assert_eq!(led("quickjs", "./Row", &index), Err(None));
+        assert_eq!(led("node", "./Row", &index), Err(None));
+    }
+
+    #[test]
+    fn what_was_looked_for_is_named_and_can_be_waited_for() {
+        let root = Root {
+            dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap(),
+            ..Root::default()
+        };
+        let tried = |host| {
+            let found = root.resolve(&mut Version::default(), "ui/app.ts", "./nope", host);
+            match found {
+                Found::Nothing(tried) => tried,
+                _ => panic!("there is no such file"),
+            }
+        };
+        assert_eq!(tried("node"), ["ui/nope"]);
+        let all = [
+            "ui/nope",
+            "ui/nope.ts",
+            "ui/nope.js",
+            "ui/nope.tsx",
+            "ui/nope.jsx",
+        ];
+        assert_eq!(tried("quickjs"), all);
+        let bun = tried("bun");
+        assert_eq!(bun.len(), 19, "{bun:?}");
+        assert_eq!(bun[1], "ui/nope.tsx");
+        assert_eq!(bun[10], "ui/nope/index.tsx");
+        // The error has room for a few.
+        let error = not_found(1, &Version::default(), "a.ts", "./nope", bun, None);
+        assert!(
+            error.message.ends_with("ui/nope.ts, …)"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.tried.len(), 19);
     }
 }

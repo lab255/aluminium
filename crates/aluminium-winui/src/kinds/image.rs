@@ -12,6 +12,7 @@ use windows_core::Interface;
 use super::{file_uri, Control, Made, Read};
 use crate::bindings::*;
 use crate::handler;
+use crate::xaml::panel::control_type;
 use crate::xaml::Result;
 
 pub struct Picture {
@@ -63,6 +64,13 @@ impl Control for Picture {
                 ImageFit::Stretch => Stretch::Fill,
                 _ => Stretch::Uniform,
             })?,
+            Prop::AccessibilityRole(role) => {
+                let (kind, name) = control_type(role);
+                AutomationProperties::SetAutomationControlType(&self.element()?, kind)?;
+                let object = self.image.cast::<DependencyObject>()?;
+                let name = name.unwrap_or_default();
+                AutomationProperties::SetLocalizedControlType(&object, name)?;
+            }
             // Apple's symbols: empty here, as the contract says, and so is
             // the tint only they have.
             Prop::Symbol(_) | Prop::ImageTint(_) => {}

@@ -316,8 +316,9 @@ impl Selection {
 }
 
 /// What ends a word: 0 blank, 1 a separator (a word of its own), 2 a
-/// word character.
-fn class(c: char, separators: &str) -> u8 {
+/// word character. Ours: backends that draw text take words as a grid does.
+#[doc(hidden)]
+pub fn class(c: char, separators: &str) -> u8 {
     if c.is_whitespace() {
         0
     } else if separators.contains(c) {

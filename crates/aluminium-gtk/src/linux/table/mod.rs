@@ -35,7 +35,8 @@
 //!   reported; keys that move the selection, typing and Ctrl-A are the
 //!   core's (`RowSelectIntent`, `TableTypeSelect`), taken in the window's
 //!   key dispatch before GTK's list sees them ([`key`]). Return activates
-//!   only while `TableActivates` says so.
+//!   only while `TableActivates` says so, and assistive technology presses a
+//!   row by an action of GTK's row widget ([`press`]).
 //! * **Sorting** is the core's: a sortable column has a sorter that finds
 //!   every row equal, so its header is clickable; a click is reported as
 //!   `SortRequested`, and the mark follows `TableModel.sort`.
@@ -48,6 +49,7 @@ mod cells;
 pub(super) mod driver;
 mod layer;
 mod look;
+mod press;
 mod rows;
 
 use std::cell::{Cell, RefCell};
@@ -58,8 +60,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
     ActivationTargets, CellKey, ColumnId, Event, HostedPlacement, Key, Modifiers, Mutation, Prop,
-    Rect, RowEdit, RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableSelection,
-    TableSemantics, TableStyle, TextAlign, WidgetId,
+    Rect, RowEdit, RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableRow,
+    TableSelection, TableSemantics, TableStyle, TextAlign, WidgetId,
 };
 use aluminium_core::rows::{KeyOutcome, TablePolicy, TableState, ROW_STEP_ROUNDS};
 use aluminium_core::theme::ThemePlace;
@@ -266,6 +268,7 @@ pub(crate) struct Table {
     /// Set while a factory binds: the table's state is read, never
     /// borrowed for writing, meanwhile.
     binding: Cell<bool>,
+    presses: press::Presses,
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +325,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
         }),
         pushing: Cell::new(false),
         binding: Cell::new(false),
+        presses: Default::default(),
     });
     let model = props.iter().rev().find_map(|p| match p {
         Prop::TableModel(m) => Some((**m).clone()),
@@ -432,6 +436,10 @@ pub(crate) fn apply_prop(table: &Rc<Table>, prop: &Prop) -> bool {
             table.inner.borrow_mut().state.activates = *activates;
             true
         }
+        Prop::AccessibilityActions(actions) => {
+            table.offer_press(*actions);
+            true
+        }
         Prop::Enabled(enabled) => {
             // The table and everything in it: GTK's list takes no click or
             // key while insensitive.
@@ -475,6 +483,7 @@ pub(crate) fn apply_mutation(shared: &Rc<Shared>, m: &Mutation) {
         eprintln!("aluminium-gtk: a table mutation for {id}, which is no table");
         return;
     };
+    let mut turned = false;
     match m {
         Mutation::EditRows {
             revision,
@@ -486,6 +495,8 @@ pub(crate) fn apply_mutation(shared: &Rc<Shared>, m: &Mutation) {
             let mut inner = table.inner.borrow_mut();
             for r in rows {
                 inner.pending.content.insert(r.index);
+                let was = inner.state.row(r.index).is_none_or(|row| row.enabled);
+                turned |= was != r.enabled;
             }
             inner.state.put(id, rows.clone());
             inner.move_native();
@@ -532,6 +543,10 @@ pub(crate) fn apply_mutation(shared: &Rc<Shared>, m: &Mutation) {
         _ => {}
     }
     table.flush();
+    if turned {
+        // Its text may be the same, and then no frame comes of it.
+        table.sync_rows();
+    }
 }
 
 impl Table {
@@ -790,15 +805,7 @@ impl Table {
         let state = &inner.state;
         let row = (index != GONE).then(|| state.row(index)).flatten();
         let enabled = row.is_none_or(|r| r.enabled);
-        let label = row
-            .map(|r| {
-                if r.label.is_empty() {
-                    r.cells.first().map(|c| c.text.clone()).unwrap_or_default()
-                } else {
-                    r.label.clone()
-                }
-            })
-            .unwrap_or_default();
+        let label = row.map(accessible_name).unwrap_or_default();
         let help = row.map(|r| r.help.clone()).unwrap_or_default();
         drop(inner);
         if let Some(li) = list_item.downcast_ref::<gtk4::ListItem>() {
@@ -814,11 +821,11 @@ impl Table {
         }
     }
 
-    /// The state classes of the rows GTK shows (disabled, alternate), set
-    /// once a row's widget is in the view. Never while GTK binds it: the
+    /// The state classes of the rows GTK shows (disabled, alternate), and the
+    /// press assistive technology finds on them (`press.rs`), set once a row's widget is in the view. Never while GTK binds it: the
     /// row widget is new then and not yet owned by the view, and a
     /// reference taken and dropped from Rust would finalize it.
-    fn sync_row_classes(&self) {
+    fn sync_rows(self: &Rc<Self>) {
         let Ok(inner) = self.inner.try_borrow() else {
             return;
         };
@@ -843,6 +850,9 @@ impl Table {
             if let Some(widget) = row_widget_of(&item) {
                 set_class(&widget, "alu-row-disabled", !enabled);
                 set_class(&widget, "alu-alt", alternate);
+                if !self.presses.is_idle() {
+                    self.sync_press(&widget, enabled);
+                }
             }
         }
     }
@@ -2252,7 +2262,7 @@ pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
     };
     let list = all(shared);
     for table in &list {
-        table.sync_row_classes();
+        table.sync_rows();
         table.sync_from_native();
         table.flush();
     }
@@ -2315,7 +2325,7 @@ pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
             inner.state.end_step();
         }
         table.flush();
-        table.sync_row_classes();
+        table.sync_rows();
         table.sync_from_native_after_step();
     }
     let mut tables = shared.tables.borrow_mut();
@@ -2401,11 +2411,19 @@ pub(crate) fn after_menus(shared: &Rc<Shared>) {
 // ---------------------------------------------------------------------------
 // Helpers
 
+/// What assistive technology calls `row`.
+fn accessible_name(row: &TableRow) -> String {
+    match row.cells.first() {
+        Some(cell) if row.label.is_empty() => cell.text.clone(),
+        _ => row.label.clone(),
+    }
+}
+
 /// GTK's row widget around a bound item's cells: the list item widget a
 /// list view's cell is in, or a column view's row.
 fn row_widget_of(item: &RowItem) -> Option<gtk4::Widget> {
     let cell = item.cells().into_iter().next()?;
-    // Only a row in the view (see `sync_row_classes`): its widget has a
+    // Only a row in the view (see `sync_rows`): its widget has a
     // parent, which owns it.
     if !cell.is_mapped() {
         return None;

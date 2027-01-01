@@ -6,7 +6,7 @@
 #                                   kinds_probe.exe beside WinUI's files
 #
 # The cases of content_probe are read from its source, so a new one is run
-# with no change here. Of kinds_probe the five that check something are run;
+# with no change here. Of kinds_probe the nine that check something are run;
 # its others only measure. The programs move the pointer and type.
 #
 # A case passes when its program ends with 0, says that it came to its end,
@@ -50,7 +50,7 @@ run() { # program case last-line
 }
 
 for case in $cases; do run content_probe "$case" "RESULT total: 0 wrong"; done
-for case in first second third text number; do run kinds_probe "$case" "RESULT case: $case finished"; done
+for case in first second third text number log log-long log-change log-places; do run kinds_probe "$case" "RESULT case: $case finished"; done
 
 if (( ${#failures[@]} )); then
   for failure in "${failures[@]}"; do echo "::error::$failure"; done

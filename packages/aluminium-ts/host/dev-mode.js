@@ -161,7 +161,7 @@ export function changeSetFromFiles(root, paths, { id = 'files', base, strict = f
     try {
       files[path] = readFileSync(join(root, path), 'utf8');
     } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
       files[path] = null;
     }
   }

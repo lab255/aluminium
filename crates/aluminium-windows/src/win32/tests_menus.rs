@@ -344,8 +344,8 @@ fn choose_in_the_open_bar(
     meanwhile: impl FnOnce() + Send + 'static,
 ) {
     let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
-    super::driver::before_next_menu_answer(meanwhile);
-    super::driver::answer_context_menu(Some(vec![title.into()]));
+    super::driver_menus::before_next_menu_answer(meanwhile);
+    super::driver_menus::answer_context_menu(Some(vec![title.into()]));
     let (command, mnemonic) = (WPARAM(SC_KEYMENU as usize), LPARAM('s' as isize));
     // SAFETY: posting to a live window of this thread: Alt+S.
     unsafe { PostMessageW(Some(hwnd), WM_SYSCOMMAND, command, mnemonic) }.unwrap();
@@ -466,7 +466,7 @@ fn a_context_menu_item_disabled_while_the_menu_is_open_still_runs() {
         ),
     );
     let (set, probe) = (driver.core().handle().setter(&on), UiProbe::new(&driver));
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         set.set(false);
         // Answered once the change was applied.
         probe.ask(|_| ());

@@ -23,12 +23,12 @@ Event::ToolbarOverflowShown: new in #96 (wire 14); only a backend that runs its 
 # W6-A2 gives the headless reference and the scenario steps; the phase named
 # mounts the component that sends or answers the message in a scenario.
 Prop::TableLook: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the Table component, WAVE6.md §3)
-Prop::TableActivates: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the Table component, WAVE6.md §3)
 Event::RowsVisible: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowWanted: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowSelectionChanged: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowSelectIntent: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowsActivated: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
+Event::RowPressed: new in wire 34; the recorder builds no table rows, so the scenario that presses one (table-assistive-press) ends before it here; it runs on the headless reference and on every backend
 Event::LocateRow: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowMenuRequested: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowHeld: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)

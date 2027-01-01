@@ -13,7 +13,13 @@ const own = (file) => import(new URL(file, sibling).href);
 const runner = await (inRepository ? own('runner.js') : import('@able.online/aluminium/host/runner.js'));
 const platform = await (inRepository ? own('platform.js') : import('@able.online/aluminium/host/platform.js'));
 
+const winui = await (inRepository ? own('winui.js') : import('@able.online/aluminium/host/winui.js'));
+
 export const { runEntry, openEntry } = runner;
+export const { winuiArgument } = winui;
+
+/** The `winui` command. */
+export const winuiCli = () => (inRepository ? own('winui-stage.js') : import('@able.online/aluminium/host/winui-stage.js'));
 export const { findNativeLibrary, loadFailure, currentPlatform, cdylibName, PLATFORMS } = platform;
 
 /** The shared part of `dev.js`. */

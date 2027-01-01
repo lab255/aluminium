@@ -19,12 +19,12 @@ use aluminium_windows::line::{clamp_range, format_number, step_number, Edit};
 use windows_core::{implement_decl, EventRevoker, Interface, HSTRING};
 use windows_reference::IReference;
 
-use super::text_input::{edit, is_enter, without_draft};
+use super::text_input::{edit, is_enter, strip, without_draft};
 use super::{bounds, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::local::{later, OneThread};
-use crate::xaml::usable::{number_box, stand_in_buttons, stand_in_parts};
+use crate::xaml::usable::{leave_out_clear_button, number_box, stand_in_buttons, stand_in_parts};
 use crate::xaml::Result;
 
 pub struct NumberInput {
@@ -39,6 +39,8 @@ pub struct NumberInput {
     step: Cell<f64>,
     /// The values in the queue.
     queued: Cell<u32>,
+    /// The box is the core's.
+    in_chrome: Cell<bool>,
     /// We write now: what XAML says of it is nothing the user did.
     writing: Cell<bool>,
     /// The part with the text, and what it tells. It comes with the template.
@@ -46,10 +48,14 @@ pub struct NumberInput {
     events: RefCell<Vec<EventRevoker>>,
     /// An input method composes: what it has is no number yet.
     composing: Cell<bool>,
-    /// The text before the composition, and without what was selected then.
-    before: RefCell<[String; 2]>,
+    /// The text before the composition, and as a cancelled one may leave it.
+    before: RefCell<[String; 3]>,
     /// The core wrote during it, and that does not show yet.
     held: Cell<bool>,
+    /// The app gave it a menu, which goes before the field's own.
+    has_menu: Cell<bool>,
+    /// The field's own, while the app's is there.
+    own_menu: RefCell<Option<FlyoutBase>>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
@@ -87,6 +93,9 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         before: RefCell::default(),
         held: Cell::new(false),
         queued: Cell::new(0),
+        in_chrome: Cell::new(false),
+        has_menu: Cell::new(false),
+        own_menu: RefCell::default(),
     });
     let _ = me.set(Rc::downgrade(&kind));
     let number = kind.control.cast::<INumberBox>()?;
@@ -109,6 +118,11 @@ impl Control for NumberInput {
         self.control.cast()
     }
 
+    fn in_chrome(&self) -> Result<()> {
+        self.in_chrome.set(true);
+        strip(&self.control.cast()?)
+    }
+
     fn focus_part(&self) -> Result<UIElement> {
         match self.field.get() {
             Some(field) => field.cast(),
@@ -129,6 +143,11 @@ impl Control for NumberInput {
             }
             Prop::FontSize(size) => {
                 (self.control.cast::<IControl>()?).SetFontSize(size.into())?;
+                return Ok(None);
+            }
+            Prop::ContextMenu(on) => {
+                self.has_menu.set(on);
+                self.show_menu()?;
                 return Ok(None);
             }
             // WinUI has one size, and the docs say so.
@@ -247,6 +266,23 @@ impl NumberInput {
         Ok(vec![changed, loaded, key, steps])
     }
 
+    /// The field's own menu, or none if the app has one for it.
+    fn show_menu(&self) -> Result<()> {
+        let Some(field) = self.field.get() else {
+            return Ok(());
+        };
+        let field = field.cast::<IUIElement>()?;
+        if self.has_menu.get() {
+            // `Err`: it has none, or has given it away already.
+            if let Ok(own) = field.ContextFlyout() {
+                self.own_menu.replace(Some(own));
+            }
+            return field.SetContextFlyout(None::<&FlyoutBase>);
+        }
+        let own = self.own_menu.take();
+        own.map_or(Ok(()), |own| field.SetContextFlyout(&own))
+    }
+
     /// The parts have come.
     fn come(self: &Rc<Self>) -> Result<()> {
         let (mut fields, mut buttons) = (Vec::new(), Vec::new());
@@ -307,6 +343,9 @@ impl NumberInput {
                 }
             },
         )?;
+        if self.in_chrome.get() {
+            leave_out_clear_button(&self.control.cast()?)?;
+        }
         stand_in_buttons(&self.control.cast()?, self.tell.usable())?;
         let text = field.cast::<ITextBox>()?;
         let me = Rc::downgrade(self);
@@ -340,6 +379,7 @@ impl NumberInput {
         events.extend([left, started, ended, selecting]);
         self.events.replace(events);
         let _ = self.field.set(field);
+        self.show_menu()?;
         self.show()
     }
 

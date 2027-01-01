@@ -18,7 +18,7 @@ use super::*;
 use crate::compose_text::{self, Service};
 
 /// What the driver wants of the app, one at a time.
-static ORDER: Mutex<Option<String>> = Mutex::new(None);
+pub(super) static ORDER: Mutex<Option<String>> = Mutex::new(None);
 
 fn view() -> View {
     let name = signal(String::new());
@@ -122,7 +122,7 @@ impl Driver {
         }
     }
 
-    fn shows(&self, what: &str, id: &str, want: &str) {
+    pub(super) fn shows(&self, what: &str, id: &str, want: &str) {
         let mut now = String::new();
         let good = wait(|| {
             now = self.text(id);
@@ -135,15 +135,20 @@ impl Driver {
 
     /// The app says exactly `lines` after `at`, apart from the focus: WinUI
     /// gives it to a button that another program presses.
-    fn does(&self, what: &str, at: usize, lines: &[&str]) {
+    pub(super) fn does(&self, what: &str, at: usize, lines: &[&str]) {
+        let heard = || {
+            let mut said = self.since(at);
+            said.retain(|line| !line.starts_with("focus") && !line.starts_with("did"));
+            said
+        };
+        // A key can take longer to the app than the quiet of `settle`.
+        wait(|| heard().len() >= lines.len());
         self.settle();
-        let mut said = self.since(at);
-        said.retain(|line| !line.starts_with("focus") && !line.starts_with("did"));
-        check(what, said == lines, said);
+        check(what, heard() == lines, heard());
     }
 
     /// Give an order and wait until it was taken.
-    fn order(&self, order: &str) {
+    pub(super) fn order(&self, order: &str) {
         *ORDER.lock().unwrap() = Some(order.into());
         let taken = wait(|| ORDER.lock().unwrap().is_none());
         assert!(taken, "{order} was not taken");
@@ -209,6 +214,19 @@ pub fn text() {
         d.order("write other");
         d.told("a write is not told back", at, &["did write other"]);
         d.shows("and shows", "name", "other");
+        // The field has one line, and XAML may cut a text that has more.
+        let at = d.mark();
+        d.order("write one\ntwo");
+        println!("CUT {:?}", d.text("name"));
+        d.does("what XAML makes of a write is no edit", at, &[]);
+        d.order("remove on");
+        d.order("write three\nfour");
+        d.order("remove off");
+        println!("CUT {:?}", d.text("name"));
+        d.does("nor of the text it is made with", at, &[]);
+        d.click("name");
+        d.until("the new one has the focus", || d.focused() == "name");
+        d.order("write other");
         d.key_with(VK_A, VK_CONTROL);
         let at = d.mark();
         desk::type_text("😀");
@@ -339,13 +357,13 @@ thread_local! {
     /// The value of the first field, as another program keeps it.
     static KEPT: RefCell<Option<IUIAutomationValuePattern>> = const { RefCell::new(None) };
     /// What the first field shows.
-    static NAME: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
+    pub(super) static NAME: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
 }
 
 /// Do the input method's order. From a timer of Windows', so that nothing of
 /// the core's is under way.
-unsafe extern "system" fn method(_: HWND, _: u32, _: usize, _: u32) {
+pub(super) unsafe extern "system" fn method(_: HWND, _: u32, _: usize, _: u32) {
     let order = {
         let mut order = ORDER.lock().unwrap();
         let ours = |o: &mut String| {

@@ -18,7 +18,8 @@ use aluminium_core::view::FocusHandle;
 use aluminium_core::{AluError, PlatformMetrics, UiCore};
 
 use super::content::Win32Content;
-use super::driver::{pump_loop, Win32TestDriver};
+use super::driver::Win32TestDriver;
+use super::driver_shell::pump_loop;
 use super::kit::Kit;
 use super::line::*;
 use super::state::Shared;

@@ -57,6 +57,11 @@ sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4   # Debian, Ubuntu
 sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 ```
 
+On Windows, `--winui` or `run('app.ts', { windows: { winui: true } })` asks for
+Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime,
+which `npx --no-install alu-node winui stage` puts into its folder:
+[how](https://github.com/lab255/aluminium/blob/main/docs/WINUI.md#turn-it-on).
+
 The library for your system is a package of its own, `@able.online/aluminium-node-<system>`,
 which npm installs as an optional dependency. If it is missing, the error says
 why.

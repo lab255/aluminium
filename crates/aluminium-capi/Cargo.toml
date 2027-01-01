@@ -15,8 +15,11 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [features]
 # Dev mode (`docs/TYPESCRIPT.md`): the `dev` module and the `alu_dev_*`
 # functions. An app is in dev mode only if its program asks for it.
-default = ["dev"]
+# `winui`: the optional WinUI look on Windows, for Node and Bun (docs/WINUI.md).
+# Nothing of WinUI is loaded before a host asks for it.
+default = ["dev", "winui"]
 dev = ["dep:sha2"]
+winui = ["dep:aluminium-winui", "dep:aluminium-winui-setup"]
 
 [dependencies]
 aluminium-core = { workspace = true, features = ["wire"] }
@@ -33,6 +36,9 @@ aluminium-gtk = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aluminium-windows = { workspace = true }
+aluminium-winui = { path = "../aluminium-winui", version = "0.1", optional = true }
+# `alu-node winui stage`, which runs on Windows only.
+aluminium-winui-setup = { path = "../aluminium-winui-setup", version = "0.1", optional = true }
 
 [dev-dependencies]
 cbindgen = { version = "0.29", default-features = false }

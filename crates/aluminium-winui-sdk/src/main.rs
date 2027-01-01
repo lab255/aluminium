@@ -143,6 +143,9 @@ fn bindings() -> Result<()> {
         .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionProvider")
         .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IRangeValueProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IScrollProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ITextProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ITextRangeProvider")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IValueProvider")
         .implement("Windows.Globalization.NumberFormatting.INumberFormatter2")
         .implement("Windows.Globalization.NumberFormatting.INumberParser")
@@ -172,6 +175,8 @@ fn manifest() -> Result<()> {
 
 /// What a stage for a host has beside the runtime.
 const MANIFEST: &str = "runtime.manifest";
+/// Ours beside it, for the programs in `examples/` of the preview.
+const PROBES: &str = "probe.manifest";
 
 /// The elements of a manifest that `aluminium-winui-setup` wrote which say
 /// what DLL has which class, with the prefixes of [`HEAD`].
@@ -232,7 +237,7 @@ fn stage(dir: &Path, arch: &str, languages: &str) -> Result<()> {
         some => Languages::Only(some.split(',').map(String::from).collect()),
     };
     let staged = setup().languages(languages).for_host().stage(dir, arch)?;
-    fs::write(dir.join(MANIFEST), manifest_elsewhere(&staged)?)?;
+    fs::write(dir.join(PROBES), manifest_elsewhere(&staged)?)?;
     println!(
         "{}: {} files, {} bytes ({})",
         dir.display(),

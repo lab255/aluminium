@@ -94,6 +94,18 @@ pub const CASES: &[Case] = &[
         atspi_reaches_row_5000_of_a_list,
     ),
     (
+        "table_an_atspi_client_presses_a_row",
+        an_atspi_client_presses_a_row,
+    ),
+    (
+        "table_a_press_is_offered_while_it_does_something",
+        a_press_is_offered_while_it_does_something,
+    ),
+    (
+        "table_a_press_behind_a_dialog_is_refused",
+        a_press_behind_a_dialog_is_refused,
+    ),
+    (
         "table_mounts_and_scrolls_at_every_size",
         mounts_and_scrolls_at_every_size,
     ),
@@ -1028,6 +1040,163 @@ fn atspi_reaches_row_5000_of_a_table() {
 fn atspi_reaches_row_5000_of_a_list() {
     let mut d = boot(list(10_000));
     reaches_row_5000(&mut d, "list item", "list");
+}
+
+/// The rows 0 to 199, of which `off` is disabled, in a table of two columns or
+/// a list; what is activated goes to `said`.
+fn pressable(columns: bool, off: Signal<u32>, said: Signal<Vec<Vec<u32>>>) -> View {
+    type Row = (u32, bool);
+    let name = |row: &Row| format!("Machine {}", row.0);
+    let tells = move |rows: Vec<u32>| said.update(|all| all.push(rows));
+    let items = move || (0..200).map(|i| (i, i == off.get())).collect::<Vec<Row>>();
+    let rows: View = if columns {
+        Table::new(items, |row: &Row| row.0)
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", move |row: &Row| {
+                Cell::text(name(row))
+            }))
+            .column(TableColumn::new("cpu", "CPU", |row: &Row| {
+                Cell::number(format!("{}%", row.0))
+            }))
+            .disabled(|row: &Row| row.1)
+            .selection(signal(None))
+            .on_activate(tells)
+            .into()
+    } else {
+        let row = move |row: &Row| ListRow::new(name(row)).disabled(row.1);
+        List::new(items, |row: &Row| row.0, row)
+            .label("Machines")
+            .selection(signal(None))
+            .build_rows(BuildRows::Visible)
+            .on_activate(tells)
+            .into()
+    };
+    let other = Button::new("Elsewhere");
+    Column::new().child(other).child(rows).into()
+}
+
+const PRESS: &str = "row.press";
+
+/// The names of what in table `id` can be pressed, over AT-SPI.
+fn pressed_by(d: &GtkTestDriver, id: WidgetId) -> Vec<String> {
+    let nodes = d.table_atspi(id, 5, &|_| true).unwrap();
+    let has = |node: &aluminium_gtk::AtspiNode| node.actions.iter().any(|a| a == PRESS);
+    nodes.into_iter().filter(has).map(|n| n.name).collect()
+}
+
+/// A screen reader finds the press on the enabled rows, not on a cell or the
+/// header, and the row it presses is selected and activated, with the focus on
+/// the table. So it is for the rows that come as the table scrolls, in the
+/// widgets of those that went.
+fn an_atspi_client_presses_a_row() {
+    for columns in [true, false] {
+        let (off, said) = (signal(2), signal(Vec::new()));
+        let content = move || pressable(columns, off, said);
+        let window = Window::new("Machines", content).size(420.0, 400.0);
+        let mut d = boot(App::new().window(window));
+        let id = table_of(&d);
+        let role = if columns { "row" } else { "list item" };
+        for top in [0, 100] {
+            d.scroll_table(id, top).unwrap();
+            d.pump(SETTLE);
+            d.perform(nth(&d, WidgetKind::Button, 0), NativeAction::Focus);
+            d.pump(SETTLE);
+            assert!(!focused(&d, id));
+            let in_view = d.table_rows_in_view(id).unwrap();
+            let named = |i: &u32| format!("Machine {i}");
+            let expected = in_view.iter().filter(|i| **i != 2).map(named);
+            let found = pressed_by(&d, id);
+            for name in expected {
+                let times = found.iter().filter(|n| **n == name).count();
+                assert_eq!(times, 1, "{columns}: {name} among {found:?}");
+            }
+            let is_row = |name: &String| name.starts_with("Machine ");
+            assert!(found.iter().all(is_row), "{columns}: {found:?}");
+            assert!(!found.contains(&named(&2)), "{columns}: {found:?}");
+            let row = top + 3;
+            let taken = d.table_atspi_perform(id, (role, &named(&row)), PRESS);
+            assert_eq!(taken, Ok(true), "{columns}");
+            d.pump(SETTLE);
+            assert_eq!(said.get_untracked().last(), Some(&vec![row]), "{columns}");
+            assert_eq!(selection(&d, id), (vec![range(row, 1)], Some(row)));
+            assert!(focused(&d, id), "{columns}: the table has the focus");
+        }
+        assert_eq!(said.get_untracked().len(), 2, "{columns}");
+    }
+}
+
+/// The press goes as the table offers it no more or its row is disabled, and
+/// comes back.
+fn a_press_is_offered_while_it_does_something() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use aluminium_core::AccessibilityActions as Actions;
+    let (off, said) = (signal(2), signal(Vec::new()));
+    let content = move || pressable(true, off, said);
+    let mut d = boot(App::new().window(Window::new("Machines", content).size(420.0, 400.0)));
+    let id = table_of(&d);
+    let offers =
+        |d: &GtkTestDriver, row: u32| pressed_by(d, id).contains(&format!("Machine {row}"));
+    assert_eq!((offers(&d, 1), offers(&d, 2)), (true, false));
+    off.set(1);
+    d.flush();
+    d.pump(SETTLE);
+    assert_eq!((offers(&d, 1), offers(&d, 2)), (false, true));
+    for (actions, offered) in [(Actions::NONE, false), (Actions::PRESS, true)] {
+        let prop = Prop::AccessibilityActions(actions);
+        d.apply_mutations(vec![Mutation::SetProp { id, prop }]);
+        d.pump(SETTLE);
+        assert_eq!(offers(&d, 2), offered, "{actions:?}");
+    }
+    assert_eq!(said.get_untracked(), Vec::<Vec<u32>>::new());
+}
+
+/// Under an in-window dialog, or an alert of the platform, the rows are not
+/// pressed, and they are again once it has gone.
+fn a_press_behind_a_dialog_is_refused() {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    use aluminium_core::{show_alert, AlertOptions};
+    thread_local! {
+        static SHOWN: std::cell::Cell<Option<OverlayHandle>> = const { std::cell::Cell::new(None) };
+    }
+    for alert in [false, true] {
+        let (off, said) = (signal(2), signal(Vec::new()));
+        let content = move || {
+            let cover = Button::new("Cover").on_click(move || {
+                if alert {
+                    return show_alert(AlertOptions::new("Sure?"), |_| ());
+                }
+                let over = || Text::new("Notice").into();
+                SHOWN.set(Some(show_modal_overlay(OverlayPlacement::Center, over)));
+            });
+            let table = pressable(true, off, said);
+            Column::new().child(cover).child(table).into()
+        };
+        let window = Window::new("Machines", content).size(420.0, 400.0);
+        let mut d = boot(App::new().window(window));
+        let id = table_of(&d);
+        d.perform(nth(&d, WidgetKind::Button, 0), NativeAction::Click);
+        d.pump(SETTLE);
+        let press = |d: &mut GtkTestDriver| {
+            let _ = d.table_atspi_perform(id, ("row", "Machine 1"), PRESS);
+            d.pump(SETTLE);
+        };
+        d.clear_events();
+        press(&mut d);
+        let events = d.events();
+        let pressed = |e: &Event| matches!(e, Event::RowPressed { .. });
+        assert!(!events.iter().any(pressed), "{alert}: {events:?}");
+        assert_eq!(said.get_untracked(), Vec::<Vec<u32>>::new(), "{alert}");
+        if alert {
+            let asked = d.alerts();
+            d.respond_to_alert(asked[0].0, Some(0)).expect("OK");
+        } else {
+            SHOWN.take().expect("a dialog").close();
+        }
+        d.flush();
+        d.pump(SETTLE);
+        press(&mut d);
+        assert_eq!(said.get_untracked(), [[1]], "{alert}");
+    }
 }
 
 // ---------------------------------------------------------------------------

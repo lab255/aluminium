@@ -7865,7 +7865,7 @@ export const schema = {
     "ModalToolbar",
     "AccessibilityActions"
   ],
-  "protocolVersion": 33,
+  "protocolVersion": 34,
   "registry": {
     "AccessibilityAction": {
       "ENUM": {

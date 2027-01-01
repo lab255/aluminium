@@ -322,8 +322,17 @@ input: `kinds_probe first`, `second` and `third`.
   `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
   are ours as long as the label is cut, and the selection's bar for touch is off.
   A selection that another program makes behind a dialog is put back at once.
-- `Image`: a file that cannot be opened shows nothing. XAML by itself would
-  show it as it remembers it.
+- Fonts of a `Label` (`xaml/fonts.rs`; the measurer uses the same): a face of the
+  app's own is asked for by an address among XAML's resources that nobody has. The
+  resource manager then asks us, and gets the path of a file with the registered
+  bytes, which is there as long as a text or the measurer uses the face. An address
+  is not used twice. The text gets the weight of the face, not the one asked for:
+  XAML would thicken a lighter face. An address with no such font draws in the system's.
+  A face whose file cannot be written (a full disk, say) is drawn in the system's font
+  until the program starts again: that is not tried twice.
+- `Image` has the role the app gives it for UI Automation, by its annotations; it does
+  nothing when it is a button. A file that cannot be opened shows nothing. XAML by
+  itself would show it as it remembers it.
 - `ProgressBar`: 3 high, in the middle of a higher frame (45 to 47 in a frame of 12
   from 40).
 - Only `Checkbox` and `RadioGroup` have a text size in the API.
@@ -413,6 +422,8 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   the queue before what the user does next, in this field or another one.
   `TextChanged` comes in a later turn and is not used. Where XAML makes one
   change of several keys, the app hears of one edit.
+- **What XAML makes of a write is no edit**: a field with one line cuts a text that
+  has more, and the app keeps its own.
 - **A write that crosses an edit is not applied**: one that comes while edits
   wait in the queue, while an input method composes, or while the field has half
   a character (an emoji is two units, and may come in two key presses). The last
@@ -438,6 +449,10 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   moved.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
+- **In a box that the core draws** (`FieldChrome`) a field has no box either, and no
+  room beside its text: the box has that. Above and under the text it has as much as
+  ever. WinUI's button for clearing the text is left out there, so a search field has
+  one, its own. That of a password, for looking at it, stays.
 - `ScrollViewer` puts content that is smaller than the view in its middle; ours is
   at the top left.
 
@@ -503,10 +518,102 @@ Parts that such a program finds in our kinds, by the raw view of the tree:
 | `Select` | the rows of its list | our peer; it also asks whether the list is enabled. A row stands for its text: after the app changed the list it refuses, or chooses that text wherever it is now, and never another |
 | `RadioGroup` | the rows | our peer. A row stands for its place, and says its new name if the app changes it; one that the app took away refuses |
 | `TextInput`, `NumberInput` | the button that clears it, while the user types | our peer |
+| `TextArea` | its scrolling | WinUI's, by what is measured: the peer that stands for the control is asked for its tree, and not for this |
 | `NumberInput` | the text part, the arrows | our peer |
 | `Scroll` | the scroll bar's buttons | WinUI's |
 | `Slider`, `Switch` | none: the thumb has no action | |
 
-The scroll bar's buttons, and the wish to bring something into view, which every
+The scroll bar's buttons, the scrolling of a `TextArea`, and the wish to bring something into view, which every
 text has, scroll also behind a dialog. The app hears nothing of that, and nothing but
 the place changes.
+
+## 9. `TextArea`
+
+The same kind as `TextInput` (`kinds/text_input.rs`), with what section 5 says of
+edits, writes and compositions. Tested by `content_probe area-text`, `area-keys`,
+`area-tab`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
+`area-looks`, on GitHub's runners with Windows App SDK 2.7.2; an input method there is one of
+the tests' own.
+
+- **Ends of lines** (`kinds/lines.rs`). The app has `\n`, the field `\r`. CRLF, a
+  lone `\r` and U+2029, written, pasted or set by another program, are one `\n` for
+  the app. U+2028 is U+000B in the field and U+2028 again for the app, and so is a
+  U+000B of the app's own. XAML makes its own of
+  what it is given; only what comes back is changed. Each is one unit on either side, so a caret counts the
+  same in both, also after an emoji, which is two.
+- **What is typed over a selection that ends with a line's end keeps that end**,
+  in the field and for a draft. So a cancelled draft may leave the text with that end
+  or without it, and both count as the cancellation.
+- **Return** is the field's, alone or with Shift. With Control a shortcut has it
+  first; with none, Control, Control+Shift and Alt type a line too.
+- **Tab** goes by `TextTabKey::press`: before XAML has the key, and where it leaves
+  the field after the shortcuts, by our own step of the focus. A tab that is typed
+  can be undone. With a composition open the key is XAML's: if the input method
+  leaves it, the draft ends, is told, and the focus moves on.
+- **The bar** comes over the text (`Auto` and `Overlay`); `Classic` is `Auto`. A change
+  after the field is made is followed and shows the same bar.
+- **The wheel** scrolls the field, and once that is at its end the view around it.
+- **A write of another text** keeps the caret in its place as far as the text goes,
+  and the view goes back to the caret.
+- **200,000 characters**, one reading each on a runner: written and settled in about
+  1.0 s; ten letters typed at the end in about 0.9 s, 0.15 s of which are the test's
+  own pauses; one letter at the start in about 0.45 s. All with the test's reading of
+  the whole text by UI Automation in it, so the field alone takes less. There is no
+  limit.
+
+## 10. `LogView`
+
+Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
+take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
+text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
+`log-wide`, `log-select`, `log-select-keys`, `log-dialog`, `log-read`, `log-read-wide` and
+`log-million`, and by `kinds_probe log-places`, `log-change`, `log` and `log-long`, which measure.
+
+- **Why not a text control.** A log has many lines, and one line in and one out should
+  take less than 5 ms of the UI thread with 10,000 of them. That is another task than a
+  text control's, which has all its text laid out. Ours takes about 1.5 ms on GitHub's
+  runners, wrapped or not, and 1 to 2 ms with 100,000 lines. The probe fails at 5 ms.
+- **The rows** are `TextBlock`s in a `Canvas` that does not scroll. Each is placed from
+  the top of the view, and one that shows the same row as before only moves.
+- **The `ScrollViewer`** lies over them and scrolls nothing but an empty `Canvas` of the
+  text's size. It gives the wheel, touch and the bars. The place of the text is the
+  model's: what the user scrolls is taken as a distance, and the `ScrollViewer` is put to
+  the model's place after each change, but not while the user scrolls.
+- **The end** counts as reached also if lines came while the user was on the way down.
+- **Heights** are counted in columns. Only a character outside ASCII is measured, once,
+  when its line comes into view. As long as one width in a line is a guess, all its rows
+  are counted with guesses.
+- **A long line** keeps where its rows begin, and places in between if it is one row.
+  With one of 1 MB, wrapped or not, a step inside it or a line after it takes 1 to 6 ms.
+  The first look at characters that have to be measured goes through the whole line
+  once. Text that is added to a line goes on from the last place that it cannot change:
+  a hundred pieces of 10 bytes take 0.6 ms in a line of 1 MB, as in a short one.
+- **Lines that the cap would take at once** are counted and not laid out.
+- **A change shows at the end of its batch** (`Control::settle`), however many lines and
+  settings came in it.
+- **The selection** (`kinds/log_lines/selecting.rs`) is kept as places in the text, so it
+  stays on it while lines come and go. Two clicks take a word, as in a cell grid, three a
+  line, and a drag goes on in the same way. Past an edge a drag scrolls, the farther the
+  faster. While the button is down the view of a log that follows stands still.
+- **What is copied** is the lines as they came, with CRLF, however many rows each has.
+  With Ctrl+C, Ctrl+Insert, the Edit menu, or the log's own menu, which has Select All
+  too. That menu stays away where the app has one for the log
+  (`Prop::ContextMenu`), and while the log is disabled.
+- **A dialog** over the window ends a press that is held. A disabled log does nothing for
+  the user, has no menu, and ends a press too; no app can disable one yet.
+- **The selected part of a row** is a block of its own, as it has another colour. What
+  marks it lies under the text.
+- **Screen readers** get the `Text`, `Scroll` and `Value` patterns from the panel's peer
+  (`xaml/panel/reading.rs`), for the whole log and not only the rows in view. How a range
+  moves is `aluminium_windows::text_ranges`, as in a cell grid. A range keeps places in
+  the text, so it stays on it. A line is one of the log's, however many rows it has;
+  elsewhere in Windows a line is a row and a paragraph the whole line, which is still
+  to come here.
+  Without a selection the caret is where one would begin: at the end of a log that
+  follows, else at the top of the view.
+- **New lines are not announced.** One event for each batch tells that the text changed;
+  the log is no live region. An app that wants a line to be said announces it.
+- **The focus ring** is the one of a `Surface` (`content/ring.rs`): it comes with a key
+  and goes with a press.
+- **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the
+  same height, in whole points, also with characters of another font in it.

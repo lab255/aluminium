@@ -1398,7 +1398,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
 
 /// The class names of the popup menus on screen.
 pub(super) fn classes() -> Vec<String> {
-    super::driver::popup_menus()
+    super::driver_menus::popup_menus()
         .into_iter()
         .map(|hwnd| {
             let mut buf = [0u16; 32];
@@ -1465,7 +1465,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let watch = || {
             let seen = seen.clone();
-            super::driver::before_next_menu_answer(move || *seen.lock().unwrap() = classes());
+            super::driver_menus::before_next_menu_answer(move || *seen.lock().unwrap() = classes());
         };
         let take = || std::mem::take(&mut *seen.lock().unwrap());
 
@@ -1498,7 +1498,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
             watch();
             // Chosen from: one Escape would leave the bar itself waiting
             // for a key, with the menu gone.
-            super::driver::answer_context_menu(Some(vec!["New".into()]));
+            super::driver_menus::answer_context_menu(Some(vec!["New".into()]));
             post_alt(&driver, 'f');
             driver.pump(SETTLE * 2);
             assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
@@ -1585,13 +1585,13 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
     open_menu(&mut driver);
     driver.take_events();
     // Answered once it is the bar's menu that is up.
-    super::driver::before_next_menu_answer(|| {
+    super::driver_menus::before_next_menu_answer(|| {
         let deadline = Instant::now() + Duration::from_secs(10);
         while classes() != ["#32768"] && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-    super::driver::answer_context_menu(Some(vec!["New".into()]));
+    super::driver_menus::answer_context_menu(Some(vec!["New".into()]));
     post_alt(&driver, 'f');
     driver.pump(SETTLE * 2);
     assert!(shown(&driver).is_empty(), "the bar closed it");
@@ -2277,6 +2277,107 @@ fn a_helpers_question_is_answered_only_to_the_helper() {
     assert!(BEFORE_FIRST_QUERY.lock().unwrap().is_none());
 }
 
+/// Ends each menu of Windows' own that opens on this thread, and remembers
+/// that one did: such a menu runs its own loop, and a test that is not to
+/// see one would wait in it for ever.
+struct NoNativeMenu(usize);
+
+thread_local! {
+    static NATIVE_MENU_CAME: Cell<bool> = const { Cell::new(false) };
+}
+
+impl NoNativeMenu {
+    fn watch() -> NoNativeMenu {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EndMenu, GetGUIThreadInfo, SetTimer, GUITHREADINFO, GUI_INMENUMODE,
+        };
+        unsafe extern "system" fn look(_: HWND, _: u32, _: usize, _: u32) {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: a query of this thread with a valid out-pointer, and the
+            // end of a menu of its own.
+            unsafe {
+                let asked = GetGUIThreadInfo(GetCurrentThreadId(), &mut info);
+                if asked.is_ok() && info.flags.contains(GUI_INMENUMODE) {
+                    NATIVE_MENU_CAME.set(true);
+                    let _ = EndMenu();
+                }
+            }
+        }
+        NATIVE_MENU_CAME.set(false);
+        // SAFETY: a timer of this thread, whose procedure is 'static. The
+        // loop of a menu runs it too.
+        let timer = unsafe { SetTimer(None, 0, 20, Some(look)) };
+        assert_ne!(timer, 0, "a timer");
+        NoNativeMenu(timer)
+    }
+
+    #[track_caller]
+    fn none(&self, what: &str) {
+        let came = NATIVE_MENU_CAME.get();
+        assert!(!came, "{what}: the control's own menu opened");
+    }
+}
+
+impl Drop for NoNativeMenu {
+    fn drop(&mut self) {
+        // SAFETY: the timer of `watch`.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::KillTimer(None, self.0) };
+    }
+}
+
+/// A number field with a menu of the app's shows that one for the right
+/// button, over its text and over its arrows, and for the keyboard.
+#[test]
+fn a_number_field_shows_the_apps_menu() {
+    let _serial = serial();
+    let log = Log::default();
+    let said = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Number", move || {
+                let said = said.clone();
+                let field = NumberInput::new(0.0, 10.0).context_menu(move || {
+                    let said = said.clone();
+                    Menu::new("").item(MenuItem::new("Reset", move || {
+                        said.borrow_mut().push("reset".into());
+                    }))
+                });
+                Column::new().padding(12.0).child(field).into()
+            })
+            .size(320.0, 240.0),
+        ),
+    );
+    to_front(&mut driver);
+    let number = nth(&driver, WidgetKind::NumberInput, 0);
+    let area = area_of(driver.hwnd(number).unwrap());
+    let middle = area.y + area.h / 2;
+    let own = NoNativeMenu::watch();
+    for (x, on) in [(area.x + 12, "the text"), (area.x + area.w - 8, "an arrow")] {
+        right_click_at(&mut driver, (x, middle));
+        until(&mut driver, "the app's menu", |d| {
+            own.none(on);
+            shown(d).len() == 1
+        });
+        assert!(shown(&driver)[0].rows.iter().any(|(t, _)| t == "Reset"));
+        tap(&mut driver, VK_ESCAPE);
+        until(&mut driver, "it closes", |d| shown(d).is_empty());
+    }
+    focus(&mut driver, WidgetKind::NumberInput);
+    key_event(VK_SHIFT, false);
+    tap(&mut driver, VK_F10);
+    key_event(VK_SHIFT, true);
+    until(&mut driver, "by the keyboard", |d| {
+        own.none("Shift+F10");
+        shown(d).len() == 1
+    });
+    tap(&mut driver, VK_RETURN);
+    until(&mut driver, "its item", |_| *log.borrow() == ["reset"]);
+}
+
 /// Review round 2: a helper's request belongs to the opening it was made
 /// for. A new request in its place ends that opening, and the request
 /// with it: nothing keeps it, and its number is nobody's in the new one.
@@ -2310,7 +2411,7 @@ fn a_helpers_request_ends_with_its_opening() {
         let replaced = || {
             // SAFETY: a plain query; a stale handle is fine.
             let gone = !unsafe { IsWindow(Some(HWND(popup as *mut _))) }.as_bool();
-            let now = super::driver::popup_menus();
+            let now = super::driver_menus::popup_menus();
             (gone && now.len() == 1).then(|| now[0].0 as isize)
         };
         let new = loop {

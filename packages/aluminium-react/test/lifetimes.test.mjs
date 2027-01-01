@@ -24,6 +24,16 @@ test('4: an effect\'s clean-up runs when the app ends', async () => {
   assert.deepEqual(log.sort(), ['-app', '-inner']);
 });
 
+test('a clock that nobody stopped ticks on after the end, and that is not an error', async () => {
+  const s = await open('late-clock.mjs');
+  await until(s, () => !texts(s).includes('at 0'), 'the clock to tick');
+  assert.equal(await s.act({ cmd: 'quit' }), true);
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(s.errors, 0);
+  await s.close();
+  assert.equal(s.errors, 0);
+});
+
 test('Suspense hides what is shown, a bare text too, and shows it again with the user\'s part of it', async () => {
   const s = await open('lab.mjs?scene=suspense');
   await s.act({ cmd: 'type', label: 'Draft', text: 'the user\'s' });

@@ -420,7 +420,7 @@ fn shown_of(d: &Driver, id: &str) -> String {
 }
 
 /// What `act` puts on the clipboard.
-fn copied(act: impl FnOnce()) -> String {
+pub(super) fn copied(act: impl FnOnce()) -> String {
     desk::set_clipboard("nothing").unwrap();
     act();
     let mut got = String::new();

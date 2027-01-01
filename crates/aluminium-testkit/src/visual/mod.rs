@@ -338,6 +338,32 @@ pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool
                 || !results.iter().any(|r| r.outcome.compared())))
 }
 
+/// Ends a run in which every scene hangs. Each takes its whole time, so that the
+/// job would run into its limit, and say nothing of them.
+#[derive(Default)]
+pub struct HungInARow(Vec<String>);
+
+impl HungInARow {
+    /// One scene, or two, may hang for a reason of their own.
+    const LIMIT: usize = 3;
+
+    /// The scene `name` has ended, or hung. Returns why the run has to stop.
+    pub fn stops(&mut self, name: &str, hung: bool) -> Option<String> {
+        if !hung {
+            self.0.clear();
+            return None;
+        }
+        self.0.push(name.to_string());
+        (self.0.len() >= Self::LIMIT).then(|| {
+            format!(
+                "{} scenes in a row hung: {}",
+                self.0.len(),
+                self.0.join(", ")
+            )
+        })
+    }
+}
+
 /// The file a run's report lists its scenes in ([`manifest`]).
 pub const MANIFEST: &str = "manifest.txt";
 
@@ -1227,7 +1253,25 @@ mod tests {
         );
     }
 
-    /// A 10×10 white image with a black bar: not blank.
+    #[test]
+    fn a_run_stops_at_the_third_scene_in_a_row_that_hangs() {
+        let mut hung = HungInARow::default();
+        // One that hangs, and two in a row, go on; so does any other failure.
+        for (name, hangs) in [
+            ("a", true),
+            ("b", false),
+            ("c", true),
+            ("d", true),
+            ("e", false),
+        ] {
+            assert_eq!(hung.stops(name, hangs), None, "{name}");
+        }
+        assert_eq!(hung.stops("f", true), None);
+        assert_eq!(hung.stops("g", true), None);
+        let why = hung.stops("h", true);
+        assert_eq!(why.as_deref(), Some("3 scenes in a row hung: f, g, h"));
+    }
+
     #[test]
     fn a_run_fails_on_missing_or_blank_scenes_and_on_nothing_compared() {
         let pass = SceneResult {
@@ -1318,6 +1362,7 @@ mod tests {
         assert!(!dir.exists(), "nothing was blessed");
     }
 
+    /// A 10×10 white image with a black bar: not blank.
     fn content() -> Image {
         let mut image = Image::filled(10, 10, [255, 255, 255, 255]);
         image.fill_rect(0, 0, 3, 10, [0, 0, 0, 255]);

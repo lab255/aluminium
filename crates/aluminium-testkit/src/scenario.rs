@@ -619,6 +619,9 @@ pub enum Step {
     /// secondary click on it: a logical-row operation, on the composed
     /// `List` and on a native table alike.
     ContextClickRow { list: Locator, key: String },
+    /// Press the located list's row `key` as assistive technology does,
+    /// through the platform's accessibility API: a logical-row operation.
+    PressRow { list: Locator, key: String },
     /// `window` shows no context menu (give
     /// [`Step::HoldNextContextMenu`] before the step that would open one).
     ExpectNoContextMenu { window: WindowId },
@@ -873,6 +876,9 @@ impl fmt::Display for Step {
             }
             Step::ContextClickRow { list, key } => {
                 write!(f, "ask for the context menu of row {key:?} of {list}")
+            }
+            Step::PressRow { list, key } => {
+                write!(f, "assistive press of row {key:?} of {list}")
             }
             Step::ExpectNoContextMenu { window } => {
                 write!(f, "expect no context menu in window {}", window.0)
@@ -1491,6 +1497,13 @@ impl Scenario {
         })
     }
 
+    /// Press a list's row by key as assistive technology does
+    /// ([`Step::PressRow`]).
+    pub fn press_row(self, list: impl Into<Locator>, key: &str) -> Self {
+        let (list, key) = (list.into(), key.to_string());
+        self.step(Step::PressRow { list, key })
+    }
+
     /// Expect a list row's state ([`Step::ExpectRowState`]).
     pub fn expect_row_state(
         self,
@@ -2023,6 +2036,13 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_hook_named(
             "context_click_table_row",
         ))
+    }
+
+    /// Press row `index` of table `id` as assistive technology does, and let
+    /// the result settle. The default refuses as a missing hook.
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        let _ = (id, index);
+        Err(crate::native::hooks::missing_hook_named("press_table_row"))
     }
 
     /// Click row `index` of table `id` with `modifiers`, as the user would,
@@ -3100,6 +3120,9 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::ContextClickRow { list, key } => list
                 .resolve(&target.tree())
                 .and_then(|id| crate::logical_rows::context_click_row(&mut *target, id, key)),
+            Step::PressRow { list, key } => list
+                .resolve(&target.tree())
+                .and_then(|id| crate::logical_rows::press_row(&mut *target, id, key)),
             Step::ExpectNoContextMenu { window } => {
                 target
                     .context_menu_items(*window)

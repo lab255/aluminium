@@ -41,10 +41,14 @@ pub(super) struct Widget {
     pub(super) frame: Cell<Rect>,
     pub(super) hidden: Cell<bool>,
     pub(super) enabled: Cell<bool>,
+    /// The app gave it a context menu.
+    pub(super) has_menu: Cell<bool>,
     /// What a surface says of itself, and paints.
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
     pub(super) a11y_selected: Cell<bool>,
     pub(super) fill: Cell<Rgba>,
+    /// A surface that is the box of the field in it.
+    chrome: Cell<bool>,
     named: RefCell<Named>,
     role: Cell<ButtonRole>,
     equivalent: Cell<Option<Shortcut>>,
@@ -96,11 +100,17 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             before,
         } => create(content, id, kind, parent, props, before),
         Mutation::SetProp { id, prop } => match changed(content, id) {
-            Some(widget) => set_prop(content, &widget, prop),
+            Some(widget) => {
+                unsettle(content, &widget);
+                set_prop(content, &widget, prop)
+            }
             None => Ok(()),
         },
         Mutation::SetFrame { id, frame } => match changed(content, id) {
-            Some(widget) => set_frame(&widget, frame),
+            Some(widget) => {
+                unsettle(content, &widget);
+                set_frame(&widget, frame)
+            }
             None => Ok(()),
         },
         Mutation::Reorder { id, before } => match changed(content, id) {
@@ -117,6 +127,13 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
                 None => Ok(()),
             }
         }
+        Mutation::AppendText { id, text } => {
+            if let Some(widget) = changed(content, id) {
+                widget.control.append(&text);
+                unsettle(content, &widget);
+            }
+            Ok(())
+        }
         // With the frames that the whole batch gives.
         Mutation::ScrollToVisible { id } => {
             content.batch.borrow_mut().show.push(id);
@@ -129,6 +146,14 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             missing(content, format!("Mutation::{name}"));
             Ok(())
         }
+    }
+}
+
+/// It shows what the batch has for it when that is all there.
+fn unsettle(content: &WinUiContent, widget: &Widget) {
+    let waiting = &mut content.batch.borrow_mut().unsettled;
+    if widget.kind == WidgetKind::LogView && !waiting.contains(&widget.id) {
+        waiting.push(widget.id);
     }
 }
 
@@ -265,9 +290,11 @@ fn create(
         frame: Cell::new(Rect::default()),
         hidden: Cell::new(false),
         enabled: Cell::new(true),
+        has_menu: Cell::new(false),
         a11y_role: Cell::new(None),
         a11y_selected: Cell::new(false),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
+        chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
         equivalent: Cell::new(None),
@@ -280,10 +307,18 @@ fn create(
         content.texts.borrow_mut().push(id);
     }
     touch(content, window);
+    unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
     for prop in props {
         set_prop(content, &widget, prop)?;
+    }
+    if takes_text(kind)
+        && around(content, &widget)
+            .next()
+            .is_some_and(|w| w.chrome.get())
+    {
+        widget.control.in_chrome()?;
     }
     let (at, last) = {
         let mut order = content.order.borrow_mut();
@@ -326,7 +361,10 @@ pub(super) fn used(event: &Event) -> Option<WidgetId> {
 fn takes_text(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput
+        WidgetKind::TextInput
+            | WidgetKind::TextArea
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
     )
 }
 
@@ -404,6 +442,17 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
             cursor::set(&widget.element, kind)?;
             widget.control.set(Prop::Cursor(kind))?;
         }
+        // A text field keeps its own, as the contract says.
+        Prop::ContextMenu(_)
+            if matches!(
+                widget.kind,
+                WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
+            ) => {}
+        Prop::ContextMenu(on) => {
+            widget.has_menu.set(on);
+            // What has one of its own, a label or a number field, leaves it.
+            widget.control.set(Prop::ContextMenu(on))?;
+        }
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
             match prop {
@@ -411,6 +460,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 Prop::AccessibilityRole(role) => widget.a11y_role.set(Some(role)),
                 Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
+                Prop::FieldChrome(on) => widget.chrome.set(on),
                 _ => {}
             }
             let other = widget.control.set(prop)?;

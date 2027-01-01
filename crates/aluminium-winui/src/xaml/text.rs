@@ -3,7 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
+use aluminium_core::fonts::generation;
 use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
     Appearance, ControlSize, FontFamily, FontMetrics, HeuristicMeasurer, Rgba, Size, SystemColor,
@@ -12,16 +14,17 @@ use aluminium_core::protocol::{
 use aluminium_core::{ControlMetrics, DefaultMetrics, Edges, PlatformMetrics};
 use windows_core::Interface;
 
+use super::fonts::{Font, Installed};
 use super::Result;
-use crate::bindings::{FontWeight, IUIElement, Size as XamlSize, TextBlock, TextWrapping};
+use crate::bindings::{IUIElement, Size as XamlSize, TextBlock, TextWrapping};
 
 /// WinUI's body text.
 pub(crate) const BODY: f32 = 14.0;
 /// WinUI's `ControlHeight`-tall controls.
 const CONTROL_HEIGHT: f32 = 32.0;
 
-/// A text, its size, its weight, and the width it wraps at.
-type Key = (String, u32, u16, Option<u32>);
+/// A text, its size, its font, and the width it wraps at.
+type Key = (String, u32, Font, Option<u32>);
 
 thread_local! {
     static BLOCKS: Cell<u32> = const { Cell::new(0) };
@@ -63,6 +66,12 @@ struct Measuring {
     /// `None` after [`Measurer::end`].
     block: RefCell<Option<Block>>,
     known: RefCell<HashMap<Key, (Size, f32)>>,
+    /// The fonts of the app's own that it measured with, and the count of the core's
+    /// fonts at that time.
+    faces: RefCell<Vec<Arc<Installed>>>,
+    fonts: Cell<u64>,
+    /// What the block has on.
+    worn: Cell<Option<Font>>,
 }
 
 impl Measurer {
@@ -70,6 +79,9 @@ impl Measurer {
         let measuring = Rc::new(Measuring {
             block: RefCell::new(Some(Block::new()?)),
             known: RefCell::default(),
+            faces: RefCell::default(),
+            fonts: Cell::new(generation()),
+            worn: Cell::default(),
         });
         LAST.set(Rc::downgrade(&measuring));
         Ok(Self(measuring))
@@ -80,6 +92,7 @@ impl Measurer {
     pub(crate) fn end(&self) {
         let block = self.0.block.take();
         drop(block); // with nothing borrowed
+        self.0.faces.take();
     }
 
     /// `None`: there is no XAML any more.
@@ -104,11 +117,22 @@ impl Measurer {
         style: &TextStyle,
         width: Option<f32>,
     ) -> Result<(Size, f32)> {
+        let fonts = generation();
+        if self.0.fonts.replace(fonts) != fonts {
+            self.0.known.take();
+            self.0.faces.take();
+            self.0.worn.take();
+        }
+        let font = Font {
+            family: style.family,
+            weight: style.weight.0,
+            figures: style.figures,
+        };
         // A scale change is a new session in this proof: sizes are kept.
         let key = (
             text.to_string(),
             style.size.to_bits(),
-            style.weight.0,
+            font,
             width.map(f32::to_bits),
         );
         if let Some(known) = self.0.known.borrow().get(&key) {
@@ -116,9 +140,15 @@ impl Measurer {
         }
         block.SetText(text)?;
         block.SetFontSize(f64::from(style.size))?;
-        block.SetFontWeight(FontWeight {
-            weight: style.weight.0,
-        })?;
+        if self.0.worn.take() != Some(font) {
+            if let Some(face) = font.put(block)? {
+                let mut faces = self.0.faces.borrow_mut();
+                if !faces.iter().any(|one| Arc::ptr_eq(one, &face)) {
+                    faces.push(face);
+                }
+            }
+        }
+        self.0.worn.set(Some(font));
         block.SetTextWrapping(match width {
             Some(_) => TextWrapping::Wrap,
             None => TextWrapping::NoWrap,
@@ -143,8 +173,8 @@ impl TextMeasurer for Measurer {
         self.read(text, style, max_width).0
     }
 
-    fn supports_family(&self, family: FontFamily) -> bool {
-        family == FontFamily::System
+    fn supports_family(&self, _: FontFamily) -> bool {
+        true
     }
 
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
