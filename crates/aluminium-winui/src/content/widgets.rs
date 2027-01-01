@@ -96,11 +96,17 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             before,
         } => create(content, id, kind, parent, props, before),
         Mutation::SetProp { id, prop } => match changed(content, id) {
-            Some(widget) => set_prop(content, &widget, prop),
+            Some(widget) => {
+                unsettle(content, &widget);
+                set_prop(content, &widget, prop)
+            }
             None => Ok(()),
         },
         Mutation::SetFrame { id, frame } => match changed(content, id) {
-            Some(widget) => set_frame(&widget, frame),
+            Some(widget) => {
+                unsettle(content, &widget);
+                set_frame(&widget, frame)
+            }
             None => Ok(()),
         },
         Mutation::Reorder { id, before } => match changed(content, id) {
@@ -117,6 +123,13 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
                 None => Ok(()),
             }
         }
+        Mutation::AppendText { id, text } => {
+            if let Some(widget) = changed(content, id) {
+                widget.control.append(&text);
+                unsettle(content, &widget);
+            }
+            Ok(())
+        }
         // With the frames that the whole batch gives.
         Mutation::ScrollToVisible { id } => {
             content.batch.borrow_mut().show.push(id);
@@ -129,6 +142,14 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             missing(content, format!("Mutation::{name}"));
             Ok(())
         }
+    }
+}
+
+/// It shows what the batch has for it when that is all there.
+fn unsettle(content: &WinUiContent, widget: &Widget) {
+    let waiting = &mut content.batch.borrow_mut().unsettled;
+    if widget.kind == WidgetKind::LogView && !waiting.contains(&widget.id) {
+        waiting.push(widget.id);
     }
 }
 
@@ -280,6 +301,7 @@ fn create(
         content.texts.borrow_mut().push(id);
     }
     touch(content, window);
+    unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
     for prop in props {

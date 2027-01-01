@@ -30,8 +30,8 @@ expect() {
   fi
 }
 
-expect "all pass" 0 "all 7 cases pass" "$good"
-expect "lines of Windows" 0 "all 7 cases pass" 'printf "RESULT total: 0 wrong\r\n"'
+expect "all pass" 0 "all 9 cases pass" "$good"
+expect "lines of Windows" 0 "all 9 cases pass" 'printf "RESULT total: 0 wrong\r\n"'
 expect "one fails" 1 "content_probe two-more (exit 1)" "$good; [[ \$1 == one ]]"
 expect "its output is shown" 1 "the reason" "echo the reason; exit 1"
 expect "WRONG with exit 0" 1 "kinds_probe second (a check is WRONG)" "$good" \

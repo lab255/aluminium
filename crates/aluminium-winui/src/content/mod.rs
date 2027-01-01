@@ -105,6 +105,8 @@ struct Batch {
     touched: HashSet<u32>,
     /// What it asks for that this backend has not got.
     missing: Vec<String>,
+    /// The widgets that show their changes at its end.
+    unsettled: Vec<WidgetId>,
     /// The widgets to be scrolled into view.
     show: Vec<WidgetId>,
     /// The widget that had the focus as it began, and its window.
@@ -340,6 +342,7 @@ impl Content for WinUiContent {
         c.surface_opacity = true;
         c.shapes = true;
         c.shape_gradients = true;
+        c.log_view = true;
         c
     }
 
@@ -435,6 +438,7 @@ impl Content for WinUiContent {
         let Batch {
             touched,
             mut missing,
+            unsettled,
             show,
             focused,
         } = self.batch.take();
@@ -450,6 +454,9 @@ impl Content for WinUiContent {
             if !widgets::can_hold_focus(self, id) {
                 self.park_focus(window);
             }
+        }
+        for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {
+            widget.control.settle().map_err(error)?;
         }
         for id in show {
             let moved = Vec::new();

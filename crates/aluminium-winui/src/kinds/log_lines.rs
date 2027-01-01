@@ -16,9 +16,6 @@
 //! a guess above it was wrong. At the end of a log that follows there is no such
 //! place: the end is shown, whatever comes.
 
-// The view that shows them comes next.
-#![allow(dead_code)]
-
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
@@ -151,6 +148,24 @@ fn lay(text: &str, wrap: Option<u32>, widths: &Widths) -> Laid {
     laid
 }
 
+/// The same for a line that waits to be settled: as long as one width in it is a
+/// guess, all are. So its rows stay what they were counted as, also when another
+/// line has one of its characters measured.
+fn lay_once(text: &str, wrap: Option<u32>, widths: &Widths) -> Laid {
+    let laid = lay(text, wrap, widths);
+    match laid.settled {
+        true => laid,
+        false => lay_guessed(text, wrap),
+    }
+}
+
+fn lay_guessed(text: &str, wrap: Option<u32>) -> Laid {
+    Laid {
+        settled: false,
+        ..lay(text, wrap, &Widths::default())
+    }
+}
+
 /// What is one character to the eye, at byte `at`.
 fn cluster_at(text: &str, at: usize) -> Option<&str> {
     let rest = &text[at..];
@@ -235,7 +250,7 @@ impl Lines {
     }
 
     fn push(&mut self, text: String) {
-        let laid = lay(&text, self.wrap, &self.widths);
+        let laid = lay_once(&text, self.wrap, &self.widths);
         self.lines.push_back(Line {
             text,
             end: self.end() + laid.starts.len() as u64,
@@ -286,7 +301,7 @@ impl Lines {
     fn lay_all(&mut self) {
         let mut end = self.gone;
         for line in &mut self.lines {
-            let laid = lay(&line.text, self.wrap, &self.widths);
+            let laid = lay_once(&line.text, self.wrap, &self.widths);
             end += laid.starts.len() as u64;
             (line.end, line.columns, line.settled) = (end, laid.columns, laid.settled);
         }
@@ -351,6 +366,11 @@ impl Lines {
         self.top = self.place(top);
     }
 
+    /// The rows that there is room for.
+    pub fn page(&self) -> f64 {
+        self.page
+    }
+
     // --- rows ----------------------------------------------------------------
 
     /// The rows of all lines.
@@ -365,7 +385,7 @@ impl Lines {
 
     /// The rows above the view.
     pub fn top(&self) -> f64 {
-        match self.sticks() {
+        match self.follows() {
             true => self.most(),
             false => self.rows_to(self.top).min(self.most()),
         }
@@ -379,7 +399,7 @@ impl Lines {
         let mut rows = Vec::new();
         for at in self.in_view() {
             let line = &self.lines[at];
-            let starts = lay(&line.text, self.wrap, &self.widths).starts;
+            let starts = self.laid(line).starts;
             let first = self.before(at) - self.gone;
             let ends = starts.iter().skip(1).copied().chain([line.text.len()]);
             for ((n, start), end) in (first..).zip(&starts).zip(ends) {
@@ -395,7 +415,7 @@ impl Lines {
     }
 
     /// The end of the log is shown, whatever comes.
-    fn sticks(&self) -> bool {
+    pub fn follows(&self) -> bool {
         self.follow_tail && self.following
     }
 
@@ -432,6 +452,14 @@ impl Lines {
         }
     }
 
+    /// Its rows, as they were counted.
+    fn laid(&self, line: &Line) -> Laid {
+        match line.settled {
+            true => lay(&line.text, self.wrap, &self.widths),
+            false => lay_guessed(&line.text, self.wrap),
+        }
+    }
+
     fn index(&self, line: u64) -> usize {
         line.saturating_sub(self.first) as usize
     }
@@ -456,7 +484,7 @@ impl Lines {
             line: self.first + at as u64,
             at: match inside {
                 0 => 0,
-                _ => lay(&line.text, self.wrap, &self.widths).starts[inside],
+                _ => self.laid(line).starts[inside],
             },
             above: top.fract(),
         }
@@ -472,15 +500,18 @@ impl Lines {
     fn row_of(&self, at: usize, byte: usize) -> usize {
         match self.lines.get(at) {
             Some(line) if byte > 0 => {
-                let starts = lay(&line.text, self.wrap, &self.widths).starts;
+                let starts = self.laid(line).starts;
                 starts.partition_point(|start| *start <= byte) - 1
             }
             _ => 0,
         }
     }
+}
 
-    // --- the selection -------------------------------------------------------
-
+/// The selection.
+// Nothing selects yet.
+#[allow(dead_code)]
+impl Lines {
     /// Select from `from`, where it began, to `to`, which the user moves.
     pub fn select(&mut self, from: TextPoint, to: TextPoint) {
         let (from, to) = (self.inside(from), self.inside(to));
@@ -517,15 +548,63 @@ impl Lines {
         }
     }
 
+    /// The numbers of the lines there are.
+    pub fn numbers(&self) -> Range<u64> {
+        self.first..self.first + self.lines.len() as u64
+    }
+}
+
+/// The text.
+impl Lines {
     /// The text of a line, without its end.
     pub fn line(&self, line: u64) -> Option<&str> {
         let at = line.checked_sub(self.first)?;
         Some(&self.lines.get(at as usize)?.text)
     }
 
-    /// The numbers of the lines there are.
-    pub fn numbers(&self) -> Range<u64> {
-        self.first..self.first + self.lines.len() as u64
+    /// All of it, as it came.
+    pub fn text(&self) -> String {
+        let mut all = String::new();
+        for (i, line) in self.lines.iter().enumerate() {
+            all.push_str(&line.text);
+            if i + 1 < self.lines.len() || !self.partial {
+                all.push('\n');
+            }
+        }
+        all
+    }
+
+    /// What there is to draw of a row in these columns: each piece with the column it
+    /// begins in. A tab is the blanks up to its stop, and where that is between two
+    /// columns another piece begins. Characters that have no picture are left out.
+    pub fn drawn(&self, row: &Row, columns: Range<f32>) -> Vec<(f32, String)> {
+        let text = self.line(row.line).and_then(|t| t.get(row.bytes.clone()));
+        let (mut pieces, mut x, mut next) = (Vec::<(f32, String)>::new(), 0f32, 0);
+        let mut goes_on = false;
+        while let Some(cluster) = text.and_then(|text| cluster_at(text, next)) {
+            let (width, _) = self.widths.of(cluster, x);
+            let (from, to) = (x, x + width);
+            (x, next) = (to, next + cluster.len());
+            if to <= columns.start || width == 0.0 {
+                continue;
+            }
+            if from >= columns.end {
+                break;
+            }
+            if !goes_on {
+                pieces.push((from, String::new()));
+            }
+            goes_on = cluster != "\t" || from.fract() == 0.0;
+            if let Some((_, piece)) = pieces.last_mut() {
+                match cluster {
+                    "\t" if !goes_on => {}
+                    "\t" => piece.extend(std::iter::repeat_n(' ', width as usize)),
+                    _ => piece.push_str(cluster),
+                }
+            }
+        }
+        pieces.retain(|(_, piece)| !piece.trim_end().is_empty());
+        pieces
     }
 }
 
@@ -553,6 +632,31 @@ mod tests {
 
     fn numbered(lines: Range<usize>) -> String {
         lines.map(|n| format!("line {n}\n")).collect()
+    }
+
+    #[test]
+    fn a_row_is_drawn_in_pieces() {
+        let text = "ab\tc\u{1b}d\n\u{65e5}\tx\n\n\t \t\n0123456789\n";
+        let mut log = log(None, 9.0, text);
+        let drawn = |log: &Lines, n: usize, from: f32, to: f32| {
+            let rows = log.view().1;
+            let pieces = log.drawn(&rows[n], from..to);
+            pieces
+                .into_iter()
+                .map(|(x, t)| format!("{x}{t}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(&log, 0, 0.0, 99.0), ["0ab      cd"]);
+        // After a width between two columns the stop is a place of its own.
+        log.settle(|_| 1.7);
+        assert_eq!(drawn(&log, 1, 0.0, 99.0), ["0\u{65e5}", "8x"]);
+        assert!(drawn(&log, 2, 0.0, 99.0).is_empty());
+        assert!(drawn(&log, 3, 0.0, 99.0).is_empty());
+        // Only what shows of a long row.
+        assert_eq!(drawn(&log, 4, 2.0, 5.0), ["2234"]);
+        assert_eq!(log.text(), text);
+        log.append("x");
+        assert_eq!(log.text(), format!("{text}x"));
     }
 
     fn at(line: u64, character: u32) -> TextPoint {
@@ -806,6 +910,25 @@ mod tests {
 
     /// Whatever happened, the rows are those of a log made anew, and the text at the
     /// top is the one the user scrolled to.
+    /// The first line in view tells the width of a character that the others have too.
+    #[test]
+    fn what_one_line_learns_leaves_the_rows_of_another() {
+        let text = "\u{2714}\u{2714}\u{2714}\u{2714}\n".repeat(50);
+        let mut log = log(Some(4), 3.0, &text);
+        log.scroll_to(0.0);
+        // Two in a row, not four as guessed.
+        log.settle(|_| 2.0);
+        assert!(log.rows() < 100);
+        for row in 0..log.rows() {
+            log.scroll_to(row as f64);
+            assert_eq!(log.view().1.len(), 3);
+        }
+        for _ in 0..60 {
+            log.scroll_by(-2.0, |_| 2.0);
+        }
+        assert_eq!(log.top(), 0.0);
+    }
+
     #[test]
     fn many_changes_agree_with_a_log_made_anew() {
         let mut seed = 7u64;
@@ -841,12 +964,8 @@ mod tests {
             }
             let mut end = log.gone;
             for line in &log.lines {
-                let laid = lay(&line.text, log.wrap, &log.widths);
-                end += match line.settled {
-                    true => laid.starts.len() as u64,
-                    // With the guesses of its time.
-                    false => line.end - end,
-                };
+                let laid = log.laid(line);
+                end += laid.starts.len() as u64;
                 assert_eq!(line.end, end, "turn {turn}");
             }
             assert!(log.top() <= log.most() + NOTHING, "turn {turn}");

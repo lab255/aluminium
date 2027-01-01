@@ -13,6 +13,7 @@
 
 pub mod file_uri;
 mod lines;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod log_lines;
 mod middle;
 mod outline;
@@ -24,9 +25,13 @@ pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
 #[cfg(target_os = "windows")]
+mod drawn_text;
+#[cfg(target_os = "windows")]
 pub mod image;
 #[cfg(target_os = "windows")]
 pub mod label;
+#[cfg(target_os = "windows")]
+pub mod log_view;
 #[cfg(target_os = "windows")]
 pub mod number_input;
 #[cfg(target_os = "windows")]
@@ -78,8 +83,8 @@ mod windows_only {
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, checkbox, divider, image, label, number_input, progress_bar, radio_group, scroll,
-        secure_input, select, shape, slider, surface, switch, text_input,
+        button, checkbox, divider, image, label, log_view, number_input, progress_bar, radio_group,
+        scroll, secure_input, select, shape, slider, surface, switch, text_input,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -406,6 +411,13 @@ mod windows_only {
         fn framed(&self) -> Result<()> {
             Ok(())
         }
+        /// A log has `text` more.
+        fn append(&self, _text: &str) {}
+        /// All that the batch had for it is there: for what is to be shown once
+        /// then, and not after each change.
+        fn settle(&self) -> Result<()> {
+            Ok(())
+        }
         /// End what the user is in the middle of with it, as if they had left
         /// it: the window is not the active one any more, or the widget goes or
         /// is `hidden`. It keeps the focus if it has it. Nothing happens where
@@ -470,6 +482,7 @@ mod windows_only {
             WidgetKind::Divider => divider::make()?.into(),
             WidgetKind::Surface => surface::make(id, tell)?.into(),
             WidgetKind::Shape => shape::make(id, tell)?.into(),
+            WidgetKind::LogView => log_view::make(tell)?.into(),
             _ => return Ok(None),
         }))
     }

@@ -2948,7 +2948,8 @@ scroll view holding a label.
   `Create`, and a later change applies too (AppKit and GTK rewrap the
   same view; Win32 cannot change an `EDIT`'s wrapping once it exists, so
   it puts a new one in its place, keeping the text, the selection and the
-  line and character the reader was at).
+  line and character the reader was at; WinUI draws the lines itself and
+  lays them out again, with the text at the top of the view kept there).
 * `Prop::Text(text)` replaces everything the log shows (an empty text
   clears it: `LogHandle::clear`, `LogSender::clear`).
 * The accessibility role is `Log`.

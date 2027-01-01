@@ -133,7 +133,7 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `Scroll`, `Divider`, `Surface` (a background, a border, round
+`NumberInput`, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
 corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
@@ -147,7 +147,7 @@ between them, which the user cannot drag.
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:
 
-- log views, tables and cell grids;
+- tables and cell grids;
 - context menus on widgets;
 - fonts of the app's own and fixed-width figures in a `Text`.
 
@@ -178,6 +178,11 @@ A web view is left out, and a line on stderr says so.
   with `ScrollBars::Classic`: `Capabilities::honours_scroll_bars` says so. A
   `TextArea` follows a change of its `scroll_bars`, which shows the same bar.
 - A disabled `TextArea` cannot be scrolled, as on the rest of Windows.
+- A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Nothing can
+  be selected or copied in it yet, and screen readers find a log without its text.
+- In a `LogView` characters of scripts that are joined or read from right to left may
+  take another width than is counted for them: such a line can end early in its row or
+  be cut at the edge.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A key that comes in the same instant as the click into a text field, as a

@@ -28,6 +28,7 @@ mod probe {
     mod kept_cases;
     mod kinds_cases;
     mod late_cases;
+    mod log_cases;
     mod menu_cases;
     mod press_cases;
     mod review_cases;
@@ -42,7 +43,7 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use aluminium::prelude::*;
-    use aluminium::protocol::{AlertButton, AlertOptions, ButtonRole};
+    use aluminium::protocol::{AlertButton, AlertOptions, ButtonRole, Figures};
     use aluminium_core::backend::Backend;
     use aluminium_winui::xaml::host::Runtime;
     use aluminium_winui::WinUiBackend;
@@ -129,6 +130,11 @@ mod probe {
             "area-kept" => area_cases::kept(),
             "area-scroll" => area_cases::scroll(),
             "area-looks" => area_cases::looks(),
+            "log" => log_cases::log(),
+            "log-wrap" => log_cases::wrap(),
+            "log-sideways" => log_cases::sideways(),
+            "log-wide" => log_cases::wide(),
+            "log-million" => log_cases::million(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -575,11 +581,10 @@ mod probe {
     }
 
     fn refused() {
-        // A log has figures of one width, which a label has not got yet.
         let ui = || {
             Column::new()
                 .child(plain("one"))
-                .child(LogView::new(&LogHandle::new()))
+                .child(Text::new("1.5").figures(Figures::Tabular))
                 .into()
         };
         let window = Window::new("Refused", ui);
@@ -587,7 +592,7 @@ mod probe {
             .window(window)
             .run_with(WinUiBackend::new().in_shell())
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("FontFamily"));
+        let named = matches!(&done, Err(error) if error.contains("Figures"));
         check("what is not there is named", named, done);
     }
 

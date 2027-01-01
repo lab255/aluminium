@@ -1,0 +1,518 @@
+//! `LogView`: a view of ours that draws only the rows that show. None of
+//! WinUI's text controls adds a line to ten thousand in the time of a frame.
+//!
+//! From back to front there are:
+//!
+//! - the face, with the looks of a text field;
+//! - the rows, in a canvas that does not scroll: each is placed from the top of the
+//!   **view**. From the top of the text, a place in a log of a million lines would
+//!   be a number in which XAML has no single pixels any more;
+//! - WinUI's `ScrollViewer`, for the wheel, a finger, and the bars. What it scrolls
+//!   is empty, and has the size of the text.
+//!
+//! **Where the view is** is what the lines know (`log_lines.rs`), and the
+//! `ScrollViewer` follows: after each change it is put to the place that the text has
+//! by then. What the user scrolls comes the other way, as the distance from where it
+//! was last: so it counts from the text that they see, also when lines are added
+//! or cut while they scroll.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use aluminium_core::protocol::{AccessibilityRole, CornerRadii, FontFamily as Family, Prop};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_core::Interface;
+
+use super::drawn_text::{Blocks, Font, Piece};
+use super::log_lines::Lines;
+use super::ring::{Ring, Strokes};
+use super::{Control, Made, Read, Tell};
+use crate::bindings::*;
+use crate::handler;
+use crate::xaml::panel::{self, Parts};
+use crate::xaml::text::BODY;
+use crate::xaml::usable::Usable;
+use crate::xaml::Result;
+
+/// A text field's, at rest.
+const FACE: &str = r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource TextControlBackground}" BorderBrush="{ThemeResource TextControlBorderBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"/>"#;
+
+/// What the pointer finds though nothing is there to see.
+const CLEAR: Color = Color {
+    a: 0,
+    r: 0,
+    g: 0,
+    b: 0,
+};
+
+/// Between the edge and the text: a text field's, and more where a bar may come over
+/// it.
+const LEFT: f64 = 11.0;
+const TOP: f64 = 6.0;
+const BAR: f64 = 14.0;
+/// `ControlCornerRadius`, as its face has.
+const CORNER: f32 = 4.0;
+
+/// A row is drawn from a multiple of this many columns on, so that its text is not
+/// another one for each column that is scrolled sideways.
+const PART: f32 = 64.0;
+
+/// The places of the `ScrollViewer` are no more exact than this, in points.
+const NEAR: f64 = 1.0;
+
+pub struct LogView {
+    panel: Panel,
+    look: Rc<Look>,
+    scroll: ScrollViewer,
+    /// What is scrolled.
+    empty: Canvas,
+    blocks: Blocks,
+    ring: Strokes,
+    /// Cuts the rows that are in view in part.
+    cut: RectangleGeometry,
+    font: RefCell<Option<Rc<Font>>>,
+    font_size: Cell<f64>,
+    lines: RefCell<Lines>,
+    wrap: Cell<bool>,
+    size: Cell<(f64, f64)>,
+    /// The size of what is scrolled.
+    whole: Cell<(f64, f64)>,
+    /// Where the `ScrollViewer` was when it was last looked at.
+    at: Cell<f64>,
+    /// Where it was sent, and did not go at once.
+    sent: Cell<Option<f64>>,
+    /// The end of its way, as it was when the user began to scroll.
+    end: Cell<f64>,
+    /// The user is scrolling.
+    is_moving: Cell<bool>,
+    /// We change the view now: what XAML says of it is nothing the user did.
+    is_busy: Cell<bool>,
+}
+
+struct Look {
+    usable: Usable,
+    is_enabled: Cell<bool>,
+}
+
+/// It tells nothing.
+pub fn make(tell: Tell) -> Result<Made<LogView>> {
+    let look = Rc::new(Look {
+        usable: tell.usable(),
+        is_enabled: Cell::new(true),
+    });
+    let panel = panel::make(look.clone())?;
+    let scroll = tell.control::<ScrollViewer>()?;
+    let empty = Canvas::new()?;
+    let blocks = Blocks::new()?;
+    let cut = RectangleGeometry::new()?;
+    let clear: Brush = SolidColorBrush::CreateInstanceWithColor(CLEAR)?.cast()?;
+    empty.cast::<IPanel>()?.SetBackground(&clear)?;
+    let place = empty.cast::<IFrameworkElement>()?;
+    place.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+    place.SetVerticalAlignment(VerticalAlignment::Top)?;
+    // The panel has the focus and the name; this is a part of it.
+    let ui = scroll.cast::<IUIElement>()?;
+    ui.SetIsTabStop(false)?;
+    let object = scroll.cast::<DependencyObject>()?;
+    AutomationProperties::SetAccessibilityView(&object, AccessibilityView::Raw)?;
+    scroll
+        .cast::<IScrollViewer>()?
+        .SetVerticalScrollBarVisibility(ScrollBarVisibility::Auto)?;
+    scroll.cast::<IContentControl>()?.SetContent(&empty)?;
+    blocks.canvas.cast::<IUIElement>()?.SetClip(&cut)?;
+    let parts = panel.cast::<IPanel>()?.Children()?;
+    parts.Append(&XamlReader::Load(FACE)?.cast::<UIElement>()?)?;
+    parts.Append(&blocks.canvas.cast::<UIElement>()?)?;
+    parts.Append(&scroll.cast::<UIElement>()?)?;
+    let kind = Rc::new(LogView {
+        panel,
+        look,
+        scroll,
+        empty,
+        blocks,
+        ring: Strokes::default(),
+        cut,
+        font: RefCell::default(),
+        font_size: Cell::new(BODY.into()),
+        lines: RefCell::default(),
+        wrap: Cell::new(true),
+        size: Cell::default(),
+        whole: Cell::default(),
+        at: Cell::default(),
+        sent: Cell::default(),
+        end: Cell::default(),
+        is_moving: Cell::default(),
+        is_busy: Cell::default(),
+    });
+    kind.show_bars()?;
+    let ui = kind.panel.cast::<IUIElement>()?;
+    ui.SetIsTabStop(true)?;
+    let events = kind.listen()?;
+    Ok(Made { events, kind })
+}
+
+impl Control for LogView {
+    fn element(&self) -> Result<UIElement> {
+        self.panel.cast()
+    }
+
+    fn set(&self, prop: Prop) -> Result<Option<Prop>> {
+        match prop {
+            Prop::Text(text) => self.lines.borrow_mut().replace(&text),
+            Prop::MaxLines(max) => self.lines.borrow_mut().set_max(max),
+            Prop::FollowTail(on) => self.lines.borrow_mut().set_follow_tail(on),
+            Prop::Wrap(wrap) => {
+                self.wrap.set(wrap);
+                self.show_bars()?;
+            }
+            Prop::FontSize(size) => {
+                self.font_size.set(size.into());
+                self.font.take();
+            }
+            Prop::Enabled(on) => {
+                self.look.is_enabled.set(on);
+                self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
+                self.scroll.cast::<IControl>()?.SetIsEnabled(on)?;
+                // As XAML's own text is when nothing can be done with it.
+                let canvas = self.blocks.canvas.cast::<IUIElement>()?;
+                canvas.SetOpacity(if on { 1.0 } else { 0.4 })?;
+            }
+            // It has no other.
+            Prop::FontFamily(Family::Mono | Family::System) => {}
+            other => return Ok(Some(other)),
+        }
+        Ok(None)
+    }
+
+    fn append(&self, text: &str) {
+        self.lines.borrow_mut().append(text);
+    }
+
+    fn framed(&self) -> Result<()> {
+        let element = self.panel.cast::<IFrameworkElement>()?;
+        self.size.set((element.Width()?, element.Height()?));
+        Ok(())
+    }
+
+    fn settle(&self) -> Result<()> {
+        self.hear()?;
+        self.show()
+    }
+
+    fn ring(&self, ring: Option<Ring>) -> Result<()> {
+        // The core knows no corners of its.
+        let ring = ring.map(|ring| Ring {
+            radii: CornerRadii::all(CORNER),
+            ..ring
+        });
+        self.ring.show(&self.panel, ring)
+    }
+
+    fn read(&self) -> Result<Read> {
+        Ok(Read {
+            text: Some(self.lines.borrow().text()),
+            ..Read::default()
+        })
+    }
+}
+
+impl LogView {
+    fn listen(self: &Rc<Self>) -> Result<Vec<windows_core::EventRevoker>> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let me = Rc::downgrade(self);
+        let scrolled =
+            scroll.ViewChanged(handler!(move |args: ScrollViewerViewChangedEventArgs| {
+                let moving = args.IsIntermediate().unwrap_or(false);
+                if let Some(me) = me.upgrade() {
+                    me.is_moving.set(moving);
+                }
+                on(&me, |me| {
+                    me.hear()?;
+                    me.show()
+                });
+            }))?;
+        // Before it is there and has a size, nobody can scroll it.
+        let me = Rc::downgrade(self);
+        let frame = self.scroll.cast::<IFrameworkElement>()?;
+        let sized = frame.SizeChanged(handler!(move || on(&me, Self::show)))?;
+        let ui = self.panel.cast::<IUIElement>()?;
+        let me = Rc::downgrade(self);
+        let keys = ui.KeyDown(handler!(move |args: KeyRoutedEventArgs| {
+            on(&me, |me| match me.key(args.Key()?)? {
+                true => args.SetHandled(true),
+                false => Ok(()),
+            });
+        }))?;
+        let panel = self.panel.clone();
+        let pressed = (self.empty.cast::<IUIElement>()?).PointerPressed(handler!(move || {
+            // Refused, the focus stays where it is.
+            let _ = (panel.cast::<IUIElement>()).and_then(|ui| ui.Focus(FocusState::Pointer));
+        }))?;
+        Ok(vec![scrolled, sized, keys, pressed])
+    }
+
+    /// The bar for the end of long lines, if they are not wrapped.
+    fn show_bars(&self) -> Result<()> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let (bar, mode) = match self.wrap.get() {
+            true => (ScrollBarVisibility::Disabled, ScrollMode::Disabled),
+            false => (ScrollBarVisibility::Auto, ScrollMode::Auto),
+        };
+        scroll.SetHorizontalScrollBarVisibility(bar)?;
+        scroll.SetHorizontalScrollMode(mode)
+    }
+
+    fn font(&self) -> Result<Rc<Font>> {
+        if let Some(font) = &*self.font.borrow() {
+            return Ok(font.clone());
+        }
+        let font = Rc::new(Font::new(self.font_size.get())?);
+        self.blocks.dress(&font)?;
+        self.lines.borrow_mut().forget_widths();
+        *self.font.borrow_mut() = Some(font.clone());
+        Ok(font)
+    }
+
+    /// What the user has scrolled since the last look.
+    fn hear(&self) -> Result<()> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let (now, was) = (scroll.VerticalOffset()?, self.at.get());
+        if self.sent.get().is_some_and(|to| (to - now).abs() <= NEAR) {
+            self.sent.set(None);
+            self.at.set(now);
+            return Ok(());
+        }
+        if (now - was).abs() < 0.1 {
+            return Ok(());
+        }
+        self.at.set(now);
+        let end = scroll.ScrollableHeight()?;
+        // Lines that came while they were on the way down do not keep them from the
+        // end, as long as it is near.
+        let was_end = self.end.get() - NEAR;
+        let at_end =
+            now >= end - NEAR || (now >= was_end && end - now <= scroll.ViewportHeight()?);
+        if !self.is_moving.get() {
+            self.end.set(end);
+        }
+        let font = self.font()?;
+        let mut lines = self.lines.borrow_mut();
+        // Its ends are those of the text, also if it is not where the text is.
+        if now <= NEAR && now < was {
+            lines.scroll_to(0.0);
+        } else if at_end && now > was {
+            lines.scroll_to(f64::MAX);
+        } else {
+            lines.scroll_by((now - was) / font.height, |cluster| {
+                columns_of(&font, cluster)
+            });
+        }
+        Ok(())
+    }
+
+    /// Show the lines as they are, in the size that the view has.
+    fn show(&self) -> Result<()> {
+        let (width, height) = self.size.get();
+        if !(width > 0.0 && height > 0.0) {
+            return Ok(());
+        }
+        let font = self.font()?;
+        let (wrap, room) = (self.wrap.get(), (width - LEFT - BAR).max(font.width));
+        let (whole, top, under) = {
+            let mut lines = self.lines.borrow_mut();
+            let columns = wrap.then_some((room / font.width) as u32);
+            let mut under = TOP;
+            let mut wide = 0.0;
+            // With a bar at the bottom there is less room, in which there may be
+            // other lines.
+            for _ in 0..2 {
+                let page = (height - TOP - under).max(0.0) / font.height;
+                lines.resize(columns, page);
+                lines.settle(|cluster| columns_of(&font, cluster));
+                if !wrap {
+                    wide = f64::from(lines.columns()) * font.width;
+                }
+                if wide <= room {
+                    break;
+                }
+                under = BAR;
+            }
+            let high = lines.rows() as f64 * font.height + TOP + under;
+            let whole = ((wide + LEFT + BAR).max(width), high.max(height));
+            // The user has it in hand: what is heard next is how far they go from
+            // here, and the last of it brings the two together.
+            let stays = self.is_moving.get() && !lines.follows();
+            let top = (!stays).then(|| lines.top() * font.height);
+            (whole, top, under)
+        };
+        self.scroll_to(whole, top)?;
+        self.cut.cast::<IRectangleGeometry>()?.SetRect(Rect {
+            x: 1.0,
+            y: TOP as f32,
+            width: (width - 2.0).max(0.0) as f32,
+            height: (height - TOP - under).max(0.0) as f32,
+        })?;
+        self.draw(&font, width)
+    }
+
+    /// Put the `ScrollViewer` where the text is.
+    fn scroll_to(&self, whole: (f64, f64), top: Option<f64>) -> Result<()> {
+        let resized = self.whole.replace(whole) != whole;
+        if !resized && top.is_none_or(|top| (top - self.at.get()).abs() <= NEAR) {
+            return Ok(());
+        }
+        if self.is_busy.replace(true) {
+            return Ok(());
+        }
+        let done = self.scroll_now(whole, top, resized);
+        self.is_busy.set(false);
+        done
+    }
+
+    fn scroll_now(&self, whole: (f64, f64), top: Option<f64>, resized: bool) -> Result<()> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let ui = self.scroll.cast::<IUIElement>()?;
+        if resized {
+            let empty = self.empty.cast::<IFrameworkElement>()?;
+            empty.SetWidth(whole.0)?;
+            empty.SetHeight(whole.1)?;
+            ui.UpdateLayout()?;
+        }
+        let now = scroll.VerticalOffset()?;
+        if let Some(top) = top.filter(|top| (now - top).abs() > NEAR) {
+            scroll.ChangeViewWithOptionalAnimation(None, Some(top), None, true)?;
+            ui.UpdateLayout()?;
+        }
+        let now = scroll.VerticalOffset()?;
+        self.at.set(now);
+        if !self.is_moving.get() {
+            self.end.set(scroll.ScrollableHeight()?);
+        }
+        self.sent.set(top.filter(|top| (now - top).abs() > NEAR));
+        Ok(())
+    }
+
+    fn draw(&self, font: &Font, width: f64) -> Result<()> {
+        let left = match self.wrap.get() {
+            true => 0.0,
+            false => self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?,
+        };
+        let from = (((left - LEFT) / font.width) as f32 / PART)
+            .floor()
+            .max(0.0)
+            * PART;
+        let to = from + ((width / font.width) as f32 / PART).ceil() * PART + PART;
+        let pieces = {
+            let lines = self.lines.borrow();
+            let (top, (first, rows)) = (lines.top(), lines.view());
+            let mut pieces = Vec::new();
+            for (n, row) in rows.iter().enumerate() {
+                let y = TOP + ((first + n as u64) as f64 - top) * font.height;
+                for (i, (column, text)) in lines.drawn(row, from..to).into_iter().enumerate() {
+                    pieces.push(Piece {
+                        key: (row.line, row.bytes.start, i),
+                        at: (LEFT - left + f64::from(column) * font.width, y),
+                        text,
+                    });
+                }
+            }
+            pieces
+        };
+        self.blocks.show(font, pieces)
+    }
+
+    /// Whether the key is one of its own.
+    fn key(&self, key: VirtualKey) -> Result<bool> {
+        // SAFETY: a plain query of this thread's keyboard.
+        let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+        if down(VK_MENU.0) || down(VK_SHIFT.0) {
+            return Ok(false);
+        }
+        let control = down(VK_CONTROL.0);
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let font = self.font()?;
+        // One that was whole stays in view.
+        let page = (self.lines.borrow().page() - 1.0).floor().max(1.0);
+        let rows = match key {
+            VirtualKey::Up if !control => -1.0,
+            VirtualKey::Down if !control => 1.0,
+            VirtualKey::PageUp if !control => -page,
+            VirtualKey::PageDown if !control => page,
+            VirtualKey::Home => f64::NEG_INFINITY,
+            VirtualKey::End => f64::INFINITY,
+            VirtualKey::Left | VirtualKey::Right if !control && !self.wrap.get() => {
+                let by = font.width * if key == VirtualKey::Left { -8.0 } else { 8.0 };
+                let to = scroll.HorizontalOffset()? + by;
+                let to = to.clamp(0.0, scroll.ScrollableWidth()?);
+                scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
+                // Else the next key goes on from where this one did.
+                self.scroll.cast::<IUIElement>()?.UpdateLayout()?;
+                self.show()?;
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        // Nothing to scroll: it may be in a view that has.
+        if scroll.ScrollableHeight()? <= 0.0 {
+            return Ok(false);
+        }
+        self.hear()?;
+        // A key ends what the wheel began.
+        self.is_moving.set(false);
+        {
+            let mut lines = self.lines.borrow_mut();
+            match rows.is_finite() {
+                true => lines.scroll_by(rows, |cluster| columns_of(&font, cluster)),
+                false => lines.scroll_to(rows),
+            }
+        }
+        self.show()?;
+        Ok(true)
+    }
+}
+
+/// For the lines, which ask with themselves borrowed: the ruler tells nobody.
+/// Refused, a character has one column.
+fn columns_of(font: &Font, cluster: &str) -> f32 {
+    font.columns(cluster).unwrap_or(1.0)
+}
+
+/// Do `act` for a handler, unless the view is being changed just now. Refused, the
+/// next change shows it.
+fn on(me: &Weak<LogView>, act: impl FnOnce(&LogView) -> Result<()>) {
+    if let Some(me) = me.upgrade().filter(|me| !me.is_busy.get()) {
+        let _ = act(&me);
+    }
+}
+
+impl Parts for Look {
+    fn arrange(&self, panel: &UIElementCollection, size: Size) -> Result<()> {
+        for part in &**panel {
+            part.cast::<IUIElement>()?.Arrange(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: size.width,
+                height: size.height,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn role(&self) -> AccessibilityRole {
+        AccessibilityRole::Log
+    }
+
+    fn is_exposed(&self, _name: &str) -> bool {
+        true
+    }
+
+    fn is_pressable(&self) -> bool {
+        false
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.is_enabled.get() && (self.usable)()
+    }
+
+    fn press(&self) {}
+}

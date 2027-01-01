@@ -547,3 +547,32 @@ the tests' own.
   own pauses; one letter at the start in about 0.45 s. All with the test's reading of
   the whole text by UI Automation in it, so the field alone takes less. There is no
   limit.
+
+## 10. `LogView`
+
+Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
+take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
+text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
+`log-wide` and `log-million`, and by `kinds_probe log-change` and `log`, which
+measures.
+
+- **Why not a text control.** A log has many lines, and one line in and one out should
+  take less than 5 ms of the UI thread with 10,000 of them. That is another task than a
+  text control's, which has all its text laid out. Ours takes about 1.5 ms on GitHub's
+  runners, wrapped or not, and 1 to 2 ms with 100,000 lines. The probe fails at 5 ms.
+- **The rows** are `TextBlock`s in a `Canvas` that does not scroll. Each is placed from
+  the top of the view, and one that shows the same row as before only moves.
+- **The `ScrollViewer`** lies over them and scrolls nothing but an empty `Canvas` of the
+  text's size. It gives the wheel, touch and the bars. The place of the text is the
+  model's: what the user scrolls is taken as a distance, and the `ScrollViewer` is put to
+  the model's place after each change, but not while the user scrolls.
+- **The end** counts as reached also if lines came while the user was on the way down.
+- **Heights** are counted in columns. Only a character outside ASCII is measured, once,
+  when its line comes into view. As long as one width in a line is a guess, all its rows
+  are counted with guesses.
+- **A change shows at the end of its batch** (`Control::settle`), however many lines and
+  settings came in it.
+- **The focus ring** is the one of a `Surface` (`content/ring.rs`): it comes with a key
+  and goes with a press.
+- **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the
+  same height, in whole points, also with characters of another font in it.
