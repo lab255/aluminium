@@ -413,6 +413,8 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   the queue before what the user does next, in this field or another one.
   `TextChanged` comes in a later turn and is not used. Where XAML makes one
   change of several keys, the app hears of one edit.
+- **What XAML makes of a write is no edit**: a field with one line cuts a text that
+  has more, and the app keeps its own.
 - **A write that crosses an edit is not applied**: one that comes while edits
   wait in the queue, while an input method composes, or while the field has half
   a character (an emoji is two units, and may come in two key presses). The last
@@ -503,10 +505,45 @@ Parts that such a program finds in our kinds, by the raw view of the tree:
 | `Select` | the rows of its list | our peer; it also asks whether the list is enabled. A row stands for its text: after the app changed the list it refuses, or chooses that text wherever it is now, and never another |
 | `RadioGroup` | the rows | our peer. A row stands for its place, and says its new name if the app changes it; one that the app took away refuses |
 | `TextInput`, `NumberInput` | the button that clears it, while the user types | our peer |
+| `TextArea` | its scrolling | WinUI's, by what is measured: the peer that stands for the control is asked for its tree, and not for this |
 | `NumberInput` | the text part, the arrows | our peer |
 | `Scroll` | the scroll bar's buttons | WinUI's |
 | `Slider`, `Switch` | none: the thumb has no action | |
 
-The scroll bar's buttons, and the wish to bring something into view, which every
+The scroll bar's buttons, the scrolling of a `TextArea`, and the wish to bring something into view, which every
 text has, scroll also behind a dialog. The app hears nothing of that, and nothing but
 the place changes.
+
+## 9. `TextArea`
+
+The same kind as `TextInput` (`kinds/text_input.rs`), with what section 5 says of
+edits, writes and compositions. Tested by `content_probe area-text`, `area-keys`,
+`area-tab`, `area-writes`, `area-dialog`, `area-kept`, `area-scroll` and
+`area-looks`, on GitHub's runners with Windows App SDK 2.7.2; an input method there is one of
+the tests' own.
+
+- **Ends of lines** (`kinds/lines.rs`). The app has `\n`, the field `\r`. CRLF, a
+  lone `\r` and U+2029, written, pasted or set by another program, are one `\n` for
+  the app. U+2028 is U+000B in the field and U+2028 again for the app, and so is a
+  U+000B of the app's own. XAML makes its own of
+  what it is given; only what comes back is changed. Each is one unit on either side, so a caret counts the
+  same in both, also after an emoji, which is two.
+- **What is typed over a selection that ends with a line's end keeps that end**,
+  in the field and for a draft. So a cancelled draft may leave the text with that end
+  or without it, and both count as the cancellation.
+- **Return** is the field's, alone or with Shift. With Control a shortcut has it
+  first; with none, Control, Control+Shift and Alt type a line too.
+- **Tab** goes by `TextTabKey::press`: before XAML has the key, and where it leaves
+  the field after the shortcuts, by our own step of the focus. A tab that is typed
+  can be undone. With a composition open the key is XAML's: if the input method
+  leaves it, the draft ends, is told, and the focus moves on.
+- **The bar** comes over the text (`Auto` and `Overlay`); `Classic` is `Auto`. A change
+  after the field is made is followed and shows the same bar.
+- **The wheel** scrolls the field, and once that is at its end the view around it.
+- **A write of another text** keeps the caret in its place as far as the text goes,
+  and the view goes back to the caret.
+- **200,000 characters**, one reading each on a runner: written and settled in about
+  1.0 s; ten letters typed at the end in about 0.9 s, 0.15 s of which are the test's
+  own pauses; one letter at the start in about 0.45 s. All with the test's reading of
+  the whole text by UI Automation in it, so the field alone takes less. There is no
+  limit.

@@ -38,8 +38,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
 };
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
-    WidgetKind, WindowId,
+    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, TextTabPress,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
@@ -255,6 +255,24 @@ impl WinUiContent {
         Ok(())
     }
 
+    /// What Tab, which is pressed now, does in the text area with the focus.
+    /// `None`: there is none, or its input method has the key.
+    fn text_tab(&self, window: WindowId) -> Option<TextTabPress> {
+        let Inside::Widget(id) = self.focus_in(window) else {
+            return None;
+        };
+        let control = self.widget(id)?.control.clone();
+        let press = control.tab(Key::Tab, windows::tab_modifiers())?;
+        (!control.is_composing()).then_some(press)
+    }
+
+    /// The focus on, or `back`, from the control of `window` that has it.
+    fn step(&self, window: WindowId, back: bool) {
+        if let Some(window) = self.window(window) {
+            self.report(window.step(back));
+        }
+    }
+
     fn is_label(&self, id: WidgetId) -> bool {
         self.widget(id).is_some_and(|w| w.kind == WidgetKind::Label)
     }
@@ -303,6 +321,9 @@ impl Content for WinUiContent {
         c.font_weights = true;
         c.slider_step = true;
         c.overlay_scroll_bars = true;
+        // One that changes shows what it would have been made with. `Classic`
+        // is `Auto`, there as in a scroll view.
+        c.text_area_scroll_bars_after_creation = true;
         c.ime_composition = true;
         c.surface_pointer = true;
         c.key_events = true;
@@ -558,6 +579,19 @@ impl Content for WinUiContent {
                 if widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
+                match widget.control.tab(key, modifiers) {
+                    Some(TextTabPress::Types) => {
+                        self.report(widget.control.type_tab());
+                        return Offered::Used;
+                    }
+                    Some(TextTabPress::Nothing) => return Offered::Used,
+                    Some(TextTabPress::LeavesFirst { forward }) => {
+                        self.step(window, !forward);
+                        return Offered::Used;
+                    }
+                    // In `walk`, if nothing takes it.
+                    Some(TextTabPress::Leaves { .. }) | None => {}
+                }
                 match focused_key(widget.kind, key, modifiers) {
                     FocusedKey::Consumed => Offered::Pass { walk: true },
                     FocusedKey::ThenContinue => Offered::NotTaken(Deliver::Before),
@@ -644,6 +678,12 @@ impl Content for WinUiContent {
         if tab && unsafe { GetFocus() } == window.hwnd {
             window.enter(windows::is_shift_down());
             return true;
+        }
+        if tab {
+            if let Some(TextTabPress::Leaves { forward }) = self.text_tab(id) {
+                self.step(id, !forward);
+                return true;
+            }
         }
         pre_translate(msg)
     }

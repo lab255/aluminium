@@ -227,7 +227,7 @@ Microsoft.UI.Xaml.Input.FocusNavigationDirection
 Microsoft.UI.Xaml.Input.FindNextElementOptions::{CreateInstance,SearchRoot}
 Microsoft.UI.Xaml.Controls.TextBlock::{MaxLines,IsTextSelectionEnabled,LineStackingStrategy}
 Microsoft.UI.Xaml.LineStackingStrategy
-Microsoft.UI.Xaml.Controls.ScrollViewer::{CreateInstance,HorizontalOffset,ScrollableHeight,ScrollableWidth,ViewportHeight,ViewportWidth,ExtentHeight,ChangeViewWithOptionalAnimation,ViewChanged,HorizontalScrollBarVisibility,VerticalScrollBarVisibility,HorizontalScrollMode,VerticalScrollMode}
+Microsoft.UI.Xaml.Controls.ScrollViewer::{CreateInstance,HorizontalOffset,ScrollableHeight,ScrollableWidth,ViewportHeight,ViewportWidth,ExtentHeight,ChangeViewWithOptionalAnimation,ViewChanged,HorizontalScrollBarVisibility,VerticalScrollBarVisibility,HorizontalScrollMode,VerticalScrollMode,SetVerticalScrollBarVisibility}
 Microsoft.UI.Xaml.Controls.ScrollBarVisibility
 Microsoft.UI.Xaml.Controls.ScrollMode
 Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs::{IsIntermediate}

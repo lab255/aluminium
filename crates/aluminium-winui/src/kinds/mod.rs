@@ -12,6 +12,7 @@
 //! XAML: what a kind remembers is in `Cell`s.
 
 pub mod file_uri;
+mod lines;
 mod middle;
 mod outline;
 
@@ -66,7 +67,9 @@ mod windows_only {
     use std::ops::Deref;
     use std::rc::Rc;
 
-    use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId, WidgetKind};
+    use aluminium_core::protocol::{
+        Event, Key, Modifiers, Prop, TextEdit, TextTabPress, WidgetId, WidgetKind,
+    };
     use aluminium_windows::line::Edit;
     use windows::Win32::Foundation::HWND;
     use windows_core::EventRevoker;
@@ -385,6 +388,15 @@ mod windows_only {
         fn edit(&self, _command: Edit) -> Result<()> {
             Ok(())
         }
+        /// What Tab does in it. `None`: as in every other control, or it is no
+        /// press of Tab.
+        fn tab(&self, _key: Key, _modifiers: Modifiers) -> Option<TextTabPress> {
+            None
+        }
+        /// Type a tab, as [`tab`](Control::tab) said.
+        fn type_tab(&self) -> Result<()> {
+            Ok(())
+        }
         fn as_scroll(&self) -> Option<&scroll::Scroll> {
             None
         }
@@ -448,6 +460,7 @@ mod windows_only {
             WidgetKind::Slider => slider::make(id, tell)?.into(),
             WidgetKind::Select => select::make(id, tell)?.into(),
             WidgetKind::TextInput => text_input::make(id, tell)?.into(),
+            WidgetKind::TextArea => text_input::make_area(id, tell)?.into(),
             WidgetKind::SecureInput => secure_input::make(id, tell)?.into(),
             WidgetKind::NumberInput => number_input::make(id, tell)?.into(),
             WidgetKind::ProgressBar => progress_bar::make()?.into(),

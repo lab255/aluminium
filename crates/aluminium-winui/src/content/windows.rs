@@ -4,11 +4,11 @@
 use std::cell::Cell;
 use std::rc::Weak;
 
-use aluminium_core::protocol::{WidgetId, WindowId};
+use aluminium_core::protocol::{Modifiers, WidgetId, WindowId};
 use aluminium_windows::line::{Place, Shell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, IsWindowEnabled, VK_SHIFT,
+    GetFocus, GetKeyState, IsWindowEnabled, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
 use windows_core::{EventRevoker, Interface};
@@ -294,6 +294,18 @@ pub(crate) fn is_or_has(window: HWND, hwnd: HWND) -> bool {
 pub(super) fn is_shift_down() -> bool {
     // SAFETY: a plain query.
     unsafe { GetKeyState(i32::from(VK_SHIFT.0)) < 0 }
+}
+
+/// What of the keyboard counts for Tab, now.
+pub(super) fn tab_modifiers() -> Modifiers {
+    // SAFETY: a plain query.
+    let control = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) < 0 };
+    let held = [
+        (control, Modifiers::CONTROL),
+        (is_shift_down(), Modifiers::SHIFT),
+    ];
+    let held = held.into_iter().filter(|(down, _)| *down);
+    held.fold(Modifiers::NONE, |all, (_, one)| all | one)
 }
 
 /// The window that `hwnd` belongs to, if it is a popup of XAML's.

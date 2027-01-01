@@ -326,7 +326,10 @@ pub(super) fn used(event: &Event) -> Option<WidgetId> {
 fn takes_text(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput
+        WidgetKind::TextInput
+            | WidgetKind::TextArea
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
     )
 }
 
