@@ -263,6 +263,8 @@ mod probe {
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "going-buttons" => going_cases::of_buttons(),
+            "going-drawn" => going_cases::of_drawn(),
+            "going-web" => going_cases::of_web(),
             "going-page" => going_cases::of_page(),
             "going-hidden" => going_cases::of_hidden(),
             "going-scrolled" => going_cases::of_scrolled(),

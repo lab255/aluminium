@@ -170,3 +170,46 @@ pub fn of_scrolled() {
         Scroll::new(inside).height(440.0).into()
     });
 }
+
+fn drawn() -> View {
+    let log = aluminium::prelude::LogHandle::new();
+    log.append("a line");
+    let grid = aluminium::prelude::CellGridHandle::new();
+    Column::new()
+        .child(
+            Surface::new()
+                .a11y_role(AccessibilityRole::ListItem)
+                .on_click(|| ())
+                .child(Text::new("A row")),
+        )
+        .child(
+            Surface::new()
+                .width(60.0)
+                .height(20.0)
+                .a11y_label("a shape")
+                .child(aluminium_core::Shape::new(
+                    aluminium_core::PathBuilder::ellipse(10.0, 10.0),
+                )),
+        )
+        .child(LogView::new(&log).height(60.0))
+        .child(
+            aluminium::prelude::CellGrid::new(&grid)
+                .label("console")
+                .height(80.0),
+        )
+        .into()
+}
+
+fn pages() -> View {
+    WebView::new("data:text/html,<button>one</button>")
+        .height(100.0)
+        .into()
+}
+
+pub fn of_drawn() {
+    going(|step| comes(step, drawn));
+}
+
+pub fn of_web() {
+    going(|step| comes(step, pages));
+}

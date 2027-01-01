@@ -426,6 +426,18 @@ thread_local! {
 /// [`refused_parents`].
 pub(crate) fn settle_parents() {
     for (own, inside) in SAID.take() {
+        if std::env::var("HOLD").is_ok_and(|h| h == "mutant") {
+            let null: *mut std::ffi::c_void = std::ptr::null_mut();
+            let _ = null;
+            if let Some(first) = inside
+                .first()
+                .and_then(|p| p.cast::<IAutomationPeer>().ok())
+            {
+                if first.SetParent(None::<&AutomationPeer>).is_err() {
+                    REFUSED.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
         for peer in inside {
             let peer = peer.cast::<IAutomationPeer>();
             if let Err(why) = peer.and_then(|peer| peer.SetParent(&own)) {
