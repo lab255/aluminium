@@ -159,6 +159,8 @@ struct WinUiContent {
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
+    /// That key was Tab, and whether it was back.
+    tab: Cell<Option<bool>>,
     menu_keys: MenuKeys,
     /// The window of a surface whose key was told, until the app's answer to it
     /// is looked at.
@@ -258,6 +260,7 @@ impl WinUiContent {
             by_key: Cell::new(false),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
+            tab: Cell::default(),
             asked: Cell::new(None),
             shell,
             measurer,
@@ -651,6 +654,8 @@ impl Content for WinUiContent {
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
             self.by_own_key.set(false);
+            let is_tab = msg.wParam.0 == usize::from(VK_TAB.0);
+            self.tab.set(is_tab.then(windows::is_shift_down));
         } else if matches!(
             msg.message,
             WM_POINTERDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN

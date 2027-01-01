@@ -69,8 +69,17 @@ impl Table {
                 let _ = self.take_focus();
             }
             PointerPhase::Move if event.button.is_none() => self.hover(Some(at)),
-            PointerPhase::Up if is_primary => self.release(at),
-            PointerPhase::Cancel if self.press.take().is_some() => self.changed(),
+            PointerPhase::Move if is_primary => self.head_drag(at.0),
+            PointerPhase::Up if is_primary => {
+                self.head_release(at);
+                self.release(at);
+            }
+            PointerPhase::Cancel => {
+                let had = (self.press.take().is_some(), self.grab.take().is_some());
+                if had != (false, false) {
+                    self.changed();
+                }
+            }
             _ => {}
         }
     }
@@ -87,6 +96,8 @@ impl Table {
         // On the row that they see.
         let _ = self.hear();
         self.click.set(None);
+        self.on_head.set(None);
+        self.head_press(at, count);
         let row = self.row_at(at);
         let count = self.state.borrow_mut().click_of(row, count);
         self.press.set(row.map(|_| Press { modifiers, count }));
@@ -121,6 +132,10 @@ impl Table {
         }
         self.take_focus()?;
         let at = (f64::from(at.0), f64::from(at.1));
+        // There a finger presses as the mouse does.
+        if self.is_in_head(at) {
+            return Ok(());
+        }
         self.press(at, held_down(), count);
         self.release(at);
         Ok(())
@@ -129,6 +144,7 @@ impl Table {
     /// The pointer is at `at`, or not over the table.
     fn hover(&self, at: Option<(f64, f64)>) {
         self.over.set(at);
+        self.head_hover(at);
         let row = at.and_then(|at| self.row_at(at));
         if self.state.borrow().hovered != row {
             self.changed();
@@ -155,6 +171,9 @@ impl Table {
     /// A key while the table has the focus. Whether it is the table's.
     pub(crate) fn key(&self, key: Key, modifiers: Modifiers) -> Result<bool> {
         let _ = self.hear();
+        if let Some(used) = self.head_key(key, modifiers)? {
+            return Ok(used);
+        }
         let now = self.born.elapsed().as_millis() as u64;
         let outcome = {
             let mut state = self.state.borrow_mut();
@@ -169,6 +188,7 @@ impl Table {
                 (self.tell)(event);
             }
             KeyOutcome::ScrollSideways(by) => {
+                self.scroll.stop();
                 let mut state = self.state.borrow_mut();
                 let to = state.sideways() + by;
                 if state.scroll_sideways_to(to) {
@@ -223,10 +243,14 @@ impl Table {
         }
     }
 
-    /// Who has the keyboard, after each turn.
-    pub(crate) fn has_focus(&self, has: bool) {
+    /// Who has the keyboard, after each turn. `tab`: Tab was the last thing the user
+    /// did, and whether that was back.
+    pub(crate) fn has_focus(&self, has: bool, tab: Option<bool>) {
         if self.is_focused.replace(has) != has {
             self.is_stale.set(true);
+            if let Some(back) = tab.filter(|_| has) {
+                self.enter(back);
+            }
         }
     }
 }

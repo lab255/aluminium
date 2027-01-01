@@ -119,7 +119,10 @@ pub(super) fn telling(
         | Event::RowsActivated { id, .. }
         | Event::RowSelectIntent { id, .. }
         | Event::TableTypeSelect { id, .. }
-        | Event::RowMenuRequested { id, .. } => *id,
+        | Event::RowMenuRequested { id, .. }
+        | Event::SortRequested { id, .. }
+        | Event::ColumnResized { id, .. }
+        | Event::ColumnMoved { id, .. } => *id,
         _ => return Some(event),
     };
     let widget = content.widget(id)?;
@@ -152,10 +155,11 @@ pub(super) fn tapped(
 /// Each is told whether it has the keyboard.
 fn focus(content: &WinUiContent) {
     let ids = content.tables.ids.borrow().clone();
+    let tab = content.tab.get().filter(|_| content.by_key.get());
     for widget in ids.into_iter().filter_map(|id| content.widget(id)) {
         if let Some(table) = widget.control.as_table() {
             let now = content.focus_in(widget.window);
-            table.has_focus(matches!(now, Inside::Widget(id) if id == widget.id));
+            table.has_focus(matches!(now, Inside::Widget(id) if id == widget.id), tab);
         }
     }
 }

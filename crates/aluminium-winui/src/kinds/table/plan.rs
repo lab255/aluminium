@@ -11,6 +11,7 @@ use aluminium_core::rows::TableState;
 use aluminium_core::theme::{FocusRingBands, TextRole, ThemeSnapshot, TypeStyle};
 use aluminium_windows::table_rules::{ring_row, Measures, RowState, SORT_MARK};
 
+use super::columns::Head;
 use crate::kinds::middle;
 
 /// How far in from the edge a scroll bar of WinUI's comes, at its widest.
@@ -388,9 +389,14 @@ pub fn menu_at(
     (Some(lead), (4.0, header + middle.clamp(0.0, height)))
 }
 
-/// Where the focus ring is, in the table, and its corners. `around`: of a ring round
-/// all of it.
-pub fn ring(table: &TableState, dress: &Dress, around: CornerRadii) -> (Rect, CornerRadii) {
+/// Where the focus ring is, in the table, and its corners. `title`: the keyboard is in
+/// the header, at this column. `around`: of a ring round all of it.
+pub fn ring(
+    table: &TableState,
+    dress: &Dress,
+    title: Option<usize>,
+    around: CornerRadii,
+) -> (Rect, CornerRadii) {
     let header = f64::from(dress.sizes.header);
     let (width, height) = table.viewport();
     let whole = Rect {
@@ -403,6 +409,30 @@ pub fn ring(table: &TableState, dress: &Dress, around: CornerRadii) -> (Rect, Co
     let Some(model) = table.model.as_ref() else {
         return (whole, around);
     };
+    let frame = |x: f64, y: f64, right: f64, bottom: f64| Rect {
+        x: x as f32,
+        y: y as f32,
+        width: (right - x).max(0.0) as f32,
+        height: (bottom - y).max(0.0) as f32,
+    };
+    if let Some(title) = title {
+        let left: f64 = (0..title).map(|i| f64::from(table.width_of(i))).sum();
+        let left = left - table.sideways();
+        let right = dress.snap(left + f64::from(table.width_of(title)));
+        let (left, right) = (dress.snap(left).max(0.0), right.min(width));
+        // Rounder in a corner of the table.
+        let corner = match look {
+            Look::App(look) => look.corner_radius.max(CORNER),
+            Look::Own { .. } => CORNER,
+        };
+        let at = |touches: bool| if touches { corner } else { CORNER };
+        let radii = CornerRadii {
+            top_left: at(left <= 0.0),
+            top_right: at(right >= width),
+            ..CornerRadii::all(CORNER)
+        };
+        return (frame(left, 0.0, right, header), radii);
+    }
     let Some(row) = ring_row(table, dress.scale) else {
         // The core knows nothing of WinUI's card.
         let is_card = matches!(look, Look::Own { .. }) && model.semantics == TableSemantics::Table;
@@ -414,12 +444,6 @@ pub fn ring(table: &TableState, dress: &Dress, around: CornerRadii) -> (Rect, Co
     let top = header + table.top_of(row) - table.offset();
     let bottom = dress.snap(top + f64::from(table.height_of(row)));
     let top = dress.snap(top);
-    let frame = |x: f64, y: f64, right: f64, bottom: f64| Rect {
-        x: x as f32,
-        y: y as f32,
-        width: (right - x).max(0.0) as f32,
-        height: (bottom - y).max(0.0) as f32,
-    };
     let look = match look {
         Look::App(look) => look,
         Look::Own { .. } => {
@@ -583,7 +607,7 @@ impl Part<'_> {
 }
 
 /// The header, if the table has one.
-pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> Plan {
+pub fn header(table: &TableState, dress: &Dress, head: Head, measure: &dyn TextMeasurer) -> Plan {
     let mut plan = Plan::default();
     let high = f64::from(dress.sizes.header);
     let Some(model) = table.model.as_ref().filter(|_| high > 0.0) else {
@@ -621,6 +645,42 @@ pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> 
         if right <= 0.0 || left >= width {
             continue;
         }
+        let (is_pressed, is_hovered) = (head.pressed == Some(i), head.hovered == Some(i));
+        let wash = match look {
+            Look::App(_) if is_pressed => dress.sizes.header_pressed.and_then(seen),
+            Look::App(_) if is_hovered => dress.sizes.header_hover.and_then(seen),
+            Look::Own { .. } if is_pressed => Some(Ink::Theme("ListViewItemBackgroundPressed")),
+            Look::Own { .. } if is_hovered => Some(Ink::Theme("ListViewItemBackgroundPointerOver")),
+            _ => None,
+        };
+        plan.fills.extend(wash.map(|ink| {
+            // As the fill of a row, and clear of the lines.
+            let (inset, radius) = match look {
+                Look::App(_) => (0.0, 0.0),
+                Look::Own { .. } => (2.0, CORNER),
+            };
+            let (from, to) = (dress.snap(left), dress.snap(right));
+            Fill {
+                area: (
+                    from + inset,
+                    inset,
+                    (to - from - 2.0 * inset).max(0.0),
+                    (dress.snap(high) - 2.0 * inset).max(0.0),
+                ),
+                radius,
+                ink,
+            }
+        }));
+        // Each fill of high contrast has one colour that can be read on it.
+        let on_wash = match look {
+            Look::Own { high_contrast } if high_contrast && is_pressed => {
+                Some(Ink::Theme("ListViewItemForegroundPressed"))
+            }
+            Look::Own { high_contrast } if high_contrast && is_hovered => {
+                Some(Ink::Theme("ListViewItemForegroundPointerOver"))
+            }
+            _ => None,
+        };
         let order = model.sort.filter(|sort| sort.column == column.id);
         let mut end = right - pad;
         if let Some(order) = order {
@@ -633,7 +693,7 @@ pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> 
                     SortDirection::Descending => Icon::ChevronDown,
                     _ => Icon::ChevronUp,
                 },
-                ink: mark,
+                ink: on_wash.unwrap_or(mark),
             });
             end -= gap;
         }
@@ -645,7 +705,7 @@ pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> 
                 width: end - from,
                 text: column.title.clone(),
                 style: dress.body.clone(),
-                ink: if order.is_some() { sorted } else { title },
+                ink: on_wash.unwrap_or(if order.is_some() { sorted } else { title }),
                 align: column.align,
                 lines: 1,
                 ends: true,
@@ -669,11 +729,28 @@ pub fn header(table: &TableState, dress: &Dress, measure: &dyn TextMeasurer) -> 
         radius: 0.0,
         ink,
     }));
+    if let Some(gap) = head.gap {
+        let left: f64 = (0..gap).map(|i| f64::from(table.width_of(i))).sum();
+        let wide = dress.line(2.0);
+        let left = dress.snap(left - table.sideways() - wide / 2.0);
+        let ink = match look {
+            Look::App(look) => (dress.sizes.indicator_selected.and_then(seen))
+                .unwrap_or(Ink::App(known(look.header.title))),
+            // There the accent cannot be told from what is behind it.
+            Look::Own { high_contrast } if high_contrast => TEXT,
+            Look::Own { .. } => Ink::Theme("AccentFillColorDefaultBrush"),
+        };
+        plan.marks.push(Fill {
+            area: (left.min(width - wide).max(0.0), 0.0, wide, high),
+            radius: 0.0,
+            ink,
+        });
+    }
     plan
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use aluminium_core::protocol::{
         ColumnId, HeuristicMeasurer, HostedCell, RowEdit, RowId, RowRange, TableColumnSpec,
@@ -684,7 +761,7 @@ mod tests {
 
     const ID: WidgetId = WidgetId(7);
 
-    fn dress(scale: f64) -> Dress {
+    pub(in super::super) fn dress(scale: f64) -> Dress {
         let body = TextStyle::new(14.0);
         Dress {
             sizes: Measures {
@@ -891,7 +968,7 @@ mod tests {
         let mut t = table(TableSemantics::Table);
         let (d, around) = (dress(1.0), CornerRadii::all(8.0));
         let frame = |t: &TableState| {
-            let (r, radii) = ring(t, &d, around);
+            let (r, radii) = ring(t, &d, None, around);
             ((r.x, r.y, r.width, r.height), radii)
         };
         let card = ((0.0, 0.0, 200.0, 100.0), CornerRadii::all(4.0));
@@ -973,9 +1050,12 @@ mod tests {
         ));
         t.set_model(ID, model);
         let mut dress = dress(1.0);
-        assert_eq!(header(&t, &dress, &HeuristicMeasurer), Plan::default());
+        assert_eq!(
+            header(&t, &dress, Head::default(), &HeuristicMeasurer),
+            Plan::default()
+        );
         dress.sizes.header = 32.0;
-        let plan = header(&t, &dress, &HeuristicMeasurer);
+        let plan = header(&t, &dress, Head::default(), &HeuristicMeasurer);
         assert_eq!(texts(&plan), ["column 1", "column 2"]);
         assert_eq!([plan.words[0].ink, plan.words[1].ink], [QUIET, TEXT]);
         assert_eq!(
@@ -988,5 +1068,69 @@ mod tests {
         // The rows are below it.
         assert_eq!(drawn(&t, &dress).words[0].key, (100, 0, 0));
         assert!(drawn(&t, &dress).words[0].at.1 > 32.0);
+    }
+
+    /// The same table with a header of 32, in a view that is too narrow for it.
+    fn with_header() -> (TableState, Dress) {
+        let mut t = table(TableSemantics::Table);
+        t.model.as_mut().unwrap().header = true;
+        t.set_viewport(150.0, 100.0);
+        t.scroll_sideways_to(50.0);
+        let mut dress = dress(1.0);
+        dress.sizes.header = 32.0;
+        (t, dress)
+    }
+
+    #[test]
+    fn the_header_shows_what_the_user_does_with_it() {
+        let (t, dress) = with_header();
+        let shown = |head| header(&t, &dress, head, &HeuristicMeasurer);
+        let rest = shown(Head::default());
+        assert!(rest.fills.is_empty());
+        let head = Head {
+            hovered: Some(0),
+            pressed: Some(1),
+            gap: Some(1),
+        };
+        let plan = shown(head);
+        let fills: Vec<_> = plan
+            .fills
+            .iter()
+            .map(|fill| (fill.area, fill.ink))
+            .collect();
+        let hovered = Ink::Theme("ListViewItemBackgroundPointerOver");
+        let pressed = Ink::Theme("ListViewItemBackgroundPressed");
+        let all = [
+            ((-48.0, 2.0, 96.0, 28.0), hovered),
+            ((52.0, 2.0, 96.0, 28.0), pressed),
+        ];
+        assert_eq!(fills, all);
+        // Where the title would go, over the line that is there.
+        assert_eq!(plan.marks.len(), rest.marks.len() + 1);
+        assert_eq!(plan.marks.last().unwrap().area, (49.0, 0.0, 2.0, 32.0));
+        let mut high = dress.clone();
+        high.high_contrast = true;
+        let plan = header(&t, &high, head, &HeuristicMeasurer);
+        assert_eq!(plan.marks.last().unwrap().ink, TEXT);
+        // At an end it is still seen.
+        let last = shown(Head {
+            gap: Some(2),
+            ..head
+        });
+        assert_eq!(last.marks.last().unwrap().area.0, 148.0);
+    }
+
+    #[test]
+    fn the_ring_is_round_a_title_as_far_as_it_shows() {
+        let (t, dress) = with_header();
+        let at = |title| {
+            let around = CornerRadii::all(9.0);
+            let (r, _) = ring(&t, &dress, Some(title), around);
+            (r.x, r.y, r.width, r.height)
+        };
+        assert_eq!(
+            [at(0), at(1)],
+            [(0.0, 0.0, 50.0, 32.0), (50.0, 0.0, 100.0, 32.0)]
+        );
     }
 }

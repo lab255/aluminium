@@ -17,7 +17,7 @@ use super::table_cases::{around, table, State};
 use super::*;
 
 /// Longer than two clicks may be apart to be one double click.
-const APART: Duration = Duration::from_millis(700);
+pub(super) const APART: Duration = Duration::from_millis(700);
 
 /// The app says what is chosen, what was activated, and whose menu was asked for.
 fn view() -> View {
@@ -73,12 +73,16 @@ impl Driver {
     /// Where row `n` is, or its first cell. One backend draws it, with its texts in the
     /// raw view, and the other tells another program of its rows.
     fn row_rect(&self, n: u32) -> Option<RECT> {
-        let name = format!("Row {n}");
+        self.text_rect(&format!("Row {n}"))
+    }
+
+    /// The same of what begins with `name`.
+    pub(super) fn text_rect(&self, name: &str) -> Option<RECT> {
         let is_it = |element: &IUIAutomationElement| {
             // SAFETY: a plain read.
             let said = unsafe { element.CurrentName() }.unwrap_or_default();
             let said = said.to_string();
-            (said.strip_prefix(&name)).is_some_and(|rest| !rest.starts_with(char::is_numeric))
+            (said.strip_prefix(name)).is_some_and(|rest| !rest.starts_with(char::is_numeric))
         };
         fn walk(
             d: &Driver,
@@ -118,7 +122,7 @@ impl Driver {
     }
 
     /// What the app says of the rows after `at`, and no more than that.
-    fn rows_told(&self, what: &str, at: usize, lines: &[&str]) {
+    pub(super) fn rows_told(&self, what: &str, at: usize, lines: &[&str]) {
         let rows = || {
             let mut said = self.since(at);
             said.retain(|line| !line.starts_with("focus"));
