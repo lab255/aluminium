@@ -15,7 +15,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::MSG;
 use windows_core::{implement_decl, Array, EventRevoker, Interface, Ref, HSTRING};
 
-use super::Result;
+use super::{fonts, Result};
 use crate::bindings::*;
 use crate::handler;
 
@@ -106,7 +106,9 @@ fn ensure_queue() -> Result<()> {
 pub struct Runtime {
     // In the order they end.
     manager: WindowsXamlManager,
-    _requested: Option<EventRevoker>,
+    _requested: EventRevoker,
+    /// It answers for fonts of the app's own.
+    _answers: Rc<RefCell<Option<EventRevoker>>>,
     application: Application,
 }
 
@@ -182,37 +184,37 @@ impl Runtime {
                 application
             }
         };
-        let requested = match resources {
-            Some(file) => {
-                let name = HSTRING::from(file.as_os_str());
-                Some(
-                    application
-                        .cast::<IApplication2>()?
-                        .ResourceManagerRequested(handler!(
-                            move |args: ResourceManagerRequestedEventArgs| {
-                                let made = ResourceManager::CreateInstance(&name.to_string_lossy())
-                                    .and_then(|m| {
-                                        args.SetCustomResourceManager(
-                                            &m.cast::<IResourceManager>()?,
-                                        )
-                                    });
-                                if let Err(error) = made {
-                                    eprintln!(
-                                        "aluminium-winui: {}: {error}",
-                                        name.to_string_lossy()
-                                    );
-                                }
-                            }
-                        ))?,
-                )
-            }
-            None => None,
-        };
+        let name = resources.map(|file| HSTRING::from(file.as_os_str()));
+        let answers = Rc::new(RefCell::new(None));
+        let keep = answers.clone();
+        let requested = application
+            .cast::<IApplication2>()?
+            .ResourceManagerRequested(handler!(
+                move |args: ResourceManagerRequestedEventArgs| {
+                    let made = match &name {
+                        Some(name) => ResourceManager::CreateInstance(&name.to_string_lossy()),
+                        None => ResourceManager::new(),
+                    };
+                    let given = made.and_then(|made| {
+                        let made = made.cast::<IResourceManager>()?;
+                        let answers = fonts::answer(&made)?;
+                        args.SetCustomResourceManager(&made)?;
+                        *keep.borrow_mut() = Some(answers);
+                        Ok(())
+                    });
+                    if let Err(error) = given {
+                        let name = name.as_ref().map(HSTRING::to_string_lossy);
+                        let name = name.as_deref().unwrap_or("resources.pri");
+                        eprintln!("aluminium-winui: {name}: {error}");
+                    }
+                }
+            ))?;
         let manager = WindowsXamlManager::InitializeForCurrentThread()?;
         // Closes the manager when the styles cannot be loaded.
         let runtime = Self {
             manager,
             _requested: requested,
+            _answers: answers,
             application,
         };
         let styles: ResourceDictionary = XamlControlsResources::new()?.cast()?;

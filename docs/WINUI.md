@@ -191,7 +191,7 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `Scroll`, `Divider`, `Surface` (a background, a border, round
+`NumberInput`, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
 corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
@@ -202,11 +202,9 @@ waits for its turn when the app asks for the dialog is not told either.
 are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
-**What it has not got yet.** An app that uses any of this ends with an error
-that names it ("not supported yet: …"), it does not run without:
-
-- log views, tables and cell grids;
-- fonts of the app's own and fixed-width figures in a `Text`.
+**What it has not got yet.** Tables and cell grids have no widget of their own: the
+core makes them of others, as on every backend without one. Such a cell grid shows its
+text in one colour and takes no input.
 
 A web view is left out, and a line on stderr says so.
 
@@ -235,6 +233,15 @@ A web view is left out, and a line on stderr says so.
   with `ScrollBars::Classic`: `Capabilities::honours_scroll_bars` says so. A
   `TextArea` follows a change of its `scroll_bars`, which shows the same bar.
 - A disabled `TextArea` cannot be scrolled, as on the rest of Windows.
+- Text has the size that Windows' text size setting has when the app starts. A change
+  shows after the next start.
+- A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Its text can be
+  selected with the mouse, a pen or the keyboard, not with a finger, which scrolls it.
+  Screen readers read all of it. They hear that the text changed, and read a new line
+  only when asked to.
+- In a `LogView` characters of scripts that are joined or read from right to left may
+  take another width than is counted for them: such a line can end early in its row or
+  be cut at the edge.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

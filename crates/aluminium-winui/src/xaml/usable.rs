@@ -234,6 +234,22 @@ pub(crate) fn stand_in_buttons(control: &UIElement, usable: Usable) -> Result<()
     })
 }
 
+/// No room for the button that clears `control`, a text field: what is around it has
+/// one, or wants none. The template shows it and hides it, and never asks for its
+/// width.
+pub(crate) fn leave_out_clear_button(control: &UIElement) -> Result<()> {
+    let mut buttons = Vec::new();
+    buttons_in(&control.cast()?, &mut buttons)?;
+    for button in &buttons {
+        let button = button.cast::<IFrameworkElement>()?;
+        if button.Name()? == "DeleteButton" {
+            button.SetMinWidth(0.0)?;
+            button.SetMaxWidth(0.0)?;
+        }
+    }
+    Ok(())
+}
+
 /// What does not show has no peer.
 fn stand_in_shown(button: &UIElement, asked: &Asked) -> Result<()> {
     match button.cast::<IUIElement>()?.Visibility()? {

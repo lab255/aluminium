@@ -289,6 +289,7 @@ pub fn text() {
         d.key(VK_DOWN);
         d.key(VK_RIGHT);
         d.settle();
+        wait(|| d.caret().0 == "😀\na");
         check("the caret", d.caret().0 == "😀\na", d.caret());
         d.order("write 😁\nxyz\n1");
         check("it stays", d.caret().0 == "😁\nx", d.caret());
@@ -296,6 +297,7 @@ pub fn text() {
         d.key_with(VK_RIGHT, VK_SHIFT);
         d.key_with(VK_RIGHT, VK_SHIFT);
         d.settle();
+        wait(|| d.caret().1 == "yz\n");
         let chosen = d.caret();
         check("the end of a line is one unit", chosen.1 == "yz\n", &chosen);
         d.order("write 😂\nuvw\n2");
@@ -380,6 +382,7 @@ pub fn keys() {
         d.key(VK_DOWN);
         d.key(VK_DOWN);
         d.settle();
+        wait(|| d.caret().0 == "1\n2\n");
         check("the arrows go by lines", d.caret().0 == "1\n2\n", d.caret());
 
         d.order("shortcuts off");
@@ -441,9 +444,11 @@ pub fn tab() {
         is("and it stays", "note");
         d.key_with(VK_Z, VK_CONTROL);
         d.settle();
+        wait(|| d.note() == "a\t");
         check("the letter can be undone", d.note() == "a\t", d.note());
         d.key_with(VK_Z, VK_CONTROL);
         d.settle();
+        wait(|| d.note() == "a");
         check("and the tab", d.note() == "a", d.note());
         d.order("write xyz");
         d.key_with(VK_A, VK_CONTROL);
@@ -594,6 +599,7 @@ pub fn writes() {
         d.reads("and one at the start", &format!("x{all}0123456789"));
         println!("MEASURED one letter: {:?}", from.elapsed());
         d.settle();
+        wait(|| d.caret().0 == "x");
         check("the caret", d.caret().0 == "x", logged(&d.caret().0));
     });
 }

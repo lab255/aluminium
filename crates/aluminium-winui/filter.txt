@@ -47,7 +47,7 @@ Microsoft.UI.Xaml.Media.GeneralTransform::{TransformPoint}
 Microsoft.UI.Xaml.FrameworkElement::{Width,Height,MinWidth,MinHeight,HorizontalAlignment,VerticalAlignment,Margin,Loaded,RequestedTheme,ActualTheme,ActualThemeChanged,FindName,ActualWidth,ActualHeight,Name,SizeChanged,Language,MaxWidth,MaxHeight,Resources,Style,FocusVisualMargin,FocusVisualPrimaryThickness,FocusVisualSecondaryThickness,FocusVisualPrimaryBrush,FocusVisualSecondaryBrush,Tag}
 Microsoft.UI.Xaml::{Visibility,FocusState,ElementTheme,Thickness,HorizontalAlignment,VerticalAlignment,TextWrapping,TextTrimming,TextAlignment}
 Microsoft.UI.Xaml.XamlRoot::{RasterizationScale,Size}
-Microsoft.UI.Xaml.Automation.AutomationProperties::{SetName,SetAutomationId,SetHelpText,SetAccessibilityView,SetIsRequiredForForm,SetPositionInSet,SetSizeOfSet,GetPositionInSet,GetSizeOfSet,SetLabeledBy}
+Microsoft.UI.Xaml.Automation.AutomationProperties::{SetName,SetAutomationId,SetHelpText,SetAccessibilityView,SetIsRequiredForForm,SetPositionInSet,SetSizeOfSet,GetPositionInSet,GetSizeOfSet,SetLabeledBy,SetAutomationControlType,SetLocalizedControlType}
 
 // Controls.
 Microsoft.UI.Xaml.Controls.UIElementCollection
@@ -55,7 +55,7 @@ Microsoft.UI.Xaml.Controls.Panel::{CreateInstance,Children,Background}
 Microsoft.UI.Xaml.Controls.Canvas::{CreateInstance,SetLeft,SetTop}
 Microsoft.UI.Xaml.Controls.Grid::{CreateInstance}
 Microsoft.UI.Xaml.Controls.StackPanel::{CreateInstance}
-Microsoft.UI.Xaml.Controls.TextBlock::{CreateInstance,Text,FontSize,FontWeight,TextWrapping,TextTrimming,TextAlignment,LineHeight,BaselineOffset,FontFamily,Foreground}
+Microsoft.UI.Xaml.Controls.TextBlock::{CreateInstance,Text,FontSize,FontWeight,TextWrapping,TextTrimming,TextAlignment,LineHeight,BaselineOffset,FontFamily,FontFamilyProperty,Foreground}
 Microsoft.UI.Xaml.Controls.Control::{IsEnabled,FontSize,FontWeight,Padding,Background,Foreground,BorderBrush,BorderThickness,CornerRadius,FontFamily,HorizontalContentAlignment,VerticalContentAlignment}
 Microsoft.UI.Xaml.Controls.ContentControl::{Content,ContentTemplateRoot,ContentTemplate}
 Microsoft.UI.Xaml.Controls.Primitives.ButtonBase::{Click}
@@ -336,3 +336,24 @@ Microsoft.UI.Xaml.Controls.PasswordBoxPasswordChangingEventArgs::{IsContentChang
 Microsoft.UI.Xaml.Controls.Control::{IsTabStop}
 Windows.Globalization.NumberFormatting.INumberFormatter2
 Windows.Globalization.NumberFormatting.INumberParser
+
+// A log's selection: a finger scrolls and does not select, and a drag past the edge
+// goes on by itself.
+Microsoft.UI.Input.PointerPoint::{PointerDeviceType}
+Microsoft.UI.Input.PointerDeviceType
+Microsoft.UI.Xaml.DispatcherTimer::{CreateInstance,Interval,IsEnabled,Start,Stop,Tick}
+// Its text and its scrolling for assistive technology.
+Microsoft.UI.Xaml.Automation.Provider.ITextProvider
+Microsoft.UI.Xaml.Automation.Provider.ITextRangeProvider
+Microsoft.UI.Xaml.Automation.Provider.IScrollProvider
+Microsoft.UI.Xaml.Automation.SupportedTextSelection
+Microsoft.UI.Xaml.Automation.ScrollAmount
+Microsoft.UI.Xaml.Automation.Text.TextPatternRangeEndpoint
+Microsoft.UI.Xaml.Automation.Text.TextUnit
+// Figures of one width.
+Microsoft.UI.Xaml.Documents.Typography::{SetNumeralAlignment}
+Microsoft.UI.Xaml.FontNumeralAlignment
+// Fonts of the app's own: XAML asks for what its resources do not have.
+Microsoft.Windows.ApplicationModel.Resources.ResourceNotFoundEventArgs
+Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate
+Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind

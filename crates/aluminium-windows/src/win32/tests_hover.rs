@@ -44,7 +44,7 @@ struct Hover {
 impl Hover {
     fn new(content: impl Fn() -> View + 'static) -> Self {
         let mut on = midway(content);
-        on.driver.driving_pointer = false;
+        on.driver.shell.driving_pointer = false;
         // The window may have come under the pointer: that is not counted.
         let r = screen_rect(on.driver.window_hwnd(W).unwrap());
         // SAFETY: a plain cursor call.

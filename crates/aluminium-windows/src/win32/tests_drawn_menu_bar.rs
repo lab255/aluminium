@@ -220,8 +220,8 @@ fn a_native_bar_keeps_all_its_menus_native() {
     for (key, chosen) in [('f', "new"), ('h', "about")] {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
-        super::driver::before_next_menu_answer(move || *s.lock().unwrap() = classes());
-        super::driver::answer_context_menu(Some(vec![match key {
+        super::driver_menus::before_next_menu_answer(move || *s.lock().unwrap() = classes());
+        super::driver_menus::answer_context_menu(Some(vec![match key {
             'f' => "New".into(),
             _ => "About".into(),
         }]));
@@ -247,7 +247,7 @@ fn a_drawn_bar_opens_a_native_menu_under_its_title() {
     until(&mut driver, "Help opens natively", |_| {
         classes() == [NATIVE]
     });
-    let popup = area_of(super::driver::popup_menus()[0]);
+    let popup = area_of(super::driver_menus::popup_menus()[0]);
     assert!(popup.y >= help.1, "under its title: {popup:?}");
     // The release of the press that opened it, on its title, leaves it up.
     driver.run_for(SETTLE);
@@ -347,7 +347,7 @@ fn a_native_menu_stays_native_in_more() {
     until(&mut driver, "Help natively from \"…\"", |_| {
         classes() == [NATIVE]
     });
-    let popup = area_of(super::driver::popup_menus()[0]);
+    let popup = area_of(super::driver_menus::popup_menus()[0]);
     let more = area_of(strip(&driver).unwrap());
     assert!(popup.y >= more.y + more.h, "under the strip: {popup:?}");
     close_all(&mut driver, "Help from Alt+H in \"…\"");
@@ -1423,7 +1423,7 @@ fn system_menu_opens(
     let watcher = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            if !super::driver::popup_menus().is_empty() {
+            if !super::driver_menus::popup_menus().is_empty() {
                 s.store(true, SeqCst);
                 // SAFETY: a post; any handle is accepted.
                 unsafe {

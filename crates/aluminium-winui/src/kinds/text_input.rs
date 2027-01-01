@@ -53,6 +53,8 @@ pub struct TextInput {
     before: RefCell<[String; 3]>,
     /// The core's text is being put in.
     writing: Cell<bool>,
+    /// The box is the core's.
+    in_chrome: Cell<bool>,
     area: Option<Area>,
 }
 
@@ -134,6 +136,7 @@ fn make_with(id: WidgetId, tell: Tell, area: Option<Area>) -> Result<Made<TextIn
         composing: Cell::new(None),
         before: RefCell::default(),
         writing: Cell::new(false),
+        in_chrome: Cell::new(false),
         area,
     });
     let _ = me.set(Rc::downgrade(&kind));
@@ -144,6 +147,11 @@ fn make_with(id: WidgetId, tell: Tell, area: Option<Area>) -> Result<Made<TextIn
 impl Control for TextInput {
     fn element(&self) -> Result<UIElement> {
         self.field.cast()
+    }
+
+    fn in_chrome(&self) -> Result<()> {
+        self.in_chrome.set(true);
+        strip(&self.field.cast()?)
     }
 
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
@@ -160,6 +168,8 @@ impl Control for TextInput {
                 (self.field.cast::<ITextBox>()?).SetPlaceholderText(&text)?;
             }
             Prop::FontSize(size) => self.field.cast::<IControl>()?.SetFontSize(size.into())?,
+            // In the core's box it has none of its own, whatever comes later.
+            Prop::Borderless(_) if self.in_chrome.get() => {}
             Prop::Borderless(plain) => dress(&self.field.cast()?, plain)?,
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
@@ -260,11 +270,34 @@ pub(super) fn dress(field: &IFrameworkElement, plain: bool) -> Result<()> {
     if !plain {
         return field.SetResources(None);
     }
-    let model: IFrameworkElement = XamlReader::Load(PLAIN)?.cast()?;
+    give(field, PLAIN)
+}
+
+fn give(field: &IFrameworkElement, model: &str) -> Result<()> {
+    let model: IFrameworkElement = XamlReader::Load(model)?.cast()?;
     let resources = model.Resources()?;
     // A dictionary has one owner.
     model.SetResources(None)?;
     field.SetResources(&resources)
+}
+
+/// The same inside the box that the core draws, which has the room beside the text
+/// too. Above and under the text there is as much as ever, so it stays in the middle.
+pub(super) fn strip(field: &IFrameworkElement) -> Result<()> {
+    // With the focus the border gets another width, of its sides too.
+    let focused =
+        r#"<Thickness x:Key="TextControlBorderThemeThicknessFocused">0,1,0,1</Thickness>"#;
+    let end = "</TextBox.Resources>";
+    give(field, &PLAIN.replace(end, &format!("{focused}{end}")))?;
+    let control = field.cast::<IControl>()?;
+    let sides = |top, bottom| Thickness {
+        left: 0.0,
+        top,
+        right: 0.0,
+        bottom,
+    };
+    control.SetPadding(sides(5.0, 6.0))?;
+    control.SetBorderThickness(sides(1.0, 1.0))
 }
 
 /// `text`, which `field` has, and the same without what is selected there: what
@@ -401,7 +434,12 @@ impl TextInput {
         let loaded = (self.field.cast::<IFrameworkElement>()?).Loaded(handler!(move || {
             if let Some(me) = me.upgrade().filter(|_| !are_in.replace(true)) {
                 (me.field.cast())
-                    .and_then(|field| usable::stand_in_buttons(&field, me.tell.usable()))
+                    .and_then(|field| {
+                        if me.in_chrome.get() {
+                            usable::leave_out_clear_button(&field)?;
+                        }
+                        usable::stand_in_buttons(&field, me.tell.usable())
+                    })
                     .expect("the buttons of a text field");
             }
         }))?;

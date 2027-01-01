@@ -119,6 +119,10 @@ fn focused(content: &WinUiContent) -> Option<(Rc<Window>, Rc<Widget>)> {
 /// The surface that shows the focus of `widget`: itself, or a list's row.
 /// None for a control of XAML's.
 fn surface(content: &WinUiContent, widget: &Widget) -> Option<WidgetId> {
+    // Ours too, though its keys are not the app's.
+    if widget.kind == WidgetKind::LogView {
+        return Some(widget.id);
+    }
     widget.control.keys().filter(|keys| keys.takes)?;
     if widget.a11y_role.get() != Some(AccessibilityRole::List) {
         return Some(widget.id);

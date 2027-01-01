@@ -45,6 +45,8 @@ use std::time::{Duration, Instant};
 const CHILD_VAR: &str = "ALUMINIUM_VISUAL_CHILD";
 const OUT_VAR: &str = "ALUMINIUM_VISUAL_OUT";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(90);
+/// How the reason starts for a scene that took all of that.
+const HUNG: &str = "hung";
 /// How long a native window gets to settle after each step.
 const NATIVE_SETTLE: Duration = Duration::from_millis(250);
 /// Repeat runs in `--tune`.
@@ -429,7 +431,10 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
             None if started.elapsed() > CHILD_TIMEOUT => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("hung (killed after {}s)", CHILD_TIMEOUT.as_secs()));
+                return Err(format!(
+                    "{HUNG} (killed after {}s)",
+                    CHILD_TIMEOUT.as_secs()
+                ));
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -608,9 +613,16 @@ fn parent() -> i32 {
             }
         }
     }
+    let mut hung = visual::HungInARow::default();
+    let mut stopped: Option<String> = None;
     // Every requested scene gets a row: one that produced no capture is a
     // `NotCaptured` result, in the report like the others.
     for spec in &chosen {
+        if let Some(why) = &stopped {
+            let why = format!("not run: {why}");
+            results.push(visual::SceneResult::not_captured(&spec.name, why));
+            continue;
+        }
         let entry = visual::listed(&expected, &spec.name);
         // A headless-only scene is not run natively, and says so: a row
         // of its own in the report, counted apart from the captures. An
@@ -641,6 +653,8 @@ fn parent() -> i32 {
             Ok(()) => read_capture(&actual, &spec.name)
                 .ok_or_else(|| "the child wrote nothing".to_string()),
         };
+        let hangs = matches!(&capture, Err(e) if e.starts_with(HUNG));
+        stopped = hung.stops(&spec.name, hangs);
         let capture = match capture {
             Ok(capture) => capture,
             Err(e) => {
@@ -766,6 +780,10 @@ fn parent() -> i32 {
             "are report-only: ALUMINIUM_VISUAL_GATE=1 fails on them"
         }
     );
+    if let Some(why) = &stopped {
+        println!("visual snapshots: STOPPED: {why}. The scenes after them did not run.");
+        errors += 1;
+    }
     let fails = visual::run_fails(&results, errors, bless, gate);
     let differs = |r: &visual::SceneResult| r.outcome.failed() || r.outcome == Outcome::New;
     if fails && mode == Mode::Headless && results.iter().any(differs) {

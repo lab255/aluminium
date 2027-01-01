@@ -6,6 +6,7 @@
 #![allow(non_snake_case)]
 
 mod patterns;
+mod reading;
 
 use std::rc::Rc;
 
@@ -20,6 +21,7 @@ use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
 
 pub(crate) use patterns::{tell, tell_chosen, tell_options, Part};
+pub(crate) use reading::{tell_text, Ends, Go, Reads, Text, Way};
 
 /// `UIA_E_ELEMENTNOTENABLED`.
 const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
@@ -58,6 +60,11 @@ pub(crate) trait Parts {
     }
     /// The option that it draws itself, of the group it is in.
     fn option(&self) -> Option<Part> {
+        None
+    }
+
+    /// The text that it draws itself, to read and to scroll.
+    fn reads(&self) -> Option<Rc<dyn Reads>> {
         None
     }
 
@@ -194,6 +201,8 @@ implement_decl! {
         ISelectionItemProvider,
         IRangeValueProvider,
         IValueProvider,
+        ITextProvider,
+        IScrollProvider,
     ]
 }
 
@@ -270,7 +279,9 @@ fn text_inside(of: &DependencyObject, texts: &mut Vec<String>) -> Result<()> {
 
 /// UI Automation's type for a role, and its name where the type has another
 /// one: UI Automation knows no switch, heading, log or status.
-fn control_type(role: AccessibilityRole) -> (AutomationControlType, Option<&'static str>) {
+pub(crate) fn control_type(
+    role: AccessibilityRole,
+) -> (AutomationControlType, Option<&'static str>) {
     use AccessibilityRole as R;
     use AutomationControlType as T;
     match role {

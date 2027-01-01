@@ -6,14 +6,15 @@
 use windows_core::{IInspectable, IUnknownImpl, Interface, HRESULT, HSTRING};
 use windows_reference::IReference;
 
+use super::reading::read;
 use super::{Peer, Peer_Impl, NOT_ENABLED};
 use crate::bindings::*;
 use crate::kinds::states::{Said, Toggle};
 use crate::xaml::{boxed, Result};
 
 /// `UIA_E_INVALIDOPERATION`.
-const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
-const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
+pub(super) const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
+pub(super) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 
 /// The option of a group that a panel draws: an element of its own, as a
 /// radio button is, though the group has the focus and the keys.
@@ -32,7 +33,7 @@ impl Peer {
     }
 
     /// Do `what`, if the user could.
-    fn if_enabled(&self, what: impl FnOnce() -> Result<()>) -> Result<()> {
+    pub(super) fn if_enabled(&self, what: impl FnOnce() -> Result<()>) -> Result<()> {
         match self.is_enabled() {
             true => what(),
             false => Err(NOT_ENABLED.into()),
@@ -82,15 +83,21 @@ impl Peer_Impl {
             PatternInterface::RangeValue if said.range.is_some() => {
                 Some(self.to_interface::<IRangeValueProvider>().cast())
             }
-            PatternInterface::Value if said.text.is_some() => {
+            PatternInterface::Value if said.text.is_some() || parts.reads().is_some() => {
                 Some(self.to_interface::<IValueProvider>().cast())
+            }
+            PatternInterface::Text if parts.reads().is_some() => {
+                Some(self.to_interface::<ITextProvider>().cast())
+            }
+            PatternInterface::Scroll if parts.reads().is_some() => {
+                Some(self.to_interface::<IScrollProvider>().cast())
             }
             _ => None,
         }
     }
 
     /// `peer` as assistive technology has it.
-    fn provider(&self, peer: &AutomationPeer) -> Result<IRawElementProviderSimple> {
+    pub(super) fn provider(&self, peer: &AutomationPeer) -> Result<IRawElementProviderSimple> {
         // SAFETY: called from the object's own methods only.
         let own = unsafe { self.base.get::<IAutomationPeerProtected>() }?;
         own.ProviderFromPeer(peer)
@@ -196,17 +203,24 @@ impl IRangeValueProvider_Impl for Peer_Impl {
     }
 }
 
-/// The value in words. Setting it takes the number, as text.
+/// The value in words; setting it takes the number, as text. Or all of the text that
+/// it draws, which is only to read.
 impl IValueProvider_Impl for Peer_Impl {
     fn IsReadOnly(&self) -> Result<bool> {
         IRangeValueProvider_Impl::IsReadOnly(self)
     }
 
     fn Value(&self) -> Result<HSTRING> {
-        Ok(self.said().text.unwrap_or_default().into())
+        Ok(match self.parts.get().reads() {
+            Some(text) => read(&*text, |text| text.string(0, text.len()))?.into(),
+            None => self.said().text.unwrap_or_default().into(),
+        })
     }
 
     fn SetValue(&self, value: &HSTRING) -> Result<()> {
+        if self.parts.get().reads().is_some() {
+            return Err(INVALID_OPERATION.into());
+        }
         match value.to_string_lossy().trim().parse() {
             Ok(value) => self.set_value(value),
             Err(_) => Err(INVALID_ARGUMENT.into()),
@@ -223,7 +237,7 @@ fn toggle_state(toggle: Option<Toggle>) -> ToggleState {
 }
 
 /// The peer that assistive technology has asked `element` for, if it has.
-fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
+pub(super) fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
     FrameworkElementAutomationPeer::FromElement(element).ok()
 }
 

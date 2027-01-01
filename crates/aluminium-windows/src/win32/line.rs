@@ -30,6 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, WM_CLEAR, WM_COPY, WM_CUT, WM_PASTE, WM_UNDO,
 };
 
+/// The shell's half of a content's test driver.
+pub use super::driver_shell::ShellDriver;
 pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;

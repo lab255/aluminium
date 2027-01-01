@@ -149,7 +149,17 @@ function uncaught(context, error) {
   report(context, error);
 }
 
-process.on('uncaughtException', (error) => uncaught('uncaught error', error));
+/**
+ * The app's last window closed, or the runner stopped the app. Its timers run
+ * on until the worker is gone, which is soon: under `alu run` they stop here.
+ */
+const ended = () => closed || phase === 'stopped';
+
+process.on('uncaughtException', (error) => {
+  // A clock that nobody stopped: its signal went with the window just now.
+  if (ended() && runtime?.ofTheGone(error)) return;
+  uncaught('uncaught error', error);
+});
 
 // A worker that exits while the app runs (the app called process.exit, say)
 // can no longer answer its windows, and the main thread is blocked in the
@@ -239,6 +249,8 @@ function loadJsx(module, file) {
 let devMode = null;
 let runtime = null;
 let phase = 'load';
+/** Whether the app's last window closed. */
+let closed = false;
 const startBatches = [];
 let native = null;
 
@@ -275,6 +287,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
     teardown() {
       // The last window closed: the core quits, and the runner stops this
       // worker once the backend returns.
+      closed = true;
     },
   }),
   writable: false,

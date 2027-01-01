@@ -135,7 +135,7 @@ fn behind_a_drawn_alert_automation_invokes_nothing_in_its_window() {
         "the bar refuses: {results:?}"
     );
     assert!(
-        super::driver::popup_menus().is_empty(),
+        super::driver_menus::popup_menus().is_empty(),
         "no overflow menu opened"
     );
     assert!(log.borrow().is_empty(), "nothing ran: {:?}", log.borrow());

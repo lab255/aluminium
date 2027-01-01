@@ -8,7 +8,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, TextEdit, WidgetKind, WindowId};
 
-use super::driver::post_key;
+use super::driver_shell::post_key;
 use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, window, SETTLE};
 use super::tests_interaction::{
     button_named, completed_paths, dialog_app, keyboard_form, log_text, pump_until_dialog_completes,

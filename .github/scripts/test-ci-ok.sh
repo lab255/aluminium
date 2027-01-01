@@ -48,6 +48,10 @@ ok "no bench planned, bench skipped"      0 "$(needs success "$ALL" true false s
 ok "linux draft, native+bench skipped"    0 "$(needs success "$LINUX" false false success skipped skipped)"
 ok "linux draft, check failed"            1 "$(needs success "$LINUX" false false failure skipped skipped)"
 ok "linux draft, check skipped"           1 "$(needs success "$LINUX" false false skipped skipped skipped)"
+ok "linux draft with native, succeeds"    0 "$(needs success "$LINUX" true false success success skipped | jq '."macos-oldest".result = "skipped"')"
+for result in failure cancelled skipped; do
+  ok "linux draft with native, $result"   1 "$(needs success "$LINUX" true false success "$result" skipped | jq '."macos-oldest".result = "skipped"')"
+done
 ok "captures only, all succeed"          1 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = "true"')"
 ok "captures output empty"                0 "$(needs success "$ALL" true false success success skipped | jq '.plan.outputs.captures = ""')"
 ok "docs only, all three skipped"         0 "$(needs success '[]' false false skipped skipped skipped)"
@@ -155,16 +159,16 @@ plan "ready, core change"            "$ALL true true false"           pull_reque
 plan "ready, bench change"           "$ALL true true true"            pull_request      false ""              "$benches"
 plan "ready, bench script"           "$ALL true true true"            pull_request      false ""              "$ci"
 plan "ready, tests only"             "$ALL true false false"          pull_request      false ""              "tests/visual/scenes/x.scenes"
-plan "draft, core change"            "$LINUX false false false"       pull_request      true  ""              "$core"
-plan "draft, backend change"         "$LINUX false false false"       pull_request      true  ""              "$backend"
-plan "draft, old native label"       "$LINUX false false false"       pull_request      true  native          "$backend"
+plan "draft, core change"            "$LINUX true false false"        pull_request      true  ""              "$core"
+plan "draft, backend change"         "$LINUX true false false"        pull_request      true  ""              "$backend"
+plan "draft, old native label"       "$LINUX false false false"       pull_request      true  native          Cargo.lock
 plan "draft, full-ci label"          "$ALL true true false"           pull_request      true  $'x\nfull-ci'   "$backend"
-plan "draft, full-ci-ish label"      "$LINUX false false false"       pull_request      true  "full-ci-ish"   "$backend"
+plan "draft, full-ci-ish label"      "$LINUX true false false"        pull_request      true  "full-ci-ish"   "$backend"
 plan "draft, no changes listed"      "$LINUX false false false"       pull_request      true  ""              ""
 plan "ready, iPad"                   "ios=true $ALL true true false" pull_request false $'x\nios-simulator\ny' "$core"
 plan "ready, iPad near miss"         "$ALL true true false" pull_request false ios-simulator-old "$core"
 plan "draft, full and iPad"          "ios=true $ALL true true false" pull_request true $'full-ci\nios-simulator' "$core"
-plan "draft, iPad"                   "$LINUX false false false" pull_request true ios-simulator "$core"
+plan "draft, iPad"                   "$LINUX true false false" pull_request true ios-simulator "$core"
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
 winui=crates/aluminium-winui-setup/pin/packages.txt
@@ -174,7 +178,7 @@ for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml
   .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
   plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
 done
-plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
+plan "draft, ci.yml" "winui=true winui_content=true $LINUX true false false" pull_request true "" .github/workflows/ci.yml
 for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
   crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,winui-stage,runner}.js,test/winui/app.mjs} \
@@ -189,7 +193,16 @@ CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true
 CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"
 plan "draft, the preview's notes"    "$LINUX false false false" pull_request true "" crates/aluminium-winui/README.md
 plan "draft, the rest of Win32"      "$LINUX false false false" pull_request true "" crates/aluminium-windows/src/win32/app.rs
-plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+plan "draft, not WinUI's"            "$LINUX true false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
+for file in crates/aluminium-gtk/{src/lib.rs,tests/native.rs,Cargo.toml} crates/aluminium-core/src/layout.rs \
+  crates/aluminium-testkit/{src/examples/mod.rs,tests/visual.rs,build.rs} vendor/taffy/src/lib.rs \
+  examples/gallery-rs/src/main.rs tests/conformance/expected-fail/linux.txt tests/visual/scenes/x.scenes; do
+  plan "draft, $file" "$LINUX true false false" pull_request true "" "$file"
+done
+for file in crates/aluminium-{macos,windows,ios,js}/src/lib.rs crates/aluminium-testkit/benches/rows.rs \
+  crates/aluminium-gtk/README.md packages/aluminium-ts/index.js Cargo.lock .github/scripts/ci-plan.sh; do
+  plan "draft, $file" "$LINUX false false false" pull_request true "" "$file"
+done
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
 plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""

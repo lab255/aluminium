@@ -255,6 +255,8 @@ fn with_menus() -> View {
     })
     .detach();
     let native = ControlStyle::Native;
+    let lines = LogHandle::new();
+    lines.append("one\ntwo");
     let pad = Surface::new()
         .background(RED)
         .padding(10.0)
@@ -299,6 +301,13 @@ fn with_menus() -> View {
                 .control_style(native)
                 .context_menu(menu_of("number"))
                 .test_id("number"),
+        )
+        .child(
+            Surface::new()
+                .height(56.0)
+                .context_menu(menu_of("around the log"))
+                .child(LogView::new(&lines).height(56.0))
+                .test_id("log"),
         )
         .child(
             TextInput::new()
@@ -373,6 +382,7 @@ fn asked(d: &Driver) {
     for (on, what) in [
         ("none", "without a menu"),
         ("field", "a field, which has its own"),
+        ("log", "a log, which has its own"),
     ] {
         let at = d.mark();
         right(d.at(on, 12.0, 8.0));

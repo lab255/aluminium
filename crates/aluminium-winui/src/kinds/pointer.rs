@@ -533,7 +533,7 @@ impl Pointer {
     }
 }
 
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     // SAFETY: plain system queries. Without a scale they are the size at
     // 100 %, which is what a position in units is measured by.
     unsafe {

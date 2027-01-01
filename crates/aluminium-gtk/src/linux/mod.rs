@@ -1558,17 +1558,15 @@ fn connect_row_step(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
         let weak = weak.clone();
         let after_paint = weak.clone();
         let frames = clock.downgrade();
+        let pointer = hover::LookAgain::new(window);
         clock.connect_local("layout", true, move |_| {
             if let Some(shared) = weak.upgrade() {
                 shared.core.run_row_step();
                 // W6-I: the tables' row step, once GTK has bound the rows
                 // in view.
-                let clock = frames.upgrade();
-                let frame = clock.as_ref().map_or(0, |c| c.frame_counter());
+                let frame = frames.upgrade().map_or(0, |c| c.frame_counter());
                 table::step(&shared, frame);
-                if let Some(clock) = clock {
-                    hover::laid_out(&shared, &clock);
-                }
+                pointer.laid_out(&shared);
             }
             None
         });

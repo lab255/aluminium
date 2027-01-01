@@ -1,20 +1,20 @@
 //! The test driver's half for widgets: their windows and frames, what they
 //! show, the pointer over them and what an input method writes. Windows,
-//! menus, dialogs and the loop are `driver.rs`.
+//! menus, dialogs and the loop are `driver_shell.rs`.
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::protocol::{
     ButtonStyle, ControlSize, NativeParent, Rect, Truncation, WidgetId, WidgetKind,
 };
 
-use super::driver::*;
+use super::driver::{edit_text, Win32TestDriver};
+use super::driver_shell::{screen_rect, type_into, HOOK_SETTLE};
 use super::text::get_window_text;
-use super::util::wide;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
-use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBS_MARQUEE};
+use windows::Win32::UI::Controls::PBS_MARQUEE;
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -175,25 +175,6 @@ impl Win32TestDriver {
         ))
     }
 
-    /// Replace an EDIT's text as typing would: select everything, then
-    /// replace the selection (undoable, raises `EN_CHANGE` once).
-    pub(super) fn type_into(&self, hwnd: HWND, text: &str) {
-        let text_w = wide(text);
-        // SAFETY: hwnd is a live EDIT; the string outlives the call.
-        unsafe {
-            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            SendMessageW(
-                hwnd,
-                EM_REPLACESEL,
-                Some(WPARAM(1)),
-                Some(LPARAM(text_w.as_ptr() as isize)),
-            );
-            // Typing marks the control modified (NumberInput commits only
-            // modified text).
-            SendMessageW(hwnd, EM_SETMODIFY, Some(WPARAM(1)), None);
-        }
-    }
-
     /// Press and release a live button with `BM_CLICK`, as a pointer click:
     /// the focus the press gives it is reported as a press's, which does
     /// not scroll it into view (R5-W1), as a real click delivered through
@@ -265,7 +246,7 @@ impl Win32TestDriver {
             }
             self.pump(HOOK_SETTLE);
         }
-        self.type_into(hwnd, &edit_text(self.kind(id), text));
+        type_into(hwnd, &edit_text(self.kind(id), text));
         self.pump(HOOK_SETTLE);
         Ok(())
     }
@@ -462,7 +443,7 @@ impl Win32TestDriver {
             );
         }
         if get_window_text(hwnd) != edit_text(self.kind(id), &text) {
-            self.type_into(hwnd, &edit_text(self.kind(id), &text));
+            type_into(hwnd, &edit_text(self.kind(id), &text));
         }
         // SAFETY: posting to a live control of this thread.
         unsafe {
