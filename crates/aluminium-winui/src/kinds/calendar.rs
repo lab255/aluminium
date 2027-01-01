@@ -108,7 +108,7 @@ fn clock() -> Result<Calendar> {
 }
 
 /// The noon of `date`, which no change of the clock comes near.
-fn moment(date: Date) -> Result<DateTime> {
+pub(crate) fn moment(date: Date) -> Result<DateTime> {
     let clock = clock()?;
     // No part of a second, and a day that every month has.
     clock.SetDateTime(DateTime { universal_time: 0 })?;
@@ -122,7 +122,7 @@ fn moment(date: Date) -> Result<DateTime> {
     clock.GetDateTime()
 }
 
-fn day_of(moment: DateTime) -> Result<Date> {
+pub(crate) fn day_of(moment: DateTime) -> Result<Date> {
     let clock = clock()?;
     clock.SetDateTime(moment)?;
     let (month, day) = (clock.Month()? as u8, clock.Day()? as u8);
