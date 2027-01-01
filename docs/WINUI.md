@@ -226,8 +226,8 @@ others, as on every backend without one.
 - While a finger or a button holds a surface, no other surface in the window can be
   pressed. One of WinUI's own controls still can, with a second finger.
 - While a menu of the window is open, WinUI's own controls still light up under the
-  pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
-  controls of Win32.
+  pointer, and the wheel still scrolls a web page. It turns nothing else then. A press
+  closes the menu and does what it does without one, as with the controls of Win32.
 - A calendar takes 300 x 352 points and never less: a smaller width that your app asks
   for has no effect. Where there is less room, it is cut at the right and at the bottom.
 - A calendar shows the years 1 to 9999, in the Gregorian calendar.
@@ -263,9 +263,11 @@ others, as on every backend without one.
   `Scroll` or round corners cut it.
 - While a page has the keyboard, what one types and edits with goes to the page, and
   so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
-  The commands of the Edit menu do not reach a page when they are picked with the mouse.
-- A screen reader may find a page twice in its window: at its place in the content and
-  once more beside it.
+  A command picked in the Edit menu is the page's too: the page sees one `keydown`
+  with an empty `key` and `code`, and then its own `copy`, `cut` or `paste`.
+- A screen reader finds what is in a page after the window's other widgets. At the page's
+  own place is an empty element with the name that your app gives it. It is told of the
+  focus in a page; a program that asks where the focus is gets the window's content.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

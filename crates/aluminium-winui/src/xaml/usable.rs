@@ -13,11 +13,11 @@
 //! it has the control's own (`GetAPEventsSource`), which is how its lists
 //! stand in for the rows. Three things do not go through it:
 //!
-//! - **Neighbours.** XAML finds them by looking for the very peer it asks
-//!   among the children of the peer above, where the control's own is. So ours
-//!   lets that one answer, and the window's widgets are in a panel that has a
-//!   peer ([`root`]): without one above, XAML looks in another way, which the
-//!   control's own peer has no part in.
+//! - **What is in a peer.** XAML looks for the very peer it asks among the children
+//!   of the one above: for its neighbours, and for what is at a place, which is the
+//!   one above if it is not there. So all peers of ours name ours ([`stood_for`]),
+//!   and the window's widgets are in a panel that has one ([`root`]). Above a part of
+//!   a control is the control's own peer, so a part is looked for there too.
 //! - **The value of a text field** or a password field, which our peer has itself
 //!   ([`Asking`]), and that of a number, which it asks the control's peer for
 //!   once it may ([`Passing`]). A number box has parts with peers of their own
@@ -32,6 +32,7 @@
 #![allow(non_snake_case)]
 
 use std::rc::{self, Rc};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, HSTRING};
@@ -383,6 +384,18 @@ fn stand_in_by(
     own.cast::<IAutomationPeer>()?.SetEventsSource(&ours)
 }
 
+/// `children` of a peer of ours, with ours in the place of those they stand in
+/// for.
+pub(super) fn stood_for(children: IVector<AutomationPeer>) -> Result<IVector<AutomationPeer>> {
+    let mut peers = Vec::new();
+    for n in 0..children.Size()? {
+        let own = children.GetAt(n)?;
+        let ours = own.cast::<IAutomationPeer>()?.EventsSource();
+        peers.push(Some(ours.unwrap_or(own)));
+    }
+    Ok(peers.into())
+}
+
 /// A peer of ours, derived from the one that `make` makes.
 fn ours(
     own: Weak<AutomationPeer>,
@@ -391,6 +404,7 @@ fn ours(
 ) -> Result<AutomationPeer> {
     let base = Base::new();
     let peer = OurPeer {
+        _one: One::new(),
         base: base.clone(),
         own: OneThread::new(own),
         asked: OneThread::new(asked),
@@ -491,7 +505,32 @@ implement_decl! {
     impl OurPeer as OurPeer_Impl: [IAutomationPeerOverrides, IItemsControlAutomationPeerOverrides]
 }
 
+/// How many peers of ours there are: for what measures that they end.
+static PEERS: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn peers() -> usize {
+    PEERS.load(Ordering::SeqCst)
+}
+
+/// Counted as long as it is there.
+struct One;
+
+impl One {
+    fn new() -> Self {
+        PEERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for One {
+    fn drop(&mut self) {
+        PEERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct OurPeer {
+    _one: One,
     base: Base,
     /// The one that it stands in for, if any, which holds it.
     own: OneThread<Weak<AutomationPeer>>,
@@ -949,8 +988,8 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
 
     fn GetChildrenCore(&self) -> Result<IVector<AutomationPeer>> {
         match self.through()? {
-            Some(own) => own.GetChildren(),
-            None => self.base()?.GetChildrenCore(),
+            Some(own) => stood_for(own.GetChildren()?),
+            None => stood_for(self.base()?.GetChildrenCore()?),
         }
     }
 
@@ -991,11 +1030,13 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
         }
         let own = self.own.get().upgrade();
         match (direction, own) {
+            // Above may be XAML's own peer, which names the control's: of a part.
             (
                 AutomationNavigationDirection::NextSibling
                 | AutomationNavigationDirection::PreviousSibling,
                 Some(own),
-            ) => own.cast::<IAutomationPeer>()?.Navigate(direction),
+            ) => (self.base()?.NavigateCore(direction))
+                .or_else(|_| own.cast::<IAutomationPeer>()?.Navigate(direction)),
             _ => self.base()?.NavigateCore(direction),
         }
     }

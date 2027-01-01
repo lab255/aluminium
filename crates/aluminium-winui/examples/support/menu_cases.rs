@@ -80,13 +80,13 @@ pub(super) fn shown(parent: Option<HWND>, class: PCWSTR) -> Option<HWND> {
     }
 }
 
-fn is_open() -> bool {
+pub(super) fn is_open() -> bool {
     shown(None, w!("AluminiumMenu")).is_some()
 }
 
 /// A place in the strip of `class`: `x` from its left, or from its right if
 /// that is less than nothing.
-fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
+pub(super) fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
     let strip = shown(Some(d.hwnd), class).expect("the strip");
     let mut r = RECT::default();
     // SAFETY: a plain query.
@@ -97,7 +97,7 @@ fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
     }
 }
 
-fn finger(at: POINT) {
+pub(super) fn finger(at: POINT) {
     let on = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     for does in [
         POINTER_FLAG_DOWN | on,
@@ -319,7 +319,7 @@ fn with_menus() -> View {
 }
 
 /// The left top of the menu that is open.
-fn menu_at() -> (i32, i32) {
+pub(super) fn menu_at() -> (i32, i32) {
     let mut r = RECT::default();
     if let Some(menu) = shown(None, w!("AluminiumMenu")) {
         // SAFETY: a plain query.
@@ -671,4 +671,30 @@ pub fn keys() {
 pub fn keys_plain() {
     let done = run_by(with_bar(), WindowsBackend::new(), bar_keys);
     check("the app ends well", done.is_ok(), done);
+}
+
+/// An Edit menu that is all of the bar: what of it is where, for [`choose`].
+pub(super) fn edit_bar() -> MenuBar {
+    let roles = [
+        MenuRole::Undo,
+        MenuRole::Cut,
+        MenuRole::Copy,
+        MenuRole::Paste,
+        MenuRole::Delete,
+        MenuRole::SelectAll,
+    ];
+    let all = roles.into_iter().map(MenuItem::role);
+    MenuBar::new().menu(all.fold(Menu::new("Edit"), Menu::item))
+}
+
+/// Its item `nth`, from 1, as the user picks it: the mouse opens the menu.
+pub(super) fn choose(d: &Driver, nth: usize) {
+    desk::click(in_strip(d, w!("AluminiumMenuBar"), 20));
+    d.until("the Edit menu", is_open);
+    for _ in 0..nth {
+        d.key(VK_DOWN);
+    }
+    d.key(VK_RETURN);
+    d.until("it goes", || !is_open());
+    d.settle();
 }

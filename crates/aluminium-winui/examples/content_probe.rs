@@ -47,8 +47,12 @@ mod probe {
     mod state_cases;
     mod surface_cases;
     mod table_cases;
+    mod table_header_cases;
+    mod table_input_cases;
     mod text_cases;
+    mod tree_cases;
     mod web_cases;
+    mod wheel_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -189,12 +193,14 @@ mod probe {
             "cells-compose" => cell_cases::compose(),
             "cells-read" => cell_cases::read(),
             "cells-dialog" => cell_cases::dialog(),
+            "cells-edit" => cell_cases::edits(),
             "cells-flood" => cell_cases::flood(),
             "web" => web_cases::web_view(),
             "web-ask" => web_cases::asks(),
             "web-fails" => web_cases::fails(),
             "web-place" => web_cases::place(),
             "web-keys" => web_cases::keys(),
+            "web-edit" => web_cases::edits(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -235,9 +241,32 @@ mod probe {
             "table-list" => table_cases::list_case(),
             "table-fling" => table_cases::fling(),
             "table-looks" => table_cases::looks(),
+            "table-press" => table_input_cases::press(),
+            "table-press-plain" => table_input_cases::press_plain(),
+            "table-busy" => table_input_cases::busy(),
+            "table-busy-plain" => table_input_cases::busy_plain(),
+            "table-keys" => table_input_cases::keys(),
+            "table-keys-plain" => table_input_cases::keys_plain(),
+            "table-menu" => table_input_cases::menu(),
+            "table-menu-plain" => table_input_cases::menu_plain(),
+            "table-touch" => table_input_cases::touch(),
+            "table-through" => table_input_cases::through(),
+            "table-rings" => table_input_cases::rings(),
+            "table-header" => table_header_cases::header(),
+            "table-header-plain" => table_header_cases::header_plain(),
+            "table-header-more" => table_header_cases::more(),
+            "table-header-keys" => table_header_cases::keys(),
+            "table-sideways" => table_header_cases::sideways(),
+            "table-header-looks" => table_header_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),
+            "at-point" => tree_cases::kinds_tree(),
+            "tree-ends" => tree_cases::ends(),
+            "at-point-plain" => tree_cases::kinds_tree_plain(),
+            "web-tree" => tree_cases::tree(),
+            "web-tree-plain" => tree_cases::tree_plain(),
+            "menu-wheel" => wheel_cases::wheel(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

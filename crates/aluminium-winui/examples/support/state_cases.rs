@@ -452,9 +452,60 @@ unsafe extern "system" fn restructured(
     windows::Win32::Foundation::S_OK
 }
 
+#[repr(C)]
+struct Focus(&'static IUIAutomationFocusChangedEventHandler_Vtbl);
+
+static FOCUS: Focus = Focus(&IUIAutomationFocusChangedEventHandler_Vtbl {
+    base__: windows::core::IUnknown_Vtbl {
+        QueryInterface: query::<IUIAutomationFocusChangedEventHandler>,
+        AddRef: count,
+        Release: count,
+    },
+    HandleFocusChangedEvent: focused,
+});
+
+/// What has the focus now, and what it is in, from the inside.
+unsafe extern "system" fn focused(
+    _this: *mut c_void,
+    sender: *mut c_void,
+) -> windows::core::HRESULT {
+    let mut ids = Vec::new();
+    // SAFETY: the element is the caller's for the length of the call.
+    unsafe {
+        let walker = desk::automation().and_then(|a| a.ControlViewWalker());
+        let mut next = IUIAutomationElement::from_raw_borrowed(&sender).cloned();
+        while let Some(element) = next.filter(|_| ids.len() < 40) {
+            ids.push(
+                element
+                    .CurrentAutomationId()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+            if element
+                .CurrentClassName()
+                .is_ok_and(|name| name == "AluminiumWindow")
+            {
+                ids.push("the window".into());
+                break;
+            }
+            next = (walker.as_ref().ok()).and_then(|w| w.GetParentElement(&element).ok());
+        }
+    }
+    ids.retain(|id| !id.is_empty());
+    println!("HEARD focus {}", ids.join(" in "));
+    windows::Win32::Foundation::S_OK
+}
+
 pub(super) fn heard(line: &str) -> usize {
     let all = HEARD.lock().unwrap();
     all.iter().filter(|heard| heard.trim_end() == line).count()
+}
+
+/// A line that starts and ends so.
+pub(super) fn is_heard(start: &str, end: &str) -> bool {
+    let all = HEARD.lock().unwrap();
+    all.iter()
+        .any(|heard| heard.starts_with(start) && heard.trim_end().ends_with(end))
 }
 
 /// A client hears `line`, once.
@@ -506,6 +557,11 @@ pub fn listen() {
                 .AddAutomationEventHandler(event, &root, TreeScope_Subtree, None, &choice)
                 .unwrap();
         }
+        let object: *const Focus = &FOCUS;
+        let focus = IUIAutomationFocusChangedEventHandler::from_raw(object as *mut c_void);
+        automation
+            .AddFocusChangedEventHandler(None, &focus)
+            .unwrap();
         println!("LISTENS to {}", known.Length().unwrap_or_default());
     }
     let _ = std::io::stdin().read_line(&mut String::new());
@@ -532,12 +588,9 @@ pub(super) fn listener(window: HWND) -> std::process::Child {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let first = lines.next().and_then(Result::ok).unwrap_or_default();
-    check(
-        "another process listens",
-        first.starts_with("LISTENS"),
-        first,
-    );
+    // It can hear of the focus before.
+    let first = (lines.by_ref().map_while(Result::ok)).find(|line| line.starts_with("LISTENS"));
+    check("another process listens", first.is_some(), first);
     std::thread::spawn(move || {
         for line in lines.map_while(Result::ok) {
             println!("{line}");

@@ -23,7 +23,7 @@ use aluminium_windows::cell_places::{character_of, lines_between, places_of};
 use aluminium_windows::cell_rows::{
     self, blink_period, char_cells, Before, CellRows, Colors, Frame,
 };
-use aluminium_windows::line::{Shell, View};
+use aluminium_windows::line::{Edit, Shell, View};
 use aluminium_windows::text_ranges::TextLines;
 use aluminium_windows::typed::{forget_dead_key, layout_text, take_layout_text, LayoutText};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -173,7 +173,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<CellGrid>> {
     });
     let pointer = Pointer::new(panel.cast()?, id, told, Box::new(|_, _| true));
     pointer.set_focusable(true)?;
-    pointer.leave_fingers();
+    pointer.leave_fingers(Box::new(|_| true));
     let kind = Rc::new(CellGrid {
         id,
         tell,
@@ -278,6 +278,14 @@ impl Control for CellGrid {
             takes: self.look.is_enabled.get(),
             click: false,
         })
+    }
+
+    fn edit(&self, command: Edit) -> Result<()> {
+        if let Some((key, modifiers)) = command.in_cells() {
+            let id = self.id;
+            (self.tell)(Event::KeyDown { id, key, modifiers });
+        }
+        Ok(())
     }
 
     fn is_composing(&self) -> bool {

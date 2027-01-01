@@ -418,11 +418,19 @@ modal`, `content/modals.rs`):
   mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
   at once then. It comes back with the next move.
 - XAML repeats the last event of the pointer as what it shows changes, also while the
-  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
-  content itself. A finger is not where the cursor is, and is not looked for.
+  window is blocked or covered, and the one that the pointer came from may be late
+  with its last. So an event of the mouse only says that it is time to look: what is
+  hovered is what the cursor is on, in whichever of our windows (`hover-window`), and
+  nothing under another program's. A finger is not where the cursor is, and is not
+  looked for.
 - Nothing behind the topmost dialog that the core draws is hovered, wherever the
   pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
   back as it goes, with no move.
+- **Under an open menu the wheel turns nothing** (`content/wheel.rs`, `menu-wheel`).
+  XAML's controls get the pointer there too, and a `ScrollViewer`, a number box or a
+  closed list acts once the turn has reached it. So the outermost part inside each of
+  them takes the turn while a menu is open. They still light up, and a page still scrolls:
+  it has no such part.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows
@@ -445,6 +453,11 @@ modal`, `content/modals.rs`):
   kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
   To select a button is to press it; of another control it is refused. What has no
   peer of ours does not say so: a label, an image, a group of radio buttons.
+- **What is at a place** (`content_probe at-point`, `at-point-plain` for Win32). WinUI
+  looks for the peer under a point among the children of the one above it. So a peer
+  of ours names as its children the peers of ours that stand in for a control's, and
+  not the control's own: a client gets the same element from a point, from a search,
+  with the focus and by its neighbours. `tree-ends`: they end with their controls.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
 - **What the app offers of a surface** (`AccessibilityActions`, `content_probe
@@ -729,12 +742,15 @@ shown, `content/web.rs` goes between it and the rules, which are
   the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
   letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
 - **Tab** goes through the page and out at its end, in both directions.
-- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
-  XAML's window before the page's, each time a document begins and ends its loading.
-  The case `web` lets another program walk through the whole window, which has to come
-  to an end. It finds the page's field twice.
+- **Screen readers.** The role is `WebArea`, on the panel. The browser's window is
+  beside XAML's in the tree, so the panel says that there is nothing in it
+  (`Parts::is_elsewhere`): in both places, a search would not go on after the page,
+  and a walk backwards would have no end. `Window::input_first` keeps XAML's window
+  before the page's, each time a document begins and ends its loading. `web-tree`
+  searches and walks a window with two pages, and `web-tree-plain` Win32's.
 - **Hidden** pages rest: the control is told, and not only the panel.
-- **Not there yet:** the Edit menu's commands for a page, as on Win32.
+- **The Edit menu's commands** go to the page that has the keyboard as they are
+  picked, as on Win32 (`web_view::edit`, `content_probe web-edit`).
 
 ## 13. `CellGrid`
 
@@ -765,19 +781,25 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
   scrolls. The right button brings the focus, and the menu if there is one.
 - **Screen readers** get a `Document` with the patterns of a `LogView`
   (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
-- **Not there yet:** the Edit menu's commands for a grid, as on Win32.
+- **The Edit menu's** copy, paste and select all are the grid's keys for them, as on
+  Win32 (`Edit::in_cells`, `content_probe cells-edit`).
 
 ## 14. `Table` and `List`
 
 Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
-again, and `content/tables.rs` asks the core for rows. Tested by `content_probe table`,
-`table-heights`, `table-list`, `table-fling` and `table-looks`.
+again, `kinds/table/input.rs` what the user does with the rows, `kinds/table/head.rs` what
+they do with the header (its sums are in `kinds/table/columns.rs`), and `content/tables.rs` asks
+the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
+`table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
+`table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
+`table-sideways` and `table-header-looks`. Five of them are there with `-plain` too: the same with
+the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
 have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
-So far there are the rows, the header's picture, and scrolling up and down. The pointer, the
-keyboard, the header's own actions, controls in cells and UI Automation are still to come.
+So far there are the rows, the header, scrolling both ways, and what the pointer, a finger and the
+keyboard do with all that. Controls in cells and UI Automation are still to come.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high
   each is; it gives the rows in view and a few around them, and keeps the topmost one in
@@ -794,6 +816,32 @@ keyboard, the header's own actions, controls in cells and UI Automation are stil
   counts the frames: 50 notches of the wheel at once, a wheel turned fast, a finger that
   flings, and jumps by the app and by another program have no blank row, and are never
   more than one frame behind.
+- **A press** is the surfaces' (`kinds/pointer.rs`): one in a window, and the topmost widget's
+  alone. Released on the row that was pressed it is a click, which is queued and decided when
+  its turn comes: a row that the app took away meanwhile is not clicked, and a dialog that came
+  ends it. Until then nothing is selected in the view either, so it and the core never differ.
+  The user may click again before that turn, so each click is kept with its own row and keys
+  (`TableState::keep_click`).
+- **A finger** scrolls. Only its tap is a click, at the end of it (`Tapped` and `DoubleTapped`,
+  at the root of the window, as one of them goes to whatever XAML finds there).
+- **Keys** go by the core's table of them (`TableState::key`), before XAML has them. One that
+  is used ends what the wheel began, or that would take the row out of view again.
+- **The focus ring** is round the row that the keyboard moves from (`table_rules::ring_row`), or
+  round the table if not all of that row is in view. It moves with the rows between two turns.
+  In WinUI's look it is round the row's fill, and clear of the mark of a selected row.
+- **The menu** is asked for with the row under the pointer, or by the keyboard with the row that
+  it moves from (`RowMenuRequested`); the core says what it acts on.
+- **The header** asks, and the core answers with a new model: until then nothing of it is
+  another here. A click on a title that sorts is a `SortRequested`. The edge after a column is
+  dragged to another width, which the core hears with each move (`ColumnResized`), and two clicks
+  on it fit the column to the rows that are there. With `reorderable_columns` a title can be
+  dragged, and a line shows where it would go (`ColumnMoved`). Where an edge is, and how far it
+  goes, is in `aluminium_windows::table_rules`. A finger does the same there as the mouse.
+- **The header's keys** are those of `docs/design/WAVE6.md` 3.5: if a column sorts, Tab comes to
+  the header first and then to the rows. Left and Right go from title to title, which are scrolled
+  into view, and Space or Return sorts. The ring is round the title then.
+- **Sideways**, columns that are wider than the view scroll with the wheel, a finger, the bar, and
+  Left and Right in the rows. The header goes with them.
 - **The look.** With the Windows theme it has WinUI's own colours: the card, and those of
   a `ListView`'s rows, through `{ThemeResource}`, so they change with the system's. The core
   says so by sending no `TableLook`, as `PlatformMetrics::own_table_look` asks for. If the app

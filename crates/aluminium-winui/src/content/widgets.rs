@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
-    NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
+    NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
@@ -346,13 +346,14 @@ fn create(
     let parts = match kind {
         // What the content does not declare it has not got.
         WidgetKind::Table if !content.tables.are_on => None,
-        _ => kinds::make(kind, id, tell)?,
+        _ => kinds::make(kind, id, tell.clone())?,
     };
-    let Some(Own(events, control)) = parts else {
+    let Some(Own(mut events, control)) = parts else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
     let element = control.element()?;
+    events.extend(super::wheel::keep_still(kind, &element, tell)?);
     let widget = Rc::new(Widget {
         _events: events,
         loaded: RefCell::new(None),
@@ -587,6 +588,13 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 }
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
                 Prop::FieldChrome(on) => widget.chrome.set(on),
+                Prop::TableLook(ref look) => widget.fill.set(match look.as_deref() {
+                    Some(TableLook {
+                        background: ColorValue::Rgba(color),
+                        ..
+                    }) => *color,
+                    _ => Rgba::new(0, 0, 0, 0),
+                }),
                 _ => {}
             }
             let other = widget.control.set(prop)?;

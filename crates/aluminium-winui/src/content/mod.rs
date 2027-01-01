@@ -8,6 +8,7 @@
 //!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
 //! * `tables`: what the tables show, and the rows they ask for.
+//! * `wheel`: the wheel while a menu is open.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
@@ -36,6 +37,7 @@ mod pointer;
 mod ring;
 mod tables;
 mod web;
+mod wheel;
 mod widgets;
 pub(crate) mod windows;
 
@@ -63,6 +65,7 @@ use aluminium_windows::line::{
 
 use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
+use crate::kinds::keys;
 use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
@@ -165,6 +168,8 @@ struct WinUiContent {
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
+    /// That key was Tab, and whether it was back.
+    tab: Cell<Option<bool>>,
     menu_keys: MenuKeys,
     /// The window of a surface whose key was told, until the app's answer to it
     /// is looked at.
@@ -266,6 +271,7 @@ impl WinUiContent {
             by_key: Cell::new(false),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
+            tab: Cell::default(),
             asked: Cell::new(None),
             shell,
             measurer,
@@ -602,6 +608,7 @@ impl Content for WinUiContent {
             return self.widget(id)?.control.as_cells()?.scrolled();
         }
         let event = pointer::telling(self, late, event)?;
+        let event = tables::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
             Event::KeyDown { id, .. }
@@ -664,9 +671,12 @@ impl Content for WinUiContent {
     /// the control's, or when no step of the window took it
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
             self.by_own_key.set(false);
+            let is_tab = msg.wParam.0 == usize::from(VK_TAB.0);
+            self.tab.set(is_tab.then(windows::is_shift_down));
         } else if matches!(
             msg.message,
             WM_POINTERDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
@@ -709,6 +719,22 @@ impl Content for WinUiContent {
                 }
                 if widget.control.is_composing() {
                     return Offered::Pass { walk: true };
+                }
+                if let Some(table) = widget.control.as_table() {
+                    if widgets::is_usable(self, &widget) {
+                        let used = table.key(key, modifiers);
+                        let used = used.unwrap_or_else(|refused| {
+                            self.report(Err(refused));
+                            false
+                        });
+                        if used {
+                            self.by_own_key.set(true);
+                            if let Some(window) = self.window(window) {
+                                ring::used(&window);
+                            }
+                            return Offered::Used;
+                        }
+                    }
                 }
                 // A surface tells the app of each key, whose answer comes in
                 // the queue's turn: `declined` and `untaken` then.
@@ -931,6 +957,12 @@ impl Content for WinUiContent {
             if let Inside::Widget(id) = self.focus_in(window) {
                 let widget = self.widget(id);
                 if let Some(widget) = widget.filter(|widget| !modals::is_behind(self, widget)) {
+                    if widget.kind == WidgetKind::WebView {
+                        if let Some(me) = self.me.upgrade() {
+                            web_view::edit(&me, id, command);
+                        }
+                        continue;
+                    }
                     // Nothing to paste, or nothing to undo.
                     let _ = widget.control.edit(command);
                 }

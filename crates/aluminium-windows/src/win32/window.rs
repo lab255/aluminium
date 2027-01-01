@@ -21,19 +21,33 @@ use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLL, EM_SETSEL, EM_UNDO, NMHDR, UDN_DELTAPOS,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, MAPVK_VK_TO_CHAR,
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetCapture, GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, ReleaseCapture,
+    MAPVK_VK_TO_CHAR, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindow, GetWindowLongW, IsChild, IsWindow, LoadCursorW, PostMessageW,
     RegisterClassW, RegisterWindowMessageW, SendMessageW, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
     BS_AUTOCHECKBOX, BS_TYPEMASK, CBN_SELCHANGE, GA_PARENT, GA_ROOT, GWL_STYLE, GW_CHILD,
-    GW_HWNDNEXT, HTTRANSPARENT, IDC_ARROW, MSG, WM_CAPTURECHANGED, WM_CHAR, WM_CLEAR, WM_COMMAND,
-    WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT, WM_ERASEBKGND, WM_GETOBJECT,
-    WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_MOUSEFIRST, WM_MOUSELAST,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    GW_HWNDNEXT, HTTRANSPARENT, IDC_ARROW, MSG, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORMSGBOX, WM_CTLCOLORSTATIC, WM_CUT,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS,
+    WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_PASTE, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_VSCROLL,
+    WNDCLASSW, WS_CHILD, WS_VISIBLE,
 };
+
+/// Take the pointer from `held`, a window of this thread that holds it, as the
+/// system does: a control ends its drag, a surface or a grid reports `Cancel`.
+pub(super) fn take_pointer(held: HWND) {
+    // SAFETY: a message to a live window of this thread; the capture is this
+    // thread's.
+    unsafe {
+        SendMessageW(held, WM_CANCELMODE, Some(WPARAM(0)), Some(LPARAM(0)));
+        if GetCapture() == held {
+            let _ = ReleaseCapture();
+        }
+    }
+}
 
 /// Whether input may reach `hwnd`: it is enabled, and so is its window,
 /// which an alert or a file dialog disables. Windows keeps only the pointer

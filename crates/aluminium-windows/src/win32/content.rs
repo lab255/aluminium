@@ -650,16 +650,30 @@ impl Content for Win32Content {
         // a dialog is not edited by way of the menu either.
         unsafe {
             let focus = GetFocus();
-            let ours = !focus.0.is_null() && {
-                let root = GetAncestor(focus, GA_ROOT);
-                self.try_state().is_ok_and(|st| {
-                    let owner = focus_owner(&st, focus);
-                    st.shell.window_at(root).is_some()
-                        && !owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
-                })
+            if focus.0.is_null() {
+                return;
+            }
+            let (kind, id) = {
+                let Ok(st) = self.try_state() else { return };
+                let owner = focus_owner(&st, focus);
+                if st.shell.window_at(GetAncestor(focus, GA_ROOT)).is_none()
+                    || owner.is_some_and(|id| widget_keys::behind_modal(&st, id))
+                {
+                    return;
+                }
+                let widget = owner.and_then(|id| st.widgets.get(&id.0));
+                (widget.map(|w| w.kind), owner)
             };
-            if ours {
-                command.send(focus);
+            match (kind, id) {
+                (Some(WidgetKind::CellGrid), Some(id)) => {
+                    if let Some((key, with)) = command.in_cells() {
+                        super::cell_grid::keys::to_core(&self.me(), id, key, with);
+                    }
+                }
+                (Some(WidgetKind::WebView), Some(id)) => {
+                    super::web_view::edit(&self.me(), id, command);
+                }
+                _ => command.send(focus),
             }
         }
     }
