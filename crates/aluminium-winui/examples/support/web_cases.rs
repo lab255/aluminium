@@ -1,8 +1,8 @@
 //! Web views, for `content_probe`: `web` (a page, the messages both ways, the
 //! mouse, typing and Tab), `web-ask` (who decides where a page goes), `web-fails`
 //! (a page that is not there, and a browser that ends), `web-place` (what is
-//! over the page, what cuts it, a menu, a dialog, hidden and gone) and `web-keys`
-//! (whose a key is).
+//! over the page, what cuts it, a menu, a dialog, hidden and gone), `web-keys`
+//! (whose a key is) and `web-edit` (whose the Edit menu is).
 
 use std::path::PathBuf;
 
@@ -66,8 +66,23 @@ fn pages() -> PathBuf {
     for (name, color) in [("a", "#00c800"), ("b", "#c800c8"), ("c", "#c8c800")] {
         std::fs::write(dir.join(format!("{name}.html")), page(name, color)).unwrap();
     }
+    std::fs::write(dir.join("edit.html"), EDITED).unwrap();
     dir
 }
+
+/// One that says what the Edit menu does to it.
+const EDITED: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>edit</title><style>
+body { margin: 0; background: #00c800; }
+input { position: absolute; left: 10px; top: 10px; width: 120px; height: 24px; }
+</style></head><body><input id="field"><script>
+  const say = (t) => window.aluminium.postMessage("edit " + t);
+  const field = document.getElementById("field");
+  for (const t of ["copy", "cut", "paste"]) addEventListener(t, () => say(t), true);
+  addEventListener("keydown", (e) => say("key [" + e.key + e.code + "]"), true);
+  addEventListener("keyup", (e) => e.key || say("keyup"), true);
+  field.oninput = () => say("has " + field.value);
+  onload = () => say("loaded");
+</script></body></html>"#;
 
 fn url(name: &str) -> String {
     let path = pages().join(name).display().to_string();
@@ -592,4 +607,83 @@ pub fn keys() {
         check("Return is the page's", !clicked, d.since(at));
     });
     check("the app ends well", done.is_ok(), done);
+}
+
+fn with_field() -> View {
+    let ours = signal(String::new());
+    let address = url("edit.html");
+    Column::new()
+        .padding(20.0)
+        .gap(10.0)
+        .child(
+            TextInput::new()
+                .control_style(ControlStyle::Native)
+                .text(move || ours.get())
+                .on_input(move |text| {
+                    say(format!("ours {text}"));
+                    ours.set(text);
+                })
+                .test_id("ours"),
+        )
+        .child(web(&WebViewHandle::new(), move || address.clone()))
+        .into()
+}
+
+/// The commands of the Edit menu, picked with the mouse: the page's that has the
+/// keyboard, and no page's while a field of ours has it.
+pub fn edits() {
+    let window = Window::new("Content", with_field).size(420.0, 420.0);
+    let app = App::new().menu_bar(menu_cases::edit_bar).window(window);
+    let done = run(app, WinUiBackend::new(), |d| {
+        d.page_says("edit loaded", 0);
+        d.settle();
+        desk::set_clipboard("nothing").unwrap();
+        desk::click(d.in_page(60.0, 22.0));
+        let at = d.mark();
+        desk::type_text("one");
+        d.page_says("edit has one", at);
+        let key = "edit key []";
+        // What the page says of each, and the clipboard after it.
+        for (nth, name, lines, has) in [
+            (6, "Select All", &[key] as &[&str], "nothing"),
+            (3, "Copy", &[key, "edit copy"], "one"),
+            (2, "Cut", &[key, "edit cut", "edit has "], "one"),
+            (4, "Paste", &[key, "edit paste", "edit has one"], "one"),
+            (6, "Select All", &[key], "one"),
+            (5, "Delete", &[key, "edit has "], "one"),
+            (1, "Undo", &[key, "edit has one"], "one"),
+        ] {
+            let at = d.mark();
+            menu_cases::choose(d, nth);
+            d.page_says(lines[lines.len() - 1], at);
+            // What comes too much comes soon.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut said = d.since(at);
+            said.retain(|line| line.starts_with("edit"));
+            check(&format!("{name}, in the page"), said == lines, said);
+            check(
+                &format!("{name}: the clipboard"),
+                desk::clipboard() == has,
+                desk::clipboard(),
+            );
+        }
+        d.click("ours");
+        d.settle();
+        desk::type_text("two");
+        d.settle();
+        let at = d.mark();
+        for nth in [6, 2, 4, 4, 1] {
+            menu_cases::choose(d, nth);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let said = d.since(at);
+        let mut ours = said.clone();
+        ours.retain(|line| line.starts_with("ours"));
+        let good = ours.starts_with(&["ours ", "ours two", "ours twotwo"].map(String::from));
+        check("in our field", good, ours);
+        let page = said.iter().any(|line| line.starts_with("edit"));
+        check("and the page hears nothing", !page, said.clone());
+    });
+    check("the app ends well", done.is_ok(), done);
+    let _ = std::fs::remove_dir_all(pages());
 }

@@ -931,6 +931,12 @@ impl Content for WinUiContent {
             if let Inside::Widget(id) = self.focus_in(window) {
                 let widget = self.widget(id);
                 if let Some(widget) = widget.filter(|widget| !modals::is_behind(self, widget)) {
+                    if widget.kind == WidgetKind::WebView {
+                        if let Some(me) = self.me.upgrade() {
+                            web_view::edit(&me, id, command);
+                        }
+                        continue;
+                    }
                     // Nothing to paste, or nothing to undo.
                     let _ = widget.control.edit(command);
                 }
