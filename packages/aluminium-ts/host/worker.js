@@ -41,6 +41,7 @@ import { format } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileJsx, isJsx } from './jsx.js';
+import { copiesOf, missing } from './missing.js';
 import { fileOfPosition, inPackage, NAMES, PACKAGE, SPECIFIER } from './names.js';
 
 const { entry, aluminium, adapter, handle, state, capabilities, dev } = workerData;
@@ -122,6 +123,8 @@ Object.assign(console, {
 // exits non-zero (the QuickJS host does the same).
 
 function describe(error) {
+  const lost = missing(error);
+  if (lost !== null) return lost;
   // What Bun finds in a file that it cannot read has no stack, and several of them come in one error.
   const found = (error?.errors ?? [error]).filter((e) => e?.position?.file);
   if (found.length > 0) return found.map(({ position: { file, line, column }, message }) => `${fileOfPosition(file)}:${line}:${column}: ${message}`).join('\n');
@@ -267,6 +270,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
     attach(r) {
       runtime = r;
     },
+    copiesOf,
     platform: { darwin: 'macos', win32: 'windows' }[process.platform] ?? 'linux',
     teardown() {
       // The last window closed: the core quits, and the runner stops this

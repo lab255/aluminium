@@ -24,7 +24,7 @@ use super::{bounds, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::local::{later, OneThread};
-use crate::xaml::usable::{number_box, stand_in_parts};
+use crate::xaml::usable::{number_box, stand_in_buttons, stand_in_parts};
 use crate::xaml::Result;
 
 pub struct NumberInput {
@@ -71,7 +71,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         let kind = steps.get().and_then(Weak::upgrade);
         kind.map_or(0.0, |kind| kind.finite_step())
     };
-    let control = number_box(tell.changeable(), before, after, step)?;
+    let control = number_box(tell.usable(), before, after, step)?;
     let kind = Rc::new(NumberInput {
         id,
         control,
@@ -290,7 +290,7 @@ impl NumberInput {
             &self.control.cast()?,
             fields,
             buttons,
-            self.tell.changeable(),
+            self.tell.usable(),
             // What another program writes counts, and not the draft it is
             // written over. It is the value at once: nobody confirms it.
             move || {
@@ -307,6 +307,7 @@ impl NumberInput {
                 }
             },
         )?;
+        stand_in_buttons(&self.control.cast()?, self.tell.usable())?;
         let text = field.cast::<ITextBox>()?;
         let me = Rc::downgrade(self);
         let left = field.cast::<IUIElement>()?.LostFocus(handler!(move || {
@@ -332,7 +333,7 @@ impl NumberInput {
             text.SelectionChanging(handler!(move |args: TextBoxSelectionChangingEventArgs| {
                 // As in a text field, behind a dialog.
                 let me = me.upgrade();
-                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_usable()) {
+                if me.is_some_and(|me| !me.writing.get() && !me.tell.is_unblocked()) {
                     let _ = args.SetCancel(true);
                 }
             }))?;
@@ -445,7 +446,7 @@ impl NumberInput {
 
     /// The user asks for `by` steps: first what was typed, then those.
     fn step(&self, by: f64) {
-        if !self.tell.is_usable() {
+        if !self.tell.is_unblocked() {
             return;
         }
         // An arrow beside the text ends a composition in it.

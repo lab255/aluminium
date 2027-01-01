@@ -324,7 +324,7 @@ unsafe extern "system" fn turned(
 
 /// What another program can do in the window, by patterns it got when nothing
 /// was in the way.
-struct Worker {
+pub(super) struct Worker {
     check: IUIAutomationTogglePattern,
     switch: IUIAutomationTogglePattern,
     row: IUIAutomationSelectionItemPattern,
@@ -338,7 +338,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(d: &Driver) -> Worker {
+    pub(super) fn new(d: &Driver) -> Worker {
         let list: IUIAutomationExpandCollapsePattern =
             d.pattern("select", UIA_ExpandCollapsePatternId);
         // SAFETY: a UI Automation client.
@@ -367,7 +367,7 @@ impl Worker {
     }
 
     /// Each does one thing; `after` sees what came of it.
-    fn work(&self, mut after: impl FnMut(&str, windows::core::Result<()>)) {
+    pub(super) fn work(&self, mut after: impl FnMut(&str, windows::core::Result<()>)) {
         // SAFETY: a UI Automation client.
         unsafe {
             after("check", self.check.Toggle());
@@ -383,10 +383,16 @@ impl Worker {
             after("card", self.card.Invoke());
         }
     }
+
+    /// The rows of the two that have some.
+    pub(super) fn choose(&self) -> [(&str, windows::core::Result<()>); 2] {
+        // SAFETY: a UI Automation client.
+        unsafe { [("radio", self.row.Select()), ("select", self.item.Select())] }
+    }
 }
 
 /// What the controls themselves show, and the app's label.
-fn shown(d: &Driver) -> (String, String) {
+pub(super) fn shown(d: &Driver) -> (String, String) {
     // SAFETY: a plain read.
     let is_on = |row: &&str| {
         unsafe { d.item("radio", row).CurrentIsSelected() }

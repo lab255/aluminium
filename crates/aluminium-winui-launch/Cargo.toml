@@ -22,6 +22,7 @@ aluminium-winui-setup = { path = "../aluminium-winui-setup", version = "0.1" }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_System_Com",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",

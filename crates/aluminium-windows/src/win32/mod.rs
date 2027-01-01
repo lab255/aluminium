@@ -181,6 +181,8 @@ mod tests_fonts;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
+mod tests_hover;
+#[cfg(test)]
 mod tests_input_contexts;
 #[cfg(test)]
 mod tests_interaction;

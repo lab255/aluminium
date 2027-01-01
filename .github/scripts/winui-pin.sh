@@ -13,10 +13,10 @@ nuget=${WINUI_NUGET:-https://api.nuget.org/v3-flatcontainer}
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 
 # WebView2 follows WinUI: the version WinUI's package names, not the newest.
-pinned=$(awk '$1 == "Microsoft.WindowsAppSDK.WinUI" { print $2 }' "$pin")
+pinned=$(awk '$1 == "Microsoft.WindowsAppSDK.Runtime" { print $2 }' "$pin")
 [[ $pinned =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::no version in $pin"; exit 1; }
 answer=$(curl --fail --silent --show-error --location --retry 3 \
-  "$nuget/microsoft.windowsappsdk.winui/index.json")
+  "$nuget/microsoft.windowsappsdk.runtime/index.json")
 stable=$(jq -er '.versions[] | select(test("^[0-9]+([.][0-9]+)+$"))' <<<"$answer" | sort -V) \
   || { echo "::error::nuget.org lists no version"; exit 1; }
 grep -qxF "$pinned" <<<"$stable" || { echo "::error::nuget.org does not list the pinned $pinned"; exit 1; }

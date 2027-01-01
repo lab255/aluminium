@@ -38,8 +38,6 @@ mod manifest;
 mod pe;
 #[cfg(all(test, feature = "stage"))]
 mod reference;
-#[cfg(feature = "stage")]
-mod resources;
 #[cfg(test)]
 mod scratch;
 #[cfg(feature = "stage")]
@@ -49,10 +47,10 @@ mod stage;
 #[cfg(feature = "stage")]
 mod work;
 
-pub use check::{check, Unusable};
-pub use pin::Arch;
+pub use check::{check, check_folder, Unusable};
 #[cfg(feature = "stage")]
-pub use pin::{packages, version, Package};
+pub use pin::{packages, Package};
+pub use pin::{version, Arch};
 #[cfg(feature = "stage")]
 pub use setup::{Error, Languages, Result, Setup};
 #[cfg(feature = "stage")]

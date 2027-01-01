@@ -1684,6 +1684,27 @@ fn the_overflow_button_closes_its_menu() {
     assert!(highlights(&driver)[0].is_some());
 }
 
+/// A content whose controls get the pointer by no message of this thread's
+/// tells the shell of a press: it ends a menu as a press beside it does, and
+/// the app hears of that after the press.
+#[test]
+fn a_press_the_content_tells_of_ends_a_menu() {
+    let _serial = serial();
+    let (mut driver, _log) = launch();
+    let shared = driver.session().shared.clone();
+    assert!(!shared.shell.has_menu());
+    shared.shell.pressed(W);
+    open_menu(&mut driver);
+    assert!(shared.shell.has_menu());
+    driver.take_events();
+    shared.shell.pressed(W);
+    assert_eq!(closed_events(&mut driver), 0, "told in the press");
+    until(&mut driver, "the menu closes", |d| shown(d).is_empty());
+    driver.run_for(SETTLE);
+    assert_eq!(closed_events(&mut driver), 1);
+    assert!(!shared.shell.has_menu());
+}
+
 // ---------------------------------------------------------------------------
 // UI Automation
 // ---------------------------------------------------------------------------

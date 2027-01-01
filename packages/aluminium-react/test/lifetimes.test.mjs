@@ -63,10 +63,10 @@ test('an error while rendering shows the boundary, and what was in it has ended'
 
 const REFUSED = {
   child: '<Button> takes no children',
-  prop: "ui.Button() has no prop 'onClick'",
+  prop: "<Button> has no prop 'onClick': did you mean 'onInvoke'?",
   text: '<Slider> takes no children',
-  slot: "ui.StatusBar() has no prop 'middle'",
-  fraction: 'ui.Select selected must be a whole number, got 0.5',
+  slot: "<StatusBar> has no prop 'middle'",
+  fraction: '<Select> selected must be a whole number, got 0.5',
   second: '<Inset> shows one view as its content, got 2: put them in a VStack',
   commit: 'at the commit',
 };

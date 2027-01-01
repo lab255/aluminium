@@ -253,7 +253,7 @@ dependencies = [
 name = "aluminium-winui-sdk"
 version = "0.1.0"
 dependencies = [
- "sha2",
+ "aluminium-winui-setup",
  "windows-bindgen",
 ]
 

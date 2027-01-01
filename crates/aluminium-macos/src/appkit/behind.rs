@@ -240,6 +240,34 @@ impl Shared {
         all
     }
 
+    /// A batch is applied: count the modal surfaces that came and went, before
+    /// the app is told anything.
+    pub(super) fn note_modals(&self) {
+        if !self.may_have_modal() && self.modal_changes.none_shown() {
+            return;
+        }
+        let windows: Vec<_> = {
+            let st = self.state.borrow();
+            let all = st.windows.iter();
+            all.map(|(id, w)| (*id, w.window.clone())).collect()
+        };
+        let shown = windows.into_iter().map(|(id, window)| {
+            let topmost = self.topmost_modal(&window);
+            (
+                id,
+                topmost.and_then(|view| self.widget_for_responder(&view)),
+            )
+        });
+        self.modal_changes.note(shown);
+    }
+
+    /// How often the topmost modal surface of `window` has changed. What
+    /// differs after the app has answered a key took that key with it.
+    pub(super) fn modal_changes(&self, window: &NSWindow) -> u64 {
+        let id = self.id_of_window(window);
+        id.map_or(0, |id| self.modal_changes.count(id))
+    }
+
     /// A batch is applied: mark the presses a modal surface has come over.
     /// Before the app is told anything, which may have it take the surface
     /// away again.

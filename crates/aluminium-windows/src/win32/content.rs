@@ -41,7 +41,7 @@ use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCMOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN,
 };
 
 /// The widgets of a session.
@@ -470,6 +470,9 @@ impl Content for Win32Content {
     }
 
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        if matches!(msg.message, WM_MOUSEMOVE | WM_NCMOUSEMOVE) {
+            super::pointer::moved_over(&self.me(), msg.hwnd);
+        }
         match (window.and_then(|w| self.root(w)), key) {
             (Some(root), Some((key, modifiers))) => {
                 offer::offer(&self.me(), root, msg, key, modifiers)
