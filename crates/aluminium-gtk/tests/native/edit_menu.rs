@@ -287,10 +287,20 @@ fn the_edit_menu_works_in_a_page() {
     click(d, 20.0, 15.0);
     js(d, ready);
     d.perform(ours, NativeAction::Focus);
-    for item in all {
+    // As for any two texts of an app: once ours gives up what is selected in it,
+    // nothing is selected in the page either. So it is selected there again for
+    // each of those that would change it.
+    let (keep, change) = all.split_at(2);
+    for item in keep {
         choose(d, item);
     }
     wrong.is("ours", js(d, "now('')"), "one two|0-3|");
+    for item in change {
+        js(d, "at('').setSelectionRange(0, 3); ''");
+        choose(d, item);
+        let heard = js(d, "at('').value + '|' + log.join(' ')");
+        wrong.is(&format!("ours, {item}"), heard, "one two|");
+    }
     wrong.is("ours copied", copied(d), "ours");
     click(d, 20.0, 15.0);
     js(d, ready);
