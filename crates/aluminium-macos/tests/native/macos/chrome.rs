@@ -31,7 +31,7 @@ use objc2_foundation::{
     NSSize, NSString,
 };
 
-use super::common::{driver, make_key, only, QUIET, SETTLE};
+use super::common::{driver, macos_major, make_key, only, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -157,6 +157,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::focusing_a_search_item_in_the_overflow_menu_shows_it",
         focusing_a_search_item_in_the_overflow_menu_shows_it,
+    ),
+    (
+        "chrome::focusing_a_search_field_that_closed_to_a_button_opens_it",
+        focusing_a_search_field_that_closed_to_a_button_opens_it,
     ),
     (
         "chrome::a_later_focus_choice_wins_over_a_toolbar_search_reveal",
@@ -1403,6 +1407,105 @@ impl RevealAlways {
 impl Drop for RevealAlways {
     fn drop(&mut self) {
         MacosTestDriver::reveal_toolbar_search_always(false);
+    }
+}
+
+/// `FocusToolbarItem` for a field that was left empty in a narrow window,
+/// where macOS 26 closes it to a button: it opens with the focus and keeps
+/// it, and takes typing. The window is key in one round, and in the other a
+/// second window is, and both stay so. What is focused while the field opens
+/// keeps the focus.
+fn focusing_a_search_field_that_closed_to_a_button_opens_it() {
+    for placement in [ToolbarPlacement::Primary, ToolbarPlacement::Search] {
+        for key in [true, false] {
+            for later in [None, Some(0), Some(50)] {
+                let what = format!("{placement:?}, key: {key}, the body after: {later:?}");
+                // A new window each time: one whose field has opened once
+                // more may not close it again.
+                let mut driver = driver(search_app_at(260.0, 6, placement));
+                make_key(&mut driver, WindowId(1));
+                let native = driver.window(WindowId(1)).unwrap();
+                let field = search_field(&driver);
+                let body = by_test_id(&driver, "body");
+                let query = QUERY.with(|q| q.borrow().unwrap());
+                let search = |driver: &mut MacosTestDriver| {
+                    FIND.with(|f| f.borrow().clone().unwrap()).focus();
+                    let batch = driver.core().flush();
+                    driver.apply(batch);
+                };
+                query.set(String::new());
+                search(&mut driver);
+                driver.run_for(REVEAL);
+                assert!(field.currentEditor().is_some(), "{what}: the first search");
+                let open = field.frame().size.width;
+                let other = other_window(native.mtm());
+                if !key {
+                    other.makeKeyAndOrderFront(None);
+                    wait_for(&mut driver, "the other window to be key", |_| {
+                        !native.isKeyWindow()
+                    });
+                }
+
+                // Left empty, it closes.
+                driver.perform(body, NativeAction::Focus);
+                let shut =
+                    || field.isHiddenOrHasHiddenAncestor() && field.frame().size.width < 50.0;
+                if macos_major() >= 26 {
+                    wait_for(&mut driver, "the field to close to a button", |_| shut());
+                }
+                driver.run_for(QUIET);
+
+                search(&mut driver);
+                if let Some(ms) = later {
+                    driver.run_for(Duration::from_millis(ms));
+                    driver.perform(body, NativeAction::Focus);
+                }
+                wait_for(&mut driver, "the field to open", |_| {
+                    !field.isHiddenOrHasHiddenAncestor() && field.frame().size.width == open
+                        || later.is_some()
+                });
+                driver.run_for(REVEAL);
+                assert_eq!(native.isKeyWindow(), key, "{what}: key as before");
+                assert_eq!(
+                    field.currentEditor().is_some(),
+                    later.is_none(),
+                    "{what}: the field has the focus"
+                );
+                assert_eq!(
+                    driver.snapshot(body).unwrap().focused,
+                    later.is_some(),
+                    "{what}: the body has the focus"
+                );
+                if later.is_none() {
+                    assert!(!field.isHiddenOrHasHiddenAncestor(), "{what}: still open");
+                    let item = item_id(&driver, "Search");
+                    driver
+                        .type_in_toolbar_search(WindowId(1), item, "eggs")
+                        .unwrap();
+                    driver.pump(SETTLE);
+                    assert_eq!(query.get(), "eggs", "{what}");
+                }
+                other.close();
+            }
+        }
+    }
+}
+
+/// Another window, which can take the keyboard from the app's.
+fn other_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+    let rect = NSRect::new(NSPoint::new(700.0, 300.0), NSSize::new(200.0, 100.0));
+    // SAFETY: NSWindow's designated initializer, and its plain property: the
+    // `Retained` alone owns it.
+    unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            rect,
+            NSWindowStyleMask::Titled,
+            objc2_app_kit::NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        window
     }
 }
 

@@ -689,25 +689,27 @@ pub(super) struct AluWindowIvars {
     /// through nested calls; only the state after the outermost one
     /// counts.
     responder_depth: Cell<u32>,
-    /// The toolbar search field AppKit is revealing, if one is (see
-    /// [`AluWindow::search_reveal_began`]).
-    reveal: RefCell<Option<SearchReveal>>,
+    /// The toolbar search field the app last focused (see
+    /// [`AluWindow::search_focus_asked`]).
+    search: RefCell<Option<SearchFocus>>,
     /// A status item's popover panel: borderless, yet it becomes key
     /// (`status_popover.rs`).
     popover: bool,
 }
 
-/// A toolbar search field `beginSearchInteraction` is bringing on screen.
-struct SearchReveal {
+/// A toolbar search field the app gave the focus, which may still be opening.
+struct SearchFocus {
     field: Retained<NSView>,
     began: Instant,
-    /// Something else took focus since, which the end of the reveal must
+    /// `beginSearchInteraction` is bringing it on screen.
+    revealed: bool,
+    /// Something else took focus since, which the end of the animation must
     /// not undo.
     superseded: bool,
 }
 
-/// How long after `beginSearchInteraction` its animation may still end
-/// (it takes about 0.2 s on an idle machine).
+/// How long after the app's focus the field's animation may still end (it
+/// takes about 0.2 s on an idle machine).
 const REVEAL_LIMIT: Duration = Duration::from_secs(2);
 
 define_class!(
@@ -730,7 +732,7 @@ define_class!(
         fn make_first_responder(&self, responder: Option<&NSResponder>) -> bool {
             let depth = &self.ivars().responder_depth;
             if depth.get() == 0 {
-                self.reveal_focus_moves(responder);
+                self.search_focus_moves(responder);
             }
             depth.set(depth.get() + 1);
             if depth.get() == 1 {
@@ -996,21 +998,35 @@ impl AluWindow {
             .is_some_and(|r| r.performKeyEquivalent(&event))
     }
 
-    /// `beginSearchInteraction` is about to bring the toolbar search field
-    /// `field` on screen. When its animation ends AppKit focuses the field
-    /// (again), even if something else took focus in the meantime; the
-    /// field asks [`late_reveal_focus`](Self::late_reveal_focus) first.
-    pub(super) fn search_reveal_began(&self, field: Retained<NSView>) {
-        *self.ivars().reveal.borrow_mut() = Some(SearchReveal {
+    /// The app gives the toolbar search field `field` the focus; an earlier
+    /// such request is history.
+    pub(super) fn search_focus_asked(&self, field: Retained<NSView>) {
+        *self.ivars().search.borrow_mut() = Some(SearchFocus {
             field,
             began: Instant::now(),
+            revealed: false,
             superseded: false,
         });
     }
 
-    /// Focus goes to the search field anew: an earlier reveal is history.
-    pub(super) fn search_reveal_over(&self) {
-        *self.ivars().reveal.borrow_mut() = None;
+    /// `beginSearchInteraction` is about to bring that field on screen. When
+    /// its animation ends AppKit focuses the field (again), even if
+    /// something else took focus in the meantime; the field asks
+    /// [`late_reveal_focus`](Self::late_reveal_focus) first.
+    pub(super) fn search_reveal_began(&self) {
+        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
+            search.revealed = true;
+        }
+    }
+
+    /// Whether the app focused `field` so lately that it may still be
+    /// opening, and no one focused anything else since.
+    pub(super) fn search_focus_stands(&self, field: &NSView) -> bool {
+        self.ivars().search.borrow().as_ref().is_some_and(|search| {
+            !search.superseded
+                && std::ptr::eq(&*search.field, field)
+                && search.began.elapsed() < REVEAL_LIMIT
+        })
     }
 
     /// `field` is asked to take focus (`selectText:`). Whether that is
@@ -1021,11 +1037,12 @@ impl AluWindow {
         if self.ivars().responder_depth.get() > 0 {
             return false;
         }
-        let mut slot = self.ivars().reveal.borrow_mut();
-        let late = slot.as_ref().is_some_and(|reveal| {
-            reveal.superseded
-                && std::ptr::eq(&*reveal.field, field)
-                && reveal.began.elapsed() < REVEAL_LIMIT
+        let mut slot = self.ivars().search.borrow_mut();
+        let late = slot.as_ref().is_some_and(|search| {
+            search.revealed
+                && search.superseded
+                && std::ptr::eq(&*search.field, field)
+                && search.began.elapsed() < REVEAL_LIMIT
         });
         if late {
             *slot = None; // it comes once
@@ -1057,20 +1074,21 @@ impl AluWindow {
     }
 
     /// `responder` is about to become first responder. A widget of ours, or
-    /// whatever a user's event focuses, supersedes a reveal (AppKit's own
-    /// moves do not); the field itself chosen again makes it good.
-    fn reveal_focus_moves(&self, responder: Option<&NSResponder>) {
+    /// whatever a user's event focuses, supersedes the app's focus of a
+    /// search field (AppKit's own moves do not); the field itself chosen
+    /// again makes it good.
+    fn search_focus_moves(&self, responder: Option<&NSResponder>) {
         let Some(shared) = self.ivars().shared.upgrade() else {
             return;
         };
         let chosen = shared.state.borrow().in_event > 0
             || responder.is_some_and(|r| shared.widget_for_responder(r).is_some());
-        if let Some(reveal) = self.ivars().reveal.borrow_mut().as_mut() {
-            let field: &NSResponder = &reveal.field;
+        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
+            let field: &NSResponder = &search.field;
             if responder.is_some_and(|r| std::ptr::eq(r, field)) {
-                reveal.superseded = false;
+                search.superseded = false;
             } else if chosen {
-                reveal.superseded = true;
+                search.superseded = true;
             }
         }
     }
@@ -1089,7 +1107,7 @@ impl AluWindow {
             controls,
             seen: RefCell::new(None),
             responder_depth: Cell::new(0),
-            reveal: RefCell::new(None),
+            search: RefCell::new(None),
             popover,
         });
         // SAFETY: NSWindow's designated initializer; we disable
