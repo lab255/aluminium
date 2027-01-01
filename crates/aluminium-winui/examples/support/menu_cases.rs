@@ -80,7 +80,7 @@ pub(super) fn shown(parent: Option<HWND>, class: PCWSTR) -> Option<HWND> {
     }
 }
 
-fn is_open() -> bool {
+pub(super) fn is_open() -> bool {
     shown(None, w!("AluminiumMenu")).is_some()
 }
 
@@ -97,7 +97,7 @@ fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
     }
 }
 
-fn finger(at: POINT) {
+pub(super) fn finger(at: POINT) {
     let on = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     for does in [
         POINTER_FLAG_DOWN | on,
@@ -319,7 +319,7 @@ fn with_menus() -> View {
 }
 
 /// The left top of the menu that is open.
-fn menu_at() -> (i32, i32) {
+pub(super) fn menu_at() -> (i32, i32) {
     let mut r = RECT::default();
     if let Some(menu) = shown(None, w!("AluminiumMenu")) {
         // SAFETY: a plain query.

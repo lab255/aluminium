@@ -635,6 +635,42 @@ fn a_click_follows_its_row_through_the_handlers_edits(p: TablePolicy) {
     assert_eq!(t.clicked_now(), None);
 }
 
+/// Two clicks that wait for their turn, the later one pressed on another row and a
+/// third press under way: each has its own row, wherever it went.
+fn a_kept_click_has_its_own_row_and_keys(p: TablePolicy) {
+    let mut t = table(p, 20, 24.0, 240.0);
+    put(&mut t, 0..20);
+    let due = |row, modifiers| DueClick {
+        row,
+        modifiers,
+        activates: false,
+    };
+    t.click_of(5, 1);
+    let first = t.keep_click(Modifiers::CONTROL, 1).unwrap();
+    t.click_of(9, 1);
+    let second = t.keep_click(Modifiers::NONE, 1).unwrap();
+    t.click_of(None, 1);
+    let splice = |at, removed, inserted| RowEdit::Splice {
+        at,
+        removed,
+        inserted,
+    };
+    t.edit(T, 2, splice(0, 0, 2), AnchorRule::KeepTop);
+    let at_five = due(Some(7), Modifiers::CONTROL);
+    assert_eq!(t.kept_click(first), Some(at_five));
+    assert_eq!(t.take_click(first), Some(at_five));
+    assert_eq!(t.take_click(first), None);
+    t.edit(T, 3, splice(11, 1, 0), AnchorRule::KeepTop);
+    assert_eq!(t.take_click(second), Some(due(None, Modifiers::NONE)));
+    // One whose turn never came does not stand for the next one.
+    t.click_of(3, 1);
+    let lost = t.keep_click(Modifiers::CONTROL, 1).unwrap();
+    t.click_of(4, 1);
+    let next = t.keep_click(Modifiers::NONE, 1).unwrap();
+    assert_eq!(t.take_click(next), Some(due(Some(4), Modifiers::NONE)));
+    assert_eq!(t.kept_click(lost), None);
+}
+
 fn the_height_index_matches_a_plain_sum_through_random_edits(p: TablePolicy) {
     // A small xorshift: the same sequence on every host.
     let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -1389,6 +1425,7 @@ on_every_platform! {
     return_is_claimed_only_while_the_table_activates,
     sideways_keys_scroll_only_when_the_columns_are_wider_than_the_view,
     a_click_follows_its_row_through_the_handlers_edits,
+    a_kept_click_has_its_own_row_and_keys,
     the_height_index_matches_a_plain_sum_through_random_edits,
     a_million_rows_keep_whole_points_past_sixteen_million,
     a_wanted_row_overtaken_by_an_edit_is_asked_again_at_the_new_revision,

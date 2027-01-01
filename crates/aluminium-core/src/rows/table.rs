@@ -149,6 +149,25 @@ struct ClickedRow {
     id: Option<RowId>,
 }
 
+/// A click that is over and whose turn has not come ([`TableState::keep_click`]).
+#[derive(Clone, Copy, Debug)]
+struct KeptClick {
+    number: u32,
+    row: ClickedRow,
+    modifiers: Modifiers,
+    activates: bool,
+}
+
+/// What a click is when its turn comes ([`TableState::kept_click`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DueClick {
+    /// Where its row is now; `None` if it is gone.
+    pub row: Option<u32>,
+    pub modifiers: Modifiers,
+    /// It activates the row after it selected it.
+    pub activates: bool,
+}
+
 /// What a key does in a focused table (`WAVE6.md` §3.5).
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyOutcome {
@@ -200,6 +219,9 @@ pub struct TableState {
     located: BTreeMap<u64, (u64, Option<RowRef>)>,
     pending_scroll: Option<(u32, RowAlign)>,
     clicked: Option<ClickedRow>,
+    /// The clicks that wait for their turn, in their order, and the last number.
+    kept_clicks: VecDeque<KeptClick>,
+    last_kept: u32,
     /// Placeholders drawn or read.
     pub misses: u64,
     /// The typed prefix and the time of its last character, ms.
@@ -270,6 +292,8 @@ impl TableState {
             located: BTreeMap::new(),
             pending_scroll: None,
             clicked: None,
+            kept_clicks: VecDeque::new(),
+            last_kept: 0,
             misses: 0,
             typed: (String::new(), 0),
             frames: Vec::new(),
@@ -478,7 +502,10 @@ impl TableState {
     }
 
     fn clicked_row(&self) -> Option<u32> {
-        let clicked = self.clicked?;
+        self.row_of(self.clicked?)
+    }
+
+    fn row_of(&self, clicked: ClickedRow) -> Option<u32> {
         if let Some(index) = clicked.id.and_then(|id| self.index_of(id)) {
             return Some(index);
         }
@@ -702,10 +729,18 @@ impl TableState {
         self.pending_scroll = self
             .pending_scroll
             .and_then(|(i, align)| self.follow(&edit, i).map(|i| (i, align)));
-        self.clicked = self.clicked.map(|c| ClickedRow {
+        let follow = |c: ClickedRow| ClickedRow {
             index: c.index.and_then(|i| self.follow(&edit, i)),
             ..c
-        });
+        };
+        let kept: VecDeque<_> = (self.kept_clicks.iter())
+            .map(|click| KeptClick {
+                row: follow(click.row),
+                ..*click
+            })
+            .collect();
+        self.clicked = self.clicked.map(follow);
+        self.kept_clicks = kept;
         self.hovered = None;
         if !matches!(edit, RowEdit::Reset { .. }) {
             let wanted = std::mem::take(&mut self.wanted);
@@ -1146,6 +1181,41 @@ impl TableState {
     pub fn click_activates(&self, modifiers: Modifiers, count: u32) -> bool {
         let on = self.model.as_ref().map(|m| m.activation);
         on.is_some_and(|on| click::activates(on, modifiers, count))
+    }
+
+    /// The row clicked last got its click, the `count`th, with `modifiers`, in a
+    /// backend that decides it when its turn among the events comes. Until then
+    /// there may be more clicks, so each is kept with its own row, under a number.
+    pub fn keep_click(&mut self, modifiers: Modifiers, count: u32) -> Option<u32> {
+        let row = self.clicked?;
+        self.last_kept = self.last_kept.wrapping_add(1);
+        self.kept_clicks.push_back(KeptClick {
+            number: self.last_kept,
+            row,
+            modifiers,
+            activates: self.click_activates(modifiers, count),
+        });
+        Some(self.last_kept)
+    }
+
+    /// The turn of the click that was kept as `number`. One that was kept before it
+    /// had its turn, or will have none: it is forgotten.
+    pub fn kept_click(&mut self, number: u32) -> Option<DueClick> {
+        let at = (self.kept_clicks.iter()).position(|click| click.number == number)?;
+        self.kept_clicks.drain(..at);
+        let click = *self.kept_clicks.front()?;
+        Some(DueClick {
+            row: self.row_of(click.row),
+            modifiers: click.modifiers,
+            activates: click.activates,
+        })
+    }
+
+    /// The same for the last time.
+    pub fn take_click(&mut self, number: u32) -> Option<DueClick> {
+        let click = self.kept_click(number)?;
+        self.kept_clicks.pop_front();
+        Some(click)
     }
 
     /// The native selection changed (a click or a drag, which the

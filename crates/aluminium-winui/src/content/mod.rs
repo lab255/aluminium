@@ -602,6 +602,7 @@ impl Content for WinUiContent {
             return self.widget(id)?.control.as_cells()?.scrolled();
         }
         let event = pointer::telling(self, late, event)?;
+        let event = tables::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
             Event::KeyDown { id, .. }
@@ -709,6 +710,22 @@ impl Content for WinUiContent {
                 }
                 if widget.control.is_composing() {
                     return Offered::Pass { walk: true };
+                }
+                if let Some(table) = widget.control.as_table() {
+                    if widgets::is_usable(self, &widget) {
+                        let used = table.key(key, modifiers);
+                        let used = used.unwrap_or_else(|refused| {
+                            self.report(Err(refused));
+                            false
+                        });
+                        if used {
+                            self.by_own_key.set(true);
+                            if let Some(window) = self.window(window) {
+                                ring::used(&window);
+                            }
+                            return Offered::Used;
+                        }
+                    }
                 }
                 // A surface tells the app of each key, whose answer comes in
                 // the queue's turn: `declined` and `untaken` then.

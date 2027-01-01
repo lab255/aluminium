@@ -13,9 +13,7 @@ use aluminium_core::protocol::{
     CellTone, CornerRadii, Icon, Rgba, RowSeparators, SortDirection, TableCell, TableIcon,
     TableStyle, TextAlign, Truncation, WidgetId,
 };
-use aluminium_core::theme::{
-    focused_row, ControlState, FocusRow, TextRole, ThemePlace, ThemeSnapshot,
-};
+use aluminium_core::theme::{ControlState, TextRole, ThemePlace, ThemeSnapshot};
 
 use super::super::draw::{paint_clipped, paint_marks, Mark, Ring};
 use super::super::fonts::{make_font, Font};
@@ -23,7 +21,7 @@ use super::super::palette::{resolve, Palette};
 use super::super::util::colorref;
 use super::Table;
 use crate::scroll_indicator::{Bar, Extent, Track};
-use crate::table_rules::{Measures, RowState, SORT_MARK};
+use crate::table_rules::{ring_row, Measures, RowState, SORT_MARK};
 use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -558,18 +556,8 @@ pub(super) fn ring_at(t: &Table, dpi: u32) -> Option<RingAt> {
     if !(t.focused && t.cues) {
         return None;
     }
-    let s = f64::from(dpi) / 96.0;
-    let row = t.state.lead.filter(|i| *i < t.state.count).map(|index| {
-        let top = ((t.state.top_of(index) - t.state.offset()) * s).round();
-        let bottom = top + (f64::from(t.state.height_of(index)) * s).round();
-        FocusRow {
-            row: index,
-            selected: true,
-            enabled: t.state.row(index).is_none_or(|r| r.enabled),
-            whole: top >= 0.0 && bottom <= (t.state.viewport().1 * s).round(),
-        }
-    });
-    Some(focused_row(row).map_or(RingAt::Table, RingAt::Row))
+    let row = ring_row(&t.state, f64::from(dpi) / 96.0);
+    Some(row.map_or(RingAt::Table, RingAt::Row))
 }
 
 /// The table's corners, pixels.

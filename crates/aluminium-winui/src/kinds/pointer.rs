@@ -571,7 +571,7 @@ pub(super) fn limits() -> Limits {
 }
 
 /// The modifiers now, where there is no event of the pointer's to say.
-fn held_down() -> Modifiers {
+pub(super) fn held_down() -> Modifiers {
     let mut modifiers = Modifiers::NONE;
     for (key, modifier) in [
         (VK_SHIFT, Modifiers::SHIFT),

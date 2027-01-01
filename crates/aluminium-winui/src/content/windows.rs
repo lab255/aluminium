@@ -17,15 +17,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{EventRevoker, Interface};
 
-use super::{asks, hover, menu_keys, pointer, ring, WinUiContent};
+use super::{asks, hover, menu_keys, pointer, ring, tables, WinUiContent};
 use crate::bindings::{
     Canvas, ContextRequestedEventArgs, DependencyObject,
-    DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme, FindNextElementOptions,
-    FocusManager, FocusNavigationDirection, FocusState, IContextRequestedEventArgs,
-    IFrameworkElement, IPanel, IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs,
+    DesktopWindowXamlSourceTakeFocusRequestedEventArgs, DoubleTappedRoutedEventArgs, ElementTheme,
+    FindNextElementOptions, FocusManager, FocusNavigationDirection, FocusState,
+    IContextRequestedEventArgs, IDoubleTappedRoutedEventArgs, IFrameworkElement, IPanel,
+    IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs, ITappedRoutedEventArgs,
     IUIElement, IXamlRoot4, InputPointerSource, KeyRoutedEventArgs, Panel, Point,
-    PointerDeviceType, PointerRoutedEventArgs, RightTappedRoutedEventArgs, UIElement,
-    UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
+    PointerDeviceType, PointerRoutedEventArgs, RightTappedRoutedEventArgs, TappedRoutedEventArgs,
+    UIElement, UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -34,7 +35,7 @@ use crate::xaml::{usable, Result};
 pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
-    _pointer: [EventRevoker; 5],
+    _pointer: [EventRevoker; 7],
     _key: EventRevoker,
     _any_press: EventRevoker,
     pub(super) id: WindowId,
@@ -130,6 +131,28 @@ impl Window {
             }
         }))?;
         let of = content.clone();
+        let tap = ui.Tapped(handler!(move |args: TappedRoutedEventArgs| {
+            let args = args.cast::<ITappedRoutedEventArgs>();
+            if let (Some(of), Ok(args)) = (of.upgrade(), args) {
+                let _ = touched(
+                    args.PointerDeviceType(),
+                    || tap_at(&of, id, 1, |on| args.GetPosition(on)),
+                    || args.SetHandled(true),
+                );
+            }
+        }))?;
+        let of = content.clone();
+        let taps = ui.DoubleTapped(handler!(move |args: DoubleTappedRoutedEventArgs| {
+            let args = args.cast::<IDoubleTappedRoutedEventArgs>();
+            if let (Some(of), Ok(args)) = (of.upgrade(), args) {
+                let _ = touched(
+                    args.PointerDeviceType(),
+                    || tap_at(&of, id, 2, |on| args.GetPosition(on)),
+                    || args.SetHandled(true),
+                );
+            }
+        }))?;
+        let of = content.clone();
         let key = ui.KeyDown(handler!(move |args: KeyRoutedEventArgs| {
             let (Some(of), Ok(key)) = (of.upgrade(), args.Key()) else {
                 return;
@@ -153,7 +176,7 @@ impl Window {
         ))?;
         Ok(Window {
             _take_focus: take_focus,
-            _pointer: [pressed, moved, exited, asked, tapped],
+            _pointer: [pressed, moved, exited, asked, tapped, tap, taps],
             _key: key,
             _any_press: any_press,
             id,
@@ -369,6 +392,32 @@ impl Window {
             false => Inside::Else,
         }
     }
+}
+
+/// What comes of a tap if it was a finger's, which is its end then.
+fn touched(
+    by: Result<PointerDeviceType>,
+    tap: impl FnOnce() -> Result<bool>,
+    end: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if by? == PointerDeviceType::Touch && tap()? {
+        end()?;
+    }
+    Ok(())
+}
+
+/// A tap in window `id`, the `count`th, at the place that it has on an element.
+fn tap_at(
+    content: &WinUiContent,
+    id: WindowId,
+    count: u32,
+    place: impl FnOnce(&UIElement) -> Result<Point>,
+) -> Result<bool> {
+    let Some(window) = content.window(id) else {
+        return Ok(false);
+    };
+    let at = place(&window.list()?)?;
+    tables::tapped(content, id, (at.x, at.y), count)
 }
 
 /// The focus to the first or the last control in `scope`, or to itself. Whether

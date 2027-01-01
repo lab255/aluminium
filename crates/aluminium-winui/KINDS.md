@@ -771,13 +771,17 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
 
 Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
-again, and `content/tables.rs` asks the core for rows. Tested by `content_probe table`,
-`table-heights`, `table-list`, `table-fling` and `table-looks`.
+again, `kinds/table/input.rs` what the user does with the rows, and `content/tables.rs` asks
+the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
+`table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
+`table-touch`, `table-through` and `table-rings`. Four of them are there with `-plain` too: the same with
+the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
 have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
-So far there are the rows, the header's picture, and scrolling up and down. The pointer, the
-keyboard, the header's own actions, controls in cells and UI Automation are still to come.
+So far there are the rows, the header's picture, scrolling up and down, and what the pointer, a
+finger and the keyboard do with rows. The header's own actions, controls in cells and UI
+Automation are still to come.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high
   each is; it gives the rows in view and a few around them, and keeps the topmost one in
@@ -794,6 +798,21 @@ keyboard, the header's own actions, controls in cells and UI Automation are stil
   counts the frames: 50 notches of the wheel at once, a wheel turned fast, a finger that
   flings, and jumps by the app and by another program have no blank row, and are never
   more than one frame behind.
+- **A press** is the surfaces' (`kinds/pointer.rs`): one in a window, and the topmost widget's
+  alone. Released on the row that was pressed it is a click, which is queued and decided when
+  its turn comes: a row that the app took away meanwhile is not clicked, and a dialog that came
+  ends it. Until then nothing is selected in the view either, so it and the core never differ.
+  The user may click again before that turn, so each click is kept with its own row and keys
+  (`TableState::keep_click`).
+- **A finger** scrolls. Only its tap is a click, at the end of it (`Tapped` and `DoubleTapped`,
+  at the root of the window, as one of them goes to whatever XAML finds there).
+- **Keys** go by the core's table of them (`TableState::key`), before XAML has them. One that
+  is used ends what the wheel began, or that would take the row out of view again.
+- **The focus ring** is round the row that the keyboard moves from (`table_rules::ring_row`), or
+  round the table if not all of that row is in view. It moves with the rows between two turns.
+  In WinUI's look it is round the row's fill, and clear of the mark of a selected row.
+- **The menu** is asked for with the row under the pointer, or by the keyboard with the row that
+  it moves from (`RowMenuRequested`); the core says what it acts on.
 - **The look.** With the Windows theme it has WinUI's own colours: the card, and those of
   a `ListView`'s rows, through `{ThemeResource}`, so they change with the system's. The core
   says so by sending no `TableLook`, as `PlatformMetrics::own_table_look` asks for. If the app

@@ -44,4 +44,4 @@ pub use selection::{
 };
 pub use step::{RowStep, ROW_STEP_ROUNDS};
 pub use store::RowStore;
-pub use table::{KeyOutcome, TablePolicy, TableState};
+pub use table::{DueClick, KeyOutcome, TablePolicy, TableState};
