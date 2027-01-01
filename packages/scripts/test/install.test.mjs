@@ -175,6 +175,12 @@ const tsconfig = (types) => ({
   include: ['*.ts', '*.tsx'],
 });
 
+/** Whether the version `said` is before `major.minor`. */
+function olderThan(said, [major, minor]) {
+  const [a, b] = said.trim().split('.').map(Number);
+  return a < major || (a === major && b < minor);
+}
+
 /** Every file and link below `dir`, as paths. */
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -290,6 +296,13 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
       assert.notEqual(refused.code, 0, refused.out);
       assert.match(refused.out, /--accept-microsoft-licence/);
       assert.ok(!existsSync(folder), 'nothing is there without consent');
+      if (host === 'bun' && olderThan(await ok(dir, runtime, ['--version']), [1, 4])) {
+        // The normal look runs there, and the message says what WinUI needs.
+        const { code, out } = await sh(dir, cli, ['run', 'app.ts', '--winui']);
+        assert.equal(code, 1, out);
+        assert.match(out, /needs Bun 1\.4 or later, and this is Bun 1\./);
+        return;
+      }
       await ok(dir, cli, ['winui', 'stage', '--accept-microsoft-licence', '--languages', 'en-US'], 600_000);
       assert.ok(existsSync(join(folder, `win32-${process.arch}`, 'Microsoft.UI.Xaml.dll')), 'the runtime is there');
       for (const [app, title] of [['app.ts', 'Signals'], [tool === 'bun' ? 'react.tsx' : join('out', 'react.js'), 'React']]) {
