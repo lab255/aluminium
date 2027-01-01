@@ -7,7 +7,7 @@
 //! What shows is read from the blocks that draw it: they are in UI Automation's raw
 //! view only.
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use aluminium_core::components::content::{
     Activation, BuildRows, Cell, ListSizing, ListStyle, RowHeight, RowsHandle, Separators,
@@ -42,6 +42,9 @@ static LATE: AtomicUsize = AtomicUsize::new(0);
 static LATE_NOW: AtomicUsize = AtomicUsize::new(0);
 static LATEST: AtomicUsize = AtomicUsize::new(0);
 static DRAWN: AtomicUsize = AtomicUsize::new(0);
+
+/// The app's thread is in a handler: [`Driver::while_busy`].
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 pub(super) struct State {
@@ -87,6 +90,14 @@ fn app_does(state: &State, what: &str) {
             show_alert(AlertOptions::new("Sure?").button(no), |_| say("answered"));
         }
         "off" => state.off.set(number() == 1),
+        // Until the driver says so, and not for ever.
+        "busy" => {
+            BUSY.store(true, Ordering::SeqCst);
+            let since = Instant::now();
+            while BUSY.load(Ordering::SeqCst) && since.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         _ => panic!("the app cannot {what}"),
     }
 }
@@ -258,6 +269,15 @@ impl Driver {
         let done = wait(|| self.since(at).contains(&did));
         assert!(done, "the app did not {what}");
         self.settle();
+    }
+
+    /// Do `act` while the app is in the middle of something, which ends after it.
+    pub(super) fn while_busy(&self, act: impl FnOnce()) {
+        ASKED.lock().unwrap().push("busy".into());
+        assert!(wait(|| BUSY.load(Ordering::SeqCst)), "the app is not busy");
+        act();
+        std::thread::sleep(Duration::from_millis(50));
+        BUSY.store(false, Ordering::SeqCst);
     }
 
     /// Row `n` is the first one that shows.

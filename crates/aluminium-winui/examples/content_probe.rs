@@ -225,6 +225,8 @@ mod probe {
             "table-looks" => table_cases::looks(),
             "table-press" => table_input_cases::press(),
             "table-press-plain" => table_input_cases::press_plain(),
+            "table-busy" => table_input_cases::busy(),
+            "table-busy-plain" => table_input_cases::busy_plain(),
             "table-keys" => table_input_cases::keys(),
             "table-keys-plain" => table_input_cases::keys_plain(),
             "table-menu" => table_input_cases::menu(),

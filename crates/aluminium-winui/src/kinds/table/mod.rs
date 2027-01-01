@@ -117,9 +117,8 @@ mod windows_only {
         pub(super) is_focused: Cell<bool>,
         /// Where the pointer is over it.
         pub(super) over: Cell<Option<(f64, f64)>>,
-        /// The press that is not over, and the click that is not told yet.
+        /// The press that is not over.
         pub(super) press: Cell<Option<Press>>,
-        pub(super) click: Cell<Option<Press>>,
         /// From when its keys count the time.
         pub(super) born: Instant,
         ring: Cell<Option<Ring>>,
@@ -201,7 +200,6 @@ mod windows_only {
             is_focused: Cell::default(),
             over: Cell::default(),
             press: Cell::default(),
-            click: Cell::default(),
             born: Instant::now(),
             ring: Cell::default(),
             ring_shown: Cell::default(),

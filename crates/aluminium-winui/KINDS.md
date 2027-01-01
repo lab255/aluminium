@@ -744,8 +744,8 @@ Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows wher
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
 again, `kinds/table/input.rs` what the user does with the rows, and `content/tables.rs` asks
 the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
-`table-fling`, `table-looks`, `table-press`, `table-keys`, `table-menu`, `table-touch`,
-`table-through` and `table-rings`. Three of them are there with `-plain` too: the same with
+`table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
+`table-touch`, `table-through` and `table-rings`. Four of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
@@ -773,6 +773,8 @@ Automation are still to come.
   alone. Released on the row that was pressed it is a click, which is queued and decided when
   its turn comes: a row that the app took away meanwhile is not clicked, and a dialog that came
   ends it. Until then nothing is selected in the view either, so it and the core never differ.
+  The user may click again before that turn, so each click is kept with its own row and keys
+  (`TableState::keep_click`).
 - **A finger** scrolls. Only its tap is a click, at the end of it (`Tapped` and `DoubleTapped`,
   at the root of the window, as one of them goes to whatever XAML finds there).
 - **Keys** go by the core's table of them (`TableState::key`), before XAML has them. One that

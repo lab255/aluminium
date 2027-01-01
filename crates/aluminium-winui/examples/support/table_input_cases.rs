@@ -1,6 +1,6 @@
-//! `content_probe table-press`, `table-keys`, `table-menu` and `table-touch`: what the
-//! user does with the rows of a native table, and what the app hears of it. The first
-//! three are there with `-plain` too, the same with the controls of Windows, whose
+//! `content_probe table-press`, `table-busy`, `table-keys`, `table-menu` and
+//! `table-touch`: what the user does with the rows of a native table, and what the app
+//! hears of it. The first four are there with `-plain` too, the same with the controls of Windows, whose
 //! answers count. `table-rings` takes pictures of where the focus is.
 
 use aluminium_core::components::content::Activation;
@@ -195,6 +195,68 @@ fn presses(d: &Driver) {
         &|| desk::click(d.on_row(4)),
         &["chosen [4]"],
     );
+}
+
+/// The app is in the middle of something while the user clicks: each click is of its
+/// own row, with its own keys, whatever came after it.
+fn while_busy(d: &Driver) {
+    let on = [1, 2, 3, 4].map(|n| d.on_row(n));
+    let [one, two, three, four] = on;
+    let said = |what: &str, act: &dyn Fn(), lines: &[&str]| {
+        std::thread::sleep(APART);
+        let at = d.mark();
+        d.while_busy(act);
+        let all: Vec<_> = ["did busy"].iter().chain(lines).copied().collect();
+        d.rows_told(what, at, &all);
+    };
+    let with_control = |at: &[POINT]| {
+        desk::key_half(VK_CONTROL, false);
+        at.iter().for_each(|at| desk::click(*at));
+        desk::key_half(VK_CONTROL, true);
+    };
+    said(
+        "two with Ctrl",
+        &|| with_control(&[two, three]),
+        &["chosen [2]", "chosen [2, 3]"],
+    );
+    let down = || {
+        desk::click(one);
+        desk::press(four);
+    };
+    said("one, and a press that stays", &down, &["chosen [1]"]);
+    let at = d.mark();
+    desk::release();
+    d.rows_told("until it is let go", at, &["chosen [4]"]);
+    let twice = || {
+        desk::click(two);
+        desk::click(two);
+    };
+    let lines = ["chosen [2]", "activated [2]"];
+    said("two on one row", &twice, &lines);
+    let dragged = || {
+        desk::click(one);
+        desk::press(three);
+        desk::move_to(four);
+        desk::release();
+    };
+    said("one, and one that is none", &dragged, &["chosen [1]"]);
+    let mixed = || {
+        desk::click(two);
+        with_control(&[four]);
+    };
+    said(
+        "without Ctrl and with it",
+        &mixed,
+        &["chosen [2]", "chosen [2, 4]"],
+    );
+}
+
+pub fn busy() {
+    with_winui(while_busy);
+}
+
+pub fn busy_plain() {
+    with_windows(while_busy);
 }
 
 pub fn press() {
