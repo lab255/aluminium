@@ -123,7 +123,10 @@ fn bindings() -> Result<()> {
             "Microsoft.UI.Xaml.Automation.Peers.CheckBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ComboBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ComboBoxItemDataAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.NumberBoxAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.PasswordBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.RadioButtonAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.RepeatButtonAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer",
@@ -136,7 +139,13 @@ fn bindings() -> Result<()> {
         .implement("Microsoft.UI.Xaml.Automation.Peers.IAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Peers.IItemsControlAutomationPeerOverrides")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IToggleProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider")
+        .implement("Microsoft.UI.Xaml.Automation.Provider.IRangeValueProvider")
         .implement("Microsoft.UI.Xaml.Automation.Provider.IValueProvider")
+        .implement("Windows.Globalization.NumberFormatting.INumberFormatter2")
+        .implement("Windows.Globalization.NumberFormatting.INumberParser")
         .output(&output)
         .write();
     println!(

@@ -16,8 +16,11 @@ path = "src/main.rs"
 
 [features]
 # `alu dev`. An app shipped as this binary and a script can do without it.
-default = ["dev"]
+default = ["dev", "react"]
 dev = ["aluminium-js/dev", "aluminium-capi/dev", "dep:serde_json"]
+# Apps in React (`docs/REACT.md`). One that is written with signals can do
+# without it.
+react = ["aluminium-js/react"]
 
 [dependencies]
 aluminium = { workspace = true }

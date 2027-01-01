@@ -288,7 +288,7 @@ windows are open, the app quits, unless the app turned that off with
 
 Without a handler, the core asks where to save. To take over that decision
 on a `WebView`, add `EventMask::DOWNLOADS` (bit 16) to `Listen`.
-`ALL` remains 65535 and includes only events that report something.
+`ALL` includes only events that report something, and so not that bit.
 
 **Answer every `DownloadRequested`**, even if the subject changed or
 the handler went away before delivery (answer `Refuse` in those cases).
@@ -304,7 +304,10 @@ with the cleaned suggested name.
 The other answers are `"Refuse"` and `{"Save":{"path":{"Utf8":"…"},"overwrite":false}}`.
 Use `CancelDownload { id, download }` to stop a request or transfer. Track
 `DownloadChanged { download, state }` by download number across subject
-changes. Counts fit in 53 bits. Larger sizes and totals become unknown,
+changes. `DownloadsMissed { reason, count, url, origin, trusted }` reports
+downloads that never started, with `reason` `Limit` or `Dropped`. Listen for it
+with `EventMask::DOWNLOADS_MISSED` (bit 17, in `ALL`); without it the core writes
+a line to stderr. Do not log the `url`, which may hold a token. Counts fit in 53 bits. Larger sizes and totals become unknown,
 and received bytes saturate. Late answers are ignored.
 
 Removing the bit refuses unanswered requests. A panel or transfer already
@@ -799,6 +802,9 @@ Version 27 (KB-4) adds the prop `ModalToolbar` of a `Surface`, and `toolbar` at 
 end of a dialog's spec: whether the window's toolbar works behind the dialog.
 Version 28 makes `flex_grow` of a `Style` optional: a view that fills its space
 does so where it is absent, and 0 is said.
+Version 31 adds `DownloadsMissed` and event mask bit 17; `ALL` is now 196607.
+Version 32 adds the capability `native_controls_preferred`: the automatic control
+style gives the platform's own controls. The published backends all say no.
 
 ## Dev mode
 

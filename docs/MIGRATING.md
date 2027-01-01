@@ -70,6 +70,15 @@ the same `row`, `cell` and `disabled` functions, these run again for the rows in
 which they read a signal, as they did for an array. Before, those rows stopped
 following it.
 
+## A press on a clickable surface is that surface's alone (GNOME)
+
+On GNOME, the mouse pressing a `Surface` with only an `on_click`, and not
+`focusable`, inside one with `on_pointer`, was reported to the outer one as
+well: it heard `Down` and `Up`, and the inner one was clicked. Now only the
+inner one is, as with a finger and where the inner one can have the focus. An
+app that needs the press in the outer one too gives the inner one an
+`on_pointer` of its own, and does there what the outer one did.
+
 ## The npm packages have new names
 
 None of them was ever on npm, so this concerns only projects that use a

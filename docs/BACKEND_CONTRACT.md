@@ -380,8 +380,9 @@ told while the app has written none: the control keeps it, and the app has its
 old one.
 
 `aluminium_core::protocol::UntoldValues` keeps this account. The Windows shell
-has it for both of its contents, and so does iOS. Text has a rule of its own
-(see "Text input and IME composition").
+has it for both of its contents, and so does iOS. It does so for text too, which
+has a rule of its own: see "A queued edit" under
+[Text input and IME composition](#text-input-and-ime-composition).
 
 ## Colours
 
@@ -741,9 +742,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there. An input begins before the app
-   hears anything of it, the focus it takes included, and lasts until the
-   last event it can cause is told, after the release too (a row's
+   input began, not whether one is there. On Windows an alert or a file dialog
+   that blocks the window counts as well, from the moment the app asks for it:
+   it comes on the screen only when all that was queued has been told. An
+   input begins before the app hears anything of it, the focus it takes
+   included, and lasts until the last event it can cause is told, after the
+   release too (a row's
    activation, a column's new place, a switch that turns once it has moved
    there, a button that clicks a while after its key went down). What a
    control has still to do by itself ends with the dialog whatever else is
@@ -892,6 +896,8 @@ the latest value of its `Text` prop, whether that value was sent, held back,
 or not sent because the input already showed it. The backend owns only the
 native text and the marked-text state. A held `Text` is never applied later
 by the backend; the core decides what the input shows once composition ends.
+The one exception is an edit that the core is never told of (see "A queued
+edit").
 
 1. **While composing**, send `TextEdited` with `composing: true` for each
    change. The core keeps passing the provisional text to the handlers but
@@ -961,10 +967,51 @@ focus next. The end is reported once, and before the focus is. A number
 input, which commits when it loses the focus, commits then once, with the
 text the composition left. The app hears of all this when the focus change is
 done, not in the middle of it: its handler may move the focus itself. A `Text`
-that arrives before the core has heard the end is held like one during the
-composition. A `Value` that arrives before it has heard a committed number is
+that arrives before the core has heard the end is held (see "A queued edit").
+A `Value` that arrives before it has heard a committed number is
 held back as for any control (see "A queued value of the user's" under
 [Props](#props)).
+
+**A queued edit:** a backend that tells the core of an edit at once needs none
+of this. One that queues events can get a `Text` that is older than what the
+user typed: the core sent it before it heard of the edit. What the user typed
+wins, as in a composition. So, while a `TextEdited` or `TextChanged` of an
+input is queued:
+
+* a `Text` for it is not applied, whatever the batch comes from (the latest
+  replaces an earlier one). Caret, selection and undo stay the user's;
+* the next edit told with `composing: false` says `discarded_text: true`, and
+  the `Text` is gone. A committed or typed text is then the app's too; after a
+  cancelled composition the core sends the app's text again (steps 4 and 5);
+* an edit with `composing: true` says nothing of it. If that was the last one
+  queued, the composition is still going on, and the `Text` is held like any
+  that comes during it (step 2);
+* what the app makes of an edit in its handler (capitals, a mask) is a `Text`
+  like any other: it is held while later edits are queued, and the answer to
+  the last edit is applied. Applying one keeps the selection by its numbers, so
+  a text that got shorter for a moment would leave the caret behind;
+* an edit may turn out not to be told (its input is behind a dialog by then). If
+  it was the last one, the input gets the last `Text` that was held or, if an
+  edit was told since, the text of that edit. Of a composition that the core has
+  not heard of, neither the drafts nor the end are told then; the `Text` that
+  the input held during it is applied when the end's turn has come. Of one that
+  the core has heard of, it always hears the end, and exactly once;
+* `Destroy` ends all of it.
+
+The numbers that a client of the ops gives its writes (`Op::SetText`) are not
+touched by this: the core counts the edits it has been told of, and drops a
+write that answers an older one before it comes to the backend.
+
+*Known limit:* nothing the user typed is lost and both sides agree, but no merge
+is attempted. If the app empties the field on Return and the user typed on
+meanwhile, "hi", Return, "yo" leaves "hiyo" in the field and in the app: the
+edit that is told after Return has the whole text.
+
+The search field of a toolbar has the same rule. Its events have no flags, so
+the backend decides itself: `SetToolbarSearchText` waits while a
+`ToolbarSearchChanged` of the item is queued. An edit or a commit that is told
+drops it. A cancelled composition is not told if a write waits: the write is
+applied if nothing else is queued, and otherwise the edits behind it decide.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
@@ -1941,8 +1988,10 @@ click_count })` reports them:
   press's count; the core does not read it.
 
 **Hit testing.** A press goes to the topmost visible widget under the
-pointer that takes pointer input. Native controls take it. A `Surface` or
-`Shape` takes it when it has a non-empty mask or `Clickable(true)`.
+pointer that takes pointer input, and to that one alone: a surface around it
+that reports presses, or is clickable too, hears nothing of it. Native controls
+take it. A `Surface` or `Shape` takes it when it has a non-empty mask or
+`Clickable(true)`.
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
@@ -2807,6 +2856,18 @@ WebView::new(url).on_download(move |request| {
   app load but WebKit has yet to convert it to a download, the transfer
   can still start afterward if a slot is available. Configure limits and
   prompts with `DownloadLimits` and `DownloadStrings`.
+* Report every download that a page asked for and that never starts with
+  `WebDownloadsMissed`: reason `Limit` for what the backend refuses because
+  `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
+  what it allowed and the engine has not started within the grace period above
+  (2 s, and one more turn). A page change ends the reservation, not this wait,
+  since the transfer can still start. One that starts later than the grace
+  period is a download like any other, although it was reported. Collect them: one report for each reason
+  at most every 100 ms, with the count and the last one's URL, origin and
+  trust. Send nothing more once the view is destroyed or the app quits: the
+  app has ended these downloads itself, and nobody is left to hear of it.
+  If the app does not listen, the core writes a line with the count, reason
+  and origin, and not the URL, which may hold a token.
 * For `Save`, stage in a private replacement directory on the destination
   volume. On macOS verify quarantine before installing, adding it if
   necessary and failing if that fails. Move only the completed file.
@@ -3201,6 +3262,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
+| `native_controls_preferred` | `ControlStyle::Auto` means the platform's own controls, also where they do not follow the theme's variants or sizes (`button_styles`, `control_sizes`). `Themed` is still drawn. WinUI. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). AppKit, Win32 and GTK have it. |
 | `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
 | `window_placement` | `CreateWindow`'s `placement`. |
@@ -3222,7 +3284,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 28: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 31: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3275,6 +3337,8 @@ and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 say more; backends see none of it. Version 27 (KB-4) adds
 `Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
 (WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
+Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
+Version 32 adds the capability `native_controls_preferred`.
 A message with any other version is refused
 with a version error.
 

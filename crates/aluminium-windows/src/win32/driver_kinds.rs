@@ -158,7 +158,7 @@ impl Win32TestDriver {
     /// Ask the app to quit as Windows does at logoff: `WM_QUERYENDSESSION`
     /// to the session's broadcast window. Returns whether it agreed.
     pub fn quit_request(&mut self) -> bool {
-        let target = self.shared().state.borrow().shell.broadcast_hwnd;
+        let target = self.shared().shell_state().broadcast_hwnd;
         if target.0.is_null() {
             return false;
         }
@@ -196,7 +196,7 @@ impl Win32TestDriver {
                 }
             }
         }
-        let owner = shared.state.borrow().shell.timer_hwnd;
+        let owner = shared.shell_state().timer_hwnd;
         super::clipboard::read_system_clipboard(owner)
     }
 

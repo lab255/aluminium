@@ -569,8 +569,8 @@ fn the_command_bar_is_set_aside_too() {
     let mut on = covered(WidgetKind::TextInput);
     let search = search_id(&on.driver);
     let (bar, edit) = {
-        let st = on.driver.session().shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
+        let st = on.driver.session().shared.shell_state();
+        let bar = st.windows[&W.0].bar.as_ref().unwrap();
         (bar.hwnd, bar.field(search).unwrap().edit)
     };
     on.driver.session().shared.kit.set_text(edit, "find");
@@ -793,8 +793,8 @@ fn a_covered_field_keeps_its_selection() {
     let mut on = covered(WidgetKind::TextInput);
     let item = search_id(&on.driver);
     let edit = {
-        let st = on.driver.session().shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().unwrap();
+        let st = on.driver.session().shared.shell_state();
+        let bar = st.windows[&W.0].bar.as_ref().unwrap();
         bar.field(item).unwrap().edit
     };
     on.order(OPEN);

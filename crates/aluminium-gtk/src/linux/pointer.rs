@@ -7,9 +7,9 @@
 //!
 //! * **Press.** A button press (1 to 3) over the widget, with `PRESS` or
 //!   `Clickable`, starts a capture and is consumed (unless a focusable
-//!   native control inside the widget, a button or a field, is under the
-//!   pointer: that control owns the press), so it goes to the
-//!   topmost widget that takes it and no further. GTK grabs the pointer
+//!   native control inside the widget, a button or a field, or a clickable
+//!   surface there is under the pointer: that owns the press), so it goes to
+//!   the topmost widget that takes it and no further. GTK grabs the pointer
 //!   implicitly for the pressed widget, so every motion and the release
 //!   reach it wherever the pointer is, outside the window included.
 //! * **Capture.** While captured, `DRAG` reports each motion; a press or
@@ -196,21 +196,23 @@ fn button_held(state: gdk::ModifierType, button: u32) -> bool {
     state.contains(mask)
 }
 
-/// Whether the widget under `(x, y)` (in `widget`'s coordinates) is inside a
-/// focusable native control below `widget`, or a clickable surface: that owns the press. Labels are not
-/// focusable, so a press on a surface's text stays the surface's; so does
-/// one on a surface inside it that takes the focus and no press (one with
-/// a pointer mask has stopped the event before it comes here).
-fn owned_by_native_child(widget: &gtk4::Widget, x: f64, y: f64) -> bool {
+/// Whether the widget under `(x, y)` (in `widget`'s coordinates) is inside
+/// something below `widget` that has the press to itself: a clickable surface,
+/// or a native control. Such a control is focusable. Labels are not, so a press
+/// on a surface's text stays the surface's; so does one on a surface inside it
+/// that takes the focus and no press (one with a pointer mask has stopped the
+/// event before it comes here).
+fn owned_by_child(widget: &gtk4::Widget, x: f64, y: f64) -> bool {
     let mut current = widget.pick(x, y, gtk4::PickFlags::DEFAULT);
     while let Some(w) = current {
         if w == *widget {
             return false;
         }
-        let takes_press = w
-            .downcast_ref::<super::canvas::Canvas>()
-            .is_none_or(|canvas| canvas.press_handler().is_some());
-        if w.is_focusable() && w.is_sensitive() && takes_press {
+        let takes_press = match w.downcast_ref::<super::canvas::Canvas>() {
+            Some(canvas) => canvas.press_handler().is_some(),
+            None => w.is_focusable(),
+        };
+        if w.is_sensitive() && takes_press {
             return true;
         }
         current = w.parent();
@@ -289,9 +291,10 @@ impl PointerState {
                 let Some((x, y)) = Self::position(widget, event) else {
                     return glib::Propagation::Proceed;
                 };
-                if owned_by_native_child(widget, x, y) {
-                    // A control inside the surface (a button, a field)
-                    // owns the press; the surface does not capture it.
+                if owned_by_child(widget, x, y) {
+                    // A control inside the surface (a button, a field), or a
+                    // clickable one, owns the press; the surface does not
+                    // capture it.
                     return glib::Propagation::Proceed;
                 }
                 let input = self

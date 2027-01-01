@@ -9,3 +9,6 @@ packages/aluminium-ts/kit.d.ts text eol=lf
 
 # The dev session scripts match multiline source text with literal LF.
 packages/aluminium-ts/test/dev/** text eol=lf
+
+# React as `alu` has it built in (packages/scripts/react-bundle.mjs --check).
+crates/aluminium-js/src/react/** text eol=lf linguist-generated

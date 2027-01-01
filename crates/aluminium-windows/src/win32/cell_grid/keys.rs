@@ -303,8 +303,8 @@ pub(in super::super) fn commit_text(shared: &Rc<Win32Content>, id: WidgetId, tex
 
 fn set_composing(shared: &Win32Content, id: WidgetId, on: bool) {
     let _ = with(shared, id, |g| g.ime.composing = on);
-    if let Ok(mut st) = shared.state.try_borrow_mut() {
-        if let Some(w) = st.content.widgets.get_mut(&id.0) {
+    if let Ok(mut st) = shared.try_state_mut() {
+        if let Some(w) = st.widgets.get_mut(&id.0) {
             w.composing = on;
         }
     }

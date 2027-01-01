@@ -1653,7 +1653,7 @@ fn a_switch_draws_as_a_fluent_toggle_switch() {
             .into()
     }));
     let palette = {
-        let st = driver.session().shared.state.borrow();
+        let st = driver.session().shared.shell_state();
         Palette::of(&st, W)
     };
     let on_fill = if palette == Palette::Dark {

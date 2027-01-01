@@ -438,6 +438,15 @@ impl MacosTestDriver {
         }
     }
 
+    /// Nor does a file that the download limits refuse load a page.
+    pub fn web_view_missed_downloads_reported(&self, id: WidgetId) -> Option<u64> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.missed_downloads_reported()),
+            _ => None,
+        }
+    }
+
     /// How many navigations of web view `id`'s page the core refused.
     pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();

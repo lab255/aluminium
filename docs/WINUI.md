@@ -132,29 +132,43 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 ```
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
-`Select`, `ProgressBar`, `Image`, `TextInput` and `Scroll`, with rows and columns
-around them, native only (`ControlStyle::Native`). They take the pointer, the keyboard and UI
-Automation, and do nothing for any of them while a dialog blocks their window. An
-input that still waits for its turn when the app asks for the dialog is not told
-either.
+`Select`, `ProgressBar`, `Image`, `TextInput`, `SecureInput`, `NumberInput`, `Scroll`, `Divider`, `Surface` (a background,
+a border, round corners, a shadow, a click of its own) and `Shape`, with rows and
+columns around them. They take the pointer, the keyboard and UI Automation, and do
+nothing for any of them while a dialog blocks their window. An input that still
+waits for its turn when the app asks for the dialog is not told either.
+
+**Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
+`ControlStyle::Themed` those that Aluminium draws. Date pickers and colour pickers
+are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
+between them, which the user cannot drag.
 
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:
 
-- containers with a look: a background, a border, round corners, a shadow or a
-  click of their own (`Surface`), and shapes. So also every control that
-  Aluminium draws itself (`ControlStyle::Themed`);
-- the other text fields: `TextArea`, `SecureInput`, `NumberInput`;
-- `Divider`, split views, web views, log views, tables, cell grids, and native
-  date pickers and colour wells;
+- `TextArea`;
+- web views, log views, tables and cell grids;
 - context menus on widgets;
 - fonts of the app's own and fixed-width figures in a `Text`.
 
 **What is different, and stays so for now:**
 
 - `ControlSize` has no effect: controls have WinUI's own size.
+- A surface's `Material` has no effect: its background is all there is.
+- Screen readers are not told which list a drawn row belongs to, nor that a
+  native control or a `Text` is selected (`a11y_selected`).
+- A drawn slider tells screen readers its value and limits, but not its step: what
+  they hear of is a hundredth of the range. A program that goes by that may not
+  move a slider with larger steps. The arrow keys go by the real step.
+- While a finger or a button holds a surface, no other surface in the window can be
+  pressed. One of WinUI's own controls still can, with a second finger.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
+- After your app writes a text into a `SecureInput` that the user is in, the caret is
+  at the start.
+- No input method works in a `SecureInput`, as on the other platforms. If one cannot
+  be kept out, the field takes no typed text and says so by name on stderr. This
+  was tried with text contexts of our tests' own, and not yet with a real input method.
 - Scroll bars always lie over the content, also with `ScrollBars::Classic`.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.

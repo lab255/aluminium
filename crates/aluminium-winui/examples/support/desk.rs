@@ -159,6 +159,15 @@ pub fn release() {
     send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
 
+/// The right button, down or up, where the pointer is.
+pub fn right(down: bool) {
+    let flags = match down {
+        true => MOUSEEVENTF_RIGHTDOWN,
+        false => MOUSEEVENTF_RIGHTUP,
+    };
+    send(&[button(flags)]);
+}
+
 fn button(flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
@@ -592,6 +601,19 @@ pub fn read_tree(hwnd: isize) -> windows::core::Result<Vec<(String, String, i32,
         }
     }
     Ok(all)
+}
+
+/// The name and the kind of what UI Automation finds at a point.
+pub fn at_point(x: i32, y: i32) -> windows::core::Result<String> {
+    // SAFETY: a UI Automation client.
+    unsafe {
+        let found = automation()?.ElementFromPoint(POINT { x, y })?;
+        Ok(format!(
+            "{} {:?}",
+            found.CurrentLocalizedControlType()?,
+            found.CurrentName()?.to_string()
+        ))
+    }
 }
 
 /// Set the only slider under `hwnd` as another program does: what the call

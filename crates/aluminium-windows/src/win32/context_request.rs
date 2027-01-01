@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, WidgetId};
 
+use super::state::ContentState;
 use super::util::{signed_x, signed_y};
 use super::widget_focus::focus_owner;
-use super::{State, Win32Content};
+use super::Win32Content;
 use crate::logic::to_pt;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -17,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 /// The widget at screen point `point`, at or under `from`: the deepest
 /// visible child window that is a widget.
-fn widget_at(st: &State, from: HWND, point: POINT) -> Option<WidgetId> {
+fn widget_at(st: &ContentState, from: HWND, point: POINT) -> Option<WidgetId> {
     let mut hwnd = from;
     loop {
         let mut local = point;
@@ -35,9 +36,9 @@ fn widget_at(st: &State, from: HWND, point: POINT) -> Option<WidgetId> {
 }
 
 /// The nearest widget at or above `id` with `ContextMenu(true)`.
-fn context_target(st: &State, mut id: Option<WidgetId>) -> Option<WidgetId> {
+fn context_target(st: &ContentState, mut id: Option<WidgetId>) -> Option<WidgetId> {
     while let Some(current) = id {
-        let w = st.content.widgets.get(&current.0)?;
+        let w = st.widgets.get(&current.0)?;
         if w.context_menu {
             return Some(current);
         }
@@ -59,7 +60,7 @@ pub(super) fn on_context_request(
     let from = HWND(wparam.0 as *mut std::ffi::c_void);
     let keyboard = lparam.0 as i32 == -1 || (signed_x(lparam) == -1 && signed_y(lparam) == -1);
     let (id, point, dpi, window) = {
-        let st = shared.state.try_borrow().ok()?;
+        let st = shared.try_state().ok()?;
         let target = if keyboard {
             // SAFETY: plain query.
             context_target(&st, focus_owner(&st, unsafe { GetFocus() }))
@@ -70,8 +71,8 @@ pub(super) fn on_context_request(
             };
             context_target(&st, widget_at(&st, from, point))
         }?;
-        let w = st.content.widgets.get(&target.0)?;
-        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let w = st.widgets.get(&target.0)?;
+        let dpi = st.shell.dpi(w.window);
         let mut rect = RECT::default();
         // SAFETY: plain query on a live window.
         unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
