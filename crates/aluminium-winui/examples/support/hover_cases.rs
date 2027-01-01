@@ -670,6 +670,9 @@ pub fn behind_modal() {
         let said = d.hovers(at);
         check("onto what is behind it", said.is_empty(), said);
         modal("and it goes", false, &ON);
+        // Such an app ends when it says so, not with its last window.
+        let app = TO_APP.lock().unwrap().take().unwrap();
+        check("it is to end", app.request_quit().is_ok(), ());
     });
     check("the app ends well", done.is_ok(), done);
 }
