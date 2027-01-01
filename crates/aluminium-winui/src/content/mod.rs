@@ -30,6 +30,7 @@ mod menu_keys;
 mod modals;
 mod pointer;
 mod ring;
+mod web;
 mod widgets;
 pub(crate) mod windows;
 
@@ -40,8 +41,8 @@ use std::rc::{Rc, Weak};
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
-    WM_UPDATEUISTATE,
+    DispatchMessageW, MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
 };
 use aluminium_core::protocol::{
     Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, TextTabPress,
@@ -61,6 +62,7 @@ use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
+use aluminium_windows::web_view::{self, WebViews};
 use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
@@ -144,6 +146,7 @@ struct WinUiContent {
     unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
     ring: RefCell<ring::Shown>,
+    web: RefCell<WebViews<WinUiContent>>,
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
     by_own_key: Cell<bool>,
@@ -232,6 +235,7 @@ impl WinUiContent {
             unshown: Default::default(),
             batch: Default::default(),
             ring: Default::default(),
+            web: Default::default(),
             by_key: Cell::new(false),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
@@ -243,6 +247,11 @@ impl WinUiContent {
         let geometry = Geometry(content.me.clone());
         content.shell.core().set_native_geometry(geometry);
         Ok(content)
+    }
+
+    /// Itself: it is called, so it is there.
+    fn me(&self) -> Rc<Self> {
+        self.me.upgrade().expect("the content that is called")
     }
 
     fn window(&self, id: WindowId) -> Option<Rc<Window>> {
@@ -375,7 +384,10 @@ impl Content for WinUiContent {
     }
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
-        declared(offered)
+        let mut c = declared(offered);
+        c.web_view = web_view::runtime_available();
+        c.web_view_failures = c.web_view;
+        c
     }
 
     fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {
@@ -436,6 +448,9 @@ impl Content for WinUiContent {
     /// All of XAML's but the runtime: an island goes before the window it is
     /// in.
     fn stop(&self) {
+        if let Some(me) = self.me.upgrade() {
+            web_view::release_all(&me);
+        }
         let widgets = self.widgets.take();
         self.elements.take();
         self.order.take();
@@ -645,7 +660,9 @@ impl Content for WinUiContent {
                     (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
                     return Offered::Used;
                 }
-                if widgets::owns_return(widget.kind, key, modifiers) {
+                let of_page =
+                    widget.kind == WidgetKind::WebView && widgets::page_owns(key, modifiers);
+                if of_page || widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
                 match widget.control.tab(key, modifiers) {
@@ -742,6 +759,14 @@ impl Content for WinUiContent {
                 return true;
             }
         }
+        let of_page = matches!(self.focus_in(id), Inside::Widget(id)
+            if self.widget(id).is_some_and(|widget| widget.kind == WidgetKind::WebView));
+        if of_page && self.menu_keys.page_key(window.hwnd) {
+            // The page has the key and not the character, which it would type.
+            // SAFETY: a message of this thread's queue.
+            unsafe { DispatchMessageW(msg) };
+            return true;
+        }
         pre_translate(msg)
     }
 
@@ -816,11 +841,11 @@ impl Content for WinUiContent {
     fn focus_told(&self, _widget: WidgetId, _gained: bool, _by_pointer: bool) {}
 
     fn lend(&self) -> Option<Lent> {
-        None
+        web::lend(self)
     }
 
-    fn still_lent(&self, _page: &Lent) -> bool {
-        false
+    fn still_lent(&self, page: &Lent) -> bool {
+        web::still_lent(self, page)
     }
 
     fn window_of(&self, widget: WidgetId) -> Result<Option<WindowId>, InUse> {

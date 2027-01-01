@@ -1,18 +1,20 @@
 //! The actions on a widget.
 
 use aluminium_core::inspect::NativeAction;
-use aluminium_core::protocol::{Key, Modifiers, PointerButton, WidgetId, WidgetKind};
+use aluminium_core::protocol::{Date, Key, Modifiers, PointerButton, WidgetId, WidgetKind};
 use aluminium_windows::line::{Content, Focused};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows_core::Interface;
 
 use super::{said, WinUiTestDriver};
 use crate::bindings::{
-    FrameworkElementAutomationPeer, IAutomationPeer, IAutomationPeerOverrides, IInvokeProvider,
-    IItemsControl, IRadioButtons, IRangeValueProvider, ISelectionItemProvider, ISelector, ITextBox,
-    IToggleProvider, IValueProvider, PatternInterface, UIElement,
+    CalendarView, CalendarViewDayItem, DependencyObject, FrameworkElementAutomationPeer,
+    IAutomationPeer, IAutomationPeerOverrides, IInvokeProvider, IItemsControl, IRadioButtons,
+    IRangeValueProvider, ISelectionItemProvider, ISelector, ITextBox, IToggleProvider, IUIElement,
+    IValueProvider, PatternInterface, UIElement, VisualTreeHelper,
 };
 use crate::content::widgets::{self, Widget};
+use crate::kinds::calendar::{day_of, moment};
 use crate::xaml::Result;
 
 /// The peer that other programs are given for `element`: ours where there is
@@ -127,10 +129,32 @@ impl WinUiTestDriver {
                     .Select()
                     .map_err(said)
             }
+            // A time beside it is the core's.
+            (A::SetDate(value), K::DatePicker) => self.choose_day(element, value.date),
             (A::Focus, _) if widgets::can_focus(&self.content, id) => self.focus(id),
             (A::Focus, _) => Err("it cannot have the focus".into()),
             (_, kind) => Err(format!("a {kind:?} on WinUI has no such action")),
         }
+    }
+
+    /// Turn a calendar to the month of `date`, and choose that day.
+    fn choose_day(&mut self, element: &UIElement, date: Date) -> std::result::Result<(), String> {
+        let view = element.cast::<CalendarView>().map_err(said)?;
+        let turned = moment(date).and_then(|at| view.SetDisplayDate(at));
+        turned.map_err(said)?;
+        // The elements of its days come with the next layout.
+        element
+            .cast::<IUIElement>()
+            .and_then(|view| view.UpdateLayout())
+            .map_err(said)?;
+        self.settle();
+        let day = element.cast().and_then(|view| day_in(&view, date));
+        let day = day.map_err(said)?.ok_or("it does not show that day")?;
+        let peer = peer(&day).map_err(said)?;
+        pattern::<ISelectionItemProvider>(&peer, PatternInterface::SelectionItem)
+            .ok_or("the day's peer cannot be chosen")?
+            .Select()
+            .map_err(said)
     }
 
     /// `value` by the peer of a slider, a number field or a surface that is one.
@@ -167,6 +191,22 @@ impl WinUiTestDriver {
         self.press_pointer(window, at, button, none)?;
         self.release_pointer(window, at, button, none)
     }
+}
+
+/// The element in `inside` that shows `date`.
+fn day_in(inside: &DependencyObject, date: Date) -> Result<Option<UIElement>> {
+    for i in 0..VisualTreeHelper::GetChildrenCount(inside)? {
+        let part = VisualTreeHelper::GetChild(inside, i)?;
+        let found = match part.cast::<CalendarViewDayItem>() {
+            Ok(day) if day_of(day.Date()?)? == date => Some(day.cast()?),
+            Ok(_) => None,
+            Err(_) => day_in(&part, date)?,
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// What a click does with `element`, by its peer. `false`: it offers nothing

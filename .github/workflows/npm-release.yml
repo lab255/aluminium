@@ -144,7 +144,7 @@ jobs:
           - { key: linux-x64-gnu, os: ubuntu-24.04, oldest-bun: 1.3.4 }
           - { key: linux-arm64-gnu, os: ubuntu-24.04-arm, oldest-bun: 1.3.4 }
           - { key: win32-x64-msvc, os: windows-2022, oldest-bun: 1.3.4 }
-          - { key: win32-arm64-msvc, os: windows-11-arm, oldest-bun: 1.3.10 } # the first for it
+          - { key: win32-arm64-msvc, os: windows-11-arm, oldest-bun: 1.4.0 } # the first with bun:ffi there
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -186,11 +186,11 @@ jobs:
         shell: bash
         run: .github/scripts/npm-install-test.sh --versions 22.18.0 ${{ matrix.oldest-bun }}
       - uses: oven-sh/setup-bun@v2
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && matrix.key == 'win32-x64-msvc' }}
         with:
           bun-version: 1.4.0
       - name: The same with the oldest Bun for WinUI
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && matrix.key == 'win32-x64-msvc' }}
         shell: bash
         run: .github/scripts/npm-install-test.sh --versions 22.18.0 1.4.0 bun
       # The tests fetched Microsoft's WinUI runtime, and each deletes it at its end.

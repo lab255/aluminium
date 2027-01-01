@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test, run } from '../../aluminium-ts/test/harness.mjs';
-import { OLDEST_BUN, OLDEST_MACOS, PLATFORMS, bunFault, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled } from '../../aluminium-ts/host/platform.js';
+import { OLDEST_BUN, OLDEST_MACOS, PLATFORMS, bunFault, cdylibName, currentPlatform, findNativeLibrary, loadFailure, notInstalled, oldestBun } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS as LINKED_FOR } from '../../../.github/scripts/macos-oldest.mjs';
 import { bundled, noticesFault, notices } from '../notices.mjs';
 import { HOSTS, JS_PACKAGES, atVersion, contentsFault, expectedManifests, hasTestDriver, platformManifest, publishOrder, releaseFault, sameText } from '../stage.mjs';
@@ -200,10 +200,15 @@ test('an installed host without its library says why, and what to do', () => {
 test('a Bun that is too old is told from one that is not, and the package says the same', () => {
   const { engines } = JSON.parse(readFileSync(new URL('../../aluminium-bun/package.json', import.meta.url), 'utf8'));
   assert.equal(engines.bun, `>=${OLDEST_BUN}`);
-  for (const version of [OLDEST_BUN, '1.3.4-canary.2', '1.3.10', '1.4.0', '1.10.0', '2.0.0']) assert.equal(bunFault(version), null, version);
+  const oldest = oldestBun('linux', 'arm64');
+  assert.deepEqual([oldest, oldestBun('win32', 'x64'), oldestBun('darwin', 'arm64')], [OLDEST_BUN, OLDEST_BUN, OLDEST_BUN]);
+  for (const version of [OLDEST_BUN, '1.3.4-canary.2', '1.3.10', '1.4.0', '1.10.0', '2.0.0']) assert.equal(bunFault(version, { oldest }), null, version);
   for (const version of ['0.9.9', '1.2.23', '1.3.3', '1.3.0-canary.9']) {
-    assert.equal(bunFault(version), `Aluminium needs Bun 1.3.4 or later, and this is Bun ${version}: run \`bun upgrade\``);
+    assert.equal(bunFault(version, { oldest }), `Aluminium needs Bun 1.3.4 or later, and this is Bun ${version}: run \`bun upgrade\``);
   }
+  const onArm = { oldest: oldestBun('win32', 'arm64') };
+  assert.match(bunFault('1.3.14', onArm), /needs Bun 1\.4\.0 or later, and this is Bun 1\.3\.14: run/);
+  assert.equal(bunFault('1.4.0', onArm), null);
 });
 
 test('the notices of a Windows library have those of the WebView2 loader, and only they', () => {
