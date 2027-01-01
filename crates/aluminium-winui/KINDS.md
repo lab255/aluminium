@@ -798,7 +798,7 @@ the core for rows. Tested by `content_probe table`, `table-heights`, `table-list
 `table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
 `table-sideways`, `table-header-looks`, `table-cells`, `table-cells-touch`, `table-cells-tab`,
 `table-cells-kept`, `table-cells-slider`, `table-cells-looks`, `table-assist`, `table-assist-cells`,
-`table-assist-far`, `table-assist-asks`, `table-assist-list` and `going-table`. Eight of them are there with `-plain` too: the same with
+`table-assist-far`, `table-assist-asks`, `table-assist-list` and `going-table`. Nine of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high

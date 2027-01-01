@@ -275,6 +275,7 @@ mod probe {
             "table-cells-slider" => table_cell_cases::slider(),
             "table-cells-looks" => table_cell_cases::looks(),
             "table-assist" => table_assist_cases::assist(),
+            "table-assist-plain" => table_assist_cases::assist_plain(),
             "table-assist-cells" => table_assist_cases::assist_cells(),
             "table-assist-far" => table_assist_cases::assist_far(),
             "table-assist-asks" => table_assist_cases::assist_asks(),

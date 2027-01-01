@@ -18,6 +18,9 @@
 //!   and reading it, or `VirtualizedItem.Realize`, asks the core for it
 //!   (`RowWanted`) and runs the row step at once, so the answer carries
 //!   its content.
+//! * The body, the window that the rows are drawn in, is the one that Windows
+//!   finds at a point. So it has a provider of its own ([`Body`]), which hands a
+//!   point on to the table and is left out of what a client walks through.
 //! * An element is its row's id once the row is known (its index before),
 //!   so it follows the row through edits and fails once the row is gone.
 
@@ -35,6 +38,7 @@ use super::super::util::text_variant as text;
 use super::{read, step_now, table_dpi, with};
 pub(in super::super) use crate::table_reading::RowKey;
 use crate::table_reading::{self, Amount, RowRead, Sought, NO_SCROLL};
+use crate::win32::state::A11yData;
 use crate::win32::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL};
@@ -94,6 +98,20 @@ impl TableRef {
     ) -> Result<T> {
         let id = self.id;
         on_ui(self.session, self.hwnd(), move |shared| work(shared, id)).ok_or_else(gone)?
+    }
+
+    /// What the app says of the table. The annotations of `a11y.rs` do not reach a
+    /// window that has a provider.
+    fn says(&self, what: fn(&A11yData) -> &String) -> Result<VARIANT> {
+        let said = self.run(move |shared, id| {
+            let state = shared.state.borrow();
+            let widget = state.widgets.get(&id.0).ok_or_else(gone)?;
+            Ok(what(&widget.a11y).clone())
+        })?;
+        Ok(match said.is_empty() {
+            true => VARIANT::default(),
+            false => text(&said),
+        })
     }
 
     fn root(&self) -> Root {
@@ -317,7 +335,9 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
             }
             p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
             p if p == UIA_SelectionCanSelectMultiplePropertyId => VARIANT::from(multiple),
-            // The name, help and identifier are the window's (`a11y.rs`).
+            p if p == UIA_NamePropertyId => self.table.says(|a11y| &a11y.label)?,
+            p if p == UIA_HelpTextPropertyId => self.table.says(|a11y| &a11y.help)?,
+            p if p == UIA_AutomationIdPropertyId => self.table.says(|a11y| &a11y.identifier)?,
             _ => VARIANT::default(),
         })
     }
@@ -889,7 +909,7 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
     }
 
     fn SetFocus(&self) -> Result<()> {
-        // The keyboard goes to the table, on this row, as a click.
+        // The keyboard goes to the table, on this row.
         let key = self.key;
         self.table.run(move |shared, id| {
             read_row(shared, id, key)?;
@@ -913,10 +933,10 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
             // Realized by now: another row in its old place is told from it.
             let index = index_of(shared, id, key)?;
             let event = with(shared, id, |t| {
-                t.state.click_selection(id, index, Modifiers::NONE)
-            })
-            .ok_or_else(gone)?;
-            shared.shell.deliver_now(event);
+                table_reading::lead_to(&mut t.state, id, index)
+            });
+            shared.shell.deliver_now(event.ok_or_else(gone)?);
+            super::invalidate(shared, id);
             Ok(())
         })
     }
@@ -1065,6 +1085,82 @@ fn scroll_into_view(shared: &Rc<Win32Content>, id: WidgetId, index: u32) {
 // The window's entry points and events
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// The body
+// ---------------------------------------------------------------------------
+
+#[implement(
+    IRawElementProviderSimple,
+    IRawElementProviderFragment,
+    IRawElementProviderFragmentRoot,
+    Agile = false
+)]
+struct Body {
+    hwnd: isize,
+    table: IRawElementProviderFragmentRoot,
+}
+
+impl IRawElementProviderSimple_Impl for Body_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(options())
+    }
+
+    fn GetPatternProvider(&self, _pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        none()
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        Ok(match property {
+            p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
+                VARIANT::from(false)
+            }
+            _ => VARIANT::default(),
+        })
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        // SAFETY: the window is live while UIA queries its provider.
+        unsafe { UiaHostProviderFromHwnd(HWND(self.hwnd as *mut _)) }
+    }
+}
+
+impl IRawElementProviderFragment_Impl for Body_Impl {
+    fn Navigate(&self, _direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
+        none()
+    }
+
+    fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
+        Ok(std::ptr::null_mut())
+    }
+
+    fn BoundingRectangle(&self) -> Result<UiaRect> {
+        Ok(UiaRect::default())
+    }
+
+    fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
+        Ok(std::ptr::null_mut())
+    }
+
+    fn SetFocus(&self) -> Result<()> {
+        // SAFETY: a provider of ours (here and below).
+        unsafe { self.table.cast::<IRawElementProviderFragment>()?.SetFocus() }
+    }
+
+    fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
+        Ok(self.to_interface())
+    }
+}
+
+impl IRawElementProviderFragmentRoot_Impl for Body_Impl {
+    fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
+        unsafe { self.table.ElementProviderFromPoint(x, y) }
+    }
+
+    fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
+        unsafe { self.table.GetFocus() }
+    }
+}
+
 /// `WM_GETOBJECT` on the table window: its provider for UI Automation's
 /// root-object request.
 pub(in super::super) fn get_object(
@@ -1077,13 +1173,21 @@ pub(in super::super) fn get_object(
         return None;
     }
     let id = super::table_of(shared, hwnd)?;
-    let provider: IRawElementProviderSimple = TableRef {
-        hwnd: hwnd.0 as isize,
+    let table = read(shared, id, |t| t.hwnd)?;
+    let root = TableRef {
+        hwnd: table.0 as isize,
         session: session_ref(shared),
         id,
     }
-    .root()
-    .into();
+    .root();
+    let provider: IRawElementProviderSimple = match table == hwnd {
+        true => root.into(),
+        false => Body {
+            hwnd: hwnd.0 as isize,
+            table: root.into(),
+        }
+        .into(),
+    };
     // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
 }

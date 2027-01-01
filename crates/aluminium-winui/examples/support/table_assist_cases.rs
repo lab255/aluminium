@@ -408,6 +408,10 @@ pub fn assist() {
     with_winui(app(rows), reads);
 }
 
+pub fn assist_plain() {
+    with_windows(app(rows), reads);
+}
+
 fn one_list() -> View {
     around(list(signal(None), ListStyle::Plain))
 }

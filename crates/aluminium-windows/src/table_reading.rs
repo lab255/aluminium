@@ -5,7 +5,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use aluminium_core::protocol::{RowId, RowQuery, TableSelection, TableSemantics};
+use aluminium_core::protocol::{
+    Event, Modifiers, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
+};
 use aluminium_core::rows::TableState;
 
 /// The `LocateRow` request numbers of this process.
@@ -124,6 +126,16 @@ pub fn changes(selected: bool, wanted: bool, multiple: bool) -> Option<bool> {
     }
 }
 
+/// The keyboard goes to row `index`. What is selected stays, where that can be more than
+/// one row: a client gives a row the focus before it adds it to the others.
+pub fn lead_to(table: &mut TableState, id: WidgetId, index: u32) -> Event {
+    if table.selects() == TableSelection::Single {
+        return table.click_selection(id, index, Modifiers::NONE);
+    }
+    let selection = table.selection.clone();
+    table.native_selection(id, selection, Some(index), true)
+}
+
 /// How far a table goes at once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Amount {
@@ -230,7 +242,7 @@ mod tests {
     use crate::table_rules::apply;
     use aluminium_core::protocol::{
         AnchorRule, ColumnId, Mutation, RowEdit, RowRange, RowRef, TableCell, TableColumnSpec,
-        TableModel, TableRow, WidgetId,
+        TableModel, TableRow,
     };
     use aluminium_core::rows::TablePolicy;
 
@@ -252,6 +264,27 @@ mod tests {
         };
         t.put(ID, vec![row(0), row(1)]);
         t
+    }
+
+    #[test]
+    fn a_row_with_the_keyboard_does_not_cost_the_others_their_selection() {
+        let mut t = table();
+        t.click_selection(ID, 1, Modifiers::NONE);
+        let told = lead_to(&mut t, ID, 4);
+        let Event::RowSelectionChanged { ranges, lead, .. } = told else {
+            panic!("{told:?}");
+        };
+        assert_eq!(lead.map(|row| row.index), Some(4));
+        assert_eq!((ranges[0].first, ranges[0].count, ranges.len()), (1, 1, 1));
+        t.click_selection(ID, 4, Modifiers::CONTROL);
+        let all: Vec<_> = selected(&t).iter().map(|row| row.index).collect();
+        assert_eq!(all, [1, 4]);
+        // Where only one can be selected, it goes with the keyboard.
+        let mut model = t.model.clone().unwrap();
+        model.selection = TableSelection::Single;
+        t.set_model(ID, model);
+        lead_to(&mut t, ID, 2);
+        assert_eq!(selected(&t)[0].index, 2);
     }
 
     fn edit(t: &mut TableState, revision: u64, at: u32, inserted: u32) {

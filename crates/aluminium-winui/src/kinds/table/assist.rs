@@ -406,17 +406,13 @@ impl Table {
         Ok(())
     }
 
-    /// The keyboard goes to `line`. What is selected stays, where that can be more than
-    /// one row: a client may give a row the focus first and then add it to the others.
+    /// The keyboard goes to `line` ([`table_reading::lead_to`]).
     fn lead_to(&self, line: &Line) -> Result<()> {
         if self.reading(|state| state.selects() == TableSelection::Single)? {
             return self.choose(line, Modifiers::NONE, None);
         }
         let index = self.read_line(line)?.index;
-        let event = self.with(|state| {
-            let selection = state.selection.clone();
-            state.native_selection(self.id, selection, Some(index), true)
-        });
+        let event = self.with(|state| table_reading::lead_to(state, self.id, index));
         (self.tell)(event.ok_or_else(gone)?);
         self.changed();
         Ok(())

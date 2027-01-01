@@ -20,7 +20,7 @@ use super::Win32Content;
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::BM_CLICK;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindow, BM_CLICK, GW_CHILD};
 
 /// The rows in `keys`, of which `off` is disabled; `said` has what the app is
 /// told.
@@ -110,6 +110,44 @@ impl On {
         let pressed = self.driver.take_events().into_iter().filter_map(of);
         (pressed.collect(), self.said.get_untracked())
     }
+}
+
+/// What the app calls a table, and the rows that are selected as another is added by a
+/// client that gives it the focus first. The body is not among what a client walks to.
+#[test]
+fn a_table_has_its_name_and_keeps_its_selection() {
+    let _serial = serial();
+    let chosen = signal(vec![]);
+    let mut driver = start(window(move || {
+        Table::new(|| (0..5).collect(), |n: &u32| *n)
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |n: &u32| {
+                Content::text(format!("Machine {n}"))
+            }))
+            .multi_selection(chosen)
+            .into()
+    }));
+    driver.pump(SETTLE);
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain calls on live objects (here and below).
+    let name = |element: &IUIAutomationElement| unsafe { element.CurrentName() }.unwrap();
+    assert_eq!(name(&element(hwnd, None)), "Machines");
+    let body = unsafe { GetWindow(hwnd, GW_CHILD) }.expect("the body");
+    let shown = unsafe { element(body, None).CurrentIsControlElement() };
+    assert_eq!(shown.map(|shown| shown.as_bool()), Ok(false));
+    let item = |n: u32| -> IUIAutomationSelectionItemPattern {
+        let row = element(hwnd, Some(&format!("Machine {n}")));
+        unsafe { row.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.unwrap()
+    };
+    unsafe { item(1).Select() }.expect("it is taken");
+    driver.pump(SETTLE);
+    unsafe { item(3).AddToSelection() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get_untracked(), [1, 3]);
+    unsafe { item(1).RemoveFromSelection() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get_untracked(), [3]);
 }
 
 /// Row `index` of table `id` is asked for; the message that says so, to be sent.
