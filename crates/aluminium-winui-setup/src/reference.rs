@@ -298,8 +298,9 @@ fn the_stage_is_what_msbuild_makes() {
         );
     }
     found.extend(differences("manifest", &merged, &theirs));
-    // A program of ours has MSBuild's classes, and all else is its own.
-    let (classes, _) = of_dlls(theirs);
+    // A program of ours has the stage's classes, which are compared with
+    // MSBuild's above, and all else is its own.
+    let (classes, _) = of_dlls(merged);
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for pair in var("WINUI_PROGRAMS").split(';').filter(|p| !p.is_empty()) {
         let (program, own_name) = pair.split_once('=').expect("program=manifest");
@@ -316,7 +317,7 @@ fn the_stage_is_what_msbuild_makes() {
         );
         assert_eq!(differences("setting", &its_own, &own), [], "{program}");
         println!(
-            "{program}: MSBuild's {} classes, and the {} lines of {own_name}",
+            "{program}: the stage's {} classes, and the {} lines of {own_name}",
             its_classes.len(),
             its_own.len()
         );
