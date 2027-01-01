@@ -369,7 +369,9 @@ modal`, `content/modals.rs`):
   the peers say that it is disabled, and it does not turn grey. Tab goes round in
   the dialog.
 - **As it comes,** a press and a drag end, an open list closes, and a draft in a
-  `TextInput` or a `TextArea` is cancelled. One in a `NumberInput` is not yet.
+  `TextInput`, a `TextArea` or a `NumberInput` is cancelled. What was typed into a
+  `NumberInput` before that draft is taken, as the contract says
+  (`content_probe number-dialog`).
 
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
