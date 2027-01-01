@@ -423,6 +423,11 @@ modal`, `content/modals.rs`):
 - Nothing behind the topmost dialog that the core draws is hovered, wherever the
   pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
   back as it goes, with no move.
+- **Under an open menu the wheel turns nothing** (`content/wheel.rs`, `menu-wheel`).
+  XAML's controls get the pointer there too, and a `ScrollViewer`, a number box or a
+  closed list acts once the turn has reached it. So the outermost part inside each of
+  them takes the turn while a menu is open. They still light up, and a page still scrolls:
+  it has no such part.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows

@@ -52,6 +52,7 @@ mod probe {
     mod text_cases;
     mod tree_cases;
     mod web_cases;
+    mod wheel_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -265,6 +266,7 @@ mod probe {
             "at-point-plain" => tree_cases::kinds_tree_plain(),
             "web-tree" => tree_cases::tree(),
             "web-tree-plain" => tree_cases::tree_plain(),
+            "menu-wheel" => wheel_cases::wheel(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

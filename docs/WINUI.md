@@ -226,8 +226,8 @@ others, as on every backend without one.
 - While a finger or a button holds a surface, no other surface in the window can be
   pressed. One of WinUI's own controls still can, with a second finger.
 - While a menu of the window is open, WinUI's own controls still light up under the
-  pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
-  controls of Win32.
+  pointer, and the wheel still scrolls a web page. It turns nothing else then. A press
+  closes the menu and does what it does without one, as with the controls of Win32.
 - A calendar takes 300 x 352 points and never less: a smaller width that your app asks
   for has no effect. Where there is less room, it is cut at the right and at the bottom.
 - A calendar shows the years 1 to 9999, in the Gregorian calendar.
