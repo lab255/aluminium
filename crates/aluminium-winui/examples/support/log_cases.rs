@@ -76,9 +76,11 @@ impl Driver {
         std::thread::sleep(Duration::from_millis(200));
         let (at, x) = (self.place(), self.middle().x);
         let point = POINT { x, y: at.top };
-        let shot = desk::read_screen(point, 1, 3).unwrap();
+        // Two points: 2 pixels at 100 %, 3 at 150 %.
+        let thick = (2.0 * self.scale()).round() as usize;
+        let shot = desk::read_screen(point, 1, thick as i32 + 1).unwrap();
         let light: Vec<u8> = shot.chunks(4).map(|c| c[0]).collect();
-        let has = light[0] < 90 && light[1] < 90 && light[2] > 150;
+        let has = light[..thick].iter().all(|l| *l < 90) && light[thick] > 150;
         check(name, has == want, light);
     }
 
