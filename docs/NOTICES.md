@@ -12,6 +12,7 @@ what there is. It is our reading, and no legal advice.
 | Lucide icons, drawn where the system has none | all | ISC, and MIT for those from Feather: [`LICENSE-lucide.txt`](../crates/aluminium-core/src/view/icons/LICENSE-lucide.txt) |
 | Microsoft's WebView2 loader | **all for Windows**, also without a web view | three clauses in the manner of BSD: [`LICENSE`](../packages/scripts/licenses/webview2-sdk-LICENSE.txt), [`NOTICE`](../packages/scripts/licenses/webview2-sdk-NOTICE.txt) |
 | QuickJS-ng | `alu`, and programs with the crate `aluminium-js` | MIT |
+| React, its reconciler and scheduler, and react-refresh | the same, unless they are built without the feature `react`; and apps with `@able.online/aluminium-react` | MIT: [`THIRD_PARTY_NOTICES.md`](../packages/aluminium-react/THIRD_PARTY_NOTICES.md) |
 | Fonts that you bundle | yours | the font's, see [FONTS.md](FONTS.md#licensing) |
 | Microsoft's WinUI runtime | those that ship it | Microsoft's own, see [WINUI.md](WINUI.md) |
 
@@ -34,7 +35,7 @@ Microsoft's name to be used to promote the product.
 Nothing collects the notices for you yet. A tool such as
 [`cargo about`](https://github.com/EmbarkStudios/cargo-about) lists the crates
 of your program with their texts. Then add what is no crate: the icons, on
-Windows the loader, and QuickJS-ng if you use `aluminium-js`.
+Windows the loader, and QuickJS-ng and React if you use `aluminium-js`.
 
 For our own programs a script does all of it. In a checkout of this repository:
 

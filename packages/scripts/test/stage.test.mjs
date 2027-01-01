@@ -187,8 +187,11 @@ test('the notices of a Windows library have those of the WebView2 loader, and on
   assert.match(noticesFault(mac, 'win32'), /without webview2-sdk-LICENSE/);
 });
 
-test('the notices of alu are whole, with QuickJS', () => {
-  assert.match(notices('alu', 'x86_64-pc-windows-msvc'), /QuickJS-ng \(MIT\)\n\nThe MIT License/);
+test('the notices of alu are whole, with QuickJS and React', () => {
+  const text = notices('alu', 'x86_64-pc-windows-msvc');
+  assert.match(text, /QuickJS-ng \(MIT\)\n\nThe MIT License/);
+  assert.match(text, /\nreact \(https:\/\/react\.dev\) \(MIT\)\nreact-reconciler \(MIT\)\nreact-refresh \(MIT\)\nscheduler \(MIT\)\n\nMIT License\n\nCopyright \(c\) Meta Platforms, Inc\. and affiliates\.\n[^-]*SOFTWARE\.\n/);
+  assert.ok(!notices('aluminium-capi', 'x86_64-pc-windows-msvc').includes('react'));
 });
 
 test('a compiled library that nobody has looked at stops the notices', () => {
