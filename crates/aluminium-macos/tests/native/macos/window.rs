@@ -2,22 +2,28 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::WindowId;
 use aluminium_macos::MacosTestDriver;
 
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::{msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::NSWindow;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 
-use super::common::{driver, SETTLE};
+use super::common::{driver, wait_for_closing_animations, Leftovers, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
         "window::a_window_left_on_screen_is_reported_once",
         a_window_left_on_screen_is_reported_once,
+    ),
+    (
+        "window::the_leak_check_waits_for_a_closing_animation",
+        the_leak_check_waits_for_a_closing_animation,
     ),
     (
         "window::dropping_the_driver_closes_its_windows_through_the_core",
@@ -421,4 +427,38 @@ fn a_window_left_on_screen_is_reported_once() {
     assert!(left.len() == 1 && left[0].starts_with("Later "), "{left:?}");
     drop((first, second));
     assert!(leftovers.new_ones().is_empty());
+}
+
+objc2::define_class!(
+    // SAFETY: `NSWindow` has no subclassing requirements for a class that
+    // changes nothing.
+    #[unsafe(super(NSWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluTestOrderOutAnimationProxyWindow"]
+    struct Fading;
+);
+
+/// macOS 15 leaves the picture a closed panel fades out in on screen for a
+/// moment. The runner waits for one that goes, and reports one that stays.
+fn the_leak_check_waits_for_a_closing_animation() {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let mut leftovers = Leftovers::default();
+    leftovers.new_ones();
+    // SAFETY: a plain `init` of an `NSWindow` subclass on the main thread.
+    let window: Retained<Fading> = unsafe { msg_send![Fading::alloc(mtm), init] };
+    // SAFETY: `window` is retained here, so closing must not release it.
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.orderFront(None);
+    wait_for_closing_animations(Duration::from_millis(50));
+    assert!(window.isVisible(), "it stays, and the wait has a limit");
+    let left = leftovers.new_ones();
+    assert!(left.len() == 1 && left[0].contains("Proxy"), "{left:?}");
+
+    let fading = window.clone();
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| fading.orderOut(None));
+    // SAFETY: the block takes the timer, as the API requires, and runs on
+    // the main run loop.
+    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, false, &block) };
+    wait_for_closing_animations(Duration::from_secs(5));
+    assert!(!window.isVisible(), "the wait outlasts the animation");
 }

@@ -14,14 +14,6 @@ fn main() {
 #[path = "support/desk.rs"]
 mod desk;
 #[cfg(target_os = "windows")]
-#[path = "support/stage.rs"]
-mod stage;
-#[allow(dead_code)]
-#[cfg(target_os = "windows")]
-#[path = "support/surface.rs"]
-mod surface;
-
-#[cfg(target_os = "windows")]
 #[path = "support/kinds_first.rs"]
 mod kinds_first;
 #[cfg(target_os = "windows")]
@@ -30,6 +22,16 @@ mod kinds_sizes;
 #[cfg(target_os = "windows")]
 #[path = "support/kinds_surface.rs"]
 mod kinds_surface;
+#[cfg(target_os = "windows")]
+#[path = "support/kinds_text.rs"]
+mod kinds_text;
+#[cfg(target_os = "windows")]
+#[path = "support/stage.rs"]
+mod stage;
+#[allow(dead_code)]
+#[cfg(target_os = "windows")]
+#[path = "support/surface.rs"]
+mod surface;
 
 #[cfg(target_os = "windows")]
 mod probe {
@@ -42,7 +44,7 @@ mod probe {
     use windows_core::Interface;
 
     use super::stage::*;
-    use super::{kinds_first, kinds_sizes, kinds_surface};
+    use super::{kinds_first, kinds_sizes, kinds_surface, kinds_text};
 
     pub fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +57,8 @@ mod probe {
                 "first" => kinds_first::all(),
                 "second" => kinds_first::second(),
                 "third" => kinds_first::third(),
+                "text" => kinds_text::text(),
+                "number" => kinds_text::number(),
                 "sizes" => kinds_sizes::sizes(rest),
                 "colours" => kinds_sizes::colours(rest),
                 "images" => kinds_sizes::images(rest),
@@ -65,6 +69,7 @@ mod probe {
                 "surface-shadows" => kinds_surface::shadows(rest),
                 "surface-sharing" => kinds_surface::sharing(rest),
                 "surface-structure" => kinds_surface::structure(rest),
+                "surface-group" => kinds_surface::group(rest),
                 "cards" => kinds_surface::cards(rest),
                 "surface-cost" => kinds_surface::cost(rest),
                 _ => Err("no such case".into()),

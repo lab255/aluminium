@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::metrics::ContentPlacement;
+use aluminium_core::metrics::{ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
     Appearance, ControlSize, FontFamily, FontMetrics, HeuristicMeasurer, Rgba, Size, SystemColor,
     TextMeasurer, TextStyle, WidgetKind,
@@ -191,10 +191,17 @@ impl PlatformMetrics for Metrics {
             WidgetKind::Slider => base
                 .with_default_size(base.default_width, Some(CONTROL_HEIGHT))
                 .with_min_size(18.0, CONTROL_HEIGHT),
-            WidgetKind::TextInput => fluent(base),
+            WidgetKind::TextInput | WidgetKind::SecureInput => fluent(base),
+            // The two arrows take 76, and there is a short number before them.
+            WidgetKind::NumberInput => fluent(base).with_min_size(112.0, CONTROL_HEIGHT),
             WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 3.0).with_min_size(0.0, 3.0),
             _ => base,
         }
+    }
+
+    /// WinUI's bar lies over the content, 13 in from the edge at its widest.
+    fn scroll_metrics(&self) -> ScrollMetrics {
+        ScrollMetrics::OVERLAY.with_clearance(13.0)
     }
 
     fn body_font(&self) -> TextStyle {

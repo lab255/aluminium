@@ -82,7 +82,7 @@ fn palettes(driver: &mut Win32TestDriver, each: &mut dyn FnMut(&mut Win32TestDri
     ] {
         driver.set_system_appearance(Some(appearance));
         driver.pump(SETTLE);
-        let st = driver.session().shared.state.borrow();
+        let st = driver.session().shared.shell_state();
         assert_eq!(Palette::of(&st, W), palette, "the window follows");
         drop(st);
         each(driver, palette);
@@ -227,8 +227,8 @@ fn the_search_fields_placeholder_reads_on_its_field_in_light_and_dark() {
     let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
     let search = search_id(&driver);
     let edit = {
-        let st = driver.session().shared.state.borrow();
-        st.shell.windows[&W.0]
+        let st = driver.session().shared.shell_state();
+        st.windows[&W.0]
             .bar
             .as_ref()
             .and_then(|b| b.field(search))

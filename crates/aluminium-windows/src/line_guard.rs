@@ -69,9 +69,21 @@ const CROSSINGS: &[(&str, &str)] = &[
     ("procs", "panicked"),
 ];
 
-/// The parts of `Shared` that the content may use: the state (one cell for
-/// both halves still), the core and what both draw with.
+/// The parts of `Shared` that the content may use: the core and what both draw
+/// with. `state` is its own half, which has the same name.
 const SHARED: &[&str] = &["state", "core", "kit"];
+
+/// The functions of `content.rs` that look at the shell's half of the state:
+/// whether it is in use, and what the tests and the driver ask. `deref` lends
+/// `Shared`, whose `state` the content's own hides.
+const SHELLS_HALF: &[&str] = &[
+    "try_state",
+    "try_state_mut",
+    "shell_state",
+    "shell_state_mut",
+    "changing",
+    "deref",
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Side {
@@ -217,6 +229,24 @@ fn crossings(name: &str, tokens: &[String], modules: &[String], fields: &[String
                     found.push(format!("{name} uses Shared::{}", w[2]));
                 }
             }
+            let mut function = "";
+            for w in tokens.windows(5) {
+                if w[0] == "fn" {
+                    function = &w[1];
+                }
+                // `shell.shared` but for its core and its kit; the same half
+                // through a reference to `Shared`; or through a helper.
+                let to_shared = w[..3] == ["shell", ".", "shared"]
+                    && !(w[3] == "." && matches!(&*w[4], "core" | "kit"));
+                let lent = w[1..] == ["(", ")", ".", "state"];
+                let lent = lent && matches!(&*w[0], "as_ref" | "deref");
+                let asks = w[1].starts_with("shell_state") && w[0] != "fn";
+                let names = w[1] == "Shared" && name != "content";
+                let helps = name == "content" && SHELLS_HALF.contains(&function);
+                if (to_shared || lent || asks || names) && !helps {
+                    found.push(format!("{name}, {function}: reaches the shell's half"));
+                }
+            }
         }
     }
     found
@@ -294,6 +324,12 @@ fn a_crossing_is_found_however_it_is_written() {
         "use super::procs::{guarded, wake_loop};",
         "if shared.quit.get() {}",
         "shared\n    .quit",
+        "fn paint() { shared.shell.shared.state.borrow_mut(); }",
+        "fn try_state() { shared.shell.shared.state.borrow(); }",
+        "let st = shared.shell_state();",
+        "let shell = shared.shell.shared.clone(); shell.state.borrow();",
+        "shared.as_ref().state.borrow();",
+        "fn paint(shared: &Shared) {}",
     ] {
         assert!(!of("table", crossing).is_empty(), "{crossing}");
     }
@@ -301,6 +337,7 @@ fn a_crossing_is_found_however_it_is_written() {
         "use super::procs::{guarded, panicked as p};",
         "// super::menus::close(shared)",
         "shared.state.borrow(); shared.shell.quit();",
+        "let kit = &shell.shared.kit;",
         "use super::content::Win32Content;",
     ] {
         assert_eq!(of("table", fine), Vec::<String>::new(), "{fine}");
@@ -313,4 +350,7 @@ fn a_crossing_is_found_however_it_is_written() {
         assert!(!of("menus", crossing).is_empty(), "{crossing}");
     }
     assert!(of("menus", "shared.content().tick(); content.tick()").is_empty());
+    let half = "self.shell.shared.state.borrow() }";
+    assert!(of("content", &format!("fn try_state() {{ {half}")).is_empty());
+    assert!(!of("content", &format!("fn place() {{ {half}")).is_empty());
 }

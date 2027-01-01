@@ -351,7 +351,7 @@ pub(super) fn paint_table(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let all = client(hwnd);
     let dpi = super::dpi_of(shared, hwnd);
     let (behind, palette) = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
         (
@@ -527,7 +527,7 @@ pub(super) fn paint_body(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let all = client(hwnd);
     let table_hwnd = super::read(shared, id, |t| t.hwnd).unwrap_or(hwnd);
     let dpi = super::dpi_of(shared, table_hwnd);
-    let (mut behind, palette) = match shared.state.try_borrow() {
+    let (mut behind, palette) = match shared.try_state() {
         Ok(st) => (
             super::super::behind::behind_whole(&st, id),
             super::super::widget_procs::palette_at(&st, hwnd),
@@ -721,21 +721,15 @@ fn record_fills(shared: &Win32Content, t: &Table, palette: Palette) {
             fills.rows.insert(row.id.0, colors.background);
         }
     }
-    let Ok(mut st) = shared.state.try_borrow_mut() else {
+    let Ok(mut st) = shared.try_state_mut() else {
         return;
     };
-    let old = st
-        .content
-        .cell_fills
-        .get(&t.id.0)
-        .cloned()
-        .unwrap_or_default();
+    let old = st.cell_fills.get(&t.id.0).cloned().unwrap_or_default();
     if old == fills {
         return;
     }
     let all = old.background != fills.background;
     let stale: Vec<HWND> = st
-        .content
         .widgets
         .values()
         .filter(|w| match w.parent {
@@ -746,7 +740,7 @@ fn record_fills(shared: &Win32Content, t: &Table, palette: Palette) {
         })
         .map(|w| w.hwnd)
         .collect();
-    st.content.cell_fills.insert(t.id.0, fills);
+    st.cell_fills.insert(t.id.0, fills);
     drop(st);
     for hwnd in stale {
         // SAFETY: live child windows of this thread.

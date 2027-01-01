@@ -14,7 +14,13 @@
 //   { check: 'windows', is }                       id, title, width and height of each
 //   { check: 'titles', is }                        only their titles
 //   { repeat: n, do }                              steps, over again
-//   { wait: ms }                                   for the app's timers
+//   { until: text, click }                         until a widget shows that; with
+//       `click` that button is clicked before each look
+//   { log: text }                                  the same for what the app's
+//       button `Log` shows, which may come in pieces ("a", then "b" for "a; b")
+//   { wait: ms }                                   only before a check that something
+//       did not come: what is to come is waited for with `until` and `log`, as
+//       nobody knows how long a busy machine takes
 //
 // Further commands: `ids` (each widget's id, kind and parent), `widgets` (all
 // of the dump but the windows), `texts` (theirs), `value` (an input's text); and `scroll` takes
@@ -125,6 +131,26 @@ export class DevApp {
       for (let i = 0; i < s.repeat; i++) for (const inner of s.do) await this.step(inner);
       return undefined;
     }
+    if (s.until || s.log) {
+      const texts = () => this.session.command({ cmd: 'dump' }).widgets.map((w) => w.text);
+      let said = [];
+      const there = async () => {
+        const label = s.log ? 'Log' : s.click;
+        if (label) await this.command({ cmd: 'click', label });
+        if (s.until) return texts().includes(s.until);
+        if (texts()[0] !== 'nothing') said = [...said, texts()[0]];
+        // What is there is not what comes first: more will not help.
+        const now = said.join('; ');
+        assert.ok(now === s.log || now === '' || s.log.startsWith(`${now}; `), `the log is ${JSON.stringify(now)}`);
+        return now === s.log;
+      };
+      for (const end = performance.now() + 10_000; !(await there()); ) {
+        assert.ok(performance.now() < end, `not after 10 seconds: ${JSON.stringify(said.length > 0 ? said : texts())}`);
+        await new Promise((r) => setTimeout(r, 5));
+        await this.session.settle();
+      }
+      return undefined;
+    }
     if (s.wait) {
       await new Promise((r) => setTimeout(r, s.wait));
       return this.session.settle();
@@ -181,7 +207,8 @@ export class DevApp {
   }
 }
 
-export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks', 'names', 'outside'];
+// Node needs a compiler for `.tsx`: test/jsx.test.mjs of the React package has it.
+export const DEV_SESSIONS = ['state', 'failures', 'signals', 'keep', 'requests', 'windows', 'session', 'handles', 'identity', 'ends', 'restore', 'mixed', 'ambiguous', 'columns', 'owners', 'claims', 'pinned', 'rights', 'leaks', 'names', 'outside', 'handover', ...(typeof Bun === 'undefined' ? [] : ['tsx'])];
 
 /** Play test/dev/<name>.json. */
 export async function playDevSession(host, name) {

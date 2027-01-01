@@ -117,7 +117,6 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
             shared
                 .state
                 .borrow()
-                .content
                 .widgets
                 .get(&id.0)
                 .is_some_and(super::surface_acc::pressable)
@@ -134,7 +133,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
         let role = self.role;
         let value = self.with_widget(move |shared, id| {
             let st = shared.state.borrow();
-            let Some(w) = st.content.widgets.get(&id.0) else {
+            let Some(w) = st.widgets.get(&id.0) else {
                 return Value::Empty;
             };
             match property {
@@ -220,8 +219,8 @@ impl RangeProvider {
 
 /// Range widget `id`'s state (on the UI thread).
 fn range_state(shared: &Win32Content, id: WidgetId) -> Option<RangeState> {
-    let st = shared.state.try_borrow().ok()?;
-    let w = st.content.widgets.get(&id.0)?;
+    let st = shared.try_state().ok()?;
+    let w = st.widgets.get(&id.0)?;
     let themed = &w.a11y.themed;
     let (min, max) = themed.limits()?;
     Some(RangeState {
@@ -249,9 +248,9 @@ fn range_state(shared: &Win32Content, id: WidgetId) -> Option<RangeState> {
 pub(super) fn set_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     let adjustable = {
         let st = shared.state.borrow();
-        let id = st.content.widget_ids.get(&key(hwnd)).copied();
+        let id = st.widget_ids.get(&key(hwnd)).copied();
         id.filter(|id| {
-            st.content.widgets.get(&id.0).is_some_and(|w| {
+            st.widgets.get(&id.0).is_some_and(|w| {
                 let themed = &w.a11y.themed;
                 themed.adjustable.is_some() && themed.enabled && range_role(w.a11y.role).is_some()
             })
@@ -278,7 +277,7 @@ pub(super) fn range_changed(
     }
     let (hwnd, now) = {
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         (w.hwnd, w.a11y.themed.adjustable.clone())
@@ -319,10 +318,10 @@ pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
     };
     let target = {
         let st = shared.state.borrow();
-        let Some(id) = st.content.widget_ids.get(&key(hwnd)).copied() else {
+        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
             return;
         };
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         let Some((min, max)) = w.a11y.themed.limits() else {
@@ -335,7 +334,7 @@ pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
         let parts: Vec<f32> =
             super::order::document_children(&st, NativeParent::SurfaceContent(id))
                 .into_iter()
-                .filter_map(|c| st.content.widgets.get(&c.0))
+                .filter_map(|c| st.widgets.get(&c.0))
                 .filter(|c| c.kind == WidgetKind::Surface)
                 .map(|c| c.frame.width)
                 .collect();
@@ -376,10 +375,9 @@ fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
 /// provider.
 pub(super) fn is_range(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.content
-        .widget_ids
+    st.widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(serves_range)
 }
 

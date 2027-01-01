@@ -2,18 +2,20 @@
 //! place, whether it shows and is enabled, its names, its keys). What only one
 //! kind has is in its own file (`crate::kinds`).
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    ButtonRole, Key, Modifiers, Mutation, NativeParent, Prop, Rect, Shortcut, WidgetId, WidgetKind,
-    WindowId,
+    AccessibilityRole, ButtonRole, ColorValue, Event, Key, Modifiers, Mutation, NativeParent, Prop,
+    Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows_core::{EventRevoker, Interface};
 
+use super::colors::{self, Named};
+use super::drawn::Around;
 use super::WinUiContent;
 use crate::bindings::{
     AccessibilityView, AutomationProperties, Canvas, DependencyObject, FocusState, IControl,
@@ -22,41 +24,64 @@ use crate::bindings::{
 };
 use crate::handler;
 use crate::kinds::{self, Control, Own, Tell};
-use crate::xaml::{boxed, Result};
+use crate::xaml::{boxed, cursor, Result};
 
 pub(super) struct Widget {
     // Before the element they listen to.
     _events: Vec<EventRevoker>,
-    /// Until it is loaded, for a focus that waits for that.
+    /// Until it is loaded, for what waits for that.
     loaded: RefCell<Option<EventRevoker>>,
+    pub(super) id: WidgetId,
     pub(super) kind: WidgetKind,
     pub(super) window: WindowId,
-    parent: NativeParent,
+    pub(super) parent: NativeParent,
     pub(super) control: Rc<dyn Control>,
-    element: UIElement,
+    pub(super) element: UIElement,
     /// In its parent, as the core gave it.
-    frame: Cell<Rect>,
-    hidden: Cell<bool>,
-    enabled: Cell<bool>,
+    pub(super) frame: Cell<Rect>,
+    pub(super) hidden: Cell<bool>,
+    pub(super) enabled: Cell<bool>,
+    /// What a surface says of itself, and paints.
+    pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
+    pub(super) a11y_selected: Cell<bool>,
+    pub(super) fill: Cell<Rgba>,
+    named: RefCell<Named>,
     role: Cell<ButtonRole>,
     equivalent: Cell<Option<Shortcut>>,
 }
 
 impl Widget {
-    pub(super) fn focus(&self, shell: &Shell) -> Result<Focused> {
-        // XAML shows the focus visual when the keyboard was used last.
-        let moved = self
-            .element
-            .cast::<IUIElement>()?
-            .Focus(FocusState::Programmatic)?;
+    pub(super) fn focus(&self, shell: &Shell, state: FocusState) -> Result<Focused> {
+        let part = self.control.focus_part()?.cast::<IUIElement>()?;
+        let moved = part.Focus(state)?;
+        Ok(match moved || self.is_loaded(shell)? {
+            true => Focused::Moved,
+            false => Focused::NotNow,
+        })
+    }
+
+    /// Whether XAML has it loaded; if not, there is a turn when it has.
+    fn is_loaded(&self, shell: &Shell) -> Result<bool> {
         let element = self.element.cast::<IFrameworkElement>()?;
-        if moved || element.IsLoaded()? {
-            return Ok(Focused::Moved);
+        if element.IsLoaded()? {
+            return Ok(true);
         }
         let turn = shell.clone();
         let loaded = element.Loaded(handler!(move || turn.later()))?;
         self.loaded.replace(Some(loaded));
-        Ok(Focused::NotNow)
+        Ok(false)
+    }
+
+    /// How far down what is in it is scrolled, in points: 0 where nothing is.
+    pub(super) fn scrolled(&self) -> f32 {
+        let scroll = self.control.as_scroll();
+        scroll.map_or(0.0, |scroll| scroll.offset().unwrap_or(0.0))
+    }
+
+    pub(super) fn is_focused_by_pointer(&self) -> bool {
+        let part = self.control.focus_part();
+        let state = part.and_then(|part| part.cast::<IUIElement>()?.FocusState());
+        state == Ok(FocusState::Pointer)
     }
 }
 
@@ -82,6 +107,21 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             Some(widget) => reorder(content, id, &widget, before),
             None => Ok(()),
         },
+        Mutation::SetScrollContentSize { id, width, height } => {
+            let widget = changed(content, id);
+            match widget
+                .as_ref()
+                .and_then(|widget| widget.control.as_scroll())
+            {
+                Some(scroll) => scroll.set_content_size(width, height),
+                None => Ok(()),
+            }
+        }
+        // With the frames that the whole batch gives.
+        Mutation::ScrollToVisible { id } => {
+            content.batch.borrow_mut().show.push(id);
+            Ok(())
+        }
         Mutation::Destroy { id } => destroy(content, id),
         other => {
             let text = format!("{other:?}");
@@ -112,7 +152,21 @@ fn changed(content: &WinUiContent, id: WidgetId) -> Option<Rc<Widget>> {
 fn children(content: &WinUiContent, parent: NativeParent) -> Result<Option<UIElementCollection>> {
     match parent {
         NativeParent::Window(id) => content.window(id).map(|w| w.children()).transpose(),
+        NativeParent::SurfaceContent(id) | NativeParent::ScrollContent(id) => {
+            match content.widget(id) {
+                Some(widget) => widget.control.children(),
+                None => Ok(None),
+            }
+        }
         _ => Ok(None),
+    }
+}
+
+/// The window `parent` is or is in.
+fn window_of(content: &WinUiContent, parent: NativeParent) -> Option<WindowId> {
+    match parent {
+        NativeParent::Window(id) => Some(id),
+        _ => Some(content.widget(parent.container()?)?.window),
     }
 }
 
@@ -124,19 +178,74 @@ fn create(
     props: Vec<Prop>,
     before: Option<WidgetId>,
 ) -> Result<()> {
-    let (NativeParent::Window(window), Some(list)) = (parent, children(content, parent)?) else {
+    let (Some(window), Some(list)) = (window_of(content, parent), children(content, parent)?)
+    else {
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
-    let shell = content.shell.clone();
-    let me = content.me.clone();
-    let tell = Tell::with(
-        move |event| shell.emit(event),
-        move || {
-            let window = me.upgrade().and_then(|content| content.window(window));
-            window.is_some_and(|window| window.is_usable())
-        },
-    );
+    let tell = tongue(content, window);
+    let front = content.me.clone();
+    let held = content.me.clone();
+    let covered = content.me.clone();
+    let placed = content.me.clone();
+    let pressing = content.me.clone();
+    let (there, inside) = (content.me.clone(), content.me.clone());
+    let keyboard = content.me.clone();
+    // Another one may have its number later.
+    let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
+    let own = made.clone();
+    let tell = tell
+        .when_in_front(move |args| {
+            let front = front.upgrade().and_then(|content| {
+                super::pointer::passed(&content, window, args);
+                super::pointer::target(&content, window, args)
+            });
+            front.is_some_and(|widget| widget.id == id)
+        })
+        .when_covered(move |args| {
+            let content = covered.upgrade();
+            content.is_some_and(|content| super::pointer::is_covered(&content, window, id, args))
+        })
+        .when_placed(move |args| {
+            let content = placed.upgrade()?;
+            super::pointer::on_screen(&content, window, args)
+        })
+        .when_press_held(move || {
+            let content = pressing.upgrade();
+            content.is_some_and(|content| super::pointer::is_held(&content, window))
+        })
+        .when_there(move || {
+            let (Some(content), Some(own)) = (there.upgrade(), own.get()) else {
+                return false;
+            };
+            let widget = content.widget(id);
+            widget.is_some_and(|widget| {
+                std::ptr::eq(Rc::as_ptr(&widget), own.as_ptr()) && is_shown(&content, &widget)
+            })
+        })
+        .when_inside(move |hwnd| {
+            let content = inside.upgrade();
+            content.is_some_and(|content| {
+                let window = content.window(window);
+                window.is_some_and(|window| window.has_text_of(&content.shell, hwnd))
+            })
+        })
+        .when_keyboard(move || {
+            let content = keyboard.upgrade();
+            content.is_some_and(|content| {
+                let window = content.window(window);
+                window.is_some_and(|window| window.has_keyboard(&content.shell))
+            })
+        })
+        .when_let_go(move |args| {
+            if let Some(content) = held.upgrade() {
+                super::pointer::let_go(&content, window, args);
+            }
+        })
+        .drawn_as(Around {
+            content: content.me.clone(),
+            id,
+        });
     let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
@@ -145,6 +254,7 @@ fn create(
     let widget = Rc::new(Widget {
         _events: events,
         loaded: RefCell::new(None),
+        id,
         kind,
         window,
         parent,
@@ -153,12 +263,20 @@ fn create(
         frame: Cell::new(Rect::default()),
         hidden: Cell::new(false),
         enabled: Cell::new(true),
+        a11y_role: Cell::new(None),
+        a11y_selected: Cell::new(false),
+        fill: Cell::new(Rgba::new(0, 0, 0, 0)),
+        named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
         equivalent: Cell::new(None),
     });
+    let _ = made.set(Rc::downgrade(&widget));
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().insert(key, id);
     content.widgets.borrow_mut().insert(id.0, widget.clone());
+    if takes_text(kind) {
+        content.texts.borrow_mut().push(id);
+    }
     touch(content, window);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
@@ -179,20 +297,70 @@ fn create(
     }
 }
 
+/// How a control tells.
+fn tongue(content: &WinUiContent, window: WindowId) -> Tell {
+    let (me, shell) = (content.me.clone(), content.shell.clone());
+    let event = move |event| shell.emit(event);
+    Tell::with(event, move || {
+        let window = me.upgrade().and_then(|content| content.window(window));
+        window.is_some_and(|window| window.is_usable())
+    })
+}
+
+/// The widget that `event` says the user did something with.
+pub(super) fn used(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::TextEdited(edit) => Some(edit.id),
+        Event::Clicked { id }
+        | Event::Submitted { id }
+        | Event::Toggled { id, .. }
+        | Event::SelectionChanged { id, .. }
+        | Event::ValueChanged { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// Whether the user can type into a `kind`.
+fn takes_text(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput
+    )
+}
+
+/// The system's colours in `window` once more.
+pub(super) fn recolor(content: &WinUiContent, window: WindowId) -> Result<()> {
+    for (_, widget) in content.widgets_in(window) {
+        let named = widget.named.borrow().all();
+        for prop in named {
+            set_prop(content, &widget, prop)?;
+        }
+    }
+    Ok(())
+}
+
 fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
+    let is_named = widget.named.borrow_mut().note(&prop);
+    let view = content.shell.view(widget.window).filter(|_| is_named);
+    let prop = match view {
+        Some(view) => colors::resolved(prop, &view),
+        None => prop,
+    };
     let object = || widget.element.cast::<DependencyObject>();
     match prop {
         Prop::Enabled(on) => {
             widget.enabled.set(on);
-            // What is no control has no such state: a label.
-            if let Ok(control) = widget.element.cast::<IControl>() {
-                control.SetIsEnabled(on)?;
+            // What is no control of XAML's has no such state. A surface has
+            // one of its own; the others, a label, hand it back.
+            match widget.element.cast::<IControl>() {
+                Ok(control) => control.SetIsEnabled(on)?,
+                Err(_) => _ = widget.control.set(Prop::Enabled(on))?,
             }
         }
         Prop::Hidden(hidden) => {
             widget.hidden.set(hidden);
             if hidden {
-                widget.control.cancel(true);
+                cancel(content, widget);
             }
             let shown = match hidden {
                 true => Visibility::Collapsed,
@@ -222,21 +390,46 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::AccessibilityRequired(on) => {
             AutomationProperties::SetIsRequiredForForm(&object()?, on)?
         }
-        Prop::Tooltip(text) => match text.is_empty() {
-            true => ToolTipService::SetToolTip(&object()?, None)?,
-            false => ToolTipService::SetToolTip(&object()?, &boxed(&text))?,
-        },
+        Prop::Tooltip(text) => {
+            match text.is_empty() {
+                true => ToolTipService::SetToolTip(&object()?, None)?,
+                false => ToolTipService::SetToolTip(&object()?, &boxed(&text))?,
+            }
+            // A surface is under the pointer only where something needs it.
+            widget.control.set(Prop::Tooltip(text))?;
+        }
+        Prop::Cursor(kind) => {
+            cursor::set(&widget.element, kind)?;
+            widget.control.set(Prop::Cursor(kind))?;
+        }
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
-            if let Prop::ButtonRole(role) = prop {
-                widget.role.set(role);
+            match prop {
+                Prop::ButtonRole(role) => widget.role.set(role),
+                Prop::AccessibilityRole(role) => widget.a11y_role.set(Some(role)),
+                Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
+                Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
+                _ => {}
             }
-            if let Some(prop) = widget.control.set(prop)? {
+            let other = widget.control.set(prop)?;
+            // The controls of XAML's cannot be told that they are selected.
+            let other = other.filter(|prop| !matches!(prop, Prop::AccessibilitySelected(_)));
+            if let Some(prop) = other {
                 missing(content, format!("{prop:?} of {:?}", widget.kind));
             }
         }
     }
     Ok(())
+}
+
+/// Nobody can use `widget` any more, nor what is in it.
+fn cancel(content: &WinUiContent, widget: &Widget) {
+    widget.control.cancel(true);
+    for (_, inside) in content.widgets_in(widget.window) {
+        if around(content, &inside).any(|around| std::ptr::eq(&*around, widget)) {
+            inside.control.cancel(true);
+        }
+    }
 }
 
 fn set_frame(widget: &Widget, frame: Rect) -> Result<()> {
@@ -288,6 +481,8 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     widget.control.cancel(true);
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
+    content.texts.borrow_mut().retain(|text| *text != id);
+    content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();
         let siblings = order.entry(widget.parent).or_default();
@@ -295,6 +490,13 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
         at.map(|at| siblings.remove(at));
         at
     };
+    // Its children went before it.
+    for inside in [
+        NativeParent::SurfaceContent(id),
+        NativeParent::ScrollContent(id),
+    ] {
+        content.order.borrow_mut().remove(&inside);
+    }
     content.shell.gone(id);
     match (at, children(content, widget.parent)?) {
         (Some(at), Some(list)) => list.RemoveAt(at as u32),
@@ -302,15 +504,92 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     }
 }
 
+/// The widgets that `widget` is in, from the inside out.
+pub(super) fn around<'c>(
+    content: &'c WinUiContent,
+    widget: &Widget,
+) -> impl Iterator<Item = Rc<Widget>> + 'c {
+    let up = move |parent: NativeParent| parent.container().and_then(|id| content.widget(id));
+    std::iter::successors(up(widget.parent), move |around| up(around.parent))
+}
+
+/// Whether nothing hides `widget`, not what it is in either.
+pub(super) fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
+    !widget.hidden.get() && !around(content, widget).any(|around| around.hidden.get())
+}
+
+/// Whether the user can do something with `widget`: it shows, is enabled, and
+/// no dialog blocks its window.
+pub(super) fn is_usable(content: &WinUiContent, widget: &Widget) -> bool {
+    let window = content.window(widget.window);
+    widget.enabled.get()
+        && is_shown(content, widget)
+        && window.is_some_and(|window| window.is_usable())
+}
+
+/// The app asks to see a widget.
+pub(super) struct Wish {
+    pub(super) id: WidgetId,
+    /// The scroll views that a later wish has moved: they stay as they are.
+    pub(super) moved: Vec<WidgetId>,
+}
+
+/// Scroll what the widget of `wish` is in so far that it is in view. Returns the
+/// scroll views; `None`: not yet, one that is not loaded has no size, and there
+/// is a turn when it is.
+pub(super) fn show(content: &WinUiContent, wish: &Wish) -> Result<Option<Vec<WidgetId>>> {
+    let Some(widget) = content.widget(wish.id) else {
+        return Ok(Some(Vec::new()));
+    };
+    let up = std::iter::successors(widget.parent.container(), |id| {
+        content.widget(*id)?.parent.container()
+    });
+    let up: Vec<_> = up
+        .filter_map(|id| Some((id, content.widget(id)?)))
+        .collect();
+    let mut scrolls = Vec::new();
+    for (id, around) in &up {
+        if around.control.as_scroll().is_none() || wish.moved.contains(id) {
+            continue;
+        }
+        if !around.is_loaded(&content.shell)? {
+            return Ok(None);
+        }
+        scrolls.push(*id);
+    }
+    let mut frame = widget.frame.get();
+    for (id, around) in &up {
+        if let Some(scroll) = around.control.as_scroll() {
+            frame.y -= match scrolls.contains(id) {
+                true => scroll.show(frame.y, frame.height)?,
+                false => scroll.offset()?,
+            };
+        }
+        frame.y += around.frame.get().y;
+    }
+    Ok(Some(scrolls))
+}
+
 /// Whether widget `id` can have the focus: there, shown, enabled, and of a
 /// kind that takes it.
 pub(super) fn can_focus(content: &WinUiContent, id: WidgetId) -> bool {
     content.widget(id).is_some_and(|widget| {
-        let takes = !matches!(
-            widget.kind,
-            WidgetKind::Label | WidgetKind::Image | WidgetKind::ProgressBar
-        );
-        takes && widget.enabled.get() && !widget.hidden.get()
+        let takes = match widget.control.keys() {
+            Some(keys) => keys.takes,
+            None => {
+                let none = matches!(
+                    widget.kind,
+                    WidgetKind::Label
+                        | WidgetKind::Image
+                        | WidgetKind::Divider
+                        | WidgetKind::ProgressBar
+                        | WidgetKind::Scroll
+                        | WidgetKind::Shape
+                );
+                !none && widget.enabled.get()
+            }
+        };
+        takes && is_shown(content, &widget)
     })
 }
 
@@ -318,7 +597,7 @@ pub(super) fn can_focus(content: &WinUiContent, id: WidgetId) -> bool {
 /// whose text the user selects and copies. XAML lets no other label have it.
 /// The core hears nothing of that, as on macOS.
 pub(super) fn can_hold_focus(content: &WinUiContent, id: WidgetId) -> bool {
-    let label = |widget: Rc<Widget>| widget.kind == WidgetKind::Label && !widget.hidden.get();
+    let label = |widget: Rc<Widget>| widget.kind == WidgetKind::Label && is_shown(content, &widget);
     can_focus(content, id) || content.widget(id).is_some_and(label)
 }
 
@@ -331,21 +610,46 @@ pub(super) fn owns_return(kind: WidgetKind, key: Key, modifiers: Modifiers) -> b
         && modifiers.is_empty()
 }
 
-/// The buttons of `window` that a key can click, in document order.
+/// The buttons of `window` that a key can click, in document order: a surface
+/// that can be clicked is one too.
 pub(super) fn key_buttons(content: &WinUiContent, window: WindowId) -> Vec<KeyButton> {
-    let order = content.order.borrow();
-    let widgets = content.widgets.borrow();
-    let ids = order.get(&NativeParent::Window(window));
-    ids.into_iter()
-        .flatten()
-        .filter_map(|id| Some((*id, widgets.get(&id.0)?)))
-        .filter(|(_, w)| w.kind == WidgetKind::Button && w.enabled.get() && !w.hidden.get())
-        .map(|(id, w)| KeyButton {
-            id,
-            equivalent: w.equivalent.get(),
-            role: w.role.get(),
-        })
-        .collect()
+    let mut found = Vec::new();
+    add_key_buttons(content, NativeParent::Window(window), &mut found);
+    found
+}
+
+fn add_key_buttons(content: &WinUiContent, parent: NativeParent, found: &mut Vec<KeyButton>) {
+    let ids = content.order.borrow().get(&parent).cloned();
+    for id in ids.into_iter().flatten() {
+        let Some(w) = content.widget(id).filter(|w| !w.hidden.get()) else {
+            continue;
+        };
+        let clicks = match w.control.keys() {
+            Some(keys) => keys.click,
+            None => w.kind == WidgetKind::Button && w.enabled.get(),
+        };
+        if clicks {
+            found.push(KeyButton {
+                id,
+                equivalent: w.equivalent.get(),
+                role: w.role.get(),
+            });
+        }
+        add_key_buttons(content, NativeParent::SurfaceContent(id), found);
+        add_key_buttons(content, NativeParent::ScrollContent(id), found);
+    }
+}
+
+/// Where `widget` is in its window, by the frames the core gave and how far
+/// what it is in is scrolled.
+pub(super) fn in_window(content: &WinUiContent, widget: &Widget) -> Rect {
+    let mut frame = widget.frame.get();
+    for around in around(content, widget) {
+        let at = around.frame.get();
+        frame.x += at.x;
+        frame.y += at.y - around.scrolled();
+    }
+    frame
 }
 
 /// Where widget `id` is on the screen, by the frames the core gave.
@@ -353,7 +657,7 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
     let widget = content.widget(id)?;
     let window = content.window(widget.window)?;
     let place = window.placed.get()?;
-    let frame = widget.frame.get();
+    let frame = in_window(content, &widget);
     let mut origin = POINT {
         x: place.rect.left,
         y: place.rect.top,
@@ -371,6 +675,6 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
             right: origin.x + pixels(frame.x + frame.width),
             bottom: origin.y + pixels(frame.y + frame.height),
         },
-        shows: !widget.hidden.get(),
+        shows: is_shown(content, &widget),
     })
 }

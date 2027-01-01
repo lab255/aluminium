@@ -25,13 +25,13 @@ use objc2_app_kit::{
     NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSEventType, NSView, NSWindow,
 };
 use objc2_foundation::{
-    NSDate, NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRunLoop,
+    NSDate, NSDateFormatter, NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSRunLoop,
     NSRunLoopCommonModes, NSString, NSSystemTimeZoneDidChangeNotification, NSTimeZone, NSTimer,
 };
 
 use super::common::{
-    click_native, driver, find_text, force_appearance, make_key, only, visible_windows, QUIET,
-    SETTLE,
+    click_native, driver, find_text, force_appearance, macos_major, make_key, only,
+    visible_windows, QUIET, SETTLE,
 };
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -227,8 +227,12 @@ fn day(text: &str) -> Date {
 }
 
 fn app(view: impl Fn() -> View + 'static) -> MacosTestDriver {
+    app_of_height(420.0, view)
+}
+
+fn app_of_height(height: f32, view: impl Fn() -> View + 'static) -> MacosTestDriver {
     take_log();
-    let mut driver = driver(App::new().window(Window::new("Pickers", view).size(460.0, 420.0)));
+    let mut driver = driver(App::new().window(Window::new("Pickers", view).size(460.0, height)));
     make_key(&mut driver, WINDOW);
     driver
 }
@@ -396,7 +400,9 @@ fn text_of(field: &NSDatePicker) -> String {
 }
 
 fn the_native_controls_are_appkits() {
-    let driver = app(|| {
+    // High enough for all of them on macOS 15 too, whose date fields are 2 pt
+    // higher: in a window too low for them they would shrink.
+    let driver = app_of_height(520.0, || {
         let date = signal(day("2026-03-05"));
         let at = signal("2026-03-05T21:05:07".parse::<DateTime>().unwrap());
         let time = signal(at.get_untracked().time);
@@ -1817,9 +1823,52 @@ fn drawn_from_to(shot: &WindowCapture, scale: f64, y: f64) -> (f64, f64) {
     (first as f64 / scale, (last + 1) as f64 / scale)
 }
 
+/// How far outside its frame AppKit draws a plain `NSDatePicker` of `parts`,
+/// on the left and on the right, in the driver's window.
+fn plain_field_outside(
+    driver: &mut MacosTestDriver,
+    parts: aluminium_core::protocol::DateParts,
+    middle: bool,
+) -> (f64, f64) {
+    use aluminium_core::protocol::DateParts;
+    use NSDatePickerElementFlags as Flags;
+    let content = driver.window(WINDOW).unwrap().contentView().unwrap();
+    let plain = NSDatePicker::new(mtm());
+    plain.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
+    plain.setDatePickerElements(match parts {
+        DateParts::Date => Flags::YearMonthDay,
+        DateParts::Time => Flags::HourMinute,
+        _ => Flags::YearMonthDay | Flags::HourMinute,
+    });
+    let fit = plain.fittingSize();
+    // Below everything the test's app shows.
+    let top = 300.0;
+    let from_top = |y: f64| match content.isFlipped() {
+        true => y,
+        false => content.bounds().size.height - y - fit.height,
+    };
+    plain.setFrame(NSRect::new(NSPoint::new(20.0, from_top(top)), fit));
+    content.addSubview(&plain);
+    driver.run_for(SETTLE);
+    let shot = driver.capture_window(WINDOW).unwrap();
+    plain.removeFromSuperview();
+    let scale = f64::from(shot.width) / content.bounds().size.width;
+    let y = top
+        + if middle {
+            fit.height / 2.0
+        } else {
+            fit.height - 5.0
+        };
+    let (left, right) = drawn_from_to(&shot, scale, y);
+    (20.0 - left, right - 20.0 - fit.width)
+}
+
 /// Both edges of a native date field are drawn where a native text field's
 /// are. AppKit draws the stepper 4pt outside the frame of a subclass that
 /// overrides a mouse method.
+///
+/// Before macOS 26 it does not, and draws the stepper 2pt inside the frame:
+/// there the field must look as a plain `NSDatePicker` does.
 fn fields_line_up_with_text_fields() {
     use aluminium_core::protocol::{DateParts, DateStyle};
 
@@ -1845,6 +1894,7 @@ fn fields_line_up_with_text_fields() {
         let pickers = of_kind(&driver, WidgetKind::DatePicker);
         let parts = [DateParts::Date, DateParts::Time, DateParts::DateAndTime];
         assert_eq!(pickers.len(), parts.len());
+        let mut older = Vec::new();
         for middle in [true, false] {
             // Check the straight sides and the row near the bottom independently.
             let outside = |id: WidgetId| {
@@ -1873,6 +1923,10 @@ fn fields_line_up_with_text_fields() {
                 let drawn = outside(id);
                 let row = if middle { "middle" } else { "bottom" };
                 assert_eq!(drawn.0, text.0, "{name}: the left edge of {id} ({row})");
+                if macos_major() < 26 {
+                    older.push((id, parts, middle, drawn));
+                    continue;
+                }
                 // A text field's border is just outside its frame, a stepper's
                 // just inside.
                 assert!(
@@ -1882,6 +1936,10 @@ fn fields_line_up_with_text_fields() {
                     text.1
                 );
             }
+        }
+        for (id, parts, middle, drawn) in older {
+            let plain = plain_field_outside(&mut driver, parts, middle);
+            assert_eq!(drawn, plain, "{name}: {id} and AppKit's own, {middle}");
         }
     }
 }

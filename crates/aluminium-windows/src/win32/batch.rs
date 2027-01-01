@@ -97,13 +97,7 @@ fn apply_one(
                 },
             )?,
             Mutation::SetWindowTitle { window, title } => {
-                let hwnd = shared
-                    .state
-                    .borrow()
-                    .shell
-                    .windows
-                    .get(&window.0)
-                    .map(|w| w.hwnd);
+                let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
                 match hwnd {
                     Some(hwnd) => {
                         shared.kit.set_text(hwnd, &title);
@@ -115,7 +109,7 @@ fn apply_one(
             Mutation::SetWindowSubtitle { window, subtitle } => {
                 let hwnd = {
                     let mut st = shared.state.borrow_mut();
-                    st.shell.windows.get_mut(&window.0).map(|w| {
+                    st.windows.get_mut(&window.0).map(|w| {
                         w.subtitle = subtitle;
                         w.hwnd
                     })
@@ -133,7 +127,6 @@ fn apply_one(
                 let ids = shared
                     .state
                     .borrow()
-                    .shell
                     .timers
                     .keys()
                     .copied()
@@ -150,7 +143,7 @@ fn apply_one(
             }
             Mutation::StartTimer { id, ms } => {
                 stop_win_timer(shared, id);
-                let hwnd = shared.state.borrow().shell.timer_hwnd;
+                let hwnd = shared.state.borrow().timer_hwnd;
                 // No new timers once the core has quit (the close path in
                 // `Session::drop` still applies batches).
                 if !hwnd.0.is_null() && !shared.quit.get() {
@@ -161,7 +154,7 @@ fn apply_one(
                     let native =
                         unsafe { SetTimer(Some(hwnd), id as usize, timer_interval(ms), None) };
                     if native != 0 {
-                        shared.state.borrow_mut().shell.timers.insert(id, hwnd);
+                        shared.state.borrow_mut().timers.insert(id, hwnd);
                     }
                 }
             }

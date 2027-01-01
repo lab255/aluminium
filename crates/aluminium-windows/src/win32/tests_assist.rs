@@ -92,7 +92,7 @@ fn quietly(hwnd: HWND) -> IUIAutomationElement {
 /// The list has the focus, and nothing else.
 fn list_is_focused(driver: &Win32TestDriver) -> bool {
     let st = driver.session().shared.state.borrow();
-    let role = |id: WidgetId| st.content.widgets[&id.0].a11y.role;
+    let role = |id: WidgetId| st.widgets[&id.0].a11y.role;
     driver.focused().and_then(role) == Some(AccessibilityRole::List)
 }
 
@@ -808,7 +808,7 @@ fn beside(actions: Actions) -> (Win32TestDriver, [WidgetId; 3]) {
     let (one, two) = (named("One"), named("Two"));
     let around = {
         let st = driver.session().shared.state.borrow();
-        st.content.widgets[&one.0].parent.container().unwrap()
+        st.widgets[&one.0].parent.container().unwrap()
     };
     (driver, [around, one, two])
 }
@@ -1003,7 +1003,7 @@ fn kept_of(kind: &'static str) -> Kept {
     let shared = driver.session().shared.clone();
     let named = |name: &str| {
         let st = shared.state.borrow();
-        let mut all = st.content.widgets.iter();
+        let mut all = st.widgets.iter();
         let found = all.find(|(_, w)| w.a11y.label == name);
         WidgetId(*found.expect("a widget").0)
     };
@@ -1105,7 +1105,7 @@ fn a_kept_object_does_nothing_to_another_widget() {
         let shared = on.driver.session().shared.clone();
         let is = |id: WidgetId| {
             let mut st = shared.state.borrow_mut();
-            st.content.widget_ids.insert(super::util::key(on.hwnd), id);
+            st.widget_ids.insert(super::util::key(on.hwnd), id);
         };
         done(&mut on.driver);
         is(on.two);
@@ -1153,13 +1153,13 @@ fn no_request_stays_behind() {
     let shared = on.driver.session().shared.clone();
     done(&mut on.driver);
     let what = What::Action(Action::Select);
-    let number = super::asked::accept(&shared, on.one, what);
-    assert_eq!(shared.requests.count(), 1);
-    {
-        let _held = shared.state.borrow_mut();
-        send(on.hwnd, super::window::asked_message(), number, 0);
+    for half in super::content::Half::BOTH {
+        let number = super::asked::accept(&shared, on.one, what);
+        assert_eq!(shared.requests.count(), 1);
+        let message = super::window::asked_message();
+        half.changing(&shared, || send(on.hwnd, message, number, 0));
+        assert_eq!(shared.requests.count(), 0, "it came: {half:?}");
     }
-    assert_eq!(shared.requests.count(), 0, "it came");
     // SAFETY: messages of no meaning to a live window of this thread.
     let post = || unsafe { PostMessageW(Some(on.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     let posted = (0..100_000).take_while(|_| post().is_ok()).count();

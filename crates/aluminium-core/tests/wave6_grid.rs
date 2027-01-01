@@ -2886,3 +2886,87 @@ fn a_takeover_leaves_the_focus_to_a_popover_opened_in_the_same_update() {
     assert!(h.ui.find_by_text("More").is_some(), "the popover is up");
     h.b_took_over_without_the_focus();
 }
+
+/// What the app says of a grid's size wins; the grid fills the space only
+/// where the app said nothing, in a column and in a row.
+#[test]
+fn a_grid_fills_only_where_the_app_gave_no_size() {
+    type Make = fn(CellGrid) -> CellGrid;
+    // In a box of 600 by 400 with a second view of 100 by 100 in it.
+    let cases: [(&str, bool, Make, (f32, f32)); 13] = [
+        ("nothing", false, |g| g, (600.0, 300.0)),
+        ("height", false, |g| g.height(120.0), (600.0, 120.0)),
+        (
+            "height %",
+            false,
+            |g| g.height_percent(50.0),
+            (600.0, 200.0),
+        ),
+        ("width", false, |g| g.width(200.0), (200.0, 300.0)),
+        (
+            "both",
+            false,
+            |g| g.width(200.0).height(120.0),
+            (200.0, 120.0),
+        ),
+        ("max height", false, |g| g.max_height(120.0), (600.0, 120.0)),
+        ("min height", false, |g| g.min_height(120.0), (600.0, 300.0)),
+        ("grow", false, |g| g.height(120.0).grow(), (600.0, 300.0)),
+        ("nothing", true, |g| g, (500.0, 400.0)),
+        ("height", true, |g| g.height(120.0), (500.0, 120.0)),
+        ("width", true, |g| g.width(200.0), (200.0, 400.0)),
+        (
+            "both",
+            true,
+            |g| g.width(200.0).height(120.0),
+            (200.0, 120.0),
+        ),
+        ("grow", true, |g| g.width(200.0).grow(), (500.0, 400.0)),
+    ];
+    for (what, row, make, expected) in cases {
+        let handle = CellGridHandle::new();
+        let ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    let grid = make(CellGrid::new(&handle).test_id("grid"));
+                    let other = Surface::new().width(100.0).height(100.0);
+                    let children: Vec<View> = vec![grid.into(), other.flex_shrink(0.0).into()];
+                    let line: View = match row {
+                        true => (Row::new().width(600.0).height(400.0))
+                            .children(children)
+                            .into(),
+                        false => (Column::new().width(600.0).height(400.0))
+                            .children(children)
+                            .into(),
+                    };
+                    // Not the root itself, which has the window's size.
+                    Column::new().child(line).into()
+                })
+                .size(800.0, 600.0),
+            ),
+        );
+        let frame = ui.widget(ui.find_by_test_id("grid").unwrap()).frame;
+        let line = if row { "row" } else { "column" };
+        assert_eq!((frame.width, frame.height), expected, "{what}, in a {line}");
+    }
+}
+
+/// In a scroll view too: a height above or below the view's is the grid's, and
+/// without one it fills the view.
+#[test]
+fn a_grid_in_a_scroll_view_has_its_height_or_the_views() {
+    for (height, expected) in [(None, 200.0), (Some(120.0), 120.0), (Some(500.0), 500.0)] {
+        let handle = CellGridHandle::new();
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            let grid = CellGrid::new(&handle).test_id("grid");
+            let grid = match height {
+                Some(height) => grid.height(height),
+                None => grid,
+            };
+            let scroll = Scroll::new(grid).height(200.0).flex_grow(0.0);
+            Column::new().child(scroll).into()
+        })));
+        let frame = ui.widget(ui.find_by_test_id("grid").unwrap()).frame;
+        assert_eq!(frame.height, expected, "{height:?}");
+    }
+}

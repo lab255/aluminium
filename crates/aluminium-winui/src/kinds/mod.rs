@@ -13,25 +13,47 @@
 
 pub mod file_uri;
 mod middle;
+mod outline;
 
 #[cfg(target_os = "windows")]
 pub mod button;
 #[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
+pub mod divider;
+#[cfg(target_os = "windows")]
 pub mod image;
 #[cfg(target_os = "windows")]
 pub mod label;
+#[cfg(target_os = "windows")]
+pub mod number_input;
+#[cfg(target_os = "windows")]
+pub mod pointer;
+pub(crate) mod presses;
 #[cfg(target_os = "windows")]
 pub mod progress_bar;
 #[cfg(target_os = "windows")]
 pub mod radio_group;
 #[cfg(target_os = "windows")]
+pub mod ring;
+#[cfg(target_os = "windows")]
+pub mod scroll;
+#[cfg(target_os = "windows")]
+pub mod secure_input;
+#[cfg(target_os = "windows")]
 pub mod select;
 #[cfg(target_os = "windows")]
+pub mod shape;
+#[cfg(target_os = "windows")]
 pub mod slider;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod states;
+#[cfg(target_os = "windows")]
+pub mod surface;
 #[cfg(target_os = "windows")]
 pub mod switch;
+#[cfg(target_os = "windows")]
+pub mod text_input;
 
 use aluminium_core::protocol::{next_step, snap_to_step};
 
@@ -43,13 +65,19 @@ mod windows_only {
     use std::ops::Deref;
     use std::rc::Rc;
 
-    use aluminium_core::protocol::{Event, Prop, WidgetId, WidgetKind};
+    use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId, WidgetKind};
+    use aluminium_windows::line::Edit;
+    use windows::Win32::Foundation::HWND;
     use windows_core::EventRevoker;
 
+    use super::pointer::Pointer;
+    use super::ring::Ring;
     use super::{
-        button, checkbox, image, label, progress_bar, radio_group, select, slider, switch,
+        button, checkbox, divider, image, label, number_input, progress_bar, radio_group, scroll,
+        secure_input, select, shape, slider, surface, switch, text_input,
     };
-    use crate::bindings::UIElement;
+    use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
+    use crate::xaml::panel::Part;
     use crate::xaml::usable::{Class, Usable};
     use crate::xaml::Result;
 
@@ -62,7 +90,56 @@ mod windows_only {
     pub struct Tell {
         event: Rc<dyn Fn(Event)>,
         usable: Usable,
+        there: Usable,
+        inside: Inside,
+        keyboard: Usable,
+        in_front: InFront,
+        on_screen: OnScreen,
+        press_held: Usable,
+        let_go: LetGo,
+        covered: InFront,
+        drawn: Rc<dyn Drawn>,
     }
+
+    /// What a drawn control has around it: surfaces that are widgets too.
+    pub(crate) trait Drawn {
+        /// The surfaces that show in it, and how wide each is.
+        fn parts(&self) -> Vec<(UIElement, f32)>;
+        /// The option it draws of the group it is in.
+        fn option(&self) -> Option<Part>;
+    }
+
+    struct Alone;
+
+    impl Drawn for Alone {
+        fn parts(&self) -> Vec<(UIElement, f32)> {
+            Vec::new()
+        }
+
+        fn option(&self) -> Option<Part> {
+            None
+        }
+    }
+
+    /// The options of a group: their names, the chosen one, and whether the
+    /// user can choose.
+    pub struct Choice {
+        pub names: Vec<String>,
+        pub chosen: usize,
+        pub is_enabled: bool,
+    }
+
+    /// Whether a window is the one of the widget, or in it.
+    type Inside = Rc<dyn Fn(HWND) -> bool>;
+
+    /// Whether the widget is what a press of this pointer would go to.
+    type InFront = Rc<dyn Fn(&PointerRoutedEventArgs) -> bool>;
+
+    /// Where on the screen this pointer is, in pixels.
+    type OnScreen = Rc<dyn Fn(&PointerRoutedEventArgs) -> Option<(i32, i32)>>;
+
+    /// What held this pointer has let go of it.
+    type LetGo = Rc<dyn Fn(&PointerRoutedEventArgs)>;
 
     impl Tell {
         pub fn new(event: impl Fn(Event) + 'static) -> Self {
@@ -75,11 +152,133 @@ mod windows_only {
             Self {
                 event: Rc::new(event),
                 usable: Rc::new(usable),
+                there: Rc::new(|| true),
+                inside: Rc::new(|_| true),
+                keyboard: Rc::new(|| true),
+                in_front: Rc::new(|_| true),
+                on_screen: Rc::new(|_| None),
+                press_held: Rc::new(|| false),
+                let_go: Rc::new(|_| ()),
+                covered: Rc::new(|_| false),
+                drawn: Rc::new(Alone),
             }
         }
 
+        /// Whether nothing blocks the widget now.
+        pub(crate) fn is_usable(&self) -> bool {
+            (self.usable)()
+        }
+
+        /// `there`: whether the widget is there still and shows, what it is in
+        /// too.
+        pub fn when_there(mut self, there: impl Fn() -> bool + 'static) -> Self {
+            self.there = Rc::new(there);
+            self
+        }
+
+        /// Whether another program may change the widget: nothing blocks it,
+        /// and it is there and shows. That it is enabled is XAML's to say.
+        pub(crate) fn changeable(&self) -> Usable {
+            let (usable, there) = (self.usable.clone(), self.there.clone());
+            Rc::new(move || usable() && there())
+        }
+
+        /// `inside`: whether a window is that of the widget or in it, and not in
+        /// a strip of the shell's there.
+        pub fn when_inside(mut self, inside: impl Fn(HWND) -> bool + 'static) -> Self {
+            self.inside = Rc::new(inside);
+            self
+        }
+
+        pub(super) fn is_inside(&self, hwnd: HWND) -> bool {
+            (self.inside)(hwnd)
+        }
+
+        /// `keyboard`: whether what XAML shows in the widget's window has the
+        /// keyboard: XAML keeps a focus for each window, also while another one
+        /// has it.
+        pub fn when_keyboard(mut self, keyboard: impl Fn() -> bool + 'static) -> Self {
+            self.keyboard = Rc::new(keyboard);
+            self
+        }
+
+        pub(super) fn has_keyboard(&self) -> bool {
+            (self.keyboard)()
+        }
+
+        /// `in_front`: whether an event of the pointer over the widget is the
+        /// widget's, and not that of something else at the same place.
+        pub fn when_in_front(
+            mut self,
+            in_front: impl Fn(&PointerRoutedEventArgs) -> bool + 'static,
+        ) -> Self {
+            self.in_front = Rc::new(in_front);
+            self
+        }
+
+        /// `on_screen`: whether a release is a click is decided when its turn
+        /// comes, by where it was on the screen. Without a place it is none.
+        pub fn when_placed(
+            mut self,
+            on_screen: impl Fn(&PointerRoutedEventArgs) -> Option<(i32, i32)> + 'static,
+        ) -> Self {
+            self.on_screen = Rc::new(on_screen);
+            self
+        }
+
+        pub(super) fn on_screen(&self, args: &PointerRoutedEventArgs) -> Option<(i32, i32)> {
+            (self.on_screen)(args)
+        }
+
+        /// `press_held`: whether the user holds a press in the widget's window.
+        pub fn when_press_held(mut self, press_held: impl Fn() -> bool + 'static) -> Self {
+            self.press_held = Rc::new(press_held);
+            self
+        }
+
+        pub(super) fn is_press_held(&self) -> bool {
+            (self.press_held)()
+        }
+
+        /// `let_go`: the widget held the pointer, and does not any more.
+        pub fn when_let_go(mut self, let_go: impl Fn(&PointerRoutedEventArgs) + 'static) -> Self {
+            self.let_go = Rc::new(let_go);
+            self
+        }
+
+        /// `covered`: the pointer, which XAML says has left, is still over the
+        /// widget, behind something that lets it through.
+        pub fn when_covered(
+            mut self,
+            covered: impl Fn(&PointerRoutedEventArgs) -> bool + 'static,
+        ) -> Self {
+            self.covered = Rc::new(covered);
+            self
+        }
+
+        pub(super) fn is_covered(&self, args: &PointerRoutedEventArgs) -> bool {
+            (self.covered)(args)
+        }
+
+        pub(super) fn let_go(&self, args: &PointerRoutedEventArgs) {
+            (self.let_go)(args)
+        }
+
+        pub(crate) fn drawn_as(mut self, drawn: impl Drawn + 'static) -> Self {
+            self.drawn = Rc::new(drawn);
+            self
+        }
+
+        pub(super) fn drawn(&self) -> Rc<dyn Drawn> {
+            self.drawn.clone()
+        }
+
+        pub(super) fn is_in_front(&self, args: &PointerRoutedEventArgs) -> bool {
+            (self.in_front)(args)
+        }
+
         /// A control for the widget. Every one that has an automation action
-        /// comes from here.
+        /// comes from here, or asks [`usable`](Self::usable) itself.
         pub(crate) fn control<C: Class>(&self) -> Result<C> {
             C::make(self.usable.clone())
         }
@@ -117,9 +316,55 @@ mod windows_only {
     /// What the host holds of a kind.
     pub trait Control {
         fn element(&self) -> Result<UIElement>;
+        /// The part of it that has the focus when it has: its element, but for
+        /// a control made of others.
+        fn focus_part(&self) -> Result<UIElement> {
+            self.element()
+        }
         /// A prop the kind does not know comes back.
         fn set(&self, prop: Prop) -> Result<Option<Prop>>;
         fn read(&self) -> Result<Read>;
+        /// XAML's list of the widgets inside, of a kind that has such.
+        fn children(&self) -> Result<Option<UIElementCollection>> {
+            Ok(None)
+        }
+        /// The turn of an edit of its: as it is told, with what is known only
+        /// now. `late`: a dialog came after it. `None`: it is not told, and
+        /// once the last one had its turn the field shows what the core knows.
+        fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
+            (!late).then_some(edit)
+        }
+        /// The turn of a step up or down that it asked for with
+        /// `AccessibilityAdjusted`: what the core is told, from the value that
+        /// it has by now. That is `held`, if a write of it was held back.
+        fn stepped(&self, _by: f64, _held: Option<Prop>) -> Option<Event> {
+            None
+        }
+        /// The core hears `event`, one of its own.
+        fn told(&self, _event: &Event) {}
+        /// The core does not hear of what the user changed, for a dialog came:
+        /// show what it knows.
+        fn put_back(&self) -> Result<()> {
+            Ok(())
+        }
+        /// Whether an input method has marked text in it, or just had: the
+        /// focus is not told before that has ended for the core too.
+        fn is_composing(&self) -> bool {
+            false
+        }
+        /// The focus has left it, or never was in it, and is about to be told:
+        /// tell what the user typed and has not confirmed. Whether there was
+        /// any.
+        fn leaving(&self) -> bool {
+            false
+        }
+        /// A command of the Edit menu, for the control with the focus.
+        fn edit(&self, _command: Edit) -> Result<()> {
+            Ok(())
+        }
+        fn as_scroll(&self) -> Option<&scroll::Scroll> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -130,11 +375,42 @@ mod windows_only {
         /// is `hidden`. It keeps the focus if it has it. Nothing happens where
         /// there is none.
         fn cancel(&self, _hidden: bool) {}
+        /// Where the pointer's events go, of a surface or a shape. `None`: a
+        /// control of XAML's, which has them itself, or nothing takes them.
+        fn pointer(&self) -> Option<&Pointer> {
+            None
+        }
+        /// Whether what is in it shows at this place of it, with the size of its
+        /// frame now: a surface cuts that inside its border.
+        fn shows_inside(&self, _at: (f32, f32), _size: (f32, f32)) -> bool {
+            true
+        }
+        /// Show the focus ring so, or none. A kind of XAML's shows its own.
+        fn ring(&self, _ring: Option<Ring>) -> Result<()> {
+            Ok(())
+        }
+        /// What the keyboard can do with a kind of ours, a surface. `None`:
+        /// XAML's own controls know that themselves.
+        fn keys(&self) -> Option<Keys> {
+            None
+        }
+        /// The options of a group that is drawn.
+        fn choice(&self) -> Option<Choice> {
+            None
+        }
         /// Whether something of it is open that has the focus in its place: a
         /// drop-down's list.
         fn is_open(&self) -> bool {
             false
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Keys {
+        /// It can have the focus, and tells of the keys then.
+        pub takes: bool,
+        /// Space clicks it.
+        pub click: bool,
     }
 
     /// Widget `id` of `kind`, for the content. `None`: a kind that is not
@@ -148,8 +424,15 @@ mod windows_only {
             WidgetKind::RadioGroup => radio_group::make(id, tell)?.into(),
             WidgetKind::Slider => slider::make(id, tell)?.into(),
             WidgetKind::Select => select::make(id, tell)?.into(),
+            WidgetKind::TextInput => text_input::make(id, tell)?.into(),
+            WidgetKind::SecureInput => secure_input::make(id, tell)?.into(),
+            WidgetKind::NumberInput => number_input::make(id, tell)?.into(),
             WidgetKind::ProgressBar => progress_bar::make()?.into(),
+            WidgetKind::Scroll => scroll::make(tell)?.into(),
             WidgetKind::Image => image::make()?.into(),
+            WidgetKind::Divider => divider::make()?.into(),
+            WidgetKind::Surface => surface::make(id, tell)?.into(),
+            WidgetKind::Shape => shape::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }

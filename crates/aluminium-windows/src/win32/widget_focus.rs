@@ -4,7 +4,7 @@
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
-use super::state::{State, WidgetData};
+use super::state::{ContentState, WidgetData};
 use super::util::key;
 use super::Win32Content;
 
@@ -40,8 +40,8 @@ pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool 
 /// Whether widget `id` can hold focus right now: it exists, is a focusable
 /// kind, and its window is enabled and visible (an ancestor's `Hidden`
 /// counts: `IsWindowVisible` checks the whole parent chain).
-pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
-    let Some(w) = st.content.widgets.get(&id.0) else {
+pub(super) fn can_take_focus(st: &ContentState, id: WidgetId) -> bool {
+    let Some(w) = st.widgets.get(&id.0) else {
         return false;
     };
     // SAFETY: plain queries on a live window of this thread.
@@ -53,12 +53,12 @@ pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
 /// The widget that owns native focus window `hwnd`: the nearest widget
 /// window at or above it. `None` for a top-level window or anything that is
 /// not this session's.
-pub(super) fn focus_owner(st: &State, mut hwnd: HWND) -> Option<WidgetId> {
+pub(super) fn focus_owner(st: &ContentState, mut hwnd: HWND) -> Option<WidgetId> {
     while !hwnd.0.is_null() {
-        if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
+        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
             return Some(*id);
         }
-        if st.shell.window_ids.contains_key(&key(hwnd)) {
+        if st.shell.window_at(hwnd).is_some() {
             return None;
         }
         // SAFETY: plain window-manager query.
@@ -78,14 +78,7 @@ pub(super) fn focus_window(w: &WidgetData) -> HWND {
 /// in, from the press until its release, its cancellation or the loss of
 /// the capture: the capture says so, whichever message is being handled.
 pub(super) fn pointer_holds(shared: &Win32Content, id: WidgetId) -> bool {
-    let Some(hwnd) = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.hwnd)
-    else {
+    let Some(hwnd) = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd) else {
         return false;
     };
     // SAFETY: plain queries.

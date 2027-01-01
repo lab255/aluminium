@@ -268,6 +268,8 @@ export type ControlSize = 'small' | 'regular' | 'large';
  * How a scroll view or text area shows its scroll bars: the platform's
  * (`auto`, Fluent's overlay bars on Windows), thin bars over the content
  * (`overlay`), or a classic bar in a gutter of its own (`classic`).
+ * Only Windows can draw both of these. On macOS and GNOME the user's system
+ * setting decides, and a line in the log says that the prop was ignored.
  */
 export type ScrollBars = 'auto' | 'overlay' | 'classic';
 
@@ -513,6 +515,21 @@ export interface DownloadRequest {
 export type DownloadAnswer = 'ask' | 'refuse' | { path: import('./shell.js').ChosenPath; overwrite?: boolean };
 /** Check trusted before saving automatically. Without a handler the user is asked. */
 export type DownloadHandler = (request: DownloadRequest) => DownloadAnswer | Promise<DownloadAnswer>;
+
+/** Downloads that a page asked for and that never started. */
+export interface DownloadsMissed {
+  /** `limit`: more at once than `downloadLimits` allows. `dropped`: the web engine started none,
+   *  though it was allowed to (before macOS 27 it starts only the last that a page begins in one turn).
+   *  Rarely, a dropped file still comes later, to `onDownload`. */
+  reason: 'limit' | 'dropped';
+  /** How many. What follows is about the last of them. */
+  count: number;
+  /** It may hold a token: do not log it. */
+  url: string;
+  /** Where the file would have come from. */
+  origin: string | null;
+  trusted: boolean;
+}
 
 /** Why a `ui.WebView`'s page did not load. */
 export interface LoadFailure {

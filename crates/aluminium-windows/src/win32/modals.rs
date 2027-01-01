@@ -1,5 +1,6 @@
 //! The modal surfaces (`Prop::Modal`) that came, so that what the user did
-//! before one is not done after it, though it is gone again by then.
+//! before one is not done after it, though it is gone again by then. The alerts
+//! and file dialogs that block a window count as well.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -27,6 +28,22 @@ impl Came {
         if !ModalToolbar::lets_through(Some(toolbar), false) {
             self.last_over_bar.borrow_mut().extend([came]);
         }
+    }
+}
+
+/// The app asks for an alert or a file dialog that blocks `window`, or all
+/// windows. It comes on the screen when the queue is empty, so it counts from
+/// here on: what is in the queue now is from before it.
+pub(super) fn dialog_asked(shared: &Shared, window: Option<WindowId>) {
+    let blocked = match window {
+        Some(window) => vec![window],
+        None => {
+            let st = shared.state.borrow();
+            st.windows.keys().copied().map(WindowId).collect()
+        }
+    };
+    for window in blocked {
+        shared.came.note(window, ModalToolbar::Blocked);
     }
 }
 

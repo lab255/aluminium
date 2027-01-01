@@ -833,6 +833,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "LoadFailed",
     "DownloadRequested",
     "DownloadChanged",
+    "DownloadsMissed",
     // A cell grid's (W6-D).
     "CellInput",
     "CellsResized",
@@ -6224,8 +6225,8 @@ macro_rules! built_with {
             _ => control,
         };
         let default = Style::default();
-        if style.flex_grow != default.flex_grow {
-            control = control.flex_grow(style.flex_grow);
+        if let Some(grow) = style.grow_said() {
+            control = control.flex_grow(grow);
         }
         if style.flex_shrink != default.flex_shrink {
             control = control.flex_shrink(style.flex_shrink);
@@ -6369,6 +6370,7 @@ fn outer_styles() -> Vec<(&'static str, Style)> {
         ("max width", style(|s| s.max_width = Dim::Px(60.0))),
         ("max height", style(|s| s.max_height = Dim::Px(12.0))),
         ("grow", style(|s| s.flex_grow = 1.0)),
+        ("no grow", style(|s| s.say_grow(Some(0.0)))),
         (
             "basis, shrink",
             style(|s| {

@@ -1,7 +1,7 @@
 // What the types take and what they refuse. Each `@ts-expect-error` has to be one.
 import { StrictMode, useRef, useState, type ReactNode } from 'react';
 import {
-  Button, CellGrid, cellStyle, cellWidth, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Section, Select, Shape, Sidebar, signal, Slider,
+  Box, Button, CellGrid, cellStyle, cellWidth, Checkbox, createPortal, DatePicker, Dialog, Field, flushSync, Form, Image, List, LogView, NavigationSplit, Page, RowStore, run, Scroll, Section, Select, Shape, Sidebar, signal, Slider, Spacer,
   StatusBar, Table, Tabs, Text, TextArea, TextInput, ThemeScope, useBreakpoint, useSignal, useWindow, useWindowSize, VStack, WebView,
   type CellGridHandle, type CellInput, type CellSize, type Handle, type ListProps, type RowsHandle, type TableColumn, type TableSort,
 } from '@able.online/aluminium-react';
@@ -39,11 +39,11 @@ export function Takes({ children }: { children?: ReactNode }) {
       <NavigationSplit sidebar={<Text>side</Text>} detail="bare" defaultDetailShown />
       <Tabs tabs={[{ title: 'One' }]} defaultSelected="one"><Text>one</Text></Tabs>
       <ThemeScope theme="fluent"><Button label="Fluent" /></ThemeScope>
-      <Dialog title="Sure?" actions={[{ title: 'Yes' }]} onClose={(action: number | null) => void action}>text</Dialog>
+      <Dialog title="Sure?" toolbar="active" actions={[{ title: 'Yes' }]} onClose={(action: number | null) => void action}>text</Dialog>
       <VStack gap="group">{children}{null}{false}{text && <Text>{text}</Text>}{[1, 2].map((i) => <Text key={i}>{i}</Text>)}</VStack>
       {field.current && createPortal(<Text>there</Text>, { in: field.current, slot: 'content' })}
       <LogView ref={(handle) => handle?.append('line')} />
-      <WebView url="app://index.html" ref={(handle) => handle?.reload()} />
+      <WebView url="app://index.html" ref={(handle) => handle?.reload()} onDownloadsMissed={(m) => m.reason === 'dropped' && m.count > 1} />
     </Page>
   );
 }
@@ -143,6 +143,13 @@ export function Views() {
       <Image src={name} ref={(handle) => handle?.focus()} />
       <Shape path={{ viewBox: [8, 8], d: 'M 0 0 L 8 8' }} fill="#336699" stroke={{ color: '#336699', width: 1 }} onPointer={({ phase, x }) => void (phase === 'down' && x > 1)} />
       <Shape path={{ viewBox: [8, 8], d: 'M 0 0' }} fill={null} gradient={{ stops: [[0, '#ffffff'], [1, '#000000']] }} pointerEvents={{ hover: true }} opacity={0.5} />
+      <Scroll scrollBars="overlay" height={200}><Text>one</Text></Scroll>
+      <Box padding={[8, 4]} gap={4} align="center" justify="space-between" background={{ system: 'accent' }} cornerRadius={{ topLeft: 8 }} shadow={null} onInvoke={() => {}} onKeyDown={({ key, modifiers }) => void (key === 'Enter' && modifiers > 0)}>
+        text
+        <Spacer />
+        <Spacer size={8} />
+        <Box ref={area} cornerRadius={4} a11yRole="slider" a11yRange={{ value: 1, min: 0, max: 2 }} onAdjust={(to: number) => void to} onHover={(over: boolean) => void over} />
+      </Box>
     </VStack>
   );
 }
@@ -172,6 +179,18 @@ export const refused = [
   <TextArea>text</TextArea>,
   // @ts-expect-error `default…` is for what the user changes
   <TextArea defaultFontSize={3} />,
+  // @ts-expect-error it takes no keys of its own: put it in a box
+  <TextArea onKeyDown={() => {}} />,
+  // @ts-expect-error a box is clicked as everything here is, with `onInvoke`
+  <Box onClick={() => {}} />,
+  // @ts-expect-error a colour is hex, or the system's
+  <Box background="red" />,
+  // @ts-expect-error a scroll view stacks nothing
+  <Scroll gap={4} />,
+  // @ts-expect-error a spacer has a size, and no width
+  <Spacer width={4} />,
+  // @ts-expect-error and shows nothing
+  <Spacer>text</Spacer>,
   // @ts-expect-error a list needs what names its rows
   <List items={items} row={named} />,
   // @ts-expect-error React's `key` is not what names the rows

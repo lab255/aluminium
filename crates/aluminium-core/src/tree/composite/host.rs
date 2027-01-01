@@ -1506,7 +1506,8 @@ fn set_style(rc: &Rc<RefCell<CoreInner>>, id: NodeId, style: Style) -> Result<()
                 if let Ok(mut inner) = borrowed {
                     if let Ok(key) = inner.tree.key(id) {
                         let kind = inner.tree.nodes[key].kind;
-                        inner.tree.set_style(key, kind, &resolved);
+                        let style = crate::runtime::tree::apply::client_style(kind, resolved);
+                        inner.tree.set_style(key, kind, &style);
                     }
                 }
             });
@@ -2376,6 +2377,7 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         NodeEventKind::DownloadRequested(..) | NodeEventKind::DownloadChanged { .. } => {
             EventMask::DOWNLOADS
         }
+        NodeEventKind::DownloadsMissed(..) => EventMask::DOWNLOADS_MISSED,
         NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
 }

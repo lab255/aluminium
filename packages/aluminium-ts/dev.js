@@ -36,6 +36,8 @@
 //     timers: [start, stop][];       // names of globals, for functions
 //     own?: string[];                // what the files of the package itself
 //                                    // begin with, where they have a path
+//     engines?: string[];            // the same for who else keeps nodes, and
+//                                    // for its packages (React)
 //     notes?: string[];              // what is less exact here, for people
 //   }
 
@@ -49,7 +51,7 @@ const MARKS = new RegExp(MARK, 'g');
 /** What a mark starts with, to look for it without a regular expression. */
 const MARK_STARTS = ['#g', '?alu-gen=', '.alu-g'];
 /** A frame's place, with the mark in it: name, path before and after it, line, column. */
-const FRAME = /^\s*at (?:(.*?) \(|async )?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]s)?:(\d+)(?::(\d+))?\)?$/;
+const FRAME = /^\s*at (?:(.*?) \(|async )?(?:file:\/\/)?(.*?)(?:#g|\?alu-gen=|\.alu-g)(\d+)(\.[cm]?[tj]sx?)?:(\d+)(?::(\d+))?\)?$/;
 
 /** A version may be loaded more than once: its mark says how often, before the version. */
 const LOADS = 1_000_000_000;
@@ -88,8 +90,13 @@ class Generation {
     this.state = 'loading';
     /** Owns what the modules make at their top level. */
     this.scope = __detached(createScope);
+    /** Its computed values, and what its clean-ups in React begin (`goOn`): these end last. */
+    this.late = __detached(createScope);
     /** The signals to carry, by what each is known by: `chainOf`, or its key. */
     this.signals = new Map();
+    /** What `lasting` gave, by the same, and what swaps in what is new of it. */
+    this.lasting = new Map();
+    this.swaps = [];
     /** What makes several signals: known from the load before this one, and seen in this one. */
     this.repeats = new Set();
     this.seenTwice = new Set();
@@ -149,6 +156,9 @@ export function install(host) {
   let opening = [];
   /** The nodes there were before the commit that goes on, or `null`. */
   let before = null;
+  /** The one whose content somebody else ends just now (React): that is a clean-up,
+   *  and may do what the version could until then. */
+  let ending = null;
   /** The one that is being dropped. */
   let dropping = null;
   /** Whose code the package calls right now, for what has none on its stack. */
@@ -185,7 +195,7 @@ export function install(host) {
     return mark ? (all.get(mark.number) ?? GONE) : null;
   }
 
-  const isOver = (generation) => generation?.state === 'over' || generation?.state === 'dropped';
+  const isOver = (generation) => (generation?.state === 'over' && generation !== ending) || generation?.state === 'dropped';
   /** There is, or was, code of another version than the first. */
   const several = () => next !== null || replacedAny;
 
@@ -217,6 +227,17 @@ export function install(host) {
       return place !== undefined && !markIn(line) && !host.own?.some((start) => place.startsWith(start));
     });
 
+  /** Whether React or the like makes the call of `stack` itself: it goes on, whatever code replaces the app's. */
+  function byEngine(stack) {
+    if (!host.engines?.length) return false;
+    const begins = (place) => (start) => place.startsWith(start);
+    for (const line of stack.split('\n')) {
+      const place = FILE.exec(line)?.[1];
+      if (place !== undefined && !host.own?.some(begins(place))) return !markIn(line) && host.engines.some(begins(place));
+    }
+    return false;
+  }
+
   /**
    * Whose a call is that was made with the handle of `by`: the handle's; that
    * of the app's code on the `stack`; that of who bound the function that is
@@ -228,8 +249,11 @@ export function install(host) {
    * callback which runs. `null`: nobody can tell.
    */
   function whose(by, stack) {
-    const known = [by, codeOf(stack), binder].filter((g) => g && g !== KEPT);
+    const inApp = codeOf(stack);
+    const known = [by, inApp, binder].filter((g) => g && g !== KEPT);
     const code = known.length > (by && by !== KEPT ? 1 : 0) || binder === KEPT || hasPinned(stack);
+    // While React tries out a version it may also render the running one, whose effects run then.
+    if (acting?.starting && inApp === live && least(known) === live && I.rendering()) return live;
     // What a version sets going as it starts never shows before the commit.
     // Else what the package is calling counts only if nothing says more; and
     // what is kept goes on, whoever set it going.
@@ -333,7 +357,7 @@ export function install(host) {
     let message;
     let stack = '';
     try {
-      message = typeof error?.message === 'string' ? error.message : String(error);
+      message = typeof error?.message === 'string' ? error.message : error === null || error === undefined ? `the code threw ${error}: throw an Error, which says where` : String(error);
       if (typeof error?.stack === 'string') stack = error.stack;
     } catch {
       message = 'an error that cannot be read';
@@ -406,7 +430,8 @@ export function install(host) {
     const how = reload === undefined ? {} : howOf(reload);
     const generation = running ? next : live;
     // Made by what runs already, or for a slot, which lives on by itself.
-    if (!generation?.starting || keeping > 0) return make(initial);
+    // A component's own state is React's to keep.
+    if (!generation?.starting || keeping > 0 || I.rendering()) return make(initial);
     const stack = here();
     if (generationOf(stack) !== generation) return make(initial);
     const chain = chainOf(generation, stack);
@@ -434,6 +459,29 @@ export function install(host) {
     }
     entry.signal = make(initial);
     return entry.signal;
+  }
+
+  /**
+   * What `make` gives, or what the version before got by the same lines. As with
+   * a signal, never by a guess: where they make several, each is new.
+   */
+  function lasting(make, swap) {
+    const generation = running ? next : live;
+    if (!generation?.starting || keeping > 0 || I.rendering()) return make();
+    const stack = here();
+    if (generationOf(stack) !== generation) return make();
+    const chain = chainOf(generation, stack);
+    const key = `lasting ${chain.key}`;
+    const made = generation.lasting.get(key) ?? [];
+    generation.lasting.set(key, made);
+    const old = generation === live ? [] : (live.lasting.get(key) ?? []);
+    const known = old.length === 1 && !chain.cut && !generation.repeats.has(key) && !generation.afresh && !generation.resets;
+    // The first of them is that of the version before, and may be used already.
+    if (made.length === 1 && known) generation.seenTwice.add(key);
+    const value = known && made.length === 0 ? old[0] : make();
+    made.push(value);
+    if (value === old[0]) generation.swaps.push(swap(value));
+    return value;
   }
 
   /** The author, or who runs the app, wants no value to be kept. */
@@ -565,7 +613,8 @@ export function install(host) {
           keptTimers.set(handle, slot);
           return handle;
         }
-        const generation = keeping > 0 || typeof callback !== 'function' ? null : makerIn(here());
+        const stack = here();
+        const generation = keeping > 0 || typeof callback !== 'function' || byEngine(stack) ? null : makerIn(stack);
         // A kept thing's own, which goes on.
         if (generation === null) return set(callback, ...rest);
         // Code that was replaced goes on, after an `await` say. It starts nothing.
@@ -615,7 +664,8 @@ export function install(host) {
    */
   function ownPromises() {
     const value = function (done, failed) {
-      const generation = keeping > 0 ? null : (generationOf(here()) ?? acting);
+      const stack = here();
+      const generation = keeping > 0 || byEngine(stack) ? null : (generationOf(stack) ?? acting);
       const own = (f) => (generation && typeof f === 'function' ? (result) => as(generation, () => f(result)) : f);
       return then.call(this, own(done), own(failed));
     };
@@ -768,6 +818,11 @@ export function install(host) {
   function built(generation) {
     if (I.declared.length === 0) return [null, { reason: 'noWindows', error: noWindows() }];
     generation.loaded = host.now();
+    // What the version that runs has still to do is done as its own, and before the
+    // values of its signals are taken over.
+    as(live, () => {
+      for (const win of I.windows.values()) I.guard('uncaught error', () => win.rootNode?.view.outside?.settle?.());
+    });
     generation.state = 'building';
     try {
       catchUp(generation);
@@ -781,6 +836,7 @@ export function install(host) {
   }
 
   const LATE = {};
+  const NO_WINDOWS = {};
 
   /** Where an error is that no line is to blame for. */
   const atEntry = () => ({ path: host.entry, line: 1, column: 1 });
@@ -789,10 +845,10 @@ export function install(host) {
   async function first(timeoutMs) {
     try {
       await inTime(host.load(0), timeoutMs);
-      if (I.declared.length === 0) throw null;
+      if (I.declared.length === 0) throw NO_WINDOWS;
     } catch (e) {
       const described =
-        e === LATE ? lateLoad(live) : e === null ? describeLoad(noWindows(), 'noWindows', live) : describeLoad(e, 'load', live);
+        e === LATE ? lateLoad(live) : e === NO_WINDOWS ? describeLoad(noWindows(), 'noWindows', live) : describeLoad(e, 'load', live);
       send({ type: 'failed', error: described });
       throw Object.assign(new Error(shown(described)), { dev: described });
     }
@@ -830,7 +886,7 @@ export function install(host) {
     drop(generation);
     const kind = { root: 'root', timeout: 'timeout', noWindows: 'noWindows' }[reason] ?? 'load';
     let described;
-    if (error === LATE || error === null) described = lateLoad(generation);
+    if (error === LATE) described = lateLoad(generation);
     else described = describeLoad(error, kind, generation);
     refuse(generation.number, 'failed', reason, [described, ...generation.errors], generation);
     showError(true);
@@ -873,6 +929,7 @@ export function install(host) {
       }
     }
     I.dispose(generation.scope, 'a version');
+    I.dispose(generation.late, 'a version');
     stopTimers(generation);
     // Never sent: it goes away without an answer.
     shell.dropRequests((by) => by === generation);
@@ -926,7 +983,21 @@ export function install(host) {
       plan.view = rootView(fresh, name, fresh.scope, root);
     });
     generation.gone = [...open.values()];
+    tryOut(generation, plans);
     return plans;
+  }
+
+  /** Throws what the content of a window would that somebody else keeps. */
+  function tryOut({ swaps }, plans) {
+    const all = plans.filter(({ view }) => view.outside?.trial);
+    if (all.length === 0) return;
+    for (const swap of swaps) swap();
+    try {
+      for (const { view, win } of all) view.outside.trial(win);
+    } finally {
+      // The version that runs has its own until the commit.
+      for (const swap of swaps) swap();
+    }
   }
 
   function rootView(win, name, scope, root) {
@@ -941,10 +1012,12 @@ export function install(host) {
   /**
    * Whether the window's root node can show `view`. Any builder's view can be
    * put in that of another, but for one whose content somebody else keeps:
-   * nothing here knows what is in it.
+   * nothing here knows what is in it. That says itself what it can follow.
    */
   const fits = (m, view) =>
-    [m.view, view].some((v) => v instanceof I.Component || v.outside) ? I.patchable(m, view) : true;
+    follows(m, view) ||
+    ([m.view, view].some((v) => v instanceof I.Component || v.outside) ? I.patchable(m, view) : true);
+  const follows = (m, view) => !!(m?.view.outside && view.outside?.follows?.(m.view.outside));
 
   /** A window by its `key`, or else by the place of its `run()` call. */
   function nameWindows(declared) {
@@ -1010,7 +1083,6 @@ export function install(host) {
     shell.replaceCallbacks(replaced);
     old.state = 'over';
     replacedAny = true;
-    all.delete(old.mark);
     live = generation;
     for (const [key, slot] of generation.made) slots.set(key, slot);
     generation.made.clear();
@@ -1041,6 +1113,11 @@ export function install(host) {
         }
       });
     }
+    goOn(old, generation, plans, [...generation.gone, ...moved.map(([, was]) => was)]);
+    as(old, () => I.dispose(old.late, 'a version'));
+    // Those clean-ups may have asked for more: it is not shown.
+    const late = shell.endRequests((by) => by === old);
+    all.delete(old.mark);
     // The windows that open first: an app with none ends.
     for (const { win, options, view, opens } of plans) {
       if (!opens) continue;
@@ -1055,7 +1132,31 @@ export function install(host) {
     for (const win of generation.gone) I.closeWindow(win);
     disposeSlots(old, generation);
     bindSlots(generation);
-    return { timers, requests, dialogs, ignored };
+    return { timers, requests: requests + late.requests, dialogs: dialogs + late.dialogs, ignored };
+  }
+
+  /**
+   * What somebody else keeps in the windows goes on with the new code, and ends in
+   * those that are `closing`. The old code's part in it ends then, and not before:
+   * its clean-ups run in there.
+   */
+  function goOn(old, generation, plans, closing) {
+    for (const swap of generation.swaps.splice(0)) swap();
+    const all = plans.filter(({ view }) => view.outside?.shown);
+    const ends = closing.filter((win) => win.rootNode?.view.outside?.shown);
+    if (all.length + ends.length === 0) return;
+    ending = old;
+    try {
+      for (const { rootNode } of ends) I.guard('error while closing a view', () => rootNode.view.outside.close());
+      for (const { win, view, opens } of all) if (!opens) view.outside.take(win.rootNode.view.outside, !!generation.resets);
+      for (const { win, view } of all) {
+        const run = () => generation.remounted.push(...view.outside.shown(generation.mark));
+        I.guard('uncaught error', () => (win.kept ? win.kept.run(run) : run()));
+      }
+    } finally {
+      ending = null;
+      stopTimers(old);
+    }
   }
 
   /** What the window was given, to see what the next version changes. */
@@ -1076,7 +1177,7 @@ export function install(host) {
     }
     I.buildApart(scope, win, () => {
       const root = win.rootNode;
-      if (view instanceof I.Component) I.configure(root, view, win, false);
+      if (view instanceof I.Component || view.outside) I.configure(root, view, win, false);
       else I.reconcile(root, [I.fillWindow(view)], win);
       if (options.theme !== undefined) I.followTheme(win, options.theme);
       else if (win.themed) I.emit({ SetTheme: { target: { Window: win.id }, theme: 'Inherit' } });
@@ -1107,6 +1208,11 @@ export function install(host) {
       );
       return;
     }
+    tellOver(asks, stack);
+  }
+  function tellOver(asks, stack) {
+    const at = frameOf(stack);
+    const where = at ? ` (${at.path}:${at.line})` : '';
     const number = versionOf(markOf(stack)?.number ?? asks.number);
     tellOnce(number, `aluminium: code from before the last reload still runs${where}: what it does to the windows is left out`);
   }
@@ -1223,7 +1329,8 @@ export function install(host) {
     const generation = asker('keep()', null, here());
     let slot = generation?.made.get(key) ?? slots.get(key);
     // Old code makes nothing that a new version would find.
-    if (!generation) return slot?.value;
+    if (generation === ending && generation && !slot) tellOver(generation, here());
+    if (!generation || generation === ending) return slot?.value;
     if (!slot) {
       slot = { key, by: generation, value: undefined, dispose: options?.dispose };
       const was = making;
@@ -1369,7 +1476,17 @@ export function install(host) {
     soon,
     reported,
     signal,
+    lasting,
     keep,
+    /** What `make` gives is no version's. */
+    kept(make) {
+      keeping++;
+      try {
+        return make();
+      } finally {
+        keeping--;
+      }
+    },
     title,
     root(win, build) {
       win.first = opening.shift();
@@ -1384,13 +1501,16 @@ export function install(host) {
     },
     /** Make something: code at the top level of a module has an owner here. */
     owned(kind, make, f) {
-      if (keeping > 0 || __owned()) {
+      // In a clean-up of the old code: it ends with that.
+      if (ending !== null && keeping === 0 && makerIn(here()) === ending) return ending.late.run(make);
+      // What a component makes lasts as long as its state, which nobody but React knows.
+      if (keeping > 0 || __owned() || I.rendering()) {
         const by = several() ? makerIn(here()) : null;
         return isOver(by) ? dead(kind, make, f, by) : make();
       }
       const generation = whose(null, here());
       if (generation === null || generation === KEPT) return make();
-      if (!isOver(generation) && !generation.scope.disposed) return generation.scope.run(make);
+      if (!isOver(generation) && !generation.scope.disposed) return generation[kind === 'computed' ? 'late' : 'scope'].run(make);
       return dead(kind, make, f, generation);
     },
     onReload(cleanup) {
@@ -1418,7 +1538,8 @@ export function install(host) {
       if (!several()) return true;
       const stack = here();
       const asks = asker(what, by, stack);
-      if (asks?.starting) asks.deferred.push({ effect, stack });
+      if (asks?.starting && I.rendering()) gone?.(); // it is asked for again once that is shown
+      else if (asks?.starting) asks.deferred.push({ effect, stack });
       else if (asks) return true;
       else gone?.();
       return false;
@@ -1476,7 +1597,7 @@ export function install(host) {
      */
     idle() {
       tell?.();
-      if (next?.state === 'loading') fail(next, 'timeout', null);
+      if (next?.state === 'loading') fail(next, 'timeout', LATE);
     },
     /** An error that no code of the package saw: a rejected promise. */
     reported,

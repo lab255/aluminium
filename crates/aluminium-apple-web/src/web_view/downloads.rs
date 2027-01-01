@@ -3,14 +3,17 @@
 //! before cancelling or answering with nil. Either can end without a callback.
 use super::*;
 use aluminium_core::protocol::{
-    WebDownloadAnswer, WebDownloadChange, WebDownloadFailure as Failure, WebDownloadRequest,
-    WebDownloadState as State,
+    DownloadsMissed, DownloadsMissedReason as Missed, WebDownloadAnswer, WebDownloadChange,
+    WebDownloadFailure as Failure, WebDownloadRequest, WebDownloadState as State,
 };
 use aluminium_core::tree::NativePath;
 use objc2::Message;
 use objc2_foundation::{NSHTTPURLResponse, NSProgress, NSTimer};
 use objc2_web_kit::WKFrameInfo;
-use std::{collections::HashMap, ptr::NonNull};
+use std::{
+    collections::{HashMap, VecDeque},
+    ptr::NonNull,
+};
 
 pub type FileError = (Failure, String);
 
@@ -31,15 +34,32 @@ pub trait DownloadTarget {
 pub(super) struct Transfers {
     pub(super) next: u64,
     // WebKit can ask about a whole batch before converting any of it.
-    // It can also silently discard an action, particularly on macOS 26.
+    // It can also silently discard an action, particularly before macOS 27.
     // Never keep that action (and thus its slot) alive ourselves.
     reservations: Vec<Rc<Reservation>>,
     main_click: Weak<Reservation>,
+    // What WebKit was allowed to start and has not yet. Outlives its
+    // reservation, which another click or another page may take.
+    allowed: VecDeque<Rc<Allowed>>,
+    // To be reported within `LATE`, one entry for each reason.
+    missed: Vec<DownloadsMissed>,
+    pub(super) missed_reported: u64,
     pub(super) ended: u64,
     pub(super) live: HashMap<u64, Transfer>,
 }
 struct Reservation {
     policy: objc2::rc::Weak<AnyObject>,
+    trusted: bool,
+}
+struct Allowed {
+    policy: objc2::rc::Weak<AnyObject>,
+    file: File,
+}
+/// What the app hears of a file that never comes.
+#[derive(Clone)]
+struct File {
+    url: String,
+    origin: Option<String>,
     trusted: bool,
 }
 
@@ -98,6 +118,49 @@ impl Transfers {
         Some(self.reservations.swap_remove(index).trusted)
     }
 
+    /// WebKit has started what `policy` allowed, or we refuse it now.
+    fn started(&mut self, policy: &AnyObject) {
+        let started = |a: &Rc<Allowed>| a.policy.load().is_some_and(|p| std::ptr::eq(&*p, policy));
+        if let Some(index) = self.allowed.iter().position(started) {
+            self.allowed.remove(index);
+        }
+    }
+
+    /// Whether WebKit has not started `file` in its time.
+    fn forget(&mut self, file: &Rc<Allowed>) -> bool {
+        let index = self.allowed.iter().position(|a| Rc::ptr_eq(a, file));
+        index.is_some_and(|i| self.allowed.remove(i).is_some())
+    }
+
+    /// Count a file that never comes. True for the first of its reason since
+    /// the last report.
+    fn miss(&mut self, reason: Missed, file: File) -> bool {
+        let File {
+            url,
+            origin,
+            trusted,
+        } = file;
+        let before = self.missed.iter().position(|m| m.reason == reason);
+        let count = match before {
+            Some(i) => self.missed.remove(i).count.saturating_add(1),
+            None => 1,
+        };
+        self.missed.push(DownloadsMissed {
+            reason,
+            count,
+            url,
+            origin,
+            trusted,
+        });
+        before.is_none()
+    }
+
+    /// What is to be reported for `reason`.
+    fn take_missed(&mut self, reason: Missed) -> Option<DownloadsMissed> {
+        let index = self.missed.iter().position(|m| m.reason == reason)?;
+        Some(self.missed.remove(index))
+    }
+
     pub(super) fn slots_used(&mut self) -> usize {
         self.reservations.retain(|r| r.policy.load().is_some());
         self.live.len() + self.reservations.len()
@@ -110,7 +173,7 @@ impl Transfers {
     }
 }
 
-// On macOS 26 WebKit can keep all the actions alive but convert only
+// Before macOS 27 WebKit can keep all the actions alive but convert only
 // the last click in the main frame. Refusing that click would lose the
 // whole batch. Retire its predecessor before checking the new click's
 // own limits. The host counts slots across views, so release the borrow.
@@ -189,10 +252,32 @@ fn response_source(address: &str, source: Option<String>, trusted: bool) -> (Opt
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct DownloadSource {
     origin: Option<String>,
     trusted_frame: Option<(String, String, isize)>,
+}
+
+/// As much of `url` as the core passes on.
+fn file(url: Option<Retained<NSURL>>, source: Option<String>, trusted: bool) -> File {
+    let url = url.map(|u| url_string(&u)).unwrap_or_default();
+    let (origin, trusted) = response_source(&url, source, trusted);
+    File {
+        url: url.chars().take(2048).collect(),
+        origin,
+        trusted,
+    }
+}
+
+fn action_file(action: &WKNavigationAction, source: DownloadSource) -> File {
+    // SAFETY: plain property reads in the main-thread delegate callback.
+    let url = unsafe { action.request() }.URL();
+    file(url, source.origin, source.trusted_frame.is_some())
+}
+
+fn response_file(response: &WKNavigationResponse) -> File {
+    // SAFETY: plain property reads in the main-thread delegate callback.
+    file(unsafe { response.response() }.URL(), None, false)
 }
 
 fn action_frames(action: &WKNavigationAction) -> (Option<Retained<WKFrameInfo>>, bool) {
@@ -203,6 +288,14 @@ fn action_frames(action: &WKNavigationAction) -> (Option<Retained<WKFrameInfo>>,
             action.targetFrame().is_none_or(|frame| frame.isMainFrame()),
         )
     }
+}
+
+/// Of the clicks a page makes in one turn, WebKit starts only the last before
+/// macOS 27 (measured on 15.8 and 26.7) and can start each from 27 on.
+/// Nothing older than 15 is measured. If each click starts there too, those
+/// above the limit are cancelled when they start: `claim_slot` counts again.
+fn only_the_last_click_starts() -> bool {
+    cfg!(target_os = "macos") && !objc2::available!(macos = 27)
 }
 
 impl WebDelegate {
@@ -226,7 +319,14 @@ impl WebDelegate {
             .is_some_and(|host| host.can_begin_download(ivars.id, trusted))
     }
 
-    fn reserve(&self, policy: &AnyObject, trusted: bool, replaces_main_click: bool) -> bool {
+    /// `trusted` is for the limit. What the app is told of `file` can be more.
+    fn reserve(
+        &self,
+        policy: &AnyObject,
+        trusted: bool,
+        replaces_main_click: bool,
+        file: File,
+    ) -> bool {
         let Some(ticket) = reserve_slot(
             &self.ivars().downloads,
             policy,
@@ -234,23 +334,67 @@ impl WebDelegate {
             replaces_main_click,
             || self.has_room(trusted),
         ) else {
+            self.miss(Missed::Limit, file);
             return false;
         };
+        let allowed = Rc::new(Allowed {
+            policy: objc2::rc::Weak::new(policy),
+            file,
+        });
+        let waiting = Rc::downgrade(&allowed);
+        let mut table = self.ivars().downloads.borrow_mut();
+        table.allowed.push_back(allowed);
+        drop(table);
         // A second click or frame removal can leave an action alive
         // indefinitely without converting it. Give queued conversions a
         // further run-loop turn even if the main thread was busy for the
         // entire timeout. A later callback must obtain capacity anew.
         let delegate = objc2::rc::Weak::new(self);
         after(Duration::from_secs(2), move || {
-            let Some(slot) = ticket.upgrade() else { return };
+            // Both have gone if WebKit has started it.
+            let (slot, file) = (ticket.upgrade(), waiting.upgrade());
+            if slot.is_none() && file.is_none() {
+                return;
+            }
             let delegate = delegate.clone();
             after(LATE, move || {
-                if let Some(delegate) = delegate.load() {
-                    delegate.ivars().downloads.borrow_mut().expire(&slot);
+                let Some(delegate) = delegate.load() else {
+                    return;
+                };
+                let mut table = delegate.ivars().downloads.borrow_mut();
+                if let Some(slot) = &slot {
+                    table.expire(slot);
+                }
+                let dropped = file.as_ref().filter(|file| table.forget(file));
+                drop(table);
+                if let Some(dropped) = dropped {
+                    delegate.miss(Missed::Dropped, dropped.file.clone());
                 }
             });
         });
         true
+    }
+
+    /// Report `file` to the core, with the others of the next 100 ms: a page
+    /// can click ten thousand times.
+    fn miss(&self, reason: Missed, file: File) {
+        // Nobody hears of what quitting refuses.
+        if !self.downloads_enabled() || !self.ivars().downloads.borrow_mut().miss(reason, file) {
+            return;
+        }
+        let delegate = objc2::rc::Weak::new(self);
+        after(LATE, move || {
+            let Some(delegate) = delegate.load() else {
+                return;
+            };
+            let missed = delegate.ivars().downloads.borrow_mut().take_missed(reason);
+            if let Some(missed) = missed.map(Box::new) {
+                delegate.ivars().downloads.borrow_mut().missed_reported += 1;
+                delegate.tell(|host, id| {
+                    host.report_when_idle(Event::WebDownloadsMissed { id, missed });
+                });
+            }
+        });
     }
 
     pub(super) fn clear_reservations(&self) {
@@ -301,34 +445,36 @@ impl WebDelegate {
     }
 
     pub(super) fn reserve_action(&self, action: &WKNavigationAction) -> bool {
-        // macOS 27 can convert every click. On 26 only the main frame
-        // has a stable identity across callbacks. Distinct subframes and
-        // new windows must never take one another's slots.
+        // Only the main frame has a stable identity across callbacks.
+        // Distinct subframes and new windows must never take one another's
+        // slots.
         // SAFETY: reading the action in the main-thread policy callback.
-        let replaces_main_click = cfg!(target_os = "macos")
-            && objc2::available!(macos = 26)
-            && !objc2::available!(macos = 27)
+        let replaces_main_click = only_the_last_click_starts()
             && unsafe {
                 action.shouldPerformDownload()
                     && action.sourceFrame().is_some_and(|f| f.isMainFrame())
                     && action.targetFrame().is_some_and(|f| f.isMainFrame())
             };
+        let source = self.action_source(action);
+        let trusted = source.trusted_frame.is_some();
         self.reserve(
             action,
-            self.action_source(action).trusted_frame.is_some(),
+            trusted,
             replaces_main_click,
+            action_file(action, source),
         )
     }
 
     pub(super) fn reserve_response(&self, response: &WKNavigationResponse) -> bool {
         // isForMainFrame names only the target. An iframe can navigate
         // _top, and WebKit exposes no initiating frame at response policy.
-        self.reserve(response, false, false)
+        self.reserve(response, false, false, response_file(response))
     }
 
     pub(super) fn begin_action_download(&self, engine: &WKDownload, action: &WKNavigationAction) {
         let source = self.action_source(action);
-        self.begin_download(engine, action, source.trusted_frame.is_some(), source);
+        let file = action_file(action, source.clone());
+        self.begin_download(engine, action, source.trusted_frame.is_some(), source, file);
     }
 
     pub(super) fn begin_response_download(
@@ -352,6 +498,7 @@ impl WebDelegate {
             response,
             false,
             self.download_source(frame.as_deref(), main),
+            response_file(response),
         );
     }
 
@@ -361,7 +508,9 @@ impl WebDelegate {
         policy: &AnyObject,
         trusted: bool,
         source: DownloadSource,
+        file: File,
     ) {
+        self.ivars().downloads.borrow_mut().started(policy);
         // Quit can race conversion. An expired or downgraded reservation
         // must pass the same limit as a fresh policy before it can start.
         let Some(n) = claim_slot(
@@ -373,6 +522,7 @@ impl WebDelegate {
         ) else {
             // SAFETY: no delegate or destination decision is installed.
             unsafe { engine.cancel(None) };
+            self.miss(Missed::Limit, file);
             return;
         };
         let DownloadSource {
@@ -487,8 +637,13 @@ impl WebDelegate {
             t.cancel();
         }
     }
+    /// The view goes, or the app quits: nothing more is reported.
     pub(super) fn cancel_downloads(&self) {
         self.clear_reservations();
+        let mut table = self.ivars().downloads.borrow_mut();
+        table.allowed.clear();
+        table.missed.clear();
+        drop(table);
         let items = std::mem::take(&mut self.ivars().downloads.borrow_mut().live);
         for (_, t) in items {
             t.cancel();
@@ -716,6 +871,54 @@ mod tests {
         reserve_slot(&downloads, &first, true, true, room).unwrap();
         assert!(reserve_slot(&downloads, &last, false, true, || false).is_none());
         assert_eq!(downloads.borrow_mut().slots_used(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_click_replaces_the_one_before_on_every_macos_before_27() {
+        // The system's own word, which no compatibility version changes.
+        let version = std::process::Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .env_remove("SYSTEM_VERSION_COMPAT")
+            .output()
+            .unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
+        let major: u32 = version.split('.').next().unwrap().trim().parse().unwrap();
+        assert_eq!(only_the_last_click_starts(), major < 27, "macOS {version}");
+    }
+
+    #[test]
+    fn a_file_is_missed_once_unless_it_started_and_reports_count_by_reason() {
+        let file = |url: &str| File {
+            url: url.into(),
+            origin: None,
+            trusted: false,
+        };
+        let mut table = Transfers::default();
+        let policies = [NSObject::new(), NSObject::new()];
+        let allowed: Vec<_> = policies
+            .iter()
+            .map(|policy| {
+                let policy: &AnyObject = policy;
+                Rc::new(Allowed {
+                    policy: objc2::rc::Weak::new(policy),
+                    file: file("a"),
+                })
+            })
+            .collect();
+        table.allowed.extend(allowed.iter().cloned());
+        table.started(&policies[1]);
+        assert!(!table.forget(&allowed[1]), "it started");
+        assert!(table.forget(&allowed[0]));
+        assert!(!table.forget(&allowed[0]), "once");
+        assert!(table.miss(Missed::Dropped, file("a")));
+        assert!(table.miss(Missed::Limit, file("b")), "each reason");
+        assert!(!table.miss(Missed::Dropped, file("c")));
+        let dropped = table.take_missed(Missed::Dropped).unwrap();
+        assert_eq!((dropped.count, dropped.url.as_str()), (2, "c"));
+        assert_eq!(table.take_missed(Missed::Dropped), None);
+        assert_eq!(table.take_missed(Missed::Limit).unwrap().count, 1);
+        assert!(table.miss(Missed::Dropped, file("d")), "after a report");
     }
 
     #[test]

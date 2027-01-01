@@ -26,7 +26,7 @@ use crate::protocol::{
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::rows::click;
 use crate::runtime::FocusHandle;
-use crate::style::Align;
+use crate::style::{Align, Fills};
 use crate::theme::{
     use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, StateStyle,
     TextRole, ThemeHandle,
@@ -2139,7 +2139,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
     });
     // In the list's box, the rows inset as the composed list's are
     // (`inset`): they fall at the same frames either way.
-    let mut surface = Surface::new().grow().min_height(0.0).child(table);
+    let mut surface = Surface::new().min_height(0.0).child(table);
+    surface.el_mut().style.fills = Fills::Rest;
     if let Some(h) = max_height {
         cap_height(&mut surface, h);
     }
@@ -2314,7 +2315,10 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
     surface = match sizing {
         // Exactly as tall as it is given, so the rows scroll instead of
         // stretching the list.
-        ListSizing::Fill => surface.grow().min_height(0.0),
+        ListSizing::Fill => {
+            surface.el_mut().style.fills = Fills::Rest;
+            surface.min_height(0.0)
+        }
         ListSizing::FitContent => surface,
         ListSizing::MaxVisibleRows(rows) => {
             let metrics = table::row_metrics(

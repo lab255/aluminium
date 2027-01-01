@@ -55,10 +55,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// pressed, or its props give it a state.
 pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.content
-        .widget_ids
+    st.widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| pressable(w) || own_state(w) != 0)
 }
 
@@ -123,8 +122,8 @@ impl DrawnControl {
         f: impl FnOnce(&WidgetData) -> T + Send + 'static,
     ) -> Option<T> {
         let now = self.of.with(move |shared, _, id| {
-            let st = shared.state.try_borrow().map_err(|_| gone())?;
-            st.content.widgets.get(&id.0).map(f).ok_or_else(gone)
+            let st = shared.try_state().map_err(|_| gone())?;
+            st.widgets.get(&id.0).map(f).ok_or_else(gone)
         });
         now.ok()
     }
@@ -163,14 +162,13 @@ fn collect_texts(shared: &Win32Content, parent: HWND, texts: &mut Vec<String>) {
     let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
     while let Some(child) = next {
         let label = {
-            let Ok(st) = shared.state.try_borrow() else {
+            let Ok(st) = shared.try_state() else {
                 return;
             };
             let widget = st
-                .content
                 .widget_ids
                 .get(&key(child))
-                .and_then(|id| st.content.widgets.get(&id.0));
+                .and_then(|id| st.widgets.get(&id.0));
             // A window that is no widget is part of a control.
             widget
                 .filter(|w| !w.a11y.hidden)
@@ -215,10 +213,7 @@ impl NameChanges {
             | Mutation::Destroy { id }
             | Mutation::Reorder { id, .. } => {
                 let st = shared.state.borrow();
-                st.content
-                    .widgets
-                    .get(&id.0)
-                    .and_then(|w| w.parent.container())
+                st.widgets.get(&id.0).and_then(|w| w.parent.container())
             }
             Mutation::Create { parent, .. } => parent.container(),
             _ => return,
@@ -232,7 +227,7 @@ impl NameChanges {
         while let Some(id) = at {
             let named = {
                 let st = shared.state.borrow();
-                let Some(w) = st.content.widgets.get(&id.0) else {
+                let Some(w) = st.widgets.get(&id.0) else {
                     return;
                 };
                 at = w.parent.container();
@@ -253,7 +248,7 @@ impl NameChanges {
         for (id, before) in self.before {
             let hwnd = {
                 let st = shared.state.borrow();
-                (st.content.widgets.get(&id.0))
+                (st.widgets.get(&id.0))
                     .filter(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))
                     .map(|w| w.hwnd)
             };

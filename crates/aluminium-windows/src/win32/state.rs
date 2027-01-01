@@ -1,7 +1,7 @@
 //! Controller state: per-window and per-widget bookkeeping, and the
 //! `Shared` controller every window procedure reaches.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use aluminium_core::protocol::{
 use aluminium_core::{AluError, UiCore};
 
 use super::dialogs::PendingDialog;
-use super::line::Content;
+use super::line::{Content, Held, InUse, Lent, Modal};
 use super::palette::Palette;
 use crate::logic::WheelAccumulator;
 use crate::skipped::SkippedWidgets;
@@ -266,9 +266,6 @@ pub(super) struct WidgetData {
     /// the composition string cleared by a cancel): the edit that follows
     /// is the final text, which the end reports, not a provisional one.
     pub(super) ime_ending: bool,
-    /// The end of the composition is in `Shared::pending`: until the core
-    /// hears it, a programmatic `Text` waits in `held_text`.
-    pub(super) end_queued: bool,
 }
 
 /// The accessibility props of one widget, as applied.
@@ -341,13 +338,8 @@ impl Default for ThemedState {
     }
 }
 
-/// Mutable maps behind the shared controller.
-pub(super) struct State {
-    pub(super) shell: ShellState,
-    pub(super) content: ContentState,
-}
-
-/// The windows and what is around their content: the shell's half.
+/// The windows and what is around their content: the shell's half of the
+/// state, in [`Shared::state`].
 pub(super) struct ShellState {
     pub(super) windows: HashMap<u32, WindowData>,
     /// HWND -> WindowId reverse lookup.
@@ -365,8 +357,11 @@ pub(super) struct ShellState {
     pub(super) closed_windows: std::collections::HashSet<u32>,
 }
 
-/// The widgets: the content's half.
+/// The widgets: the content's half, in
+/// [`Win32Content::state`](super::Win32Content::state).
 pub(super) struct ContentState {
+    /// The shell, to ask it for a widget's window.
+    pub(super) shell: super::line::Shell,
     pub(super) widgets: HashMap<u64, WidgetData>,
     /// HWND -> WidgetId reverse lookup.
     pub(super) widget_ids: HashMap<isize, WidgetId>,
@@ -425,9 +420,9 @@ pub(super) struct CellFills {
     pub(super) rows: HashMap<u64, Rgba>,
 }
 
-impl Drop for State {
+impl Drop for ContentState {
     fn drop(&mut self) {
-        for (_, brush) in self.content.brushes.borrow_mut().drain() {
+        for (_, brush) in self.brushes.borrow_mut().drain() {
             // SAFETY: owned brushes; every window that painted with them is
             // gone.
             unsafe {
@@ -445,7 +440,9 @@ impl Drop for State {
 /// runs on the one UI thread.
 pub(super) struct Shared {
     pub(super) core: UiCore,
-    pub(super) state: RefCell<State>,
+    /// The shell's half of the state. Asked with [`Shared::try_state`] where
+    /// it may be in use.
+    pub(super) state: RefCell<ShellState>,
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
@@ -457,8 +454,8 @@ pub(super) struct Shared {
     /// The events to deliver, each with when it was queued, and the keys
     /// that wait among them.
     pub(super) pending: RefCell<VecDeque<super::dispatch::Queued>>,
-    /// The user's values among them, which win over what the core writes to
-    /// the same controls meanwhile.
+    /// The user's values and texts among them, which win over what the core
+    /// writes to the same controls meanwhile.
     pub(super) untold: RefCell<UntoldValues>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
@@ -540,9 +537,69 @@ pub(super) struct Shared {
 impl Shared {
     /// What is inside the windows. There from before the first window until
     /// after the last.
+    ///
+    /// Nobody calls over the line in the middle of a change of its own half
+    /// of the state: the other side may ask back. (The other way round:
+    /// [`Shell::shared`](super::line::Shell).) What this finds is changed to
+    /// ask first and to borrow after.
     pub(super) fn content(&self) -> Rc<dyn Content> {
+        debug_assert!(
+            held(&self.state) != Held::Written,
+            "the content is called in the middle of a change of the shell's"
+        );
         let content = self.content.borrow().clone();
         content.expect("the content is there as long as there are windows")
+    }
+
+    /// [`Shared::content`] for a question that a message can bring up in the
+    /// middle of a change: it cannot be told then.
+    fn try_content(&self) -> Result<Rc<dyn Content>, InUse> {
+        match held(&self.state) {
+            Held::Written => Err(InUse),
+            _ => Ok(self.content()),
+        }
+    }
+
+    /// The modal surfaces of `window`, unless either half is being changed.
+    pub(super) fn modal(&self, window: WindowId) -> Result<Modal, InUse> {
+        self.try_content()?.modal(window)
+    }
+
+    /// The web page that has the keyboard, if that can be told ([`Content::lend`]).
+    pub(super) fn lend(&self) -> Option<Lent> {
+        self.try_content().ok()?.lend()
+    }
+
+    /// How the content's half is in use. Free without a content, before it is
+    /// started and after it is gone.
+    pub(super) fn content_held(&self) -> Held {
+        let content = self.content.borrow().clone();
+        content.map_or(Held::Free, |content| content.held())
+    }
+
+    /// The shell's half, unless either half is being changed.
+    pub(super) fn try_state(&self) -> Result<Ref<'_, ShellState>, InUse> {
+        match self.content_held() {
+            Held::Written => Err(InUse),
+            _ => self.state.try_borrow().map_err(|_| InUse),
+        }
+    }
+
+    /// The shell's half to change it, unless either half is in use.
+    pub(super) fn try_state_mut(&self) -> Result<RefMut<'_, ShellState>, InUse> {
+        match self.content_held() {
+            Held::Free => self.state.try_borrow_mut().map_err(|_| InUse),
+            _ => Err(InUse),
+        }
+    }
+}
+
+/// How `cell` is in use now.
+pub(super) fn held<T>(cell: &RefCell<T>) -> Held {
+    match (cell.try_borrow_mut().is_ok(), cell.try_borrow().is_ok()) {
+        (true, _) => Held::Free,
+        (false, true) => Held::Read,
+        (false, false) => Held::Written,
     }
 }
 

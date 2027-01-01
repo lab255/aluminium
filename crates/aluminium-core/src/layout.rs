@@ -10,7 +10,7 @@ use crate::components::layout::{ColumnWidth, GridCollapse};
 use crate::metrics::{ContentPlacement, ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
 use crate::runtime::tree::store::{LKey, Node, TextPolicy};
-use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::style::{Align, Dim, Edges, Fills, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
 use slotmap::{SecondaryMap, SlotMap};
 use std::cell::RefCell;
@@ -21,8 +21,8 @@ use taffy::prelude::*;
 /// Make a window's root view fill the window. The window root is a
 /// virtual column pinned to the window's content size. A column-like root
 /// view (`Column`, `Scroll`, `Surface`) grows along it unless the app gave
-/// it a height or a grow factor of its own, and is stretched across it as
-/// before, so its `justify`, `Spacer`s and growing children act on the
+/// it a height or a grow factor of its own (one that fills by default grows
+/// with a height too), and is stretched across it as before, so its `justify`, `Spacer`s and growing children act on the
 /// whole window.
 ///
 /// A `Row` or a single control at the root keeps its content height: a
@@ -42,6 +42,9 @@ pub(crate) fn fill_window(view: View) -> View {
             ViewNode::Element(el)
         }
         ViewNode::Element(mut el) => {
+            if el.style.fills != Fills::No && el.style.grow_said().is_none() {
+                el.style.say_grow(Some(1.0));
+            }
             // A themed control keeps its control's size, like the native
             // control would.
             if matches!(
@@ -162,6 +165,21 @@ pub(crate) fn chrome(ctx: &MeasureCtx, metrics: &dyn PlatformMetrics) -> Size {
 /// Vertical gap between a `RadioGroup`'s rows, in logical points. Public so
 /// backends can place rows on exactly the pitch the core measured.
 pub const RADIO_ROW_GAP: f32 = 8.0;
+
+/// Let a view that [fills](Style::fills) by default grow, unless the app gave
+/// it a size along the parent's main axis or a grow factor.
+pub(crate) fn fill_rest(taffy_style: &mut taffy::Style, s: &Style, parent_is_row: bool) {
+    let given = if parent_is_row { s.width } else { s.height };
+    if s.grow_said().is_some() || given != Dim::Auto || s.flex_basis != Dim::Auto {
+        return;
+    }
+    match s.fills {
+        Fills::No => return,
+        Fills::Rest => {}
+        Fills::FromNothing => taffy_style.flex_basis = length(0.0_f32),
+    }
+    taffy_style.flex_grow = 1.0;
+}
 
 /// Thickness of a `Divider` along its parent stack's main axis.
 pub(crate) const DIVIDER_THICKNESS: f32 = 1.0;

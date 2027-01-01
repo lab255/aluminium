@@ -4,8 +4,17 @@ use super::events::ClientTimerExt;
 use super::store::{native_kind, LKey, Tree};
 use super::{EventMask, NodeId, Op, OpError};
 use crate::protocol::{Mutation, PointerMask, Prop};
-use crate::style::Style;
+use crate::style::{Fills, Style};
 use crate::view::ElementKind;
+
+/// A client's `style` for its node of `kind`. A client says nothing of what the
+/// kind does by default, which the Rust builder of the kind sets itself.
+pub(crate) fn client_style(kind: ElementKind, mut style: Style) -> Style {
+    if kind == ElementKind::Scroll {
+        style.fills = Fills::Rest;
+    }
+    style
+}
 
 impl Tree {
     /// The key of a node the ops client owns: builder nodes are out of
@@ -111,7 +120,9 @@ impl Tree {
                 if self.retired.contains(&id) {
                     return Err(OpError::DuplicateNode(id));
                 }
-                self.create(id, kind.element(), &Style::default(), Vec::new(), false, 0)?;
+                let kind = kind.element();
+                let style = client_style(kind, Style::default());
+                self.create(id, kind, &style, Vec::new(), false, 0)?;
             }
             Op::SetProp { id, prop } => {
                 let key = self.owned(id)?;
@@ -131,7 +142,7 @@ impl Tree {
             Op::SetStyle { id, style } => {
                 let key = self.owned(id)?;
                 let kind = self.nodes[key].kind;
-                self.set_style(key, kind, &style);
+                self.set_style(key, kind, &client_style(kind, style));
             }
             Op::InsertChild {
                 parent,

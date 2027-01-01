@@ -80,6 +80,8 @@ pub(super) fn request(
     kind: FileDialogKind,
     options: FileDialogOptions,
 ) {
+    let modal = options.presentation == DialogPresentation::Modal;
+    super::modals::dialog_asked(shared, (!modal).then_some(window));
     shared
         .pending_dialogs
         .borrow_mut()
@@ -93,7 +95,7 @@ pub(super) fn request(
 }
 
 fn post(shared: &Shared) {
-    let hwnd = shared.state.borrow().shell.timer_hwnd;
+    let hwnd = shared.state.borrow().timer_hwnd;
     // SAFETY: posts a private message to this session's live message-only
     // window.
     let posted = !hwnd.0.is_null()
@@ -227,7 +229,6 @@ fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
     shared
         .state
         .borrow()
-        .shell
         .windows
         .get(&dialog.window.0)
         .map(|w| w.hwnd)

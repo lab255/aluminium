@@ -247,8 +247,7 @@ impl LogView {
     }
 
     /// Drop the oldest lines beyond the cap, in one deletion. When the
-    /// user is reading above the end, the line at the top of the view
-    /// stays at the top.
+    /// user is reading above the end, what the view shows stays where it is.
     fn trim(&self, following: bool) {
         let max = self.state.max_lines.get() as usize;
         if max == 0 {
@@ -269,9 +268,15 @@ impl LogView {
         }
         // Away from the end and shown: keep the line being read in place.
         let keep = !following && self.view.is_mapped() && !self.state.stuck.get();
+        // How far that line is above the top edge. If it goes, the first line
+        // that is left takes its place, whole.
+        let mut above = 0.0;
         if keep {
-            let top = self.scrolled.vadjustment().value() as i32;
-            let (iter, _) = self.view.line_at_y(top);
+            let top = self.scrolled.vadjustment().value();
+            let (iter, line_top) = self.view.line_at_y(top as i32);
+            if iter >= cut {
+                above = top - f64::from(line_top);
+            }
             buffer.move_mark(&self.reading, &iter);
         }
         let mut start = buffer.start_iter();
@@ -283,7 +288,9 @@ impl LogView {
             let line = buffer.iter_at_mark(&self.reading);
             let (top, _) = self.view.line_yrange(&line);
             self.state.moving.set(true);
-            self.scrolled.vadjustment().set_value(f64::from(top));
+            self.scrolled
+                .vadjustment()
+                .set_value(f64::from(top) + above);
             self.state.moving.set(false);
         }
     }

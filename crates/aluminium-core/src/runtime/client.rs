@@ -364,6 +364,7 @@ impl UiCore {
             | Event::SplitChanged(_)
             | Event::WebDownloadChanged(_)
             | Event::WebDownloadRequested(_)
+            | Event::WebDownloadsMissed { .. }
             | Event::NavigationRequested(_)
             | Event::WebViewNavigated { .. }
             | Event::WebViewTitleChanged { .. }

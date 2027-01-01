@@ -99,7 +99,7 @@ mod style {
     use crate::components::layout::{ColumnWidth, GridCollapse, GridColumn};
     use crate::protocol::{ControlSize, FontFamily, FontWeight, Rgba, TextAlign};
     use crate::style::{
-        Align, Dim, Edges, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
+        Align, Dim, Edges, Fills, GridCell, GridFloor, GridTemplate, Justify, LayoutSemantics,
         LayoutTokens, Style,
     };
     use crate::theme::{Insets, Length};
@@ -147,7 +147,8 @@ mod style {
         min_height: WireDim,
         max_width: WireDim,
         max_height: WireDim,
-        flex_grow: f32,
+        /// `None` where nothing was said: a view that fills its space does.
+        flex_grow: Option<f32>,
         flex_shrink: f32,
         flex_basis: WireDim,
         padding: WireEdges,
@@ -461,7 +462,8 @@ mod style {
             min_height,
             max_width,
             max_height,
-            flex_grow,
+            flex_grow: _,
+            no_grow: _,
             flex_shrink,
             flex_basis,
             padding,
@@ -487,6 +489,8 @@ mod style {
             // A themed control's layout kind is builder-layer state, like
             // the tokens: not encoded.
             control_kind: _,
+            // So is what a view does by default.
+            fills: _,
             // Layout-primitive semantics: alignment rects, grid tracks and
             // cells (version 4).
             semantics,
@@ -498,7 +502,7 @@ mod style {
             min_height: dim(min_height),
             max_width: dim(max_width),
             max_height: dim(max_height),
-            flex_grow,
+            flex_grow: style.grow_said(),
             flex_shrink,
             flex_basis: dim(flex_basis),
             padding: edges(padding),
@@ -524,14 +528,15 @@ mod style {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Style, D::Error> {
         let w = WireStyle::deserialize(d)?;
-        Ok(Style {
+        let mut style = Style {
             width: from_dim(w.width),
             height: from_dim(w.height),
             min_width: from_dim(w.min_width),
             min_height: from_dim(w.min_height),
             max_width: from_dim(w.max_width),
             max_height: from_dim(w.max_height),
-            flex_grow: w.flex_grow,
+            flex_grow: 0.0,
+            no_grow: false,
             flex_shrink: w.flex_shrink,
             flex_basis: from_dim(w.flex_basis),
             padding: from_edges(w.padding),
@@ -547,13 +552,16 @@ mod style {
             wrap: w.wrap,
             text_align: w.text_align,
             control_size: w.control_size,
+            fills: Fills::No,
             tokens: from_tokens::<D::Error>(w.tokens)?,
             font_weight: w.font_weight,
             line_height: w.line_height,
             absolute: None,
             control_kind: None,
             semantics: from_semantics(w.semantics),
-        })
+        };
+        style.say_grow(w.flex_grow);
+        Ok(style)
     }
 
     /// The mirror's enums are wire tags too: each variant encodes as its
@@ -680,7 +688,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "1e030001030301020004ac02",
+                "21030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -695,7 +703,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "1e02010200026869050201",
+                "2102010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -705,7 +713,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "1e0a07016103",
+                "210a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 subject 0 Clicked(0); Timer(2) 9.
             (
@@ -719,7 +727,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "1e0200030000000209",
+                "210200030000000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -734,16 +742,16 @@ mod tests {
                     name: String::new(),
                 })
                 .unwrap(),
-                "1e03000400000000000000",
+                "2103000400000000000000",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "1e0605",
+                "210605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "1e0205",
+                "210205",
             ),
             // Version 17: SetProp(1) id 2, Prop::FontFamily(24) Named(3)
             // by name "Ab"; Prop::Figures(83 = 0x53) Tabular(1).
@@ -759,7 +767,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "1e020102180302416201025301",
+                "21020102180302416201025301",
             ),
             // RegisterFont(29 = 0x1d) "F", FontSource::Bytes(0) [1, 2], figures
             // Some(1) Tabular(1); Path(1) NativePath::Utf8(0) "p", None(0).
@@ -777,7 +785,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "1e021d01460002010201011d01460100017000",
+                "21021d01460002010201011d01460100017000",
             ),
             // AppEvent::Rejected(3), OpError::Font(23 = 0x17) "F" "x".
             (
@@ -795,7 +803,7 @@ mod tests {
                     name: String::new(),
                 })
                 .unwrap(),
-                "1e03170146017800000000000000",
+                "2103170146017800000000000000",
             ),
         ];
         for (bytes, want) in cases {
@@ -817,7 +825,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "1e00011491b5a09c03",
+                "2100011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -841,7 +849,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "1e030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "21030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -851,7 +859,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "1e02050106416363656e74060107436f6e74726f6c00000040",
+                "2102050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 subject 0 Invoked(9).
             (
@@ -862,7 +870,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "1e0001000009",
+                "210001000009",
             ),
         ];
         for (bytes, want) in cases {
@@ -881,6 +889,7 @@ mod tests {
             max_width: Dim::Percent(100.0),
             max_height: Dim::Px(2.0),
             flex_grow: 1.0,
+            no_grow: false,
             flex_shrink: 0.0,
             flex_basis: Dim::Percent(25.0),
             padding: Edges {
@@ -906,6 +915,7 @@ mod tests {
             wrap: true,
             text_align: TextAlign::Center,
             control_size: crate::protocol::ControlSize::Small,
+            fills: crate::style::Fills::No,
             // Not encoded (see `serialize`).
             tokens: None,
             font_weight: None,
@@ -920,14 +930,14 @@ mod tests {
     fn style_golden_bytes() {
         // version; width Px(10); height Percent(50); min_width Auto;
         // min_height Px(1); max_width Percent(100); max_height Px(2);
-        // grow 1, shrink 0, basis Percent(25); padding 1-4; margin 5-8;
+        // Some(grow 1), shrink 0, basis Percent(25); padding 1-4; margin 5-8;
         // gap 9; Some(Stretch 3), Some(SpaceEvenly 5), Some(Center 1);
         // Some(13.0); bold; Mono (1); Some(ff0080ff); wrap; Center;
         // Small; then version 4's font_weight, line_height, tokens and
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "1e0100002041020000484200010000803f020000c84201000000400000803f\
+            "210100002041020000484200010000803f020000c8420100000040010000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -951,7 +961,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "1e000000000000000000000000803f00000000000000000000000000000000\
+                    "21000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -984,7 +994,7 @@ mod tests {
         // Id 1, "a", no shortcut, enabled, not checkable, no role, action;
         // then Some, Icon::Delete(4), Destructive(1).
         let bytes = encode(&item).unwrap();
-        assert_eq!(hex(&bytes), "1e0101610001000001010401");
+        assert_eq!(hex(&bytes), "210101610001000001010401");
         assert_eq!(decode::<NativeMenuItem>(&bytes), Ok(item.clone()));
         let mut newer = bytes.clone();
         *newer.last_mut().unwrap() = 9;
@@ -1005,7 +1015,7 @@ mod tests {
         );
     }
 
-    /// Version 30: what assistive technology may do with a surface. A bit or an
+    /// Version 33: what assistive technology may do with a surface. A bit or an
     /// action this build does not know decodes, and is none it knows.
     #[test]
     fn an_unknown_assistive_action_decodes_and_is_no_other() {
@@ -1017,20 +1027,20 @@ mod tests {
             prop,
             Prop::AccessibilityActions(AccessibilityActions::SELECT)
         );
-        // The event: AccessibilityAction(63 = 0x3f), widget 5, action 9.
-        let event: Event = decode(&[version, 63, 5, 9]).expect("a later action");
+        // The event: AccessibilityAction(64 = 0x40), widget 5, action 9.
+        let event: Event = decode(&[version, 64, 5, 9]).expect("a later action");
         let (id, action) = (WidgetId(5), AccessibilityAction::Unknown);
         assert_eq!(event, Event::AccessibilityAction { id, action });
         assert!(!AccessibilityActions::from_bits(u8::MAX).offers(action));
         let actions = AccessibilityActions::PRESS | AccessibilityActions::EXTEND;
         assert_eq!(
             hex(&encode(&Prop::AccessibilityActions(actions)).unwrap()),
-            "1e5605"
+            "215605"
         );
         let action = AccessibilityAction::RemoveFromSelection;
         assert_eq!(
             hex(&encode(&Event::AccessibilityAction { id, action }).unwrap()),
-            "1e3f0503"
+            "21400503"
         );
     }
 
@@ -1048,7 +1058,7 @@ mod tests {
         assert_eq!(ModalToolbar::together([]), None);
         assert_eq!(
             hex(&encode(&Prop::ModalToolbar(ModalToolbar::Active)).unwrap()),
-            "1e5501"
+            "215501"
         );
     }
 
@@ -1063,7 +1073,7 @@ mod tests {
         assert_eq!(TextTabKey::Unknown.known(), TextTabKey::MovesFocus);
         assert_eq!(
             hex(&encode(&Prop::TextTabKey(TextTabKey::InsertsTab)).unwrap()),
-            "1e5401"
+            "215401"
         );
     }
 
@@ -1078,7 +1088,7 @@ mod tests {
         assert_eq!(ScrollBars::of(&[prop]), ScrollBars::Auto);
         assert_eq!(
             hex(&encode(&Prop::ScrollBars(ScrollBars::Classic)).unwrap()),
-            "1e4302"
+            "214302"
         );
     }
 
@@ -1092,13 +1102,13 @@ mod tests {
             // Four bools: resizable, minimizable, zoomable, closable.
             (
                 encode(&WindowControls::ALL.resizable(false).closable(false)).unwrap(),
-                "1e00010100",
+                "2100010100",
             ),
-            (encode(&WindowPlacement::Centered).unwrap(), "1e01"),
+            (encode(&WindowPlacement::Centered).unwrap(), "2101"),
             // At(2), then x 1.0 and y -2.0 as f32.
             (
                 encode(&WindowPlacement::At { x: 1.0, y: -2.0 }).unwrap(),
-                "1e020000803f000000c0",
+                "21020000803f000000c0",
             ),
             // ShowAlert: id 1, window 2, style 0, "a", "", no buttons,
             // Block(0), InWindow(2), Some "b" checked.
@@ -1115,7 +1125,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b").checked(true)),
                 })
                 .unwrap(),
-                "1e1301020001610000000201016201",
+                "211301020001610000000201016201",
             ),
             // ShowAppAlert(37 = 0x25): the same, with no window nor
             // presentation.
@@ -1130,7 +1140,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b")),
                 })
                 .unwrap(),
-                "1e250100016100000001016200",
+                "21250100016100000001016200",
             ),
             // AlertCompleted(20 = 0x14): id 1, button Some(0), suppressed.
             (
@@ -1140,7 +1150,7 @@ mod tests {
                     suppressed: true,
                 })
                 .unwrap(),
-                "1e1401010001",
+                "211401010001",
             ),
             // ReloadWebView(38 = 0x26) 5; SetStandardMenuBar(39) None(1).
             (
@@ -1151,7 +1161,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "1e0226052701",
+                "210226052701",
             ),
             // WebViewLoadFailed(38): widget 5, "u", ProcessEnded(4), "d".
             (
@@ -1160,7 +1170,7 @@ mod tests {
                         .detail("d"),
                 ))
                 .unwrap(),
-                "1e26050175040164",
+                "2126050175040164",
             ),
             // NodeEventKind::LoadFailed(17 = 0x11): "u", Certificate(3), "".
             (
@@ -1170,10 +1180,10 @@ mod tests {
                     detail: String::new(),
                 })
                 .unwrap(),
-                "1e1101750300",
+                "211101750300",
             ),
             // MaxRestarts(66 = 0x42) 300 (varint ac 02).
-            (encode(&Prop::MaxRestarts(300)).unwrap(), "1e42ac02"),
+            (encode(&Prop::MaxRestarts(300)).unwrap(), "2142ac02"),
             // A context menu "", no entries, no role, Drawn(1).
             (
                 encode(&{
@@ -1182,7 +1192,7 @@ mod tests {
                     menu
                 })
                 .unwrap(),
-                "1e00000001",
+                "2100000001",
             ),
             // A toolbar: no items, overflow Native(2).
             (
@@ -1192,7 +1202,7 @@ mod tests {
                     toolbar
                 })
                 .unwrap(),
-                "1e0002",
+                "210002",
             ),
         ];
         let got: Vec<String> = cases.iter().map(|(bytes, _)| hex(bytes)).collect();
@@ -1235,7 +1245,7 @@ mod tests {
                 id: StatusItemId(5)
             })
             .unwrap()),
-            "1e0305"
+            "210305"
         );
         let mut options = WindowOptions::new("");
         options.placement = WindowPlacement::StatusItem {
@@ -1260,7 +1270,7 @@ mod tests {
             open: true,
         };
         let bytes = encode(&event).unwrap();
-        assert_eq!(hex(&bytes), "1e27ac0201");
+        assert_eq!(hex(&bytes), "2127ac0201");
         assert_eq!(decode::<Event>(&bytes).unwrap(), event);
     }
 
@@ -1482,6 +1492,7 @@ mod tests {
                 min_width: self.dim(),
                 max_height: self.dim(),
                 flex_grow: self.f32(),
+                no_grow: false,
                 flex_basis: self.dim(),
                 padding: self.edges(),
                 margin: self.edges(),
@@ -1871,6 +1882,20 @@ mod tests {
             round_trip(&rng.style());
         }
         round_trip(&Style::default());
+        let mut style = Style::default();
+        style.say_grow(Some(0.0));
+        round_trip(&style);
+    }
+
+    /// 0 is something that a client says, and not what is there without it.
+    #[test]
+    fn a_style_tells_a_grow_factor_of_0_from_none() {
+        for said in [None, Some(0.0), Some(2.0)] {
+            let mut style = Style::default();
+            style.say_grow(said);
+            let there: Style = decode(&encode(&style).unwrap()).unwrap();
+            assert_eq!(there.grow_said(), said);
+        }
     }
 
     /// The listener bits are on the wire too.
@@ -1894,11 +1919,12 @@ mod tests {
             (EventMask::ROWS, 1 << 14),
             (EventMask::CELLS, 1 << 15),
             (EventMask::DOWNLOADS, 1 << 16),
+            (EventMask::DOWNLOADS_MISSED, 1 << 17),
         ];
         for (mask, bit) in bits {
             assert_eq!(mask.0, bit);
         }
-        assert_eq!(EventMask::ALL.0, (1 << 16) - 1);
+        assert_eq!(EventMask::ALL.0, 0x2_ffff);
         assert!(!EventMask::ALL.contains(EventMask::DOWNLOADS));
         assert_eq!(EventMask::NONE.0, 0);
     }

@@ -185,6 +185,7 @@ export interface Capabilities {
   readonly materials: boolean;
   readonly menuBar: boolean;
   readonly modalSurfaces: boolean;
+  readonly nativeControlsPreferred: boolean;
   readonly openUrl: boolean;
   readonly overlayScrollBars: boolean;
   readonly pointerEvents: boolean;

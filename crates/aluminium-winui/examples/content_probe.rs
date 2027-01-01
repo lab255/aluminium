@@ -11,6 +11,10 @@ fn main() {}
 mod desk;
 
 #[cfg(target_os = "windows")]
+#[path = "support/compose_text.rs"]
+mod compose_text;
+
+#[cfg(target_os = "windows")]
 fn main() {
     probe::main();
 }
@@ -19,8 +23,15 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod ends_cases;
+    mod field_cases;
     mod kinds_cases;
+    mod late_cases;
+    mod press_cases;
     mod review_cases;
+    mod scroll_cases;
+    mod state_cases;
+    mod surface_cases;
+    mod text_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -71,6 +82,10 @@ mod probe {
 
     pub fn main() {
         let case = std::env::args().nth(1).unwrap_or_default();
+        // No case of its own: the other process of `surface-told`.
+        if case == "listen" {
+            return state_cases::listen();
+        }
         match case.as_str() {
             "first" => first(),
             "rows" => rows(),
@@ -82,6 +97,7 @@ mod probe {
             "behind" => ends_cases::behind_a_dialog(),
             "handles" => ends_cases::two_handles(),
             "kept" => ends_cases::kept_core(),
+            "late" => late_cases::late(),
             "kinds" => kinds_cases::kinds(),
             "drop" => kinds_cases::drop_down(),
             "open" => kinds_cases::open_list(),
@@ -90,6 +106,18 @@ mod probe {
             "rows-keys" => kinds_cases::rows_change_by_keys(),
             "rows-stay" => kinds_cases::rows_stay(),
             "close-open" => kinds_cases::close_open(),
+            "scroll" => scroll_cases::scroll(),
+            "scroll-start" => scroll_cases::at_start(),
+            "text" => text_cases::text(),
+            "text-compose" => text_cases::composed(),
+            "secure" => field_cases::secure(),
+            "secure-refused" => field_cases::refused(),
+            "number" => field_cases::number(),
+            "number-drafts" => field_cases::number_drafts(),
+            "number-steps" => field_cases::steps(),
+            "fields-asked" => field_cases::asked(),
+            "fields-kept" => field_cases::kept(),
+            "fields-windows" => field_cases::windows(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),
@@ -100,8 +128,30 @@ mod probe {
             "image-gone" => review_cases::image_gone(),
             "label-copy" => review_cases::label_copy(),
             "label-middle" => review_cases::label_middle(),
+            "surface" => surface_cases::pointer(),
+            "surface-value" => press_cases::value(),
+            "surface-stays" => press_cases::stays(),
+            "surface-up" => press_cases::up(),
+            "surface-clip" => press_cases::clip(),
+            "surface-touch" => press_cases::touch(),
+            "surface-late" => press_cases::late(),
+            "surface-ends" => surface_cases::ends(),
+            "surface-off" => surface_cases::disabled(),
+            "surface-keys" => surface_cases::keys(),
+            "surface-ring" => surface_cases::ring(),
+            "surface-states" => state_cases::states(),
+            "surface-pickers" => state_cases::picking(),
+            "surface-told" => state_cases::told(),
+            "surface-split" => state_cases::split(),
+            "surface-scroll" => state_cases::in_scroll(),
+            "surface-through" => surface_cases::through(),
+            "surface-fade" => surface_cases::fade(),
+            "surface-gone" => surface_cases::gone(),
+            "surface-looks" => surface_cases::looks(),
+            "shape-looks" => surface_cases::shapes(),
+            "surface-tree" => surface_cases::tree(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);
@@ -117,6 +167,7 @@ mod probe {
     fn run_by(app: App, backend: impl Backend, drive: fn(&Driver)) -> Result<(), String> {
         let driver = std::thread::spawn(move || {
             let window = Driver::find("Content");
+            desk::keys_to(window.hwnd);
             // A driver that gives up must not leave the app standing.
             struct Close(isize);
             impl Drop for Close {
@@ -512,7 +563,7 @@ mod probe {
         let ui = || {
             Column::new()
                 .child(plain("one"))
-                .child(TextInput::new().control_style(ControlStyle::Native))
+                .child(TextArea::new())
                 .into()
         };
         let window = Window::new("Refused", ui);
@@ -520,7 +571,7 @@ mod probe {
             .window(window)
             .run_with(WinUiBackend::new().in_shell())
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("TextInput"));
+        let named = matches!(&done, Err(error) if error.contains("TextArea"));
         check("what is not there is named", named, done);
     }
 
@@ -594,8 +645,18 @@ mod probe {
             assert!(wait(|| window(title).is_some()), "no window");
             let hwnd = window(title).unwrap();
             let automation = desk::automation().unwrap();
-            // SAFETY: a UI Automation client on a thread of its own.
-            let root = unsafe { automation.ElementFromHandle(hwnd) }.unwrap();
+            // A window that has only just come may not answer yet.
+            let mut root = None;
+            wait(|| {
+                // SAFETY: a UI Automation client on a thread of its own.
+                let asked = unsafe { automation.ElementFromHandle(hwnd) };
+                if let Err(why) = &asked {
+                    println!("NOT YET {why}");
+                }
+                root = asked.ok();
+                root.is_some()
+            });
+            let root = root.expect("the window's element");
             let driver = Driver {
                 hwnd,
                 automation,

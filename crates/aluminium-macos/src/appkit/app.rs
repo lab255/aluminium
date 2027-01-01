@@ -520,7 +520,8 @@ impl Shared {
             Some(metrics)
         } else {
             let style = objc2_app_kit::NSScroller::preferredScrollerStyle(mtm);
-            core.set_metrics(super::metrics::ConformanceMetrics(
+            core.set_metrics(super::metrics::ConformanceMetrics::new(
+                mtm,
                 super::metrics::scroll_metrics(mtm, style),
             ));
             None

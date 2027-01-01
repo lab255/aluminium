@@ -26,17 +26,36 @@ const VIEWS = {
   },
   Image: { make: (given) => (given.symbol === undefined ? aluminium.Image(given.src) : aluminium.Image('').symbol(given.symbol)), need: { src: 'a.png' }, props: { src: ['a.png', 'b.png'], fit: ['cover', 'stretch'], tint: anew('#112233', { system: 'accent' }), a11yRole: anew('button', 'link') }, handlers: [] },
   Shape: { make: (given) => aluminium.Shape(given.path), need: { path: OUTLINES[0] }, props: { path: OUTLINES, fill: ['#112233', null], stroke: [{ color: '#112233', width: 1 }, { color: '#112233', width: 2, cap: 'round' }], gradient: [{ stops: [[0, '#ffffff'], [1, '#000000']] }, null], opacity: [0.5, 0.25], pointerEvents: [{ press: true }, { hover: true }] }, handlers: ['onPointer'] },
+  Box: {
+    make: (given) => {
+      const box = aluminium.Surface(ui.Text({ text: 'child' }));
+      return given.onInvoke || given.onKeyDown ? box.focusable(true) : box; // said by React in any case
+    },
+    parent: true,
+    props: {
+      background: ['#112233', { system: 'accent' }], borderColor: ['#112233', '#44556677'], borderWidth: [1, 2.5], cornerRadius: [4, { topLeft: 8 }], material: ['sidebar', null],
+      shadow: [{ color: '#112233', y: 2, blur: 4 }, null], opacity: [0.5, 0.25], focusable: [true, false], pointerEvents: [{ press: true }, { hover: true }],
+      a11yRole: anew('slider', 'group'), a11yRange: [{ value: 1, min: 0, max: 5 }, { value: 2, min: 0, max: 5, step: 0.5, text: 'two' }],
+      padding: [8, { top: 4 }], gap: [4, 8], align: ['center', 'end'], justify: ['center', 'space-between'],
+    },
+    handlers: ['onInvoke', 'onPointer', 'onHover', 'onFocus', 'onKeyDown', 'onAdjust'],
+  },
+  Scroll: { make: () => aluminium.Scroll(ui.Text({ text: 'child' })), parent: true, props: { scrollBars: ['overlay', 'classic'] }, handlers: [] },
+  Spacer: { make: (given) => (given.size === undefined ? aluminium.Spacer() : aluminium.FixedSpacer(given.size)), bare: true, props: { size: [8, 16] }, handlers: [] },
 };
-for (const [name, { make, props, handlers, need = {} }] of Object.entries(VIEWS)) kinds.push({ name, make, props, handlers, need, slots: [], clientProps: Object.keys(schema.clientProps) });
-const METHODS = { a11yLabel: 'accessibilityLabel', a11yHelp: 'accessibilityHelp', a11yHidden: 'accessibilityHidden', a11ySelected: 'accessibilitySelected', a11yRequired: 'accessibilityRequired', a11yRole: 'accessibilityRole' };
+for (const [name, { make, props, handlers, need = {}, parent = false, bare = false }] of Object.entries(VIEWS)) {
+  kinds.push({ name, make, props, handlers, need, bare, slots: parent ? [{ name: 'content' }] : [], clientProps: bare ? ['Hidden'] : Object.keys(schema.clientProps) });
+}
+const METHODS = { onInvoke: 'onClick', a11yRange: 'accessibilityRange',  a11yLabel: 'accessibilityLabel', a11yHelp: 'accessibilityHelp', a11yHidden: 'accessibilityHidden', a11ySelected: 'accessibilitySelected', a11yRequired: 'accessibilityRequired', a11yRole: 'accessibilityRole' };
 /** The builder for the same. A size or a font is given as one that changes: a
  *  fixed one is in the builder's style as well, which says the same twice. */
 function built(kind, given) {
   const view = kind.make(given);
   for (const [name, value] of Object.entries(given)) {
-    if (name in kind.need) continue;
+    if (name in kind.need || name === 'size') continue;
     if (name === 'text') view.text(() => value);
     else if (['fontSize', 'fontFamily', 'controlSize'].includes(name)) view[name](() => value);
+    else if (name === 'cornerRadius' && typeof value === 'object') view.cornerRadii(value);
     else view[METHODS[name] ?? name](name === 'grow' ? Number(value) : value);
   }
   return view;
@@ -104,10 +123,11 @@ function* props(kind) {
   }
   if (kind.contextMenu) yield { name: 'contextMenu', need, pair: [[{ title: 'One', onInvoke() {} }]] };
 }
-function* viewProps({ need, props, clientProps, handlers }) {
+function* viewProps({ need, props, clientProps, handlers, bare }) {
   yield { name: null, need, pair: [] };
-  for (const [name, pair] of Object.entries({ ...props, cursor: ['pointingHand', 'text'] })) yield { name, need, pair, twoWay: name === 'text', required: name in need, anew: pair.anew };
+  for (const [name, pair] of Object.entries({ ...props, ...(!bare && { cursor: ['pointingHand', 'text'] }) })) yield { name, need, pair, twoWay: name === 'text', required: name in need, anew: pair.anew };
   for (const wire of clientProps) yield { name: schema.clientProps[wire], need, pair: ['Hidden', 'AccessibilityHidden', 'AccessibilitySelected', 'AccessibilityRequired'].includes(wire) ? [true, false] : ['one', 'two'] };
+  if (bare) return;
   for (const [name, pair] of Object.entries(LAYOUT)) yield { name, need, pair, layout: true };
   for (const name of handlers) yield { name, need, pair: [() => {}], handler: true };
   yield { name: 'contextMenu', need, pair: [[{ title: 'One', onInvoke() {} }]] };

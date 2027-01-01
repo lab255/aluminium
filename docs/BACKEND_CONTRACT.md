@@ -116,9 +116,10 @@ quit:
 [Presentation primitives](#presentation-primitives).
 
 The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
-native switch control, so it renders as an unlabeled checkbox. The AppKit and headless
+native switch control, so it renders as an unlabeled checkbox. The headless
 `Switch` sizes in logical points are 44×20 (Small), 54×24 (Regular) and
-64×28 (Large). When the app gives a switch a different frame, the backend
+64×28 (Large), as on macOS 26. AppKit's come from the running system: on
+macOS 15 a regular switch is 42×25. When the app gives a switch a different frame, the backend
 may center the control at its natural size within it. AppKit does this
 because stretching `NSSwitch` distorts it.
 
@@ -379,8 +380,9 @@ told while the app has written none: the control keeps it, and the app has its
 old one.
 
 `aluminium_core::protocol::UntoldValues` keeps this account. The Windows shell
-has it for both of its contents, and so does iOS. Text has a rule of its own
-(see "Text input and IME composition").
+has it for both of its contents, and so does iOS. It does so for text too, which
+has a rule of its own: see "A queued edit" under
+[Text input and IME composition](#text-input-and-ime-composition).
 
 ## Colours
 
@@ -740,9 +742,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    field, which commits, and then clicks. Ask again before each event: when
    the app's answer to the first shows a dialog, the second does not come,
    nor when that dialog is gone again by then: ask whether one came since the
-   input began, not whether one is there. An input begins before the app
-   hears anything of it, the focus it takes included, and lasts until the
-   last event it can cause is told, after the release too (a row's
+   input began, not whether one is there. On Windows an alert or a file dialog
+   that blocks the window counts as well, from the moment the app asks for it:
+   it comes on the screen only when all that was queued has been told. An
+   input begins before the app hears anything of it, the focus it takes
+   included, and lasts until the last event it can cause is told, after the
+   release too (a row's
    activation, a column's new place, a switch that turns once it has moved
    there, a button that clicks a while after its key went down). What a
    control has still to do by itself ends with the dialog whatever else is
@@ -891,6 +896,8 @@ the latest value of its `Text` prop, whether that value was sent, held back,
 or not sent because the input already showed it. The backend owns only the
 native text and the marked-text state. A held `Text` is never applied later
 by the backend; the core decides what the input shows once composition ends.
+The one exception is an edit that the core is never told of (see "A queued
+edit").
 
 1. **While composing**, send `TextEdited` with `composing: true` for each
    change. The core keeps passing the provisional text to the handlers but
@@ -960,10 +967,51 @@ focus next. The end is reported once, and before the focus is. A number
 input, which commits when it loses the focus, commits then once, with the
 text the composition left. The app hears of all this when the focus change is
 done, not in the middle of it: its handler may move the focus itself. A `Text`
-that arrives before the core has heard the end is held like one during the
-composition. A `Value` that arrives before it has heard a committed number is
+that arrives before the core has heard the end is held (see "A queued edit").
+A `Value` that arrives before it has heard a committed number is
 held back as for any control (see "A queued value of the user's" under
 [Props](#props)).
+
+**A queued edit:** a backend that tells the core of an edit at once needs none
+of this. One that queues events can get a `Text` that is older than what the
+user typed: the core sent it before it heard of the edit. What the user typed
+wins, as in a composition. So, while a `TextEdited` or `TextChanged` of an
+input is queued:
+
+* a `Text` for it is not applied, whatever the batch comes from (the latest
+  replaces an earlier one). Caret, selection and undo stay the user's;
+* the next edit told with `composing: false` says `discarded_text: true`, and
+  the `Text` is gone. A committed or typed text is then the app's too; after a
+  cancelled composition the core sends the app's text again (steps 4 and 5);
+* an edit with `composing: true` says nothing of it. If that was the last one
+  queued, the composition is still going on, and the `Text` is held like any
+  that comes during it (step 2);
+* what the app makes of an edit in its handler (capitals, a mask) is a `Text`
+  like any other: it is held while later edits are queued, and the answer to
+  the last edit is applied. Applying one keeps the selection by its numbers, so
+  a text that got shorter for a moment would leave the caret behind;
+* an edit may turn out not to be told (its input is behind a dialog by then). If
+  it was the last one, the input gets the last `Text` that was held or, if an
+  edit was told since, the text of that edit. Of a composition that the core has
+  not heard of, neither the drafts nor the end are told then; the `Text` that
+  the input held during it is applied when the end's turn has come. Of one that
+  the core has heard of, it always hears the end, and exactly once;
+* `Destroy` ends all of it.
+
+The numbers that a client of the ops gives its writes (`Op::SetText`) are not
+touched by this: the core counts the edits it has been told of, and drops a
+write that answers an older one before it comes to the backend.
+
+*Known limit:* nothing the user typed is lost and both sides agree, but no merge
+is attempted. If the app empties the field on Return and the user typed on
+meanwhile, "hi", Return, "yo" leaves "hiyo" in the field and in the app: the
+edit that is told after Return has the whole text.
+
+The search field of a toolbar has the same rule. Its events have no flags, so
+the backend decides itself: `SetToolbarSearchText` waits while a
+`ToolbarSearchChanged` of the item is queued. An edit or a commit that is told
+drops it. A cancelled composition is not told if a write waits: the write is
+applied if nothing else is queued, and otherwise the edits behind it decide.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
@@ -2716,8 +2764,8 @@ page may revoke its blob URL immediately. A plain blob or data URL still
 navigates normally. An app can also return `NavigationAnswer::Download`
 from `on_navigation`. Without `web_navigation_downloads` this denies the
 navigation. A download leaves the page in place and causes no load failure.
-On macOS 26, if a page starts several downloads in one turn of the event
-loop, WebKit may begin only the last one.
+Before macOS 27, if a page starts several downloads in one turn of the event
+loop, WebKit begins only the last one (measured on macOS 15 and 26).
 
 Any frame may ask. No path or result goes back to the page. Set `trusted`
 only for a main frame entitled to exchange messages with the app, and
@@ -2789,10 +2837,15 @@ WebView::new(url).on_download(move |request| {
   `NavigationAnswer::Download` from `on_navigation` for a same-origin URL.
   WebKit may already have sent the request before identifying a download
   by its response.
-  On macOS 26 a new download click from the main frame targeting itself
-  replaces the previous unconverted click's reservation. Check the new
-  click against its own limits. Keep separate reservations for subframes,
-  new windows and responses.
+  Before macOS 27 a new download click from the main frame targeting itself
+  replaces the previous unconverted click's reservation: of a turn's clicks
+  WebKit starts only the last, and refusing that one would lose them all.
+  Check the new click against its own limits. Keep separate reservations for
+  subframes, new windows and responses.
+  macOS 14 is not measured. If WebKit starts only the last click there too,
+  that one gets its slot, as on 15 and 26. If it starts each click, those
+  that find no free slot when they start are cancelled then, not refused
+  before. In either case downloads start, and no more than the limit run.
   Exchange each reservation for its transfer when it starts. Release
   abandoned reservations after a short grace period and on page changes,
   process exit or shutdown. Check capacity again for a late conversion
@@ -2801,6 +2854,18 @@ WebView::new(url).on_download(move |request| {
   app load but WebKit has yet to convert it to a download, the transfer
   can still start afterward if a slot is available. Configure limits and
   prompts with `DownloadLimits` and `DownloadStrings`.
+* Report every download that a page asked for and that never starts with
+  `WebDownloadsMissed`: reason `Limit` for what the backend refuses because
+  `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
+  what it allowed and the engine has not started within the grace period above
+  (2 s, and one more turn). A page change ends the reservation, not this wait,
+  since the transfer can still start. One that starts later than the grace
+  period is a download like any other, although it was reported. Collect them: one report for each reason
+  at most every 100 ms, with the count and the last one's URL, origin and
+  trust. Send nothing more once the view is destroyed or the app quits: the
+  app has ended these downloads itself, and nobody is left to hear of it.
+  If the app does not listen, the core writes a line with the count, reason
+  and origin, and not the URL, which may hold a token.
 * For `Save`, stage in a private replacement directory on the destination
   volume. On macOS verify quarantine before installing, adding it if
   necessary and failing if that fails. Move only the completed file.
@@ -3157,7 +3222,8 @@ selected is the app's next `AccessibilitySelected`. It needs the
   what lost the focus has told what it had not told yet (a field commits its
   value) and the app has answered that. Then all is asked again, and a dialog
   that came in between ends the press, gone again or not. What is asked for
-  meanwhile comes after it. With the focus in the list already there is one
+  in that window meanwhile comes after it, if the surface could do it as it was
+  asked for; another window does not wait. With the focus in the list already there is one
   turn. The core does this for its drawn lists; the backend sends the event at
   once. Where the surface is clickable too, an offered press is the action
   and not `Clicked`; where it is not offered, a press is `Clicked` as before.
@@ -3190,9 +3256,10 @@ selected is the app's next `AccessibilitySelected`. It needs the
 * **Win32:** `Invoke` and `SelectionItem`. `AddToSelection` and
   `RemoveFromSelection` without `EXTEND` are `UIA_E_INVALIDOPERATION`, unless
   the row is so already, and so is `Invoke` where there is nothing to press any
-  more; what is refused is `UIA_E_ELEMENTNOTENABLED`. A pattern a client kept is
-  asked again at each use: with the surface gone, or a role this does not
-  serve, it is `UIA_E_ELEMENTNOTAVAILABLE`. A
+  more; what is refused is `UIA_E_ELEMENTNOTENABLED`, at the call. Whatever a
+  client kept is of the widget it was made for, and is asked again at each use:
+  with the widget gone, though another has its window, or with a role this does
+  not serve, it is `UIA_E_ELEMENTNOTAVAILABLE`. A
   changed `AccessibilitySelected` raises the `SelectionItem` events. This holds
   for the roles `Group`, `Button` and `ListItem`, and none; another role keeps
   its control's own patterns, and its press is the MSAA default action. A row
@@ -3202,6 +3269,7 @@ selected is the app's next `AccessibilitySelected`. It needs the
   `surface.add-to-selection` and `surface.remove-from-selection` of AT-SPI's
   Action interface, enabled while offered. GTK lets no widget of ours have the
   Selection interface.
+* **WinUI (preview):** not there yet: `accessibility_actions` is off.
 * **UIKit:** no surface is an accessibility element there yet.
 
 ## Announcements
@@ -3262,6 +3330,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
+| `native_controls_preferred` | `ControlStyle::Auto` means the platform's own controls, also where they do not follow the theme's variants or sizes (`button_styles`, `control_sizes`). `Themed` is still drawn. WinUI. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). AppKit, Win32 and GTK have it. |
 | `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
 | `window_placement` | `CreateWindow`'s `placement`. |
@@ -3283,7 +3352,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 26: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 31: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3333,7 +3402,11 @@ because the listener owes an answer. Version 24 (W6-AN) adds `Op::Announce`
 and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 (W7-0) adds `Prop::TextTabKey`. Version 26 (RX-1) adds `Op::Batch`,
 `Op::SetRecord`, `Op::Unreadable` and four errors, and has `AppEvent::Rejected`
-say more; backends see none of it.
+say more; backends see none of it. Version 27 (KB-4) adds
+`Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
+(WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
+Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
+Version 32 adds the capability `native_controls_preferred`.
 A message with any other version is refused
 with a version error.
 
@@ -3988,7 +4061,7 @@ indicator and paints.
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
-| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 30; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
+| `accessibility_actions` | `Prop::AccessibilityActions` and its event (wire 33; [Accessibility actions](#accessibility-actions)) | **on** | **on** on all three |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target

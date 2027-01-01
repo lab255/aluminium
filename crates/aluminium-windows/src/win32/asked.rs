@@ -127,8 +127,8 @@ impl Requests {
 
 /// The widget whose window `hwnd` is.
 pub(super) fn widget_at(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
-    let st = shared.state.try_borrow().ok()?;
-    st.content.widget_ids.get(&key(hwnd)).copied()
+    let st = shared.try_state().ok()?;
+    st.widget_ids.get(&key(hwnd)).copied()
 }
 
 /// Keep that widget `id` is asked for `what` now; the number its message has.
@@ -138,8 +138,8 @@ pub(super) fn accept(shared: &Win32Content, id: WidgetId, what: What) -> usize {
     requests.last.set(number);
     let mut waiting = requests.waiting.borrow_mut();
     // The message of a window that is gone never comes.
-    if let Ok(st) = shared.state.try_borrow() {
-        waiting.retain(|request| st.content.widgets.contains_key(&request.id.0));
+    if let Ok(st) = shared.try_state() {
+        waiting.retain(|request| st.widgets.contains_key(&request.id.0));
     }
     waiting.push(Request {
         number,
@@ -167,8 +167,8 @@ pub(super) fn ask(
         return Err(gone());
     }
     let what = {
-        let st = shared.state.try_borrow().map_err(|_| gone())?;
-        let w = st.content.widgets.get(&id.0).ok_or_else(gone)?;
+        let st = shared.try_state().map_err(|_| gone())?;
+        let w = st.widgets.get(&id.0).ok_or_else(gone)?;
         // (A disabled cell keeps its window enabled, for the keys.)
         if !w.a11y.themed.enabled || !may_change(shared, hwnd) {
             return Err(refused(UIA_E_ELEMENTNOTENABLED));
@@ -217,7 +217,7 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
     }
     let offered = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0);
+        let w = st.widgets.get(&id.0);
         w.filter(|w| w.a11y.themed.enabled)
             .is_some_and(|w| match what {
                 // Every role is pressed; selected is what `Acted` serves.

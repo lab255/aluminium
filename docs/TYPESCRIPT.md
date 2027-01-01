@@ -220,6 +220,12 @@ each handler must listen for its event, in the ops the package really sends. Eac
 rather than a silently ignored call. `Spacer()` and `FixedSpacer(n)` have no
 methods at all. Bare strings anywhere a child is expected become `Text`.
 
+`Scroll` and `TextArea` take `scrollBars`: `'auto'`, `'overlay'` or
+`'classic'`. Only Windows can draw both of the last two. On macOS and GNOME
+the user's system setting decides, and the bars are the same whichever you
+give. A line in the log there, "unhandled Prop `ScrollBars` ignored", says
+that and is no fault.
+
 Two rules that trip up newcomers:
 
 * **Dynamic props are closures, not values**: `Text(() => …)`,
@@ -430,6 +436,9 @@ An `onDownload(request)` handler returns `'ask'`, `'refuse'` or
 `request.onChange(f)` reports progress and the end, and `request.cancel()`
 stops the transfer. Configure panel frequency, limits and wording with
 `downloadLimits` and `downloadStrings`. Check `webDownloads` for support.
+`onDownloadsMissed({ reason, count, url, origin, trusted })` hears of downloads
+that never started, above the limit or dropped by the web engine; without it
+they are a line on stderr.
 See [web downloads](BACKEND_CONTRACT.md#web-downloads).
 
 **A surface that can be pressed** is a `ui.Surface` with `onInvoke`. It is
@@ -1158,6 +1167,8 @@ time is given up on every host; `dev` then waits for the next save.
   and toolbar, not its size and place: those are the user's.
 - **Timers, pending alerts, open dialogs, and callbacks** of the old code end.
   A promise of a pending alert or file dialog gives `null`.
+- **A React app** keeps the state of its components, and its open `<Dialog>`s:
+  see [REACT.md](REACT.md#dev-mode).
 - **Code of a version that was replaced, or never started, does nothing to the
   windows.** After an `await` it may go on, but its titles, dialogs, commands,
   focus moves and grid updates are left out, and one line on the console says

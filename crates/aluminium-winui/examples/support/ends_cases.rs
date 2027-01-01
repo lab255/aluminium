@@ -113,6 +113,7 @@ fn worked() -> View {
     let (radio, select) = (signal(0), signal(0));
     let slider = signal(5.0);
     let gone = signal(false);
+    let text = signal(String::from("one"));
     interval(20, move || {
         match SET.swap(0, Ordering::SeqCst) {
             0 => return,
@@ -127,8 +128,13 @@ fn worked() -> View {
     .detach();
     let all = move || {
         let (check, switch, radio) = (check.get(), switch.get(), radio.get());
-        format!("{check} {switch} {radio} {} {}", slider.get(), select.get())
+        let (slider, select, text) = (slider.get(), select.get(), text.get());
+        format!("{check} {switch} {radio} {slider} {select} [{text}]")
     };
+    let mut rows = Column::new();
+    for i in 0..9 {
+        rows = rows.child(Text::new(format!("Row {i}")));
+    }
     let names = |names: [&str; 3]| names.map(String::from).to_vec();
     Column::new()
         .padding(20.0)
@@ -187,10 +193,32 @@ fn worked() -> View {
                 .test_id("select"),
         )
         .child(
+            TextInput::new()
+                .control_style(ControlStyle::Native)
+                .text(move || text.get())
+                .on_input(move |typed| {
+                    say(format!("field {typed}"));
+                    text.set(typed);
+                })
+                .test_id("field"),
+        )
+        .child(
+            Column::new()
+                .height(40.0)
+                .child(Scroll::new(rows).test_id("view")),
+        )
+        .child(
             Button::new("press")
                 .control_style(ControlStyle::Native)
                 .test_id("press")
                 .on_click(|| say("clicked press")),
+        )
+        .child(
+            Surface::new()
+                .on_click(|| say("clicked card"))
+                .width(80.0)
+                .height(24.0)
+                .test_id("card"),
         )
         .child(
             Button::new("ask")
@@ -304,6 +332,9 @@ struct Worker {
     list: IUIAutomationExpandCollapsePattern,
     item: IUIAutomationSelectionItemPattern,
     press: IUIAutomationInvokePattern,
+    field: IUIAutomationValuePattern,
+    view: IUIAutomationScrollPattern,
+    card: IUIAutomationInvokePattern,
 }
 
 impl Worker {
@@ -329,6 +360,9 @@ impl Worker {
             list,
             item,
             press: d.pattern("press", UIA_InvokePatternId),
+            field: d.pattern("field", UIA_ValuePatternId),
+            view: d.pattern("view", UIA_ScrollPatternId),
+            card: d.pattern("card", UIA_InvokePatternId),
         }
     }
 
@@ -343,6 +377,10 @@ impl Worker {
             after("select", self.item.Select());
             after("list", self.list.Expand());
             after("press", self.press.Invoke());
+            after("field", self.field.SetValue(&"typed".into()));
+            let same = UIA_ScrollPatternNoScroll;
+            after("view", self.view.SetScrollPercent(same, 100.0));
+            after("card", self.card.Invoke());
         }
     }
 }
@@ -357,20 +395,24 @@ fn shown(d: &Driver) -> (String, String) {
             != 0
     };
     let row = ["One", "Two", "Three"].into_iter().find(is_on);
+    let view: IUIAutomationScrollPattern = d.pattern("view", UIA_ScrollPatternId);
+    // SAFETY: a plain read.
+    let scrolled = unsafe { view.CurrentVerticalScrollPercent() }.unwrap();
     let own = format!(
-        "{} {} {} {} {}",
+        "{} {} {} {} {} [{}] {scrolled:.0}",
         d.is_on("check"),
         d.is_on("switch"),
         row.unwrap_or("none"),
         d.value("slider"),
         d.chosen("select"),
+        d.text("field"),
     );
     (own, d.name("all"))
 }
 
 pub fn behind_a_dialog() {
     let app = App::new()
-        .window(Window::new("Content", worked).size(420.0, 560.0))
+        .window(Window::new("Content", worked).size(420.0, 690.0))
         .window(Window::new("Other", other).size(320.0, 240.0));
     let done = run(app, WinUiBackend::new(), |d| {
         // The app ends with its last window.
@@ -410,8 +452,17 @@ pub fn behind_a_dialog() {
             check("it is there when it shows", there == (set == 4), there);
         }
         let worker = Worker::new(d);
+        let text: IUIAutomationTextPattern = d.pattern("field", UIA_TextPatternId);
+        // SAFETY: a UI Automation client.
+        let select_all = || unsafe { text.DocumentRange().and_then(|all| all.Select()) };
+        // SAFETY: a plain read.
+        let in_field = || unsafe {
+            let ranges = text.GetSelection().unwrap();
+            let range = ranges.GetElement(0).unwrap();
+            range.GetText(-1).unwrap().to_string()
+        };
         let before = shown(d);
-        let is = ("false false One 5 A", "false false 0 5 0");
+        let is = ("false false One 5 A [one] 0", "false false 0 5 0 [one]");
         check("at first", (&*before.0, &*before.1) == is, &before);
 
         // SAFETY: a UI Automation client, here and below.
@@ -438,6 +489,14 @@ pub fn behind_a_dialog() {
             d.told(&format!("{what}: the app hears nothing"), at, &[]);
         });
         check("no list either", !d.is_open("select"), ());
+        let done = select_all();
+        d.settle();
+        let now = in_field();
+        check(
+            "nothing is selected in the field",
+            now.is_empty(),
+            (done, now),
+        );
         check("the word still is", selected(d) == "two", selected(d));
         for (what, part) in [("another", &three), ("the whole", &part(d, 0, 13))] {
             select(part);
@@ -484,6 +543,8 @@ pub fn behind_a_dialog() {
             "slider 8",
             "select 1",
             "clicked press",
+            "field typed",
+            "clicked card",
         ];
         worker.work(|what, done| {
             check(&format!("{what}: done"), done.is_ok(), done);
@@ -493,7 +554,7 @@ pub fn behind_a_dialog() {
         lines.retain(|line| !said.iter().any(|said| said == line));
         check("the app hears all of it", lines.is_empty(), (said, lines));
         let after = shown(d);
-        let is = ("true true Two 8 B", "true true 1 8 1");
+        let is = ("true true Two 8 B [typed] 100", "true true 1 8 1 [typed]");
         check("and all show it", (&*after.0, &*after.1) == is, after);
         let both = ["check", "switch"];
         let heard = || {
@@ -501,6 +562,14 @@ pub fn behind_a_dialog() {
             both.iter().all(|id| heard.iter().any(|h| h == id))
         };
         d.until("another program hears of both", heard);
+        let done = select_all();
+        d.settle();
+        let now = in_field();
+        check(
+            "its text can be selected again",
+            now == "typed",
+            (done, now),
+        );
     });
     check("the app ends well", done.is_ok(), done);
 }

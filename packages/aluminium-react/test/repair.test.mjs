@@ -17,6 +17,8 @@ const SCENES = {
   'the same with text areas': { app: 'lab.mjs?scene=mixed&editor=TextArea', turn: (s) => s.app('turn'), next: (s) => s.act(click('+b')), state: true },
   'a text area, an image and shapes that change': { app: 'views.mjs?scene=all', turn: (s) => s.app('next'), next: (s) => s.act(type('Field', 'typed after')), state: true },
   'and some of them made anew': { app: 'views.mjs?scene=all', before: (s) => s.app('next'), turn: (s) => s.app('next'), next: (s) => s.act(type('Field', 'typed after')), state: true },
+  'boxes in each other, with what is in them': { app: 'views.mjs?scene=boxes', turn: (s) => s.app('next'), next: (s) => s.act(type('Field', 'typed after')), state: true },
+  'and those back': { app: 'views.mjs?scene=boxes', before: (s) => s.app('next'), turn: (s) => s.app('next'), next: (s) => s.act(type('Field', 'typed after')), state: true },
   'the same back': { app: 'lab.mjs?scene=mixed', before: (s) => s.app('turn'), turn: (s) => s.app('turn'), next: (s) => s.act(click('+a')), state: true },
   'a removal, a creation, two moves, a label and a focus': { app: 'review.mjs?focus', turn: (s) => s.app('turn'), next: (s) => s.act(click('x0')), state: true },
   'an edit, a new order and a replacement': { app: 'editor.mjs', turn: (s) => s.app('show', [['d'], ['x'], ['b', 'B'], ['a']]), next: (s) => s.act(type('Name x', 'typed after')), state: true },

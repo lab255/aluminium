@@ -481,6 +481,18 @@ export interface DownloadInfo {
   user_initiated: boolean | null;
 }
 
+export interface DownloadsMissed {
+  reason: DownloadsMissedReason;
+  count: number;
+  url: string;
+  origin: string | null;
+  trusted: boolean;
+}
+
+export type DownloadsMissedReason =
+  | 'Limit'
+  | 'Dropped';
+
 export type Easing =
   | 'linear'
   | 'ease_in'
@@ -791,7 +803,8 @@ export type NodeEventKind =
   | { DownloadChanged: {
     download: number;
     state: WebDownloadState;
-  } };
+  } }
+  | { DownloadsMissed: DownloadsMissed };
 
 export type NodeId = number;
 
@@ -1652,7 +1665,7 @@ export interface WireStyle {
   min_height: WireDim;
   max_width: WireDim;
   max_height: WireDim;
-  flex_grow: number;
+  flex_grow: number | null;
   flex_shrink: number;
   flex_basis: WireDim;
   padding: WireEdges;

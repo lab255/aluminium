@@ -26,7 +26,8 @@ needs() {
       deny: { result: $deny, outputs: {} },
       typescript: { result: $ts, outputs: {} },
       rebaseline: { result: $rebaseline, outputs: {} },
-      winui: { result: "skipped", outputs: {} } }'
+      winui: { result: "skipped", outputs: {} },
+      "winui-content": { result: "skipped", outputs: {} } }'
 }
 
 # ok <name> <expected exit> <needs json>
@@ -69,6 +70,14 @@ ok "WinUI planned, failed"                1 "$(winui true failure)"
 ok "WinUI planned, skipped"               1 "$(winui true skipped)"
 ok "WinUI not planned, failed"            1 "$(winui '' failure)"
 ok "WinUI missing"                        1 "$(winui '' skipped | jq 'del(.winui)')"
+content() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.winui_content = $planned | ."winui-content".result = $result' \
+  <<<"$(needs success "$ALL" true true success success)"; }
+ok "WinUI content planned, succeeds"      0 "$(content true success)"
+ok "WinUI content planned, failed"        1 "$(content true failure)"
+ok "WinUI content planned, skipped"       1 "$(content true skipped)"
+ok "WinUI content not planned, failed"    1 "$(content '' failure)"
+ok "WinUI content missing"                1 "$(content '' skipped | jq 'del(."winui-content")')"
+ok "only packaging planned, both skipped" 1 "$(winui true skipped | jq '."winui-content".result = "skipped"')"
 # with_test <result>: a full run in which only `test` ended otherwise. A
 # matrix has one result: failure or cancelled as soon as one part has it.
 with_test() { jq --arg result "$1" '.test.result = $result' <<<"$(needs success "$ALL" true true success success)"; }
@@ -152,10 +161,21 @@ plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'
 winui=crates/aluminium-winui-setup/pin/packages.txt
 plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
 plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
-for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} .github/workflows/ci.yml \
+for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} \
   .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
   plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
 done
+plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
+for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
+  crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
+  .github/scripts/{{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
+  plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
+done
+plan "push, WinUI preview"           "winui=true winui_content=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs
+CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true $ALL true true true" push "" "" ""
+CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"
+plan "draft, the preview's notes"    "$LINUX false false false" pull_request true "" crates/aluminium-winui/README.md
+plan "draft, the rest of Win32"      "$LINUX false false false" pull_request true "" crates/aluminium-windows/src/win32/app.rs
 plan "draft, not WinUI's"            "$LINUX false false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
 plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
@@ -203,7 +223,7 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui, winui-content]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 # Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
 # each.
@@ -228,6 +248,14 @@ check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
   || fail "check has no more time on main than on a pull request"
 if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
+# A push plans for everything since main's last green run, and for all of it
+# when that is not known. That needs the history.
+plan_job=$(awk '/^  plan:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
+for line in 'if ! CHANGED=$(.github/scripts/ci-changed.sh); then CHANGED_UNKNOWN=true; fi' \
+  "fetch-depth: \${{ github.event_name == 'push' && '0' || '2' }}" \
+  'export EVENT DRAFT LABELS CHANGED CHANGED_UNKNOWN PLATFORMS CAPTURES_ONLY'; do
+  grep -qF -- "$line" <<<"$plan_job" || fail "the plan job has no: $line"
+done
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
   fail "the workflow filters on a label event"

@@ -46,6 +46,7 @@ export const schema = {
     "materials",
     "menu_bar",
     "modal_surfaces",
+    "native_controls_preferred",
     "open_url",
     "overlay_scroll_bars",
     "pointer_events",
@@ -5662,7 +5663,8 @@ export const schema = {
         "Message",
         "LoadFailed",
         "DownloadRequested",
-        "DownloadChanged"
+        "DownloadChanged",
+        "DownloadsMissed"
       ],
       "name": "WebView",
       "outerLayout": true,
@@ -7433,7 +7435,7 @@ export const schema = {
       "bold": false,
       "control_size": "Regular",
       "flex_basis": "Auto",
-      "flex_grow": 0.0,
+      "flex_grow": null,
       "flex_shrink": 1.0,
       "font_family": "System",
       "font_size": null,
@@ -7501,6 +7503,7 @@ export const schema = {
     "CONTENT": 4096,
     "DISMISSED": 2048,
     "DOWNLOADS": 65536,
+    "DOWNLOADS_MISSED": 131072,
     "FOCUS": 128,
     "HOVER": 64,
     "INVOKED": 512,
@@ -7553,6 +7556,10 @@ export const schema = {
     "DownloadRequested": {
       "handler": "onDownload",
       "mask": "DOWNLOADS"
+    },
+    "DownloadsMissed": {
+      "handler": "onDownloadsMissed",
+      "mask": "DOWNLOADS_MISSED"
     },
     "FocusChanged": {
       "handler": "onFocus",
@@ -7741,7 +7748,8 @@ export const schema = {
     "AccessibilityAdjusted",
     "RowMenuShown",
     "DownloadRequested",
-    "DownloadChanged"
+    "DownloadChanged",
+    "DownloadsMissed"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -7857,7 +7865,7 @@ export const schema = {
     "ModalToolbar",
     "AccessibilityActions"
   ],
-  "protocolVersion": 30,
+  "protocolVersion": 33,
   "registry": {
     "AccessibilityAction": {
       "ENUM": {
@@ -9353,6 +9361,39 @@ export const schema = {
         }
       ]
     },
+    "DownloadsMissed": {
+      "STRUCT": [
+        {
+          "reason": {
+            "TYPENAME": "DownloadsMissedReason"
+          }
+        },
+        {
+          "count": "U32"
+        },
+        {
+          "url": "STR"
+        },
+        {
+          "origin": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "trusted": "BOOL"
+        }
+      ]
+    },
+    "DownloadsMissedReason": {
+      "ENUM": {
+        "0": {
+          "Limit": "UNIT"
+        },
+        "1": {
+          "Dropped": "UNIT"
+        }
+      }
+    },
     "Easing": {
       "ENUM": {
         "0": {
@@ -10320,6 +10361,13 @@ export const schema = {
                 }
               }
             ]
+          }
+        },
+        "32": {
+          "DownloadsMissed": {
+            "NEWTYPE": {
+              "TYPENAME": "DownloadsMissed"
+            }
           }
         },
         "4": {
@@ -13497,7 +13545,9 @@ export const schema = {
           }
         },
         {
-          "flex_grow": "F32"
+          "flex_grow": {
+            "OPTION": "F32"
+          }
         },
         {
           "flex_shrink": "F32"

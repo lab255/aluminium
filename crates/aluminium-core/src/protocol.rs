@@ -1412,6 +1412,10 @@ pub struct Capabilities {
     pub web_downloads: bool,
     pub web_navigation_downloads: bool,
     pub web_download_export: bool,
+    /// The platform's own controls are what `ControlStyle::Auto` means here,
+    /// also where they do not follow the theme's variants or sizes. A theme or
+    /// a control that asks for `Themed` is still drawn.
+    pub native_controls_preferred: bool,
 }
 
 impl Capabilities {
@@ -1487,7 +1491,7 @@ impl Capabilities {
 ///
 /// Added in wave 7 (wire 27): `Surface` takes `ModalToolbar`.
 ///
-/// Added in wave 7 (wire 30): `Surface` takes `AccessibilityActions`.
+/// Added in wave 7 (wire 33): `Surface` takes `AccessibilityActions`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1774,7 +1778,7 @@ pub enum Prop {
     /// What assistive technology may do with a `Surface` as with a row of a
     /// native table ([`AccessibilityActions`]): press it, select it. `NONE`
     /// when never sent. Only `Surface` takes it, and reports what is asked
-    /// for with [`Event::AccessibilityAction`]. Added in version 30.
+    /// for with [`Event::AccessibilityAction`]. Added in version 33.
     AccessibilityActions(AccessibilityActions),
 }
 
@@ -2940,6 +2944,13 @@ pub enum Event {
     // Keep the strings for this rare event out of every input event.
     WebDownloadRequested(Box<WebDownloadRequest>),
     WebDownloadChanged(WebDownloadChange),
+    /// Downloads that the page in `id` asked for and that will not come. No
+    /// [`Event::WebDownloadRequested`] was sent for them, and none will be.
+    /// Collected: one report for each reason, at most every 100 ms.
+    WebDownloadsMissed {
+        id: WidgetId,
+        missed: Box<DownloadsMissed>,
+    },
     /// Assistive technology asked for `action` on a surface that offers it
     /// ([`Prop::AccessibilityActions`]). An action the surface does not
     /// offer now, or that the core does not know, does nothing.
@@ -5476,6 +5487,38 @@ pub struct WebDownloadChange {
     pub id: WidgetId,
     pub download: u64,
     pub state: WebDownloadState,
+}
+
+/// Downloads that a page asked for and that never started: what
+/// [`WebView::on_downloads_missed`](crate::view::WebView::on_downloads_missed)
+/// is called with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct DownloadsMissed {
+    pub reason: DownloadsMissedReason,
+    /// How many. What follows is about the last of them.
+    pub count: u32,
+    /// The file's address, cut as
+    /// [`DownloadRequest::url`](crate::DownloadRequest::url) is. It may hold a
+    /// token: do not log it.
+    pub url: String,
+    /// Where the file would have come from.
+    pub origin: Option<String>,
+    /// Whether the page entitled to exchange messages with the app asked for
+    /// a file of its own origin.
+    pub trusted: bool,
+}
+
+/// Why downloads never started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum DownloadsMissedReason {
+    /// More at once than [`DownloadLimits`](crate::DownloadLimits) allows.
+    Limit,
+    /// The web engine started none, though it was allowed to. Before macOS 27
+    /// WebKit starts only the last of the downloads a page begins in one turn.
+    Dropped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

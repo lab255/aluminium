@@ -42,7 +42,11 @@ fn check(what: &str, ok: bool, saw: impl std::fmt::Debug) -> bool {
     ok
 }
 
-fn place(root: &Canvas, element: &UIElement, [x, y, w, h]: [f64; 4]) -> windows_core::Result<()> {
+pub fn place(
+    root: &Canvas,
+    element: &UIElement,
+    [x, y, w, h]: [f64; 4],
+) -> windows_core::Result<()> {
     Canvas::SetLeft(element, x)?;
     Canvas::SetTop(element, y)?;
     let sized = element.cast::<IFrameworkElement>()?;
@@ -52,7 +56,10 @@ fn place(root: &Canvas, element: &UIElement, [x, y, w, h]: [f64; 4]) -> windows_
 }
 
 /// The colours at some places of the window, 100 %.
-fn pixels(stage: &Stage, at: &[(i32, i32)]) -> Result<Vec<[u8; 3]>, Box<dyn std::error::Error>> {
+pub fn pixels(
+    stage: &Stage,
+    at: &[(i32, i32)],
+) -> Result<Vec<[u8; 3]>, Box<dyn std::error::Error>> {
     let (w, h) = (600, 400);
     let data = desk::read_screen(desk::to_screen(stage.hwnd, 0, 0), w, h)?;
     Ok(at

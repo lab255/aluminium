@@ -4,6 +4,7 @@
 //! ([`Content`]).
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
+//! * `pointer`: whose a press is; `ring`: a surface's focus ring.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
@@ -19,30 +20,41 @@
 //!
 //! [`start`]: WinUiContent::start
 
+mod colors;
+mod drawn;
+mod pointer;
+mod ring;
 mod widgets;
-mod windows;
+pub(crate) mod windows;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
-use ::windows::Win32::UI::WindowsAndMessaging::{MSG, WM_KEYDOWN};
-use aluminium_core::protocol::{
-    Capabilities, Event, Key, Modifiers, Mutation, NativeParent, WidgetId, WidgetKind, WindowId,
+use ::windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, MSG, SC_CLOSE, SC_KEYMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_POINTERDOWN, WM_RBUTTONDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
 };
+use aluminium_core::protocol::{
+    Capabilities, Event, Key, Modifiers, Mutation, NativeGeometry, NativeParent, WidgetId,
+    WidgetKind, WindowId,
+};
+use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
     equivalent_button, focused_key, role_button, Began, Bounds, Content, Deliver, Edit, Enter,
-    Focused, FocusedKey, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Shell,
-    Strips, Turn,
+    Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place, Rest,
+    Shell, Strips, Turn,
 };
 
+use crate::bindings::FocusState;
+use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
-use widgets::Widget;
+use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
@@ -63,7 +75,24 @@ struct WinUiContent {
     /// The children of each parent in document order, as XAML has them.
     order: RefCell<HashMap<NativeParent, Vec<WidgetId>>>,
     windows: RefCell<HashMap<u32, Rc<Window>>>,
+    /// The widgets the user can type into.
+    texts: RefCell<Vec<WidgetId>>,
+    /// The surfaces the pointer is over that XAML does not tell so: something
+    /// before them lets it through.
+    behind: RefCell<Vec<WidgetId>>,
+    /// The presses that a dialog came over before they were told.
+    presses: RefCell<Presses>,
+    /// The widgets to be scrolled into view as soon as XAML can, in the order
+    /// of the app's wishes.
+    unshown: RefCell<Vec<Wish>>,
     batch: RefCell<Batch>,
+    ring: RefCell<ring::Shown>,
+    /// The user's last input was a key, and whether XAML knows nothing of it.
+    by_key: Cell<bool>,
+    by_own_key: Cell<bool>,
+    /// The window of a surface whose key was told, until the app's answer to it
+    /// is looked at.
+    asked: Cell<Option<WindowId>>,
     shell: Shell,
     /// What the core measures with, when it is ours.
     measurer: Measurer,
@@ -76,8 +105,21 @@ struct Batch {
     touched: HashSet<u32>,
     /// What it asks for that this backend has not got.
     missing: Vec<String>,
+    /// The widgets to be scrolled into view.
+    show: Vec<WidgetId>,
     /// The widget that had the focus as it began, and its window.
     focused: Option<(WidgetId, WindowId)>,
+}
+
+/// Where a scroll view shows its content, for what the core places by it.
+struct Geometry(Weak<WinUiContent>);
+
+impl NativeGeometry for Geometry {
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let widget = self.0.upgrade()?.widget(scroll)?;
+        let offset = widget.control.as_scroll()?.offset().ok()?;
+        Some((0.0, offset))
+    }
 }
 
 /// Lives while a handler of ours runs in XAML's code.
@@ -111,17 +153,28 @@ impl WinUiContent {
             shell.core().set_measurer(measurer.clone());
             shell.core().set_metrics(Metrics);
         }
-        Ok(Rc::new_cyclic(|me| WinUiContent {
+        let content = Rc::new_cyclic(|me| WinUiContent {
             me: me.clone(),
             widgets: Default::default(),
             elements: Default::default(),
             order: Default::default(),
             windows: Default::default(),
+            texts: Default::default(),
+            behind: Default::default(),
+            presses: Default::default(),
+            unshown: Default::default(),
             batch: Default::default(),
+            ring: Default::default(),
+            by_key: Cell::new(false),
+            by_own_key: Cell::new(false),
+            asked: Cell::new(None),
             shell,
             measurer,
             _runtime: runtime,
-        }))
+        });
+        let geometry = Geometry(content.me.clone());
+        content.shell.core().set_native_geometry(geometry);
+        Ok(content)
     }
 
     fn window(&self, id: WindowId) -> Option<Rc<Window>> {
@@ -147,11 +200,59 @@ impl WinUiContent {
         }
     }
 
+    /// Whether what the user began to do with widget `id` at `began` is from
+    /// before a dialog over it, though that may be gone again.
+    fn is_late(&self, began: Began, id: WidgetId) -> bool {
+        let window = self.widget(id).map(|widget| widget.window);
+        window.is_some_and(|window| self.shell.came_since(began, window))
+    }
+
     /// The widgets of `window`, to call them with nothing borrowed.
     fn widgets_in(&self, window: WindowId) -> Vec<(WidgetId, Rc<Widget>)> {
         let widgets = self.widgets.borrow();
         let all = widgets.iter().filter(|(_, w)| w.window == window);
         all.map(|(id, w)| (WidgetId(*id), w.clone())).collect()
+    }
+
+    /// The widgets the user can type into, to call them with nothing borrowed.
+    fn texts(&self) -> Vec<(WidgetId, Rc<Widget>)> {
+        let ids = self.texts.borrow().clone();
+        let all = ids.into_iter();
+        all.filter_map(|id| Some((id, self.widget(id)?))).collect()
+    }
+
+    /// Whether a composition is left behind in another widget than `focused`:
+    /// its end comes before the focus is told.
+    fn is_left_composing(&self, focused: Option<WidgetId>) -> bool {
+        let mut texts = self.texts().into_iter();
+        texts.any(|(id, text)| Some(id) != focused && text.control.is_composing())
+    }
+
+    /// Whether something typed was left behind in another widget than `focused`,
+    /// which tells it now: it comes before the focus.
+    fn is_left_typed(&self, focused: Option<WidgetId>) -> bool {
+        let left = self
+            .texts()
+            .into_iter()
+            .filter(|(id, _)| Some(*id) != focused);
+        // Each is asked, also after one that had something.
+        left.filter(|(_, text)| text.control.leaving()).count() > 0
+    }
+
+    /// Scroll a widget into view, now or when what it is in is loaded. A later
+    /// wish wins: where an earlier one would move the same view, it does not.
+    fn show(&self, wish: Wish) -> crate::xaml::Result<()> {
+        let moved = widgets::show(self, &wish)?;
+        let mut waiting = self.unshown.borrow_mut();
+        match moved {
+            None => waiting.push(wish),
+            Some(moved) => {
+                for earlier in waiting.iter_mut() {
+                    earlier.moved.extend(&moved);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_label(&self, id: WidgetId) -> bool {
@@ -181,6 +282,12 @@ impl WinUiContent {
 }
 
 impl Content for WinUiContent {
+    /// A message in the middle of a change meets nothing half changed: nothing
+    /// is borrowed while XAML is called.
+    fn held(&self) -> Held {
+        Held::Free
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         let mut c = offered;
         c.sibling_order = true;
@@ -195,6 +302,23 @@ impl Content for WinUiContent {
         c.selectable_text = true;
         c.font_weights = true;
         c.slider_step = true;
+        c.overlay_scroll_bars = true;
+        c.ime_composition = true;
+        c.surface_pointer = true;
+        c.key_events = true;
+        c.surface_key_equivalents = true;
+        c.surface_button_roles = true;
+        c.surface_accessibility_state = true;
+        // WinUI's own controls, though they have one size.
+        c.native_controls_preferred = true;
+        c.accessibility_range = true;
+        c.pointer_events = true;
+        c.cursors = true;
+        c.surface_corner_radii = true;
+        c.surface_shadow = true;
+        c.surface_opacity = true;
+        c.shapes = true;
+        c.shape_gradients = true;
         c
     }
 
@@ -217,6 +341,7 @@ impl Content for WinUiContent {
         let dark = self.shell.view(id).map(|view| view.is_dark());
         if let (Some(window), Some(dark)) = (self.window(id), dark) {
             self.report(window.set_dark(dark));
+            self.report(widgets::recolor(self, id));
         }
     }
 
@@ -237,6 +362,7 @@ impl Content for WinUiContent {
             (unsafe { GetFocus() }, widget)
         });
         window.left.set(had);
+        window.let_go();
     }
 
     fn moved(&self, _window: WindowId) {}
@@ -288,6 +414,7 @@ impl Content for WinUiContent {
         let Batch {
             touched,
             mut missing,
+            show,
             focused,
         } = self.batch.take();
         if !missing.is_empty() {
@@ -303,6 +430,10 @@ impl Content for WinUiContent {
                 self.park_focus(window);
             }
         }
+        for id in show {
+            let moved = Vec::new();
+            self.show(Wish { id, moved }).map_err(error)?;
+        }
         self.shell.strips_on_top(Strips::Bars);
         self.shell.strips_on_top(Strips::Captions);
         Ok(touched.into_iter().map(WindowId).collect())
@@ -312,18 +443,75 @@ impl Content for WinUiContent {
 
     fn batch_told(&self) {}
 
-    fn telling(&self, _began: Began, event: Event) -> Option<Event> {
-        Some(event)
+    /// The app's answer to an event before this one may have been a dialog:
+    /// then what the user did is not done any more, and what shows it is put
+    /// back.
+    fn telling(&self, began: Began, event: Event) -> Option<Event> {
+        ring::answered(self);
+        let late = |id| self.is_late(began, id);
+        // A number field's step is a value only now: the app may have answered
+        // to what was typed before it, also so that there is no step any more.
+        if let Event::AccessibilityAdjusted { id, value } = event {
+            let widget = self.widget(id)?;
+            if widget.kind == WidgetKind::NumberInput {
+                if late(id) || !widgets::is_usable(self, &widget) {
+                    return None;
+                }
+                let held = self.shell.held_back(id);
+                let step = widget.control.stepped(value, held)?;
+                self.shell.stepped(&step);
+                return Some(step);
+            }
+        }
+        let event = pointer::telling(self, late, event)?;
+        match &event {
+            // Of a surface: nothing shows it yet, so nothing is to be put back.
+            Event::KeyDown { id, .. } | Event::AccessibilityAdjusted { id, .. } if late(*id) => {
+                return None;
+            }
+            Event::KeyDown { id, .. } => {
+                self.asked.set(self.widget(*id).map(|widget| widget.window));
+            }
+            _ => {}
+        }
+        let Some(id) = widgets::used(&event) else {
+            return Some(event);
+        };
+        let widget = self.widget(id)?;
+        let late = self.is_late(began, id);
+        if let Event::TextEdited(edit) = event {
+            let edit = widget.control.telling(edit, late)?;
+            return Some(Event::TextEdited(edit));
+        }
+        if !late {
+            widget.control.told(&event);
+            return Some(event);
+        }
+        self.report(widget.control.put_back());
+        None
     }
 
     fn idle(&self, _turn: &Turn) -> Vec<Event> {
+        for wish in self.unshown.take() {
+            // One that fails now is no more than a wish that is not met.
+            let _ = self.show(wish);
+        }
+        ring::answered(self);
+        ring::update(self);
         Vec::new()
     }
 
     fn tick(&self) {}
 
-    fn composing(&self, _window: WindowId, _msg: &MSG) -> bool {
-        false
+    /// The toolbar asks too: F6 is the input method's while it composes.
+    fn composing(&self, window: WindowId, _msg: &MSG) -> bool {
+        match self.focus_in(window) {
+            Inside::Widget(id) => {
+                let widget = self.widget(id);
+                widget.is_some_and(|widget| widget.control.is_composing())
+            }
+            _ => false,
+        }
     }
 
     /// Who takes a key is decided before XAML has it, by the contract's table:
@@ -331,6 +519,16 @@ impl Content for WinUiContent {
     /// the control's, or when no step of the window took it
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            self.by_key.set(true);
+            self.by_own_key.set(false);
+        } else if matches!(
+            msg.message,
+            WM_POINTERDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
+        ) {
+            self.by_key.set(false);
+            self.by_own_key.set(false);
+        }
         let (Some(window), Some((key, modifiers))) = (window, key) else {
             return match pre_translate(msg) {
                 true => Offered::Used,
@@ -345,6 +543,18 @@ impl Content for WinUiContent {
                 let Some(widget) = self.widget(id) else {
                     return Offered::left(key, modifiers);
                 };
+                if widget.control.is_composing() {
+                    return Offered::Pass { walk: true };
+                }
+                // A surface tells the app of each key, whose answer comes in
+                // the queue's turn: `declined` and `untaken` then.
+                if widget.control.keys().is_some_and(|keys| keys.takes) {
+                    self.by_own_key.set(true);
+                    let down = Event::KeyDown { id, key, modifiers };
+                    let rest = Rest::StepsThenUntaken;
+                    (self.shell).emit_key(window, id, Some(down), key, modifiers, rest);
+                    return Offered::Used;
+                }
                 if widgets::owns_return(widget.kind, key, modifiers) {
                     return Offered::Pass { walk: true };
                 }
@@ -357,11 +567,55 @@ impl Content for WinUiContent {
         }
     }
 
-    fn declined(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) -> bool {
-        false
+    /// Space clicks a surface, and so does Return where the focused control
+    /// has it, if it still has the focus after what the app did with the key.
+    fn declined(&self, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
+        let clicks = key == Key::Space
+            || (key == Key::Enter && self.shell.core().return_key() == ReturnKey::FocusedControl);
+        let still = || {
+            let widget = self.widget(id)?;
+            let click = widget.control.keys()?.click;
+            let has = self.focused(widget.window) == Ok(Some(id));
+            Some(click && has && widgets::can_focus(self, id))
+        };
+        let taken = clicks && modifiers.is_empty() && still() == Some(true);
+        if taken {
+            self.shell.emit(Event::Clicked { id });
+        }
+        taken
     }
 
-    fn untaken(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) {}
+    fn untaken(&self, id: WidgetId, key: Key, modifiers: Modifiers) {
+        let window = self
+            .widget(id)
+            .and_then(|widget| self.window(widget.window));
+        let Some(window) = window else {
+            return;
+        };
+        let back = modifiers == Modifiers::SHIFT;
+        if key == Key::Tab && (back || modifiers.is_empty()) {
+            // What the app gave the focus to meanwhile keeps it.
+            if self.focused(window.id) == Ok(Some(id)) {
+                self.report(window.step(back));
+            }
+            return;
+        }
+        // What Windows does with a key and Alt: the menus, and the window's
+        // own commands.
+        let alt = modifiers == Modifiers::ALT;
+        let (command, of) = match key {
+            Key::F(4) if alt => (SC_CLOSE, 0),
+            Key::F(10) if modifiers.is_empty() => (SC_KEYMENU, 0),
+            Key::Space if alt => (SC_KEYMENU, 0x20),
+            Key::Character(c) if alt => (SC_KEYMENU, c as isize),
+            _ => return,
+        };
+        // SAFETY: a live window of this thread; the command is its own.
+        unsafe {
+            let (what, of) = (WPARAM(command as usize), LPARAM(of));
+            let _ = PostMessageW(Some(window.hwnd), WM_SYSCOMMAND, what, of);
+        }
+    }
 
     fn key_target(
         &self,
@@ -424,12 +678,16 @@ impl Content for WinUiContent {
     }
 
     fn focused(&self, window: WindowId) -> Result<Option<WidgetId>, InUse> {
-        match self.focus_in(window) {
-            Inside::Widget(id) if self.is_label(id) => Ok(None),
-            Inside::Widget(id) | Inside::Open(id) => Ok(Some(id)),
-            Inside::Nothing => Ok(None),
-            Inside::Else => Err(InUse),
+        let now = match self.focus_in(window) {
+            Inside::Widget(id) if self.is_label(id) => None,
+            Inside::Widget(id) | Inside::Open(id) => Some(id),
+            Inside::Nothing => None,
+            Inside::Else => return Err(InUse),
+        };
+        if self.is_left_composing(now) || self.is_left_typed(now) {
+            return Err(InUse);
         }
+        Ok(now)
     }
 
     fn can_focus(&self, widget: WidgetId) -> Result<bool, InUse> {
@@ -440,7 +698,12 @@ impl Content for WinUiContent {
         let Some(widget) = self.widget(widget) else {
             return Focused::Moved;
         };
-        widget.focus(&self.shell).unwrap_or(Focused::Moved)
+        // XAML shows its ring after a key, if it knows of it.
+        let state = match self.by_own_key.get() {
+            true => FocusState::Keyboard,
+            false => FocusState::Programmatic,
+        };
+        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
     }
 
     fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {
@@ -476,15 +739,29 @@ impl Content for WinUiContent {
         Ok(widgets::bounds(self, widget))
     }
 
-    fn edit(&self, _command: Edit) {}
+    fn edit(&self, command: Edit) {
+        let windows = self.windows.borrow().keys().copied().collect::<Vec<_>>();
+        for window in windows.into_iter().map(WindowId) {
+            if let Inside::Widget(id) = self.focus_in(window) {
+                if let Some(widget) = self.widget(id) {
+                    // Nothing to paste, or nothing to undo.
+                    let _ = widget.control.edit(command);
+                }
+            }
+        }
+    }
 
     fn window_message(
         &self,
         _window: HWND,
-        _msg: u32,
+        msg: u32,
         _wparam: WPARAM,
         _lparam: LPARAM,
     ) -> Option<LRESULT> {
+        // The ring comes or goes: in a turn of its own.
+        if msg == WM_UPDATEUISTATE {
+            self.shell.later();
+        }
         None
     }
 }

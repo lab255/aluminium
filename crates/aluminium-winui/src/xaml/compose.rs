@@ -11,6 +11,7 @@ use windows_core::{Compose, IInspectable, Interface};
 
 use super::local::OneThread;
 use super::Result;
+use crate::bindings::{Grid, IGridFactory};
 
 /// The base object of a composed class, which the class holds. Empty until
 /// [`composed`] has made the object.
@@ -70,5 +71,25 @@ impl<T: Compose> Compose for WithBase<T> {
         let (object, slot) = unsafe { T::compose(this.0) };
         this.1 .0.get().set(slot);
         (object, slot)
+    }
+}
+
+/// XAML's own `Grid`. A class that ours derive from loses its `new` in the
+/// bindings.
+pub fn grid() -> Result<Grid> {
+    let factory = windows_core::factory::<Grid, IGridFactory>()?;
+    let mut base = None::<IInspectable>;
+    let mut grid = std::ptr::null_mut();
+    // SAFETY: the factory's contract: nobody derives from it, so it has no
+    // outer object, and what it gives back is ours.
+    unsafe {
+        (Interface::vtable(&factory).CreateInstance)(
+            Interface::as_raw(&factory),
+            std::ptr::null_mut(),
+            (&raw mut base).cast(),
+            &mut grid,
+        )
+        .ok()?;
+        Ok(Grid::from_raw(grid))
     }
 }

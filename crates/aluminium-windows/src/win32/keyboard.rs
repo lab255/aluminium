@@ -60,15 +60,15 @@ fn window_of(shared: &Shared, msg: &MSG) -> Option<(WindowId, HWND)> {
     // SAFETY: plain window-manager query.
     let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
     let ours = {
-        let st = shared.state.try_borrow().ok()?;
-        st.shell.window_ids.get(&key(root)).copied()
+        let st = shared.try_state().ok()?;
+        st.window_ids.get(&key(root)).copied()
     };
     match ours {
         Some(window) => Some((window, root)),
         None => {
             let window = shared.content().owns(root)?;
-            let st = shared.state.try_borrow().ok()?;
-            Some((window, st.shell.windows.get(&window.0)?.hwnd))
+            let st = shared.try_state().ok()?;
+            Some((window, st.windows.get(&window.0)?.hwnd))
         }
     }
 }
@@ -170,8 +170,8 @@ fn steps(
     key: Key,
     modifiers: Modifiers,
 ) -> bool {
-    let there = shared.state.try_borrow();
-    if !there.is_ok_and(|st| st.shell.windows.contains_key(&window.0)) {
+    let there = shared.try_state();
+    if !there.is_ok_and(|st| st.windows.contains_key(&window.0)) {
         return false;
     }
     let hit = match content.key_target(window, key, modifiers, KeyStep::Equivalent) {
@@ -242,12 +242,12 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     } = waiting;
     let root = || {
         let st = shared.state.borrow();
-        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+        st.windows.get(&window.0).map(|w| w.hwnd)
     };
     if root().is_none() {
         if let Some(event) = event {
             // Its widget went with the window.
-            let _ = shared.untold.borrow_mut().taken(&event, false);
+            let _ = shared.untold.borrow_mut().dropped(&event);
         }
         return;
     }
@@ -285,7 +285,7 @@ struct Before {
 impl Before {
     fn now(shared: &Shared, window: WindowId) -> Self {
         Before {
-            modal: shared.content().modal(window).map(|modal| modal.topmost),
+            modal: shared.modal(window).map(|modal| modal.topmost),
             began: Began::now(shared),
         }
     }

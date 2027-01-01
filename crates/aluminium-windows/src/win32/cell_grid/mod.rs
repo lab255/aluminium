@@ -569,15 +569,10 @@ fn clipboard_text(shared: &Win32Content, id: WidgetId) -> String {
 pub(super) fn dpi(shared: &Win32Content, id: WidgetId) -> u32 {
     let window = read(shared, id, |g| g.window);
     shared
-        .state
-        .try_borrow()
+        .try_state()
         .ok()
-        .and_then(|st| {
-            window
-                .and_then(|w| st.shell.windows.get(&w.0))
-                .map(|d| d.dpi)
-        })
-        .unwrap_or(96)
+        .zip(window)
+        .map_or(96, |(st, window)| st.shell.dpi(window))
 }
 
 fn client(hwnd: HWND) -> RECT {

@@ -226,6 +226,34 @@ fn checked(what: &Value, value: &Value, is: Option<&Value>) {
     }
 }
 
+/// What `until` and `log` wait for: as in `dev-sessions.mjs`, in the time of the timers.
+fn until(app: &mut App, step: &Value) {
+    let log = step["log"].as_str();
+    let label = log.map(|_| "Log").or(step["click"].as_str());
+    let mut said: Vec<String> = Vec::new();
+    for _ in 0..2000 {
+        if let Some(label) = label {
+            app.command(&json!({ "cmd": "click", "label": label }))
+                .expect("a click");
+        }
+        let texts = app.texts();
+        if let Some(log) = log {
+            said.extend(texts.into_iter().take(1).filter(|t| t != "nothing"));
+            let now = said.join("; ");
+            if now == log {
+                return;
+            }
+            let begins = now.is_empty() || log.starts_with(&format!("{now}; "));
+            assert!(begins, "{step}: the log is {now:?}");
+        } else if texts.iter().any(|t| step["until"] == t.as_str()) {
+            return;
+        }
+        app.command(&json!({ "cmd": "timers", "ms": 5 }))
+            .expect("time");
+    }
+    panic!("{step}: it did not come: {said:?} {:?}", app.texts());
+}
+
 type Memory = HashMap<String, (Value, Vec<Value>)>;
 
 /// One step of a session.
@@ -248,6 +276,8 @@ fn perform(app: &mut App, memory: &mut Memory, step: &Value) {
             .request("revert", json!({ "to": step["revert"] }))
             .expect("a result");
         checked(step, &result, is);
+    } else if step["until"].is_string() || step["log"].is_string() {
+        until(app, step);
     } else if !step["wait"].is_null() {
         app.command(&json!({ "cmd": "timers", "ms": step["wait"] }))
             .expect("time");
@@ -346,7 +376,7 @@ macro_rules! sessions {
     ($($name:ident)*) => { $(#[test] fn $name() { play(stringify!($name)); })* };
 }
 
-sessions! { state failures signals keep requests windows session handles identity ends restore mixed ambiguous columns owners claims pinned rights leaks names outside }
+sessions! { state failures signals keep requests windows session handles identity ends restore mixed ambiguous columns owners claims pinned rights leaks names outside handover tsx }
 
 fn failures_app(options: Value) -> App {
     let project = Project::new(&[]);

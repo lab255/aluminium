@@ -53,6 +53,7 @@ Microsoft.UI.Xaml.Automation.AutomationProperties::{SetName,SetAutomationId,SetH
 Microsoft.UI.Xaml.Controls.UIElementCollection
 Microsoft.UI.Xaml.Controls.Panel::{CreateInstance,Children,Background}
 Microsoft.UI.Xaml.Controls.Canvas::{CreateInstance,SetLeft,SetTop}
+Microsoft.UI.Xaml.Controls.Grid::{CreateInstance}
 Microsoft.UI.Xaml.Controls.StackPanel::{CreateInstance}
 Microsoft.UI.Xaml.Controls.TextBlock::{CreateInstance,Text,FontSize,FontWeight,TextWrapping,TextTrimming,TextAlignment,LineHeight,BaselineOffset,FontFamily,Foreground}
 Microsoft.UI.Xaml.Controls.Control::{IsEnabled,FontSize,FontWeight,Padding,Background,Foreground,BorderBrush,BorderThickness,CornerRadius,FontFamily,HorizontalContentAlignment,VerticalContentAlignment}
@@ -101,6 +102,8 @@ Microsoft.UI.Xaml.Input.FocusManager::{GetFocusedElementWithRoot}
 Microsoft.UI.Xaml.Controls.TextCompositionStartedEventArgs::{StartIndex,Length}
 Microsoft.UI.Xaml.Controls.TextCompositionChangedEventArgs::{StartIndex,Length}
 Microsoft.UI.Xaml.Controls.TextCompositionEndedEventArgs::{StartIndex,Length}
+Microsoft.UI.Xaml.Controls.TextBox::{SelectionChanging,TextChanging}
+Microsoft.UI.Xaml.Controls.TextBoxSelectionChangingEventArgs::{Cancel}
 
 // A picture of our own.
 Microsoft.UI.Xaml.Media.ImageSource::{}
@@ -121,6 +124,7 @@ Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreateInstan
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeerAnnotation::{}
 Microsoft.UI.Xaml.Automation.Peers::{PatternInterface,AutomationControlType,AutomationNavigationDirection,AutomationOrientation,AutomationLiveSetting,AutomationLandmarkType,AutomationHeadingLevel}
 Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider
+Microsoft.UI.Xaml.Automation.Provider.IValueProvider
 
 // The web view, and WinUI's own window.
 Microsoft.UI.Xaml.Controls.WebView2::{CreateInstance,CoreWebView2,NavigateToString,EnsureCoreWebView2Async,NavigationCompleted,CoreWebView2Initialized,Close}
@@ -221,7 +225,7 @@ Microsoft.UI.Xaml.Controls.ScrollViewer::{CreateInstance,HorizontalOffset,Scroll
 Microsoft.UI.Xaml.Controls.ScrollBarVisibility
 Microsoft.UI.Xaml.Controls.ScrollMode
 Microsoft.UI.Xaml.Controls.ScrollViewerViewChangedEventArgs::{IsIntermediate}
-Microsoft.UI.Xaml.Controls.TextBox::{AcceptsReturn,IsReadOnly,TextWrapping,SelectAll,Undo,CutSelectionToClipboard,CopySelectionToClipboard,PasteFromClipboard,TextAlignment}
+Microsoft.UI.Xaml.Controls.TextBox::{SelectedText,AcceptsReturn,IsReadOnly,TextWrapping,SelectAll,Undo,CutSelectionToClipboard,CopySelectionToClipboard,PasteFromClipboard,TextAlignment}
 Microsoft.UI.Xaml.DependencyObject::{ClearValue}
 Microsoft.UI.Xaml.DependencyProperty::{}
 Microsoft.UI.Xaml.Controls.TextBlock::{ForegroundProperty}
@@ -232,10 +236,12 @@ Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer::{CreateInstanceWithOwne
 Microsoft.UI.Xaml.Automation.Peers.CheckBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ComboBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.RadioButtonAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ToggleSwitchAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate}
-Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement}
+Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement,Owner}
 Microsoft.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Microsoft.UI.Xaml.DependencyPropertyChangedCallback
 Microsoft.UI.Xaml.UIElement::{VisibilityProperty}
@@ -259,5 +265,64 @@ Microsoft.UI.Xaml.Documents.TextElement::{ContentStart}
 Microsoft.UI.Xaml.Documents.TextPointer::{Offset}
 Windows.ApplicationModel.DataTransfer.DataPackage::{CreateInstance,SetText}
 Windows.ApplicationModel.DataTransfer.Clipboard::{SetContent,Flush}
+Microsoft.UI.Xaml.UIElement::{ReleasePointerCaptures}
+Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetChild,GetChildrenCount}
 // For the probes: what is open.
 Microsoft.UI.Xaml.Media.VisualTreeHelper::{GetOpenPopupsForXamlRoot}
+// Surfaces and shapes, as the content has them: the pointer, the outline, the
+// gradient, the cursor, and what assistive technology can do with them.
+Microsoft.UI.Xaml.UIElement::{InvalidateArrange,InvalidateMeasure,CapturePointer,ReleasePointerCapture,ReleasePointerCaptures}
+Microsoft.UI.Xaml.RoutedEventArgs::{OriginalSource}
+Microsoft.UI.Xaml.Input.PointerRoutedEventArgs::{Pointer,KeyModifiers}
+Microsoft.UI.Xaml.Input.Pointer::{PointerId}
+Microsoft.UI.Input.PointerPoint::{Timestamp}
+Microsoft.UI.Input.PointerPointProperties::{IsRightButtonPressed,IsMiddleButtonPressed,IsXButton1Pressed,IsXButton2Pressed}
+Microsoft.UI.Xaml.IUIElementProtected::{ProtectedCursor}
+Microsoft.UI.Input.InputCursor::{}
+Microsoft.UI.Input.InputSystemCursor::{Create}
+Microsoft.UI.Input.InputSystemCursorShape
+Microsoft.UI.Xaml.Controls.Border::{CreateInstance}
+Microsoft.UI.Xaml.Shapes.Path::{CreateInstance}
+Microsoft.UI.Xaml.Shapes.Shape::{StrokeStartLineCap,StrokeEndLineCap,StrokeLineJoin,StrokeMiterLimit}
+Microsoft.UI.Xaml.Media.PenLineCap
+Microsoft.UI.Xaml.Media.PenLineJoin
+Microsoft.UI.Xaml.Media.Geometry::{Transform}
+Microsoft.UI.Xaml.Media.RectangleGeometry::{CreateInstance}
+Microsoft.UI.Xaml.Media.Transform::{}
+Microsoft.UI.Xaml.Media.ScaleTransform::{CreateInstance,ScaleX,ScaleY}
+Microsoft.UI.Xaml.Media.GradientBrush::{GradientStops,MappingMode}
+Microsoft.UI.Xaml.Media.LinearGradientBrush::{CreateInstance,StartPoint,EndPoint}
+Microsoft.UI.Xaml.Media.GradientStop::{CreateInstance,Color,Offset}
+Microsoft.UI.Xaml.Media.GradientStopCollection
+Microsoft.UI.Xaml.Media.BrushMappingMode
+Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{FromElement,Owner}
+Microsoft.UI.Xaml.Automation.Provider.IToggleProvider
+Microsoft.UI.Xaml.Automation.Provider.ISelectionItemProvider
+Microsoft.UI.Xaml.Automation.Provider.ISelectionProvider
+Microsoft.UI.Xaml.Automation.Provider.IRangeValueProvider
+Microsoft.UI.Xaml.Automation.Provider.IValueProvider
+Microsoft.UI.Xaml.Automation.AutomationProperty::{}
+Microsoft.UI.Xaml.Automation.TogglePatternIdentifiers::{ToggleStateProperty}
+Microsoft.UI.Xaml.Automation.SelectionItemPatternIdentifiers::{IsSelectedProperty}
+Microsoft.UI.Xaml.Automation.RangeValuePatternIdentifiers::{ValueProperty,MinimumProperty,MaximumProperty,SmallChangeProperty,LargeChangeProperty}
+Microsoft.UI.Xaml.Automation.ValuePatternIdentifiers::{ValueProperty}
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{RaisePropertyChangedEvent,RaiseAutomationEvent,RaiseStructureChangedEvent,ProviderFromPeer,ListenerExists}
+Microsoft.UI.Xaml.Automation.Peers.AutomationEvents
+Microsoft.UI.Xaml.Automation.Peers.AutomationStructureChangeType
+Microsoft.UI.Xaml.Automation.Provider.IRawElementProviderSimple::{}
+Microsoft.UI.Xaml.Automation.ToggleState
+Microsoft.UI.Xaml.Automation.AutomationProperties::{GetAccessibilityView}
+// The other fields of one line. A number box has parts of its own, each with a
+// peer; it reads and writes numbers with a formatter of ours.
+Microsoft.UI.Xaml.Controls.Primitives.ButtonBase::{}
+Microsoft.UI.Xaml.UIElement::{PointerWheelChanged}
+Microsoft.UI.Input.PointerPointProperties::{MouseWheelDelta}
+Microsoft.UI.Xaml.Controls.Primitives.RepeatButton::{CreateInstance}
+Microsoft.UI.Xaml.Automation.Peers.PasswordBoxAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Automation.Peers.NumberBoxAutomationPeer::{CreateInstance}
+Microsoft.UI.Xaml.Automation.Peers.RepeatButtonAutomationPeer::{CreateInstanceWithOwner}
+Microsoft.UI.Xaml.Controls.PasswordBox::{PasteFromClipboard,MaxLength}
+Microsoft.UI.Xaml.Controls.PasswordBoxPasswordChangingEventArgs::{IsContentChanging}
+Microsoft.UI.Xaml.Controls.Control::{IsTabStop}
+Windows.Globalization.NumberFormatting.INumberFormatter2
+Windows.Globalization.NumberFormatting.INumberParser

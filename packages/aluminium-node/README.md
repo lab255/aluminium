@@ -31,8 +31,8 @@ npx alu-node run app.ts --headless   # build and check it without one, for CI
 npx alu-node dev app.ts              # show each save in the open window
 ```
 
-Node 22.18 or later. Node reads TypeScript but no JSX: compile `.tsx` files first,
-for example with `tsc`.
+Node 22.18 or later. Node reads TypeScript but no JSX: an app with `.tsx` or `.jsx`
+files also needs their compiler, `npm install --save-dev oxc-transform@~0.165.1`.
 
 From code, `run(entry)` does what the command does, and `open(entry)` starts the
 app without a window for a test that clicks and types:

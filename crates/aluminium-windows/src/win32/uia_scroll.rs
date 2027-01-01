@@ -112,9 +112,9 @@ fn position(shared: &Rc<Win32Content>, id: WidgetId) -> Option<Position> {
 
 /// The scroll view behind `hwnd`, if it is one.
 fn scroll_id(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
-    let st = shared.state.try_borrow().ok()?;
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
-    (st.content.widgets.get(&id.0)?.kind == WidgetKind::Scroll).then_some(id)
+    let st = shared.try_state().ok()?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
+    (st.widgets.get(&id.0)?.kind == WidgetKind::Scroll).then_some(id)
 }
 
 impl ScrollProvider {
@@ -166,8 +166,8 @@ impl IRawElementProviderSimple_Impl for ScrollProvider_Impl {
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         let (label, identifier) = self.with_view(|shared, id| {
-            let st = shared.state.try_borrow().ok()?;
-            let w = st.content.widgets.get(&id.0)?;
+            let st = shared.try_state().ok()?;
+            let w = st.widgets.get(&id.0)?;
             Some((w.a11y.label.clone(), w.a11y.identifier.clone()))
         })?;
         Ok(match property {
@@ -244,10 +244,9 @@ impl IScrollProvider_Impl for ScrollProvider_Impl {
 /// provider (a classic one has Windows' own).
 pub(super) fn is_overlay_scroll(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.content
-        .widget_ids
+    st.widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| w.kind == WidgetKind::Scroll && !w.classic_bars)
 }
 

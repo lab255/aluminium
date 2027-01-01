@@ -50,23 +50,27 @@ that change between minor releases, so `react-reconciler` and `scheduler` are
 pinned exactly, and another minor version of React needs a new version of this
 package.
 
-**On Bun** a `.tsx` file runs as it is:
+A `.tsx` file runs as it is, on Bun and on Node:
 
 ```sh
 cd packages/aluminium-react
 bun ../aluminium-bun/bin/alu-bun.js run examples/counter.tsx
+node ../aluminium-node/bin/alu-node.js run examples/counter.tsx
 ```
 
-**On Node** it has to be compiled first. Node strips types but does not read
-JSX, so running a `.tsx` file ends with `Unknown file extension ".tsx"`. Any
-compiler will do; the examples use `tsc`:
+Node reads no JSX itself. An app that has `.tsx` or `.jsx` files needs a compiler
+for them, which is not installed with this package:
 
 ```sh
-npm run build:examples      # examples/*.tsx to dist/*.js
-node ../aluminium-node/bin/alu-node.js run dist/counter.js
+npm install --save-dev oxc-transform@~0.165.1
 ```
 
-The compiler options that matter, for the editor too:
+`alu-node` finds it and compiles each file as it is loaded, with the automatic
+JSX runtime of React; errors name the places in your file. It does not check
+types. An app that is compiled to `.js` before does not need it. Neither does
+one on Bun, except in [dev mode](#dev-mode).
+
+The compiler options that matter, for the editor and for `tsc`:
 
 ```json
 {
@@ -117,6 +121,35 @@ run({
   },
 }, <Add />);
 ```
+
+So **`commands`, `toolbar` and `theme` take a signal, not React state**: no
+component renders them. Where they depend on a component's state, let that write
+a signal in an effect, and have the option read it:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { Page, run, showToast, signal, TextInput } from '@able.online/aluminium-react';
+
+/** What the commands know of the note. */
+const draft = signal('');
+
+function Note() {
+  const [text, setText] = useState('');
+  useEffect(() => draft.set(text), [text]);
+  return <Page><TextInput a11yLabel="Note" text={text} onInput={setText} /></Page>;
+}
+
+const send = () => showToast(`Sent: ${draft.peek()}`);
+run({
+  title: 'Note',
+  commands: () => ({
+    groups: [{ group: { title: 'Note' }, items: [{ id: 'note.send', title: 'Send', enabled: draft.get() !== '', onInvoke: send }] }],
+  }),
+}, <Note />);
+```
+
+If only the options and one component use it, keep it in the signal alone, as in
+the first example.
 
 One option is React's own. `updates` says when a state change that no handler
 made (a timer, an answer from a server) is rendered:
@@ -458,6 +491,60 @@ export function Terminal() {
   back for that time, so `grid.current` is `null`: keep what is printed meanwhile,
   and write it when the ref is there again, in a layout effect.
 
+### Boxes, scroll views and spacers
+
+`<Surface>` is the themed one (a card, a group, a toolbar), and `<Box>` the bare
+one that you draw yourself. A box stacks what is in it, and has no look but what
+you give it:
+
+```tsx
+import { useState } from 'react';
+import { Box, HStack, Scroll, Spacer, Text, VStack } from '@able.online/aluminium-react';
+
+export function Tag({ name, onRemove }: { name: string; onRemove: () => void }) {
+  const [over, setOver] = useState(false);
+  return (
+    <Box
+      a11yRole="button" a11yLabel={`Remove ${name}`} cursor="pointingHand"
+      padding={[10, 4]} cornerRadius={12} background={over ? { system: 'accent' } : '#88888833'}
+      onHover={setOver} onInvoke={onRemove}
+      onKeyDown={({ key }) => key === 'Backspace' && onRemove()}
+    >
+      <Text>{name}</Text>
+    </Box>
+  );
+}
+
+export function Tags({ names, remove }: { names: string[]; remove: (name: string) => void }) {
+  return (
+    <Scroll>
+      <VStack>
+        {names.map((name) => <HStack key={name}><Tag name={name} onRemove={() => remove(name)} /><Spacer /></HStack>)}
+      </VStack>
+    </Scroll>
+  );
+}
+```
+
+* **`<Box>`** is the builder `Surface()` of the signals API.
+  * Its layout: `padding`, `gap`, `align` and `justify`, in points.
+  * Its look: `background`, `borderColor` with `borderWidth`, `cornerRadius` (a
+    number, or `{ topLeft, … }`), `shadow`, `opacity` and `material`.
+  * What it tells of: `onInvoke` (a click, or Space), `onPointer` with
+    `pointerEvents`, `onHover`, `onKeyDown` and `onFocus`. With `onInvoke` or
+    `onKeyDown` it takes the keyboard, unless `focusable={false}`.
+  * For assistive technology: `a11yRole`, and for a control with a value
+    `a11yRange` and `onAdjust`. Give a box the role and the `onInvoke` that it
+    needs from the start: on Linux what it is said to be cannot change later.
+    When the role is taken away again, the box and what is in it are made anew.
+* **`<Scroll>`** shows one view and scrolls it up and down. It takes the space
+  there is, unless it has a `height` or `grow={false}`. `scrollBars` is `'auto'`,
+  `'overlay'` or `'classic'`. Only Windows can draw both of the last two. On macOS
+  and GNOME the user's system setting decides, whichever you give, and the log line
+  "unhandled Prop `ScrollBars` ignored" is no fault. A whole window that scrolls is
+  a `<Page>`.
+* **`<Spacer>`** is the space that is left in a stack, or `size` points of it.
+
 ### Text areas, images and shapes
 
 In the signals API these are builders, `TextArea()`, `Image()` and `Shape()`.
@@ -483,6 +570,8 @@ export function Post() {
 
 They take the size, margin, `grow`, `hidden`, `tooltip`, `testId` and the
 accessibility props that other components do, and `cursor` and `contextMenu`.
+To hear of the pointer over one of them, or to give an image the keyboard, put it
+in a `<Box>`. A text area keeps the keys typed in it to itself.
 
 * **`<TextArea>`** is an input as [above](#inputs): `text` and `onInput`, or
   `defaultText`. It also has `fontSize`, `fontFamily`, `figures`, `borderless`,
@@ -539,7 +628,9 @@ export function NewFolder() {
 ```
 
 `onClose` gets the index of the button, or `null` where the user closed it
-another way. The title and the buttons are those it opens with.
+another way. The window's toolbar does nothing meanwhile, unless you say
+`toolbar="active"`: then its buttons and menus work. The title, the buttons,
+`dismissal` and `toolbar` are those it opens with.
 
 `createPortal(children, handle)` shows children in another component, given
 that component's handle, and `createPortal(children, { in: handle, slot: 'leading' })`
@@ -562,6 +653,95 @@ while rendering.
 React's own come from `react`. `flushSync(f)` is this package's: it runs `f`
 and renders what that changes before it returns.
 
+## Dev mode
+
+```sh
+npm install --save-dev oxc-transform@~0.165.1   # on Node and on Bun
+npx alu-node dev app.tsx                        # or: bunx alu-bun dev app.tsx
+```
+
+Save a file, and the open windows show it. [Dev mode](TYPESCRIPT.md#dev-mode)
+is that of the signals API, with the same options, results and errors, and React's
+Fast Refresh in it: a component goes on with the new code and keeps its state.
+Bun needs the compiler too, but only here: it marks the components and hooks in
+each file. Without it dev mode stops at the first file of a React app and
+says what to install.
+
+**What stays:** the state and refs of a component (`useState`, `useReducer`,
+`useRef`), the controls with their focus, typed text, selection and scroll
+position, and an open `<Dialog>`. Signals keep their values by the rules of dev
+mode.
+
+**What begins anew:**
+
+* **A component whose hooks changed**: another one, another order, or another
+  name or initial value of a `useState`. The same goes for a change in a hook of yours that
+  it calls. What is around it goes on, and the result names it under `remounted`.
+* **A component that got another name or moved to another file.**
+* **Class components, `lazy` ones, and a default export without a name**
+  (`export default () => …`), with all that is in them. Give the function a
+  name, and it goes on. The result does not name these.
+* **What a module makes at its top level**: a Zustand store, a `QueryClient`, a
+  Jotai store. All of the app's modules run again at each save. Make it in
+  [`keep`](TYPESCRIPT.md#what-is-kept), and it stays:
+  `const useNotes = keep('notes', () => create(…))`. A context needs nothing: it
+  stays the same one while the line that makes it does.
+* **Everything, under `NODE_ENV=production`**: that build of React has no Fast
+  Refresh.
+
+**All effects run again at each save**, whatever their dependencies: first the
+clean-ups of the old code, then the effects of the new one. This is different
+from Vite, which runs only the effects of the components in the files that
+changed. Here every module runs again, and no old code goes on. A connection that
+is opened in an effect is closed and opened at each save; if it is to live longer,
+make it in `keep`. Two things to know of clean-ups:
+
+* **They write to the signals of their own version**, whose values the new one has
+  taken over by then. So a count that effects keep in a module's signal
+  (one more when they start, one less in the clean-up) grows with each save. Keep it
+  in a pinned module, or give the signal `{ reload: 'reset' }`.
+* **What they begin ends with them**: an effect, a `showDialog` or `showAlert` (its
+  promise gives `null`), a timer.
+
+**A version that throws is not shown.** Before a save counts, React renders the
+whole app with the new code once and throws the result away: no effect runs
+and no control changes. Of each `<List>` and `<Table>` it tries the first 20
+rows, with what `row`, `cell`, `accessory` and `view` give for them. If any of this
+throws, the version before runs on with its state,
+and the error is printed with its place in your file. An error in a row further down
+is printed when that row is made, and does not hold the version back. This render starts
+with new state. So an error that comes only with the state there is now
+(`items[3].name`, with four items added by hand) is found when the window
+is already on the new code: the window is empty then, unless an error boundary
+shows something, and the error is printed. The next good save brings the window
+back, but its state is lost. With `--strict` dev mode goes back to the version
+before by itself, also with new state.
+
+Two things to keep to, for this render:
+
+* **Do not write to a store while rendering**, one in `keep` least of all: the
+  store is the running version's too, which shows what a version wrote that was
+  then refused. No more than that value comes through: the controls, the state
+  and the effects of the running version stay its own.
+* **What is in a row must not need what an effect sets**, such as
+  `api.current.name(item)` in an `accessory`, with `api.current` set in a
+  `useEffect`. In the window the rows come after the effects, here no effect has
+  run: every save is refused, with "in a row of a `<List>` or `<Table>`, which
+  dev mode tried before any effect ran". Pass the value itself, or read it as
+  `api.current?.name(item)`.
+
+**Timers end with the version whose code started them.**
+
+* A promise in `keep`, such as a query of a kept `QueryClient`, never settles if
+  it waits for a `setTimeout` of a version that was replaced or that failed. A
+  `fetch` goes on. For a wait take the one that goes on as well:
+  `import { setTimeout as sleep } from 'node:timers/promises'`.
+* A timer that a component starts while it renders, and not in an effect, is
+  started by the render that is thrown away too, so an interval can run twice.
+
+**A `computed` that a handler makes** and puts in `useState` no longer follows
+anything after a save. Make it in `useMemo` or in the initializer of `useState`.
+
 ## What of npm works
 
 What needs only React works. The tests run Jotai, Zustand and TanStack Query
@@ -579,10 +759,7 @@ There is no `window` and no `document`.
 
 ## What comes later
 
-* **`alu run`**, and with it apps in one file without Node or Bun.
-* **Hot reload.** `alu-node dev` and `alu-bun dev` are for the signals API. They
-  refuse an app that calls this package's `run`, and take no `.tsx` files. Start
-  a React app with `alu-node` or `alu-bun`, and again after a change.
+* **`alu run` and `alu dev`**, and with them apps in one file without Node or Bun.
 * **Speed.** A change costs more time and memory than with signals. It has been
   measured, and will be worked on. One thing to avoid until then, in both APIs:
   many children that come or go one by one in a component that is shown. Each

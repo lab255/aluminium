@@ -46,7 +46,7 @@ any failing op (below).
 |---|---|
 | `CreateNode { id, kind }` | A detached node of a `NodeKind`. |
 | `SetProp { id, prop }` | Set one `Prop`. An unchanged value costs nothing. `Hidden(true)` hides the subtree: no layout space, widgets kept. On a composite, only the props its kind lists (see [Composites](#composites)). |
-| `SetStyle { id, style }` | Replace the node's layout `Style`. |
+| `SetStyle { id, style }` | Replace the node's layout `Style`. `flex_grow` is optional: absent or `null`, nothing is said, and a view that fills its space does so; 0 is said, and it does not. |
 | `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
 | `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
 | `RemoveChildren { id, also }` | Remove all that the binding has in the node, which stays, and the nodes `also` that are there then. A view in a row of a list or a table stays until its cell is released (`CellsReleased`), and `also` must not name a node that `id` is in. For content that is made anew where the binding cannot be sure what arrived (see [When an op is refused](#when-an-op-is-refused)). |
@@ -288,7 +288,7 @@ windows are open, the app quits, unless the app turned that off with
 
 Without a handler, the core asks where to save. To take over that decision
 on a `WebView`, add `EventMask::DOWNLOADS` (bit 16) to `Listen`.
-`ALL` remains 65535 and includes only events that report something.
+`ALL` includes only events that report something, and so not that bit.
 
 **Answer every `DownloadRequested`**, even if the subject changed or
 the handler went away before delivery (answer `Refuse` in those cases).
@@ -304,7 +304,10 @@ with the cleaned suggested name.
 The other answers are `"Refuse"` and `{"Save":{"path":{"Utf8":"…"},"overwrite":false}}`.
 Use `CancelDownload { id, download }` to stop a request or transfer. Track
 `DownloadChanged { download, state }` by download number across subject
-changes. Counts fit in 53 bits. Larger sizes and totals become unknown,
+changes. `DownloadsMissed { reason, count, url, origin, trusted }` reports
+downloads that never started, with `reason` `Limit` or `Dropped`. Listen for it
+with `EventMask::DOWNLOADS_MISSED` (bit 17, in `ALL`); without it the core writes
+a line to stderr. Do not log the `url`, which may hold a token. Counts fit in 53 bits. Larger sizes and totals become unknown,
 and received bytes saturate. Late answers are ignored.
 
 Removing the bit refuses unanswered requests. A panel or transfer already
@@ -797,7 +800,12 @@ errors (`BadBatch`, `BadRecord`, `Unreadable`, `WindowKept`), and what `Rejected
 says beside the error. A kind with a record takes no plain `subject` any more.
 Version 27 (KB-4) adds the prop `ModalToolbar` of a `Surface`, and `toolbar` at the
 end of a dialog's spec: whether the window's toolbar works behind the dialog.
-Version 30 (ROW-1) adds the prop `AccessibilityActions` of a `Surface`: what assistive
+Version 28 makes `flex_grow` of a `Style` optional: a view that fills its space
+does so where it is absent, and 0 is said.
+Version 31 adds `DownloadsMissed` and event mask bit 17; `ALL` is now 196607.
+Version 32 adds the capability `native_controls_preferred`: the automatic control
+style gives the platform's own controls. The published backends all say no.
+Version 33 (ROW-1) adds the prop `AccessibilityActions` of a `Surface`: what assistive
 technology may do with it. The rows of a list have it by themselves.
 
 ## Dev mode

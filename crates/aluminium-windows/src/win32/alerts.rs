@@ -154,12 +154,17 @@ pub(super) fn supported() -> bool {
 
 /// Queue a `ShowAlert` and ask the loop to open it.
 pub(super) fn request(shared: &Shared, alert: PendingAlert) {
+    match alert.behavior {
+        AlertBehavior::NonBlocking => {}
+        AlertBehavior::BlockApp => super::modals::dialog_asked(shared, None),
+        _ => super::modals::dialog_asked(shared, alert.window),
+    }
     shared.alerts.borrow_mut().pending.push_back(alert);
     post(shared);
 }
 
 fn post(shared: &Shared) {
-    let hwnd = shared.state.borrow().shell.timer_hwnd;
+    let hwnd = shared.state.borrow().timer_hwnd;
     // SAFETY: a private message to this session's live message-only
     // window.
     let posted = !hwnd.0.is_null()
@@ -299,13 +304,7 @@ fn show_notices(shared: &Rc<Shared>) {
 }
 
 fn owner_of(shared: &Shared, window: WindowId) -> Option<HWND> {
-    shared
-        .state
-        .borrow()
-        .shell
-        .windows
-        .get(&window.0)
-        .map(|w| w.hwnd)
+    shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd)
 }
 
 /// Drawn alert `id` of `window` closed (`drawn_alert.rs`): report `answer`
@@ -1090,9 +1089,8 @@ pub(super) fn filter_key(msg: &MSG) -> bool {
         // SAFETY: a plain query.
         let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
         let ours = shared
-            .state
-            .try_borrow()
-            .is_ok_and(|st| st.shell.window_ids.contains_key(&key(root)));
+            .try_state()
+            .is_ok_and(|st| st.window_ids.contains_key(&key(root)));
         if ours {
             ROUTING.set(true);
             super::procs::guarded(Some(&shared), || {
@@ -1238,7 +1236,6 @@ fn disable_other_windows(shared: &Shared, owner: Option<HWND>, exempt: Option<HW
     let mut others: Vec<HWND> = shared
         .state
         .borrow()
-        .shell
         .windows
         .values()
         .map(|w| w.hwnd)

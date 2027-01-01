@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, WidgetId,
-    WidgetKind, WindowAppearance, WindowId,
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, TextEdit,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
 use aluminium_core::{AluError, PlatformMetrics, UiCore};
@@ -174,6 +174,10 @@ impl Recorder {
 }
 
 impl Content for Recorder {
+    fn held(&self) -> Held {
+        Held::Free
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         note("capabilities");
         // As if it drew all that the Win32 content does.
@@ -296,7 +300,9 @@ impl Content for Recorder {
                         | Prop::DateValue(_)
                         | Prop::WellColor(_)
                 );
-                if is_value {
+                let is_text = matches!(prop, Prop::Text(_))
+                    && self.kinds.borrow().get(&id.0) == Some(&WidgetKind::TextInput);
+                if is_value || is_text {
                     self.writes.borrow_mut().push((id, prop));
                 }
             }
@@ -1034,7 +1040,7 @@ fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
     let root = run.root();
     let field = {
         let st = shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a toolbar");
+        let bar = st.windows[&W.0].bar.as_ref().expect("a toolbar");
         bar.searches[0].edit
     };
     let mut themes = Vec::new();
@@ -1158,6 +1164,60 @@ fn what_the_content_emits_is_told_in_its_turn() {
     wake(&run);
     assert_eq!(told(), 1);
     assert_eq!(run.events(), [go, clicked]);
+}
+
+/// An alert is on the screen only when the queue is empty, and what is in the
+/// queue as the app asks for it is from before it.
+#[test]
+fn a_dialog_counts_from_when_the_app_asks_for_it() {
+    use super::alerts::{self, PendingAlert};
+    use aluminium_core::protocol::{
+        AlertBehavior, AlertStyle, DialogPresentation, FileDialogKind, FileDialogOptions,
+    };
+    let _serial = serial();
+    let window = |name: &str| Window::new(name, || Text::new("a").into());
+    let run = Run::quiet(native(App::new().window(window("A")).window(window("B"))));
+    let (shell, shared) = (&run.content.shell, &run.session.shared);
+    let windows = [W, WindowId(W.0 + 1)];
+    assert!(windows.iter().all(|w| shell.view(*w).is_some()));
+    let alert = |window, behavior| {
+        let alert = PendingAlert {
+            id: 1,
+            window,
+            style: AlertStyle::default(),
+            title: String::new(),
+            message: String::new(),
+            buttons: Vec::new(),
+            behavior,
+            suppression: None,
+            in_window: false,
+        };
+        alerts::request(shared, alert);
+    };
+    let file = |presentation| {
+        let mut options = FileDialogOptions::default();
+        options.presentation = presentation;
+        super::dialogs::request(shared, 1, W, FileDialogKind::Open, options);
+    };
+    // Which of the windows it is over, for an input from before it.
+    let over = |ask: &dyn Fn()| {
+        let began = Began::now(shared);
+        ask();
+        let after = Began::now(shared);
+        assert!(!windows.iter().any(|w| shell.came_since(after, *w)));
+        windows.map(|w| shell.came_since(began, w))
+    };
+    let every: [(&dyn Fn(), [bool; 2]); 6] = [
+        (&|| alert(Some(W), AlertBehavior::Block), [true, false]),
+        (&|| alert(Some(W), AlertBehavior::BlockApp), [true, true]),
+        (&|| alert(None, AlertBehavior::Block), [true, true]),
+        (&|| alert(Some(W), AlertBehavior::NonBlocking), [false; 2]),
+        (&|| file(DialogPresentation::Sheet), [true, false]),
+        (&|| file(DialogPresentation::Modal), [true, true]),
+    ];
+    for (n, (ask, want)) in every.iter().enumerate() {
+        assert_eq!(over(*ask), *want, "{n}");
+    }
 }
 
 #[test]
@@ -1784,6 +1844,38 @@ fn a_write_that_was_held_back_comes_when_the_value_is_not_told() {
     assert_eq!(run.writes(), []);
     run.queue([clicked]);
     assert_eq!(run.writes(), [Prop::Value(30.0)]);
+}
+
+/// A write to a field is held behind the edit that is queued, and the core hears
+/// that it was discarded.
+#[test]
+fn a_queued_edit_wins_over_a_write_before_it() {
+    let _serial = serial();
+    let text = signal(String::new());
+    let view = move || {
+        let write = move || text.set("own".into());
+        let field = TextInput::new().bind(text);
+        let column = Column::new().child(Button::new("Go").on_click(write));
+        column.child(field).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Text", view))));
+    let (go, id) = (
+        run.of_kind(WidgetKind::Button),
+        run.of_kind(WidgetKind::TextInput),
+    );
+    run.content.writes.take();
+    let clicked = Event::Clicked { id: go };
+
+    let edit = TextEdit::new(id, "typed");
+    run.queue([clicked.clone(), Event::TextEdited(edit.clone())]);
+    assert_eq!(run.writes(), []);
+    assert_eq!(text.get(), "typed");
+    let told = Event::TextEdited(edit.discarded_text(true));
+    assert_eq!(run.events(), [clicked.clone(), told]);
+
+    // Nothing is queued: the write is one.
+    run.queue([clicked]);
+    assert_eq!(run.writes(), [Prop::Text("own".into())]);
 }
 
 /// The queue is empty while a key does its work, and what was queued behind the

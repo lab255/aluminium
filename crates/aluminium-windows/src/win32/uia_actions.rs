@@ -106,8 +106,8 @@ pub(super) fn served(w: &WidgetData) -> bool {
 /// role (on the UI thread).
 fn read(shared: &Win32Content, hwnd: HWND, id: WidgetId) -> Option<Read> {
     let (mut found, unnamed) = {
-        let st = shared.state.try_borrow().ok()?;
-        let w = st.content.widgets.get(&id.0)?;
+        let st = shared.try_state().ok()?;
+        let w = st.widgets.get(&id.0)?;
         let a = &w.a11y;
         let found = Read {
             kind: control_type(a.role, w.clickable)?,
@@ -259,9 +259,9 @@ impl ISelectionItemProvider_Impl for Acted_Impl {
 
 /// Surface `hwnd`'s provider, if it has this one.
 pub(super) fn provider(shared: &Rc<Win32Content>, hwnd: HWND) -> Option<IRawElementProviderSimple> {
-    let st = shared.state.try_borrow().ok()?;
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
-    let w = st.content.widgets.get(&id.0)?;
+    let st = shared.try_state().ok()?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
+    let w = st.widgets.get(&id.0)?;
     served(w).then(|| provider_of(shared, hwnd, id))
 }
 
@@ -301,7 +301,7 @@ pub(super) fn selected_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     }
     let found = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0);
+        let w = st.widgets.get(&id.0);
         w.map(|w| (w.hwnd, w.a11y.selected, w.a11y.actions))
     };
     let Some((hwnd, selected, actions)) = found else {
