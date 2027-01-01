@@ -374,3 +374,7 @@ Microsoft.UI.Xaml.UIElement::{IsTapEnabled}
 // What the test driver reads back.
 Microsoft.UI.Xaml.Automation.AutomationProperties::{GetName,GetAutomationControlType}
 Microsoft.UI.Xaml.Controls.ToolTipService::{GetToolTip}
+// A dialog that the core draws: the focus stays in it.
+Microsoft.UI.Xaml.UIElement::{TabFocusNavigation}
+Microsoft.UI.Xaml.Input.KeyboardNavigationMode
+Microsoft.UI.Xaml.Input.FocusManager::{FindFirstFocusableElement,FindLastFocusableElement}

@@ -195,7 +195,9 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
-waits for its turn when the app asks for the dialog is not told either.
+waits for its turn when the app asks for the dialog is not told either. A dialog
+that is drawn in the window (`show_modal_overlay`) closes off what is behind it in
+the same way, the window's toolbar too.
 
 **Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
 `ControlStyle::Themed` those that Aluminium draws. A `DatePicker` or a

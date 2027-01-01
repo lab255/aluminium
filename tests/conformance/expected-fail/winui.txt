@@ -8,12 +8,6 @@
 # See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 
-# Dialogs that the core draws: `modal_surfaces` is not declared, so what is
-# behind one is not closed off.
-modal-dialog: step 4 expectation — a key equivalent reaches the button behind the dialog: no modal surfaces yet (owner WS-5)
-key-after-a-dialog: step 1 mismatch #1.text — the Return that opened a dialog presses the default button too: no modal surfaces yet (owner WS-5)
-toolbar-behind-dialog: step 6 expectation — the toolbar runs its items behind a dialog: no modal surfaces yet (owner WS-5)
-
 # Input methods.
 ime-commit: step 3 mismatch #2.text — a composition that ends with another text than its last draft is told as two edits, the draft and the text, where one is right (owner WS-5)
 ime-tab: step 5 mismatch #2.text — as ime-commit (owner WS-5)
@@ -55,4 +49,5 @@ gallery-accessibility: step 0 a11y-mismatch b413ceee9bb2640a — WinUI puts its 
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
 scroll-bars: step 0 mismatch #2.frame — WinUI's text field is 32 points high at least, and the scenario's text area is lower (owner WS-5)
 color-picker-flyout: step 7 expectation — the scenario presses where controls 24 points high have the hue, and WinUI's are 32 (owner WS-5, WS-7)
+modal-dialog: step 4 expectation — the scenario has Return press the dialog's default button, by the core's own metrics; this content runs on those of Windows, where the dialog's first button has the focus and Return is its (`content_probe modal` checks that) (owner WS-5)
 color-picker-low-window: step 6 mismatch #15.frame,#22.text — XAML scrolls a field that gets the focus two points further into view than the core does (owner WS-5)

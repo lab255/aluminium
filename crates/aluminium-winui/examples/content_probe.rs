@@ -35,6 +35,7 @@ mod probe {
     mod late_cases;
     mod log_cases;
     mod menu_cases;
+    mod modal_cases;
     mod press_cases;
     mod read_cases;
     mod review_cases;
@@ -197,6 +198,7 @@ mod probe {
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
             "driver" => driver_cases::driver(),
+            "modal" => modal_cases::modal(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),
