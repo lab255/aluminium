@@ -3,6 +3,7 @@
 //! changes.
 #![allow(non_snake_case)]
 
+use aluminium_core::protocol::{AccessibilityAction, AccessibilityActions};
 use windows_core::{IInspectable, IUnknownImpl, Interface, HRESULT, HSTRING};
 use windows_reference::IReference;
 
@@ -104,6 +105,22 @@ impl Peer_Impl {
     }
 }
 
+impl Peer {
+    /// Ask for `action` if it is offered, whatever the surface shows: what was
+    /// asked for before may be on its way still. Else a surface that is
+    /// `already` so has what the client wants.
+    fn ask(&self, action: AccessibilityAction, already: bool) -> Result<()> {
+        self.if_enabled(|| match self.said().actions.offers(action) {
+            true => {
+                self.parts.get().act(action);
+                Ok(())
+            }
+            false if already => Ok(()),
+            false => Err(INVALID_OPERATION.into()),
+        })
+    }
+}
+
 impl IToggleProvider_Impl for Peer_Impl {
     fn ToggleState(&self) -> Result<ToggleState> {
         Ok(toggle_state(self.said().toggle))
@@ -133,20 +150,22 @@ impl ISelectionItemProvider_Impl for Peer_Impl {
         }
     }
 
-    /// One at a time is selected, so this is no way to add another.
     fn AddToSelection(&self) -> Result<()> {
-        match self.IsSelected()? {
-            true => Ok(()),
-            false => Err(INVALID_OPERATION.into()),
-        }
+        self.ask(AccessibilityAction::AddToSelection, self.IsSelected()?)
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {
-        Err(INVALID_OPERATION.into())
+        self.ask(
+            AccessibilityAction::RemoveFromSelection,
+            !self.IsSelected()?,
+        )
     }
 
-    /// As a click on it.
+    /// As a click on it, where the app does not say what can be done with it.
     fn Select(&self) -> Result<()> {
+        if !self.said().actions.is_empty() {
+            return self.ask(AccessibilityAction::Select, false);
+        }
         match self.parts.get().is_pressable() {
             true => IInvokeProvider_Impl::Invoke(self),
             false => Err(INVALID_OPERATION.into()),
@@ -286,18 +305,34 @@ pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) -> Result<()> {
     }
     let selected = |said: &Said| said.selected == Some(true);
     if selected(was) != selected(now) {
-        tell_selected(&peer, selected(now))?;
+        match now.actions.contains(AccessibilityActions::EXTEND) {
+            true => tell_one_of_several(&peer, selected(now))?,
+            false => tell_selected(&peer, selected(now))?,
+        }
     }
     Ok(())
 }
 
-/// It is the chosen one now, or no more.
-pub(crate) fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
+/// It is selected beside others, or no more.
+fn tell_one_of_several(peer: &AutomationPeer, on: bool) -> Result<()> {
+    tell_is_selected(peer, on)?;
+    peer.RaiseAutomationEvent(match on {
+        true => AutomationEvents::SelectionItemPatternOnElementAddedToSelection,
+        false => AutomationEvents::SelectionItemPatternOnElementRemovedFromSelection,
+    })
+}
+
+fn tell_is_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
     peer.RaisePropertyChangedEvent(
         &SelectionItemPatternIdentifiers::IsSelectedProperty()?,
         &IReference::from(!on),
         &IReference::from(on),
-    )?;
+    )
+}
+
+/// It is the chosen one now, or no more.
+pub(crate) fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
+    tell_is_selected(peer, on)?;
     match on {
         true => peer.RaiseAutomationEvent(AutomationEvents::SelectionItemPatternOnElementSelected),
         false => Ok(()),

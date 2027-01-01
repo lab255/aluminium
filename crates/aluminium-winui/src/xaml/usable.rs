@@ -770,7 +770,10 @@ impl ISelectionItemProvider_Impl for Chosen_Impl {
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {
-        Err(INVALID_OPERATION.into())
+        match self.IsSelected()? {
+            true => Err(INVALID_OPERATION.into()),
+            false => Ok(()),
+        }
     }
 
     fn Select(&self) -> Result<()> {

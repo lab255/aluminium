@@ -2,7 +2,9 @@
 //! that its role names would (`surface_accessibility_state`). A drawn control
 //! is a surface, and this is all that says how it stands.
 
-use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole as Role, Prop};
+use aluminium_core::protocol::{
+    AccessibilityActions, AccessibilityRange, AccessibilityRole as Role, Prop,
+};
 
 /// The state as the core gave it.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -20,6 +22,7 @@ pub struct States {
     text: String,
     /// None as long as nothing was said of it.
     selected: Option<bool>,
+    actions: AccessibilityActions,
 }
 
 /// What it says in a role.
@@ -30,6 +33,8 @@ pub struct Said {
     /// The value in words.
     pub text: Option<String>,
     pub selected: Option<bool>,
+    /// What an assistive client may ask of it beside that.
+    pub actions: AccessibilityActions,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,9 +70,14 @@ impl States {
             Prop::Selected(index) => self.chosen = index,
             Prop::Text(text) => self.text = text,
             Prop::AccessibilitySelected(on) => self.selected = Some(on),
+            Prop::AccessibilityActions(actions) => self.actions = actions,
             other => return Some(other),
         }
         None
+    }
+
+    pub fn actions(&self) -> AccessibilityActions {
+        self.actions
     }
 
     /// The options of a radio group, and which is chosen.
@@ -95,6 +105,7 @@ impl States {
         };
         let selected = match role {
             Role::ListItem | Role::RadioButton => Some(self.selected.unwrap_or(false)),
+            _ if selects(self.actions) => Some(self.selected.unwrap_or(false)),
             _ => self.selected,
         };
         Said {
@@ -102,6 +113,7 @@ impl States {
             range: self.limits(role).filter(|_| is_range),
             text: text.map(str::to_owned),
             selected,
+            actions: self.actions,
         }
     }
 
@@ -128,6 +140,11 @@ impl States {
             is_asked: false,
         })
     }
+}
+
+/// Whether they are of something that can be selected.
+fn selects(actions: AccessibilityActions) -> bool {
+    actions.contains(AccessibilityActions::SELECT) || actions.contains(AccessibilityActions::EXTEND)
 }
 
 impl Limits {
@@ -171,6 +188,14 @@ mod tests {
         assert_eq!(on.said(Role::ListItem).selected, Some(false));
         let day = states([Prop::AccessibilitySelected(true)]);
         assert_eq!(day.said(Role::Cell).selected, Some(true));
+
+        // So does whatever offers it.
+        let press = states([Prop::AccessibilityActions(AccessibilityActions::PRESS)]);
+        assert_eq!(press.said(Role::Group).selected, None);
+        for selects in [AccessibilityActions::SELECT, AccessibilityActions::EXTEND] {
+            let row = states([Prop::AccessibilityActions(selects)]);
+            assert_eq!(row.said(Role::Group).selected, Some(false));
+        }
 
         let items = Prop::Items(vec!["a".into(), "b".into()]);
         let drop = states([items.clone(), Prop::Selected(1)]);

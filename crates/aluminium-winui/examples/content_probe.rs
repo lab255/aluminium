@@ -23,6 +23,7 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod assist_cases;
     mod calendar_cases;
     mod chrome_cases;
     mod composed_cases;
@@ -214,6 +215,7 @@ mod probe {
             "surface-tree" => surface_cases::tree(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "rows-asked" => assist_cases::asked(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

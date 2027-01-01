@@ -431,8 +431,11 @@ modal`, `content/modals.rs`):
   peer of ours does not say so: a label, an image, a group of radio buttons.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
-- `AccessibilityActions` is not there yet (`accessibility_actions` is off, so the
-  core sends none): a row of a drawn list is not pressed or selected from there.
+- **What the app offers of a surface** (`AccessibilityActions`, `content_probe
+  rows-asked`): a press by `Invoke`, and `SelectionItem` with what it selects, adds
+  and takes away. What is not offered is refused, as on Win32; nothing but the
+  event comes of the rest, and what is late or not offered any more by its turn is
+  dropped. A row that is given the focus hands it to its list.
 - `Material` has no effect: the background is all there is.
 
 ## 5. `TextInput` and `Scroll`

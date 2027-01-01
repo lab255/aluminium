@@ -32,8 +32,6 @@ cells-focus-escape: step 0 missing-hook cells — no cell grid yet (owner WS-5)
 cells-keys: step 0 refused — no cell grid yet: the composed one cannot have the focus (owner WS-5)
 cells-compose: step 0 refused — as cells-keys (owner WS-5)
 cells-resize: step 1 expectation — no cell grid yet: the composed one tells of no size (owner WS-5)
-assistive-rows: step 1 missing-hook perform_accessibility — the content does not declare `accessibility_actions` yet (owner WS-5)
-table-assistive-press: step 1 missing-hook perform_accessibility — as assistive-rows (owner WS-5)
 
 # Where WinUI's controls differ.
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)

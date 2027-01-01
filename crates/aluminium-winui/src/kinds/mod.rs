@@ -78,8 +78,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress, Truncation, WidgetId,
-        WidgetKind,
+        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress,
+        Truncation, WidgetId, WidgetKind,
     };
     use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
@@ -125,6 +125,8 @@ mod windows_only {
         fn parts(&self) -> Vec<(UIElement, f32)>;
         /// The option it draws of the group it is in.
         fn option(&self) -> Option<Part>;
+        /// The list around it that can have the focus.
+        fn list(&self) -> Option<UIElement>;
     }
 
     struct Alone;
@@ -135,6 +137,10 @@ mod windows_only {
         }
 
         fn option(&self) -> Option<Part> {
+            None
+        }
+
+        fn list(&self) -> Option<UIElement> {
             None
         }
     }
@@ -397,6 +403,10 @@ mod windows_only {
         /// once the last one had its turn the field shows what the core knows.
         fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
             (!late).then_some(edit)
+        }
+        /// Whether assistive technology may ask it for `action` now.
+        fn offers(&self, _action: AccessibilityAction) -> bool {
+            false
         }
         /// The turn of a step up or down that it asked for with
         /// `AccessibilityAdjusted`: what the core is told, from the value that

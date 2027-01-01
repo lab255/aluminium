@@ -100,6 +100,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     // WinUI's own controls, though they have one size.
     c.native_controls_preferred = true;
     c.accessibility_range = true;
+    c.accessibility_actions = true;
     c.pointer_events = true;
     c.cursors = true;
     c.surface_corner_radii = true;
@@ -548,6 +549,13 @@ impl Content for WinUiContent {
                 self.shell.stepped(&step);
                 return Some(step);
             }
+        }
+        // What it offered as it was asked may not be there any more.
+        if let Event::AccessibilityAction { id, action } = event {
+            let widget = self.widget(id)?;
+            let goes =
+                !late(id) && widgets::is_usable(self, &widget) && widget.control.offers(action);
+            return goes.then_some(event);
         }
         let event = pointer::telling(self, late, event)?;
         match &event {

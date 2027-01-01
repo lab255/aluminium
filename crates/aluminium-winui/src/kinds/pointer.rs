@@ -23,7 +23,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
+    AccessibilityAction, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase,
+    WidgetId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -208,6 +209,12 @@ impl Pointer {
     pub fn adjust(&self, value: f64) {
         let id = self.id;
         (self.tell)(Event::AccessibilityAdjusted { id, value });
+    }
+
+    /// Assistive technology asks for `action`.
+    pub fn act(&self, action: AccessibilityAction) {
+        let id = self.id;
+        (self.tell)(Event::AccessibilityAction { id, action });
     }
 
     /// As a press at `at`, and its end. `false`: not while the user holds
