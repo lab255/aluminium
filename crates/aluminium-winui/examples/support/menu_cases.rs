@@ -80,13 +80,13 @@ pub(super) fn shown(parent: Option<HWND>, class: PCWSTR) -> Option<HWND> {
     }
 }
 
-fn is_open() -> bool {
+pub(super) fn is_open() -> bool {
     shown(None, w!("AluminiumMenu")).is_some()
 }
 
 /// A place in the strip of `class`: `x` from its left, or from its right if
 /// that is less than nothing.
-fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
+pub(super) fn in_strip(d: &Driver, class: PCWSTR, x: i32) -> POINT {
     let strip = shown(Some(d.hwnd), class).expect("the strip");
     let mut r = RECT::default();
     // SAFETY: a plain query.

@@ -312,8 +312,10 @@ impl NumberInput {
                     args.SetHandled(delta != 0)?;
                     Ok(delta)
                 };
-                // As the control does: only with the focus in it.
-                let Some(me) = me.upgrade().filter(|me| me.has_focus()) else {
+                // As the control does: only with the focus in it. And never under a
+                // menu.
+                let counts = |me: &Rc<Self>| me.has_focus() && me.tell.is_pointer_free();
+                let Some(me) = me.upgrade().filter(counts) else {
                     return;
                 };
                 if let Ok(delta @ (..=-1 | 1..)) = turned() {

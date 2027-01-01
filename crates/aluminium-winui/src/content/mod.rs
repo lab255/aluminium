@@ -8,6 +8,7 @@
 //!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
 //! * `tables`: what the tables show, and the rows they ask for.
+//! * `wheel`: the wheel while a menu is open.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
@@ -36,6 +37,7 @@ mod pointer;
 mod ring;
 mod tables;
 mod web;
+mod wheel;
 mod widgets;
 pub(crate) mod windows;
 

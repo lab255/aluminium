@@ -49,6 +49,7 @@ mod probe {
     mod table_cases;
     mod text_cases;
     mod web_cases;
+    mod wheel_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -237,6 +238,7 @@ mod probe {
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),
+            "menu-wheel" => wheel_cases::wheel(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

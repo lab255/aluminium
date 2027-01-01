@@ -317,7 +317,7 @@ mod windows_only {
             self
         }
 
-        pub(super) fn is_pointer_free(&self) -> bool {
+        pub(crate) fn is_pointer_free(&self) -> bool {
             (self.pointer_free)()
         }
 
