@@ -19,12 +19,12 @@ use aluminium_windows::line::{clamp_range, format_number, step_number, Edit};
 use windows_core::{implement_decl, EventRevoker, Interface, HSTRING};
 use windows_reference::IReference;
 
-use super::text_input::{edit, is_enter, without_draft};
+use super::text_input::{edit, is_enter, strip, without_draft};
 use super::{bounds, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::local::{later, OneThread};
-use crate::xaml::usable::{number_box, stand_in_buttons, stand_in_parts};
+use crate::xaml::usable::{leave_out_clear_button, number_box, stand_in_buttons, stand_in_parts};
 use crate::xaml::Result;
 
 pub struct NumberInput {
@@ -39,6 +39,8 @@ pub struct NumberInput {
     step: Cell<f64>,
     /// The values in the queue.
     queued: Cell<u32>,
+    /// The box is the core's.
+    in_chrome: Cell<bool>,
     /// We write now: what XAML says of it is nothing the user did.
     writing: Cell<bool>,
     /// The part with the text, and what it tells. It comes with the template.
@@ -91,6 +93,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         before: RefCell::default(),
         held: Cell::new(false),
         queued: Cell::new(0),
+        in_chrome: Cell::new(false),
         has_menu: Cell::new(false),
         own_menu: RefCell::default(),
     });
@@ -113,6 +116,11 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
 impl Control for NumberInput {
     fn element(&self) -> Result<UIElement> {
         self.control.cast()
+    }
+
+    fn in_chrome(&self) -> Result<()> {
+        self.in_chrome.set(true);
+        strip(&self.control.cast()?)
     }
 
     fn focus_part(&self) -> Result<UIElement> {
@@ -335,6 +343,9 @@ impl NumberInput {
                 }
             },
         )?;
+        if self.in_chrome.get() {
+            leave_out_clear_button(&self.control.cast()?)?;
+        }
         stand_in_buttons(&self.control.cast()?, self.tell.usable())?;
         let text = field.cast::<ITextBox>()?;
         let me = Rc::downgrade(self);

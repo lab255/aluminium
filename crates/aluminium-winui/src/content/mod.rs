@@ -102,6 +102,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     c.shapes = true;
     c.shape_gradients = true;
     c.context_menus = true;
+    c.log_view = true;
     // One that changes shows what it would have been made with. `Classic`
     // is `Auto`, there as in a scroll view.
     c.text_area_scroll_bars_after_creation = true;
@@ -148,6 +149,8 @@ struct Batch {
     touched: HashSet<u32>,
     /// What it asks for that this backend has not got.
     missing: Vec<String>,
+    /// The widgets that show their changes at its end.
+    unsettled: Vec<WidgetId>,
     /// The widgets to be scrolled into view.
     show: Vec<WidgetId>,
     /// The widget that had the focus as it began, and its window.
@@ -447,6 +450,7 @@ impl Content for WinUiContent {
         let Batch {
             touched,
             mut missing,
+            unsettled,
             show,
             focused,
         } = self.batch.take();
@@ -462,6 +466,9 @@ impl Content for WinUiContent {
             if !widgets::can_hold_focus(self, id) {
                 self.park_focus(window);
             }
+        }
+        for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {
+            widget.control.settle().map_err(error)?;
         }
         for id in show {
             let moved = Vec::new();

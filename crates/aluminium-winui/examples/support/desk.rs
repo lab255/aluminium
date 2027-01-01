@@ -159,6 +159,13 @@ pub fn release() {
     send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
 
+/// A click with the right button at `at`.
+pub fn right_click(at: POINT) {
+    move_to(at);
+    right(true);
+    right(false);
+}
+
 /// The right button, down or up, where the pointer is.
 pub fn right(down: bool) {
     let flags = match down {
@@ -399,6 +406,16 @@ pub fn read_screen(at: POINT, w: i32, h: i32) -> windows::core::Result<Vec<u8>> 
         let _ = DeleteDC(memory);
         ReleaseDC(None, screen);
         Ok(pixels)
+    }
+}
+
+/// Tell every window that a setting has changed.
+pub fn settings_changed() {
+    // SAFETY: a message with no pointer of ours in it.
+    unsafe {
+        let (w, l) = (WPARAM(0), LPARAM(0));
+        let (how, time) = (SMTO_ABORTIFHUNG, 1000);
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, w, l, how, time, None);
     }
 }
 

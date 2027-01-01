@@ -23,15 +23,21 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod chrome_cases;
+    mod composed_cases;
     mod ends_cases;
     mod field_cases;
+    mod font_cases;
     mod kept_cases;
     mod kinds_cases;
     mod late_cases;
+    mod log_cases;
     mod menu_cases;
     mod press_cases;
+    mod read_cases;
     mod review_cases;
     mod scroll_cases;
+    mod select_cases;
     mod state_cases;
     mod surface_cases;
     mod text_cases;
@@ -42,8 +48,10 @@ mod probe {
     use std::time::{Duration, Instant};
 
     use aluminium::prelude::*;
-    use aluminium::protocol::{AlertButton, AlertOptions, ButtonRole};
+    use aluminium::protocol::{AlertButton, AlertOptions, ButtonRole, Figures, Prop, WindowId};
     use aluminium_core::backend::Backend;
+    use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
+    use aluminium_core::{AluError, UiCore};
     use aluminium_winui::xaml::host::Runtime;
     use aluminium_winui::WinUiBackend;
     use windows::core::{Interface, BOOL};
@@ -118,6 +126,11 @@ mod probe {
             "number" => field_cases::number(),
             "number-drafts" => field_cases::number_drafts(),
             "number-steps" => field_cases::steps(),
+            "composed" => composed_cases::composed(),
+            "chrome" => chrome_cases::chrome(),
+            "backdrop" => chrome_cases::backdrop(),
+            "image-role" => chrome_cases::image_role(),
+            "fonts" => font_cases::fonts(),
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
             "fields-windows" => field_cases::windows(),
@@ -129,6 +142,16 @@ mod probe {
             "area-kept" => area_cases::kept(),
             "area-scroll" => area_cases::scroll(),
             "area-looks" => area_cases::looks(),
+            "log" => log_cases::log(),
+            "log-wrap" => log_cases::wrap(),
+            "log-sideways" => log_cases::sideways(),
+            "log-wide" => log_cases::wide(),
+            "log-select" => select_cases::select(),
+            "log-select-keys" => select_cases::keys(),
+            "log-dialog" => select_cases::dialog(),
+            "log-read" => read_cases::read(),
+            "log-read-wide" => read_cases::wide(),
+            "log-million" => log_cases::million(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -578,20 +601,38 @@ mod probe {
         check("WinUI ends", ended.is_ok(), ended);
     }
 
+    /// An app that sends its tree itself can ask for what no `Text` has, whatever
+    /// this backend can do by then.
+    struct Nonsense(WinUiBackend);
+
+    impl Backend for Nonsense {
+        fn run(self, core: UiCore) -> Result<(), AluError> {
+            let id = NodeId(1);
+            let asked = core.apply_ops(&[
+                Op::CreateNode {
+                    id,
+                    kind: NodeKind::Label,
+                },
+                Op::SetProp {
+                    id,
+                    prop: Prop::Placeholder("none".into()),
+                },
+                Op::OpenWindow {
+                    window: WindowId(1),
+                    options: WindowOptions::new("Refused"),
+                    root: id,
+                },
+            ]);
+            check("it can be asked for", asked.is_ok(), asked);
+            self.0.run(core)
+        }
+    }
+
     fn refused() {
-        // A log has figures of one width, which a label has not got yet.
-        let ui = || {
-            Column::new()
-                .child(plain("one"))
-                .child(LogView::new(&LogHandle::new()))
-                .into()
-        };
-        let window = Window::new("Refused", ui);
         let done = App::new()
-            .window(window)
-            .run_with(WinUiBackend::new().in_shell())
+            .run_with(Nonsense(WinUiBackend::new().in_shell()))
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("FontFamily"));
+        let named = matches!(&done, Err(error) if error.contains("Placeholder"));
         check("what is not there is named", named, done);
     }
 

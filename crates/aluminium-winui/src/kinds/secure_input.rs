@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 use windows_core::{EventRevoker, Interface};
 
-use super::text_input::{dress, is_enter};
+use super::text_input::{dress, is_enter, strip};
 use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
@@ -44,6 +44,8 @@ pub struct SecureInput {
     /// What to call it then.
     label: RefCell<String>,
     placeholder: RefCell<String>,
+    /// The box is the core's.
+    in_chrome: Cell<bool>,
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
@@ -64,6 +66,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
         refuses: Cell::new(false),
         label: RefCell::default(),
         placeholder: RefCell::default(),
+        in_chrome: Cell::new(false),
     });
     let secret: Weak<SecureInput> = Rc::downgrade(&kind);
     match keep_out::keep(secret) {
@@ -79,6 +82,11 @@ impl Control for SecureInput {
         self.field.cast()
     }
 
+    fn in_chrome(&self) -> Result<()> {
+        self.in_chrome.set(true);
+        strip(&self.field.cast()?)
+    }
+
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
         match prop {
             Prop::Text(text) => self.write(&text)?,
@@ -88,6 +96,8 @@ impl Control for SecureInput {
             }
             Prop::AccessibilityLabel(text) => _ = self.label.replace(text),
             Prop::FontSize(size) => self.field.cast::<IControl>()?.SetFontSize(size.into())?,
+            // In the core's box it has none of its own, whatever comes later.
+            Prop::Borderless(_) if self.in_chrome.get() => {}
             Prop::Borderless(plain) => dress(&self.field.cast()?, plain)?,
             // WinUI has one size, and the docs say so.
             Prop::ControlSize(_) => {}
