@@ -1,0 +1,409 @@
+//! The commands of the Edit menu, chosen with the mouse: in a text field, in a
+//! web page with the focus, in a field of it and of a frame in it, and in a
+//! cell grid.
+
+use crate::harness::Case;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::MenuRole;
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement, WebView};
+use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_gtk::GtkTestDriver;
+use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+const MAIN: WindowId = WindowId(1);
+const SETTLE: Duration = Duration::from_millis(300);
+const WAIT: Duration = Duration::from_secs(20);
+
+pub const CASES: &[Case] = &[
+    (
+        "the_edit_menu_works_in_a_field",
+        the_edit_menu_works_in_a_field,
+    ),
+    (
+        "the_edit_menu_works_in_a_page",
+        the_edit_menu_works_in_a_page,
+    ),
+    (
+        "the_edit_menu_works_in_a_grid",
+        the_edit_menu_works_in_a_grid,
+    ),
+];
+
+fn edit_menu() -> MenuBar {
+    let roles = [
+        MenuRole::Undo,
+        MenuRole::Cut,
+        MenuRole::Copy,
+        MenuRole::Paste,
+        MenuRole::Delete,
+        MenuRole::SelectAll,
+    ];
+    let edit = Menu::new("Edit");
+    MenuBar::new().menu(roles.into_iter().map(MenuItem::role).fold(edit, Menu::item))
+}
+
+/// F5 shows a dialog in which nothing takes the focus.
+fn opens_a_dialog(shown: &Rc<RefCell<Option<OverlayHandle>>>) -> Button {
+    let shown = shown.clone();
+    let show = move || {
+        let notice = || Text::new("Notice").into();
+        let notice = show_modal_overlay(OverlayPlacement::Center, notice);
+        shown.replace(Some(notice));
+    };
+    let open = Button::new("Open").shortcut(Shortcut::new(Key::F(5), Modifiers::NONE));
+    open.on_click(show)
+}
+
+fn boot(app: App) -> GtkTestDriver {
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+    // A page's clipboard is the display's: a private one.
+    driver.use_real_services();
+    driver.pump(SETTLE);
+    driver
+}
+
+fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
+    let all = driver.widgets().into_iter().filter(|(_, k)| *k == kind);
+    let all: Vec<_> = all.map(|(id, _)| id).collect();
+    assert_eq!(all.len(), 1, "one {kind:?}");
+    all[0]
+}
+
+fn choose(driver: &mut GtkTestDriver, item: &str) {
+    driver.choose_menu_item(MAIN, &["Edit", item]).unwrap();
+    driver.pump(SETTLE);
+}
+
+fn clipboard() -> gtk4::gdk::Clipboard {
+    gtk4::gdk::Display::default().unwrap().clipboard()
+}
+
+fn copied(driver: &mut GtkTestDriver) -> String {
+    let text: Rc<RefCell<Option<String>>> = Rc::default();
+    let read = text.clone();
+    clipboard().read_text_async(gtk4::gio::Cancellable::NONE, move |got| {
+        let got = got.ok().flatten().unwrap_or_default();
+        read.replace(Some(got.to_string()));
+    });
+    let end = Instant::now() + Duration::from_secs(5);
+    while text.borrow().is_none() && Instant::now() < end {
+        driver.pump(Duration::from_millis(20));
+    }
+    text.take().expect("the clipboard")
+}
+
+/// What was not as it should be: all of it is told at the end.
+#[derive(Default)]
+struct Wrong(Vec<String>);
+
+impl Wrong {
+    fn is(&mut self, what: &str, saw: String, want: &str) {
+        if saw != want {
+            self.0.push(format!("{what}: {saw:?} and not {want:?}"));
+        }
+    }
+
+    fn end(self) {
+        assert!(self.0.is_empty(), "{}", self.0.join("\n"));
+    }
+}
+
+fn the_edit_menu_works_in_a_field() {
+    let window = || {
+        let text = signal(String::from("one two"));
+        TextInput::new().bind(text).into()
+    };
+    let mut driver = boot(
+        App::new()
+            .window(Window::new("Edit", window))
+            .menu_bar(edit_menu),
+    );
+    let d = &mut driver;
+    let field = only(d, WidgetKind::TextInput);
+    let mut wrong = Wrong::default();
+    let text = |d: &GtkTestDriver| d.snapshot(field).unwrap().text.unwrap_or_default();
+    d.perform(field, NativeAction::Focus);
+    d.pump(SETTLE);
+    clipboard().set_text("before");
+    choose(d, "Select All");
+    choose(d, "Copy");
+    wrong.is("Copy", copied(d), "one two");
+    choose(d, "Delete");
+    wrong.is("Delete", text(d), "");
+    choose(d, "Paste");
+    choose(d, "Paste");
+    wrong.is("Paste", text(d), "one twoone two");
+    choose(d, "Select All");
+    choose(d, "Cut");
+    wrong.is("Cut", text(d), "");
+    wrong.is("Cut copies", copied(d), "one twoone two");
+    choose(d, "Undo");
+    wrong.is("Undo", text(d), "one twoone two");
+    wrong.end();
+}
+
+/// A page with a field and a frame that has one too. Both tell what they hear.
+const PAGE: &str = r#"<!doctype html><body style="margin:0">
+<input id="field" style="position:absolute;left:0;top:0;width:200px;height:30px">
+<iframe id="frame" style="position:absolute;left:0;top:40px;width:200px;height:50px;border:0"
+ srcdoc='<body style="margin:0"><input id="field" style="width:190px;height:30px">'></iframe>
+<p id="words" style="position:absolute;left:0;top:100px">words</p>
+<script>
+window.log = []; window.refuses = '';
+const KINDS = ['keydown', 'keypress', 'keyup', 'copy', 'cut', 'paste', 'beforeinput'];
+window.hear = (from, name) => KINDS.forEach(t => from.addEventListener(t, e => {
+  const more = t.startsWith('key') ? e.key + e.code : t == 'beforeinput' ? e.inputType : '';
+  log.push(name + t + (more && '[' + more + ']'));
+  if (refuses == t) e.preventDefault();
+}, true));
+hear(window, '');
+frame.onload = () => { hear(frame.contentWindow, 'frame '); window.ready = true; };
+window.at = where => where == 'frame' ? frame.contentDocument.getElementById('field')
+  : document.getElementById('field');
+window.now = where => {
+  const f = at(where);
+  return f.value + '|' + f.selectionStart + '-' + f.selectionEnd + '|' + log.join(' ');
+};
+</script>"#;
+
+fn the_edit_menu_works_in_a_page() {
+    let dir = std::env::temp_dir().join(format!("aluminium-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("page.html"), PAGE).unwrap();
+    let start = format!("file://{}/page.html", dir.display());
+    let address: Rc<RefCell<Option<Signal<String>>>> = Rc::default();
+    let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let (given, opened) = (address.clone(), shown.clone());
+    let window = move || {
+        let url = signal(start.clone());
+        given.replace(Some(url));
+        let ours = signal(String::from("ours"));
+        Column::new()
+            .child(WebView::new(url).height(200.0))
+            .child(TextInput::new().bind(ours))
+            .child(opens_a_dialog(&opened))
+            .into()
+    };
+    let window = Window::new("Edit", window).size(480.0, 360.0);
+    let mut driver = boot(App::new().window(window).menu_bar(edit_menu));
+    let d = &mut driver;
+    let has_pages = d.capabilities().web_view;
+    assert_eq!(has_pages, cfg!(feature = "webkit"));
+    if !has_pages {
+        return;
+    }
+    let page = only(d, WidgetKind::WebView);
+    let ours = only(d, WidgetKind::TextInput);
+    let js = |d: &mut GtkTestDriver, script: &str| d.evaluate_js(page, script, WAIT).unwrap();
+    let end = Instant::now() + WAIT;
+    while js(d, "String(window.ready)") != "true" && Instant::now() < end {
+        d.pump(Duration::from_millis(50));
+    }
+    let click = |d: &mut GtkTestDriver, x: f32, y: f32| {
+        let frame = d.frame(page).unwrap();
+        let (x, y) = (frame.x + x, frame.y + y);
+        let press = PointerPress::new(PointerButton::Primary);
+        d.pointer_down(MAIN, x, y, press).unwrap();
+        d.pointer_up(MAIN, x, y, press).unwrap();
+        d.pump(SETTLE);
+    };
+    let mut wrong = Wrong::default();
+    for (place, y, name) in [("page", 15.0, ""), ("frame", 55.0, "frame ")] {
+        let case = |d: &mut GtkTestDriver,
+                    wrong: &mut Wrong,
+                    from: (u32, u32),
+                    item: &str,
+                    want: &str| {
+            click(d, 20.0, y);
+            let (a, b) = from;
+            js(d, &format!("(f => {{ f.value = 'one two'; f.focus(); f.setSelectionRange({a}, {b}); log.length = 0; return ''; }})(at('{place}'))"));
+            choose(d, item);
+            let saw = js(d, &format!("now('{place}')"));
+            wrong.is(&format!("{place}, {item}"), saw, &want.replace('@', name));
+        };
+        clipboard().set_text("before");
+        case(d, &mut wrong, (0, 3), "Copy", "one two|0-3|@copy");
+        wrong.is(&format!("{place}, copied"), copied(d), "one");
+        case(
+            d,
+            &mut wrong,
+            (3, 3),
+            "Paste",
+            "oneone two|6-6|@paste @beforeinput[insertFromPaste]",
+        );
+        case(
+            d,
+            &mut wrong,
+            (0, 4),
+            "Cut",
+            "two|0-0|@cut @beforeinput[deleteByCut]",
+        );
+        case(
+            d,
+            &mut wrong,
+            (0, 3),
+            "Delete",
+            " two|0-0|@beforeinput[deleteContent]",
+        );
+        case(d, &mut wrong, (3, 3), "Select All", "one two|0-7|");
+        // What was typed goes again.
+        click(d, 20.0, y);
+        js(
+            d,
+            &format!("at('{place}').value = ''; at('{place}').focus(); ''"),
+        );
+        d.type_text(MAIN, "typed");
+        d.pump(SETTLE);
+        js(d, "log.length = 0; ''");
+        choose(d, "Undo");
+        let saw = js(d, &format!("now('{place}')"));
+        wrong.is(
+            &format!("{place}, Undo"),
+            saw,
+            &format!("|0-0|{name}beforeinput[historyUndo]"),
+        );
+        // The page may refuse.
+        js(d, "refuses = 'paste'; ''");
+        case(d, &mut wrong, (0, 3), "Paste", "one two|0-3|@paste");
+        js(d, "refuses = ''; ''");
+    }
+    // No field of it has the focus.
+    click(d, 20.0, 110.0);
+    js(d, "log.length = 0; getSelection().removeAllRanges(); ''");
+    choose(d, "Select All");
+    wrong.is("words", js(d, "getSelection().toString().trim()"), "words");
+    choose(d, "Copy");
+    wrong.is("words, Copy", js(d, "log.join(' ')"), "copy");
+    wrong.is("words copied", copied(d).trim().into(), "words");
+
+    // A field of ours has the focus, or a dialog is over the page.
+    let ready =
+        "f = at(''); f.value = 'one two'; f.focus(); f.setSelectionRange(0, 3); log.length = 0; ''";
+    let all = ["Select All", "Copy", "Cut", "Paste", "Delete", "Undo"];
+    click(d, 20.0, 15.0);
+    js(d, ready);
+    d.perform(ours, NativeAction::Focus);
+    for item in all {
+        choose(d, item);
+    }
+    wrong.is("ours", js(d, "now('')"), "one two|0-3|");
+    wrong.is("ours copied", copied(d), "ours");
+    click(d, 20.0, 15.0);
+    js(d, ready);
+    d.key_press(MAIN, Key::F(5), Modifiers::NONE);
+    d.pump(SETTLE);
+    assert!(shown.borrow().is_some(), "no dialog");
+    js(d, "log.length = 0; ''");
+    for item in all {
+        // The primary menu, with libadwaita, does not even open.
+        let _ = d.choose_menu_item(MAIN, &["Edit", item]);
+        d.pump(SETTLE);
+    }
+    wrong.is("behind", js(d, "now('')"), "one two|0-3|");
+    wrong.is("behind copied", copied(d), "ours");
+    shown.take().unwrap().close();
+    d.flush();
+    d.pump(SETTLE);
+
+    // Nor does the page hear them that is to go, while the next one loads.
+    click(d, 20.0, 15.0);
+    js(d, ready);
+    let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = address.borrow().unwrap();
+    url.set(format!("http://{}/", site.local_addr().unwrap()));
+    d.flush();
+    d.pump(SETTLE);
+    for item in ["Copy", "Cut"] {
+        choose(d, item);
+    }
+    wrong.is("loading", js(d, "now('')"), "one two|0-3|");
+    wrong.is("loading copied", copied(d), "ours");
+    // Nor what WebKit shows where none came.
+    drop(site);
+    let end = Instant::now() + WAIT;
+    while (d.web_view_failures_reported(page) == 0 || d.web_view_loading(page) == Some(true))
+        && Instant::now() < end
+    {
+        d.pump(Duration::from_millis(50));
+    }
+    d.pump(SETTLE);
+    click(d, 20.0, 15.0);
+    for item in ["Select All", "Copy"] {
+        choose(d, item);
+    }
+    wrong.is("no page", copied(d), "ours");
+    let _ = std::fs::remove_dir_all(dir);
+    wrong.end();
+}
+
+fn the_edit_menu_works_in_a_grid() {
+    let mut wrong = Wrong::default();
+    for takes_text in [true, false] {
+        let heard: Rc<RefCell<Vec<String>>> = Rc::default();
+        let program = heard.clone();
+        let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+        let opened = shown.clone();
+        let window = move || {
+            let handle = CellGridHandle::new();
+            handle.update(|f| {
+                f.put(0, 0, "$ ", CellStyle::new());
+            });
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 3,
+            };
+            let grid = CellGrid::new(&handle).label("console").size(size);
+            let program = program.clone();
+            let grid = match takes_text {
+                true => grid.on_input(move |input| {
+                    if !matches!(input, CellInput::Focus(_)) {
+                        program.borrow_mut().push(format!("{input:?}"));
+                    }
+                }),
+                false => grid,
+            };
+            let open = opens_a_dialog(&opened);
+            Column::new().padding(8.0).child(grid).child(open).into()
+        };
+        let window = Window::new("Edit", window).size(300.0, 200.0);
+        let mut driver = boot(App::new().window(window).menu_bar(edit_menu));
+        let d = &mut driver;
+        let id = only(d, WidgetKind::CellGrid);
+        d.perform(id, NativeAction::Focus);
+        d.pump(SETTLE);
+        clipboard().set_text("before");
+        let what = |item: &str| format!("takes text {takes_text}, {item}");
+        for item in ["Undo", "Cut", "Delete"] {
+            choose(d, item);
+        }
+        let none = d.cells(id).unwrap().selection.is_empty();
+        wrong.is(&what("the rest"), none.to_string(), "true");
+        choose(d, "Select All");
+        let all = !d.cells(id).unwrap().selection.is_empty();
+        wrong.is(&what("Select All"), all.to_string(), "true");
+        choose(d, "Copy");
+        wrong.is(&what("Copy"), copied(d), "$");
+        wrong.is(&what("so far"), heard.borrow().join(" "), "");
+        choose(d, "Paste");
+        let want = if takes_text { "Paste(\"$\")" } else { "" };
+        wrong.is(&what("Paste"), heard.borrow().join(" "), want);
+        if takes_text {
+            // F5 is the program's.
+            continue;
+        }
+        d.perform(id, NativeAction::Focus);
+        d.key_press(MAIN, Key::F(5), Modifiers::NONE);
+        d.pump(SETTLE);
+        assert!(shown.borrow().is_some(), "no dialog");
+        clipboard().set_text("before");
+        // The primary menu, with libadwaita, does not even open.
+        let _ = d.choose_menu_item(MAIN, &["Edit", "Copy"]);
+        d.pump(SETTLE);
+        wrong.is("behind a dialog", copied(d), "before");
+    }
+    wrong.end();
+}
