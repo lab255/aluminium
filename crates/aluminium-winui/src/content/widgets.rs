@@ -139,6 +139,22 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             }
             Ok(())
         }
+        Mutation::UpdateCells { id, patch } => {
+            if let Some(widget) = changed(content, id) {
+                if let Some(grid) = widget.control.as_cells() {
+                    grid.receive(&patch);
+                }
+                unsettle(content, &widget);
+            }
+            Ok(())
+        }
+        Mutation::PasteCells { id } => {
+            let widget = content.widget(id);
+            if let Some(grid) = widget.as_ref().and_then(|w| w.control.as_cells()) {
+                grid.paste();
+            }
+            Ok(())
+        }
         // With the frames that the whole batch gives.
         Mutation::ScrollToVisible { id } => {
             content.batch.borrow_mut().show.push(id);
@@ -173,7 +189,8 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
 /// It shows what the batch has for it when that is all there.
 fn unsettle(content: &WinUiContent, widget: &Widget) {
     let waiting = &mut content.batch.borrow_mut().unsettled;
-    if widget.kind == WidgetKind::LogView && !waiting.contains(&widget.id) {
+    let waits = matches!(widget.kind, WidgetKind::LogView | WidgetKind::CellGrid);
+    if waits && !waiting.contains(&widget.id) {
         waiting.push(widget.id);
     }
 }
@@ -334,6 +351,9 @@ fn create(
     content.widgets.borrow_mut().insert(id.0, widget.clone());
     if takes_text(kind) {
         content.texts.borrow_mut().push(id);
+    }
+    if let Some(grid) = widget.control.as_cells() {
+        super::cells::created(content, window, id, grid);
     }
     touch(content, window);
     unsettle(content, &widget);
@@ -605,6 +625,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
     content.modals.borrow_mut().retain(|modal| *modal != id);
+    content.grids.borrow_mut().retain(|grid| *grid != id);
     content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();

@@ -10,6 +10,7 @@
 //! content is never one of XAML's, in which there would be no single pixels any more.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use windows_core::Interface;
 
@@ -28,6 +29,9 @@ const CLEAR: Color = Color {
 /// The places of the `ScrollViewer` are no more exact than this, in points.
 const NEAR: f64 = 1.0;
 
+/// What one turn of the wheel began is done after this.
+const REST: Duration = Duration::from_millis(500);
+
 pub(super) struct Roller {
     pub view: ScrollViewer,
     /// What is scrolled.
@@ -42,6 +46,8 @@ pub(super) struct Roller {
     end: Cell<f64>,
     /// The user is scrolling.
     is_moving: Cell<bool>,
+    /// Since when the way it goes counts for nothing.
+    over: Cell<Option<Instant>>,
     /// It is being put somewhere now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
 }
@@ -80,6 +86,7 @@ impl Roller {
             sent: Cell::default(),
             end: Cell::default(),
             is_moving: Cell::default(),
+            over: Cell::default(),
             is_busy: Cell::default(),
         })
     }
@@ -103,12 +110,39 @@ impl Roller {
         self.is_moving.set(false);
     }
 
+    /// What the wheel began is over for the view, which something else scrolls now. The
+    /// `ScrollViewer` goes its way to the end and is put to the view's place then. Ask
+    /// [`hear`](Self::hear) first.
+    pub fn stop(&self) {
+        if self.is_moving.get() {
+            self.over.set(Some(Instant::now()));
+        }
+    }
+
+    /// The user turns the wheel: that counts.
+    pub fn wheel(&self) {
+        self.over.set(None);
+    }
+
+    /// Whether it still goes the way that is over.
+    fn is_over(&self) -> bool {
+        let over = (self.over.get()).is_some_and(|since| since.elapsed() < REST);
+        if !over || !self.is_moving.get() {
+            self.over.set(None);
+        }
+        over
+    }
+
     /// What the user has scrolled since the last look.
     pub fn hear(&self) -> Result<Option<Rolled>> {
         let scroll = self.view.cast::<IScrollViewer>()?;
         let (now, was) = (scroll.VerticalOffset()?, self.at.get());
         if self.sent.get().is_some_and(|to| (to - now).abs() <= NEAR) {
             self.sent.set(None);
+            self.at.set(now);
+            return Ok(None);
+        }
+        if self.is_over() {
             self.at.set(now);
             return Ok(None);
         }

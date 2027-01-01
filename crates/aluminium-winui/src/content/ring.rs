@@ -123,6 +123,10 @@ fn surface(content: &WinUiContent, widget: &Widget) -> Option<WidgetId> {
     if widget.kind == WidgetKind::LogView {
         return Some(widget.id);
     }
+    // The cursor of a grid says it.
+    if widget.kind == WidgetKind::CellGrid {
+        return None;
+    }
     widget.control.keys().filter(|keys| keys.takes)?;
     if widget.a11y_role.get() != Some(AccessibilityRole::List) {
         return Some(widget.id);
@@ -237,7 +241,7 @@ fn system(index: SYS_COLOR_INDEX) -> Rgba {
 
 /// The colour that the ring of `id` is on: what the surfaces it is in paint,
 /// and itself, over the window's.
-fn behind(content: &WinUiContent, id: WidgetId, view: &View) -> Rgba {
+pub(super) fn behind(content: &WinUiContent, id: WidgetId, view: &View) -> Rgba {
     let mut fills = Vec::new();
     let mut at = content.widget(id);
     while let Some(widget) = at {
