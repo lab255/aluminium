@@ -1,7 +1,7 @@
 // The text area, images, shapes, boxes, scroll views and spacers, which are builders in the `@able.online/aluminium` package.
 // What each prop sends is in parity.test.mjs, their first values in values.test.mjs,
 // typing in inputs.test.mjs, lost ops in repair.test.mjs.
-import { assert, labelled, open, queued, sound, test, texts, type, until, widgets } from './kit.mjs';
+import { assert, labelled, open, queued, sound, test, texts, TWICE, type, until, widgets } from './kit.mjs';
 
 const idOf = (batches, wire) => batches.flat().find((op) => op.SetProp?.prop.AccessibilityLabel === wire).SetProp.id;
 
@@ -206,7 +206,7 @@ test('nothing is held of those that went', async () => {
   assert.deepEqual(await s.app('held'), before);
   const { of, left } = await s.app('kept', 100);
   console.log(`     ${left} of ${of} are still there`);
-  assert.ok(of > 2500 && left <= 100, `${left} of ${of}`);
+  assert.ok(of > 1250 * TWICE && left <= 100, `${left} of ${of}`);
   await s.app('unmount');
   assert.equal((await s.app('held')).nodes, 1);
   await sound(s);

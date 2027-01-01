@@ -1,14 +1,19 @@
 // What the test apps offer the tests, by name (`session.app` in kit.mjs), and
 // what stands between the app and the core: a log of the batches, a refusal put
 // at a chosen place of one, and events held back.
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
-import { parentPort, workerData } from 'node:worker_threads';
 import { __coverage } from '@able.online/aluminium';
 
-/** What the test asked for in the entry's query. */
-export const params = new URL(workerData.entry).searchParams;
-const channel = new BroadcastChannel(params.get('channel'));
+// `alu` has no worker, and none of Node's modules.
+const host = await import(typeof process === 'undefined' ? './host.quickjs.mjs' : './host.worker.mjs');
+
+/** What the test asked for in the entry's query: `get(name)` and `has(name)`. */
+export const { params } = host;
+/** Bytes in use after a collection. */
+export const { collected } = host;
+/** Resolves in a later turn of the event loop. */
+export const { turn } = host;
+/** The package's renderer.js, which apps have no name for. */
+export const { renderer } = host;
 
 /** What the app did, in order. */
 export const log = [];
@@ -94,18 +99,6 @@ __coverage.watchEvents((events) => {
   if (events.length > 0) holding.push(events);
   return [];
 });
-
-/** Bytes in use after a collection. */
-export function collected() {
-  if (typeof Bun !== 'undefined') Bun.gc(true);
-  else {
-    setFlagsFromString('--expose-gc');
-    const gc = runInNewContext('gc');
-    gc();
-    gc();
-  }
-  return process.memoryUsage().heapUsed;
-}
 
 /**
  * Wait until `done()`, with a collection after each turn. A weak reference says
@@ -193,21 +186,9 @@ const api = {
 };
 export const offer = (more) => Object.assign(api, more);
 
-channel.onmessage = async ({ data }) => {
-  if (data.call === undefined) return;
-  let answer;
-  try {
-    const value = await api[data.call](...data.args);
-    // What it asked for is rendered and sent by then.
-    await new Promise((done) => setImmediate(done));
-    answer = { id: data.id, value };
-  } catch (e) {
-    answer = { id: data.id, error: String(e?.stack ?? e) };
-  }
-  channel.postMessage(answer);
-};
-channel.unref?.();
-// What the app did as it ended.
-parentPort.on('message', ({ type }) => {
-  if (type === 'stop') channel.postMessage({ ended: log });
-});
+host.answer(async (call, args) => {
+  const value = await api[call](...args);
+  // What it asked for is rendered and sent by then.
+  await turn();
+  return value;
+}, log, __coverage.held);

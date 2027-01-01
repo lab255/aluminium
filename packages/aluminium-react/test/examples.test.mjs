@@ -3,9 +3,8 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SESSIONS, wrap } from '../../aluminium-ts/test/example-sessions.mjs';
-import { assert, HOST, shown, test, widgets } from './kit.mjs';
+import { assert, openFile as open, shown, test, widgets } from './kit.mjs';
 
-const { open } = await import(`../../aluminium-${HOST}/index.js`);
 const here = fileURLToPath(new URL('..', import.meta.url));
 const root = join(here, '../..');
 const ours = (name) => join(here, `examples/${name}.tsx`);
