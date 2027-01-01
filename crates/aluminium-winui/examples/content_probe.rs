@@ -50,6 +50,7 @@ mod probe {
     mod table_header_cases;
     mod table_input_cases;
     mod text_cases;
+    mod tree_cases;
     mod web_cases;
 
     use std::ffi::c_void;
@@ -259,6 +260,11 @@ mod probe {
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),
+            "at-point" => tree_cases::kinds_tree(),
+            "tree-ends" => tree_cases::ends(),
+            "at-point-plain" => tree_cases::kinds_tree_plain(),
+            "web-tree" => tree_cases::tree(),
+            "web-tree-plain" => tree_cases::tree_plain(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),
