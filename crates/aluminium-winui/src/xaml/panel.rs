@@ -77,6 +77,11 @@ pub(crate) trait Parts {
         None
     }
 
+    /// What is in it is somewhere else in the tree, and not here too.
+    fn is_elsewhere(&self) -> bool {
+        false
+    }
+
     fn is_radio(&self) -> bool {
         self.role() == AccessibilityRole::RadioButton
     }
@@ -374,6 +379,9 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
     /// What is hidden from assistive technology hides what is in it.
     fn GetChildrenCore(&self) -> Result<IVector<AutomationPeer>> {
         if AutomationProperties::GetAccessibilityView(&self.owner()?)? == AccessibilityView::Raw {
+            return Ok(Vec::new().into());
+        }
+        if self.parts.get().is_elsewhere() {
             return Ok(Vec::new().into());
         }
         let options = self.parts.get().options();

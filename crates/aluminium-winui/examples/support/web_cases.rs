@@ -185,7 +185,7 @@ impl Driver {
         let lines = out.lines().filter(|l| l.starts_with("UIA"));
         let fields = out.matches("id=\"field\"").count();
         let saw = (lines.count(), fields);
-        check(what, saw.0 < 100 && saw.1 > 0, saw);
+        check(what, saw.0 < 100 && saw.1 == 1, saw);
     }
 
     fn is_drawn(&self, what: &str, at: POINT, color: &str) {
@@ -220,8 +220,12 @@ pub fn web_view() {
         d.page_says("a loaded", 0);
         println!("RESULT Tab was early: {early}");
         d.settle();
-        let at = d.mark();
-        d.key(VK_TAB);
+        // A page that was there already took that key itself.
+        let mut at = 0;
+        if early {
+            at = d.mark();
+            d.key(VK_TAB);
+        }
         d.page_says("a focus", at);
         println!("RESULT the first page: {:?}", start.elapsed());
         d.settle();

@@ -732,10 +732,12 @@ shown, `content/web.rs` goes between it and the rules, which are
   the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
   letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
 - **Tab** goes through the page and out at its end, in both directions.
-- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
-  XAML's window before the page's, each time a document begins and ends its loading.
-  The case `web` lets another program walk through the whole window, which has to come
-  to an end. It finds the page's field twice.
+- **Screen readers.** The role is `WebArea`, on the panel. The browser's window is
+  beside XAML's in the tree, so the panel says that there is nothing in it
+  (`Parts::is_elsewhere`): in both places, a search would not go on after the page,
+  and a walk backwards would have no end. `Window::input_first` keeps XAML's window
+  before the page's, each time a document begins and ends its loading. `web-tree`
+  searches and walks a window with two pages, and `web-tree-plain` Win32's.
 - **Hidden** pages rest: the control is told, and not only the panel.
 - **Not there yet:** the Edit menu's commands for a page, as on Win32.
 

@@ -264,8 +264,9 @@ others, as on every backend without one.
 - While a page has the keyboard, what one types and edits with goes to the page, and
   so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
   The commands of the Edit menu do not reach a page when they are picked with the mouse.
-- A screen reader may find a page twice in its window: at its place in the content and
-  once more beside it.
+- A screen reader finds what is in a page after the window's other widgets. At the page's
+  own place is an empty element with the name that your app gives it. It is told of the
+  focus in a page; a program that asks where the focus is gets the window's content.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

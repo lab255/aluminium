@@ -241,6 +241,8 @@ mod probe {
             "at-point" => tree_cases::kinds_tree(),
             "tree-ends" => tree_cases::ends(),
             "at-point-plain" => tree_cases::kinds_tree_plain(),
+            "web-tree" => tree_cases::tree(),
+            "web-tree-plain" => tree_cases::tree_plain(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

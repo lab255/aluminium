@@ -1,7 +1,9 @@
-//! The controls in a window as another program reads them, for `content_probe`:
-//! `at-point`, and `at-point-plain` with Win32's own backend, whose answers count. The
-//! window is searched, walked through both ways, and asked for the focus and for what is
-//! at a place. `tree-ends`: our peers go with their controls.
+//! A window with pages as another program reads it, for `content_probe`: `web-tree`,
+//! and `web-tree-plain` with Win32's own backend, whose answers count. It is searched,
+//! walked through both ways, and asked for the focus and for what is at a place,
+//! before the pages have loaded and after. `at-point` and `at-point-plain` are the same for
+//! the controls in a window without a page. `tree-ends`: our peers go with their
+//! controls.
 
 use std::sync::atomic::AtomicBool;
 
@@ -9,10 +11,40 @@ use aluminium_windows::WindowsBackend;
 use aluminium_winui::xaml::peers;
 use windows::Win32::UI::Accessibility::*;
 
+use super::state_cases::{is_heard, listener};
+use super::surface_cases::beat;
 use super::*;
 
-/// More than there is.
+/// Ours, from top to bottom, with a page after the first and after the third.
+const OURS: [&str; 5] = ["before", "between", "drawn", "after", "last"];
+const FIELDS: [&str; 2] = ["field1", "field2"];
+/// More than there is, with each page twice.
 const MANY: usize = 300;
+
+fn page(n: usize) -> Surface {
+    let page = WebView::new(move || {
+        format!("data:text/html,<body style='margin:0'><input id='field{n}' style='height:40px'>")
+    });
+    Surface::new()
+        .height(80.0)
+        .child(page.on_navigated(|_| say("loaded")))
+        .test_id(format!("page{n}"))
+}
+
+fn view() -> View {
+    let drawn = plain("drawn").control_style(ControlStyle::Themed);
+    Column::new()
+        .padding(20.0)
+        .gap(8.0)
+        .child(plain("before").test_id("before"))
+        .child(page(1))
+        .child(plain("between").test_id("between"))
+        .child(drawn.test_id("drawn"))
+        .child(page(2))
+        .child(plain("after").test_id("after"))
+        .child(plain("last").test_id("last"))
+        .into()
+}
 
 fn id_of(element: &IUIAutomationElement) -> String {
     // SAFETY: a plain read.
@@ -118,9 +150,11 @@ fn read(d: &Driver, when: &str, want: &[&str]) {
             // Or a part of it: the text field of a number's.
             let up = a.ControlViewWalker().unwrap();
             let (mut next, mut same) = (there.clone(), false);
+            // Of a page, the page at least.
+            let page = id.replace("field", "page");
             for _ in 0..3 {
                 let Ok(now) = next else { break };
-                same |= id_of(&now) == *id;
+                same |= [*id, &page].contains(&&*id_of(&now));
                 next = up.GetParentElement(&now);
             }
             check(&format!("{when}: what is at {id}"), same, saw);
@@ -143,10 +177,11 @@ fn read(d: &Driver, when: &str, want: &[&str]) {
             if let Ok(label) = element.CurrentLabeledBy() {
                 println!("TREE {id} has a label: {}", desk::line_of(&label));
             }
+            let page = FIELDS.contains(id);
             let can = element
                 .CurrentIsKeyboardFocusable()
                 .is_ok_and(|can| can.as_bool());
-            if can && element.SetFocus().is_ok() {
+            if can && !page && element.SetFocus().is_ok() {
                 d.settle();
                 let now = a.GetFocusedElement();
                 let same = now.as_ref().is_ok_and(|now| is(now) || id_of(now) != *id);
@@ -155,6 +190,37 @@ fn read(d: &Driver, when: &str, want: &[&str]) {
             }
         }
     }
+}
+
+fn cases(d: &Driver, asked: bool) {
+    read(d, "early", &OURS);
+    let end = Instant::now() + Duration::from_secs(60);
+    let loaded = || d.since(0).iter().filter(|line| *line == "loaded").count() == 2;
+    while !loaded() && Instant::now() < end {
+        beat();
+    }
+    check("the pages are there", loaded(), ());
+    d.settle();
+    let mut want = OURS.to_vec();
+    want.extend(FIELDS);
+    read(d, "loaded", &want);
+    let mut client = listener(d.hwnd);
+    for (n, field) in FIELDS.iter().enumerate() {
+        let r = d.rect(&format!("page{}", n + 1));
+        desk::click(POINT {
+            x: r.left + 20,
+            y: r.top + 20,
+        });
+        // What it is in leads to the window. Our answer to a program that asks for the
+        // focus, and does not wait to be told, is another: `docs/WINUI.md`.
+        let told = wait(|| is_heard(&format!("focus {field} in "), " in the window"));
+        check(&format!("another program hears of {field}"), told, ());
+        if asked {
+            d.until(&format!("{field} has the focus"), || d.focused() == *field);
+        }
+    }
+    drop(client.stdin.take());
+    let _ = client.wait();
 }
 
 const KINDS: [&str; 14] = [
@@ -351,5 +417,19 @@ pub fn kinds_tree() {
 
 pub fn kinds_tree_plain() {
     let done = run_by(kinds_shown(), WindowsBackend::new(), kind_cases);
+    check("the app ends well", done.is_ok(), done);
+}
+
+fn shown() -> App {
+    App::new().window(Window::new("Content", view).size(420.0, 460.0))
+}
+
+pub fn tree() {
+    let done = run(shown(), WinUiBackend::new(), |d| cases(d, false));
+    check("the app ends well", done.is_ok(), done);
+}
+
+pub fn tree_plain() {
+    let done = run_by(shown(), WindowsBackend::new(), |d| cases(d, true));
     check("the app ends well", done.is_ok(), done);
 }
