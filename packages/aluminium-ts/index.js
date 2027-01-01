@@ -21,6 +21,8 @@
 //     attach(runtime: Runtime): void;          // called once, on load
 //     teardown(): void;                        // the app's last window closed
 //     platform: 'macos' | 'windows' | 'linux'; // whose keyboard it has
+//     copiesOf?(name, stack, files): string[]; // where the package `name` is
+//                                              // for the files of a stack
 //   }
 //   interface Runtime {
 //     loaded(): number;   // module evaluation is over: how many windows
@@ -51,7 +53,7 @@ import {
 } from './reactive.js';
 import { schema } from './schema.js';
 import * as shell from './shell.js';
-import { firstRows, heldCells } from './rows.js';
+import { adaptsOf, firstRows, heldCells } from './rows.js';
 import { cellInput, isNodeTimer, nodeTimer, tellsHandle } from './cells.js';
 
 // The design-system components, one per composite kind (generated).
@@ -68,7 +70,10 @@ const TIMERS = Symbol.for('aluminium.timers');
 
 function host() {
   const h = globalThis[HOST];
-  if (!h) throw new Error('aluminium: no host is installed (run the app with `alu run`)');
+  if (!h) {
+    const start = typeof Bun === 'undefined' ? 'npx --no-install alu-node' : 'bunx --no-install alu-bun';
+    throw new Error(`aluminium: an app needs its host to run: start it with \`${start} run <file>\`, or by a script in package.json that does (\`alu run <file>\` if you have alu)`);
+  }
   return h;
 }
 
@@ -2228,6 +2233,45 @@ function list(v, what) {
   return v;
 }
 
+/** Props as others call them, and what a component may have instead. */
+const USUAL = { onClick: ['onInvoke'], onPress: ['onInvoke'], onChange: ['onInput', 'onToggle', 'onSelect'], value: ['text', 'on', 'selected'], checked: ['on'], title: ['label'], label: ['title', 'text'] };
+
+/** How many letters must be changed, put in, left out or swapped with the next to make `b` of `a`. */
+function slips(a, b) {
+  const rows = [[...b, ''].map((_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    const row = (rows[i] = [i]);
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1), rows[i - 1][j] + 1, row[j - 1] + 1);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], rows[i - 2][j - 2] + 1);
+    }
+  }
+  return rows[a.length][b.length];
+}
+
+/** What to say of a prop `name` that a component of `spec` does not have: what may be meant. */
+function meant(spec, name) {
+  const { more, hides } = adaptsOf(spec.name);
+  const has = [
+    ...more,
+    ...[...spec.props.values()].filter((p) => !p.stream && !hides.includes(p.name)).map((p) => p.name),
+    ...spec.client.keys(),
+    ...spec.handlers.keys(),
+    ...(spec.main ? [] : spec.slots.map((s) => s.name)),
+    ...(spec.hasLayout ? Object.keys(spec.layout) : []),
+    ...(spec.hasMenu ? ['contextMenu'] : []),
+  ];
+  if (name === 'style' || name === 'className') return spec.hasLayout ? ": 'width', 'margin' and the like are props of their own" : '';
+  if (name === 'disabled' && has.includes('enabled')) return ": did you mean its opposite, 'enabled'?";
+  let found = Object.hasOwn(USUAL, name) ? USUAL[name].find((other) => has.includes(other)) : undefined;
+  let least = Math.floor(name.length / 3) + 1;
+  for (const other of found ? [] : has) {
+    const n = slips(name.toLowerCase(), other.toLowerCase());
+    if (n < least) [found, least] = [other, n];
+  }
+  return found ? `: did you mean '${found}'?` : '';
+}
+
 /** A view made by a component: its kind, props, handlers and slots. */
 class Component {
   constructor(spec, props, children) {
@@ -2306,7 +2350,7 @@ class Component {
       }
       this.handle = value;
     } else {
-      throw new ViewError(`ui.${spec.name}() has no prop '${name}'`);
+      throw new ViewError(`ui.${spec.name}() has no prop '${name}'${meant(spec, name)}`);
     }
   }
 
@@ -4071,8 +4115,13 @@ const ABOUT_REQUESTS = new Set(['ShowAlert', 'ShowFileDialog', 'ShowDialog', 'Cl
 /** What `make` gives belongs to no version of the app's code. */
 const nobodys = (make) => (dev === null ? make() : dev.kept(make));
 
+/** A prop or a child that an element of React's is refused for: `<Button>` there, `ui.Button()` here. */
+class Refusal extends TypeError {}
+const asRefusal = (e) => (e instanceof ViewError ? new Refusal(e.message.replace(/^ui\.(\w+)(\(\))?/, '<$1>')) : e);
+
 /** @internal */
 export const __renderer = Object.freeze({
+  Refusal,
   /**
    * A view whose children somebody else keeps: a column. `content.open(id, win)`
    * runs when the node `id` is made, before it is shown, and `content.close()`
@@ -4115,7 +4164,7 @@ export const __renderer = Object.freeze({
       view.rows.props.cells = cells;
       return view;
     } catch (e) {
-      throw e instanceof ViewError ? new TypeError(e.message) : e;
+      throw asRefusal(e);
     }
   },
   /** The items of the first `n` rows of the list or table `view` in `win`: throws
@@ -4124,7 +4173,7 @@ export const __renderer = Object.freeze({
     try {
       return firstRows(view, win, n);
     } catch (e) {
-      throw e instanceof ViewError ? new TypeError(e.message) : e;
+      throw asRefusal(e);
     }
   },
   /** Make the node of `view`, detached. If that fails, there is none. `users`:
@@ -4141,7 +4190,7 @@ export const __renderer = Object.freeze({
       const m = nodes.get(id);
       if (m) remove(m);
       if (scope) dispose(scope, 'a view');
-      throw e instanceof ViewError ? new TypeError(e.message) : e;
+      throw asRefusal(e);
     }
   },
   /** Whether the node `m` can go on as `view`, which is of its kind. */
@@ -4269,6 +4318,8 @@ export const __renderer = Object.freeze({
    * new, and called again to take that back: the new version may fail yet.
    */
   lasting: (make, swap) => (dev === null ? make() : dev.lasting(make, swap)),
+  /** Where the files of the `stack`, and `files`, have the package `name`: each copy once. Nothing under `alu`, which reads no packages. */
+  copiesOf: (name, stack, files) => host().copiesOf?.(name, stack, files) ?? [],
   report,
 });
 

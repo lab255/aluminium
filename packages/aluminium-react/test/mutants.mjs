@@ -14,6 +14,8 @@ const INDEX = 'aluminium-react/index.js';
 const LISTS = 'aluminium-react/rows.js';
 const ROWS = 'aluminium-ts/rows.js';
 const REFRESH = 'aluminium-react/refresh.js';
+const VERSION = 'aluminium-react/version.js';
+const MISSING = 'aluminium-ts/host/missing.js';
 const DEV = 'aluminium-ts/dev.js';
 const JSX = 'aluminium-ts/host/jsx.js';
 const LOADER = 'aluminium-ts/host/dev.js';
@@ -68,6 +70,18 @@ const mutants = {
   'rows of a store follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'rows', 'rows of a RowStore go on'],
   'rows of a store of a table follow nothing after a render': [ROWS, 'for (const entry of this.stale) if (this.make(entry)) changed.add(entry);', '', 'table', 'a row of a RowStore goes on'],
   'all rows of a store are made again': [ROWS, 'for (const entry of this.stale) if', 'for (const entry of this.shown) if', 'rows', 'only those of 10,000 rows of a RowStore'],
+  'a file with another ending is not looked for': [MISSING, "near === null ? ''", "true ? ''", 'start', 'a file is imported by its whole name'],
+  'a command for any package': [MISSING, 'return OURS.has(name) ?', 'return true ?', 'start', 'a package that is not installed'],
+  'only the first copy of React is named': [MISSING, 'if (!places.has(real))', 'if (places.size === 0)', 'start', 'two copies of React'],
+  'the copy that shows the app is not looked at': [RENDERER, ", import.meta.resolve?.('react-reconciler')]", ']', 'start', 'two copies of React'],
+  'one copy of React is two': [RENDERER, 'copies.length > 1', 'copies.length > 0', 'start', 'where there is one React'],
+  'any React will do': [VERSION, 'if (minor(React.version) !== minor(FOR))', 'if (false)', 'start', 'another React than the package'],
+  'a patch of React is another one': [VERSION, "split('.', 2)", "split('.', 3)", 'start', 'another React than the package'],
+  'a name is imported from React itself': [INDEX, "import { React } from './version.js';", "import { React } from './version.js';\nimport { use as _ } from 'react';", 'start', 'another React than the package'],
+  'where an element is written is not said': [RENDERER, "React.captureOwnerStack?.() ?? ''", "''", 'start', 'a prop that is not there'],
+  'nor in dev mode': [RENDERER, 'told: withStack(explained(error), componentStack)', 'told: explained(error)', 'refresh', 'a version that throws as it renders'],
+  'nothing is meant by a slip': [SEAM, "return found ? `: did you mean '${found}'?` : '';", "return '';", 'slips', 'a prop that is not there'],
+  'what is hardly like it is meant': [SEAM, 'Math.floor(name.length / 3) + 1', 'name.length', 'slips', 'a prop that is not there'],
   'a dialog does not say what the toolbar does': [INDEX, 'dismissal, toolbar, window: win.handle', 'dismissal, window: win.handle', 'package', 'a dialog says what the toolbar does'],
   'each row has a function of its own': [ROWS, 'factory(entry, 0, cells.host)', 'factory(entry, 0, () => cells.host.show(entry, 0, 0))', 'rows', 'a render of the parent with new functions'],
   'a row without an accessory has an empty one': [ROWS, 'if (isShown(cells?.views.get(0)?.(entry.item)))', 'if (cells?.views.has(0))', 'rows', 'a row without an accessory'],

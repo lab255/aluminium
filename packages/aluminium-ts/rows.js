@@ -1111,6 +1111,10 @@ const defaultOf = (kind, prop) =>
 /** The kind's own props these stand for. */
 const HIDDEN = ['rows', 'selected', 'sortMode', 'accessoryKeys', 'accessory', 'scrollTo'];
 
+/** The props that `name` takes beside its kind's own, and those of the kind's that it has not. */
+export const adaptsOf = (name) =>
+  Object.hasOwn(ADAPTED, name) ? { more: [...ADAPTED[name].needs, ...ADAPTED[name].takes].filter((prop) => prop !== 'key'), hides: HIDDEN } : { more: [], hides: [] };
+
 function adapted(name, record) {
   const { needs, takes } = ADAPTED[name];
   const make = (props = {}, ...children) => {

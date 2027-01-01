@@ -32,9 +32,9 @@ use std::process::ExitCode;
     name = "alu",
     version,
     about = "Aluminium CLI: run TypeScript/JavaScript UI apps on real native widgets",
-    long_about = "Aluminium CLI. TypeScript apps import the built-in 'aluminium' module \
-                  (types in packages/aluminium-ts/index.d.ts) and call run(...), or import \
-                  'react' and '@able.online/aluminium-react', which are built in too; `alu run` \
+    long_about = "Aluminium CLI. TypeScript apps import '@able.online/aluminium', which is \
+                  built in (the npm package of that name has its types), and call run(...), or \
+                  import 'react' and '@able.online/aluminium-react', which are built in too; `alu run` \
                   type-strips them with oxc, executes them on QuickJS, and maps the UI onto \
                   the platform's native widgets."
 )]

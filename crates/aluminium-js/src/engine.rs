@@ -1518,7 +1518,10 @@ impl Resolver for AluResolver {
             JsError::new_resolving_message(
                 base,
                 name,
-                "file not found (tried the path as written, then with .ts, .js, .tsx and .jsx)",
+                match nearby(&candidate, name) {
+                    Some(near) => format!("file not found, but '{near}' is there: import it by that name"),
+                    None => "file not found (tried the path as written, then with .ts, .js, .tsx and .jsx)".into(),
+                },
             )
         })
     }
@@ -1543,6 +1546,19 @@ fn resolve_with_extensions(path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The name by which to import the file that `name`, which is no file at
+/// `path`, may have meant: TypeScript takes `./a.js` for `./a.tsx`, and no
+/// runtime that reads the file itself does.
+fn nearby(path: &Path, name: &str) -> Option<String> {
+    let stem = [".js", ".jsx", ".ts", ".tsx"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))?;
+    let end = ["ts", "tsx", "js", "jsx"]
+        .into_iter()
+        .find(|end| path.with_extension(end).is_file())?;
+    Some(format!("{stem}.{end}"))
 }
 
 /// `name` with the package's name on npm made the one that [`BUILTINS`] has.

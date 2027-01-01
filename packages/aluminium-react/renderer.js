@@ -11,7 +11,7 @@
 //   from what React has by then ("Refused ops" below).
 // - A window or a dialog owns what is in it. When it goes, so does all of that,
 //   and none of it is taken out one by one.
-import * as React from 'react';
+import { React } from './version.js';
 import Reconciler from 'react-reconciler';
 import { ConcurrentRoot, DefaultEventPriority, DiscreteEventPriority, NoEventPriority } from 'react-reconciler/constants.js';
 import * as aluminium from '@able.online/aluminium';
@@ -93,7 +93,7 @@ const checked = new WeakMap();
 function componentOf(kind, props) {
   const known = checked.get(props);
   if (known?.kind === kind) return known;
-  if (!seam.has(kind)) throw new TypeError(`<${kind}> is nothing that Aluminium shows: its components are the exports of @able.online/aluminium-react`);
+  if (!seam.has(kind)) throw new seam.Refusal(`<${kind}> is nothing that Aluminium shows: its components are the exports of @able.online/aluminium-react`);
   const { reported } = seam.events(kind);
   const given = {};
   const first = new Map();
@@ -628,11 +628,11 @@ function check(parent, child) {
   const { all, main } = seam.slots(parent.kind);
   if (child.kind === SLOT) {
     const { name } = child.props;
-    if (main !== null || !all.some((slot) => slot.name === name)) throw new TypeError(`<${parent.kind}> has no slot '${name}'`);
+    if (main !== null || !all.some((slot) => slot.name === name)) throw new seam.Refusal(`<${parent.kind}> has no slot '${name}'`);
     if (child.children.filter(isShown).length > 1) single(parent, name, null, child.children);
     return;
   }
-  if (main === null) throw new TypeError(`<${parent.kind}> takes no children`);
+  if (main === null) throw new seam.Refusal(`<${parent.kind}> takes no children`);
   single(parent, main, child);
 }
 
@@ -674,12 +674,12 @@ function uncrowd() {
   }
   crowded.clear();
 }
-const tooMany = (owner, name, count) => new TypeError(`<${owner.kind}> shows one view as its ${name}, got ${count}: put them in a VStack`);
+const tooMany = (owner, name, count) => new seam.Refusal(`<${owner.kind}> shows one view as its ${name}, got ${count}: put them in a VStack`);
 
 /** A slot for one view takes one that is not hidden, whoever gives it. */
 function single(owner, name, child, there = []) {
   const slot = seam.slots(owner.kind).all.find((s) => s.name === name);
-  if (slot === undefined) throw new TypeError(`<${owner.kind}> has no slot '${name}'`);
+  if (slot === undefined) throw new seam.Refusal(`<${owner.kind}> has no slot '${name}'`);
   if (!slot.single) return;
   const all = new Set([...allIn(owner, name), ...there, ...(child === null ? [] : [child])]);
   const count = [...all].filter(isShown).length;
@@ -829,7 +829,7 @@ export const hostConfig = {
   cancelRootViewTransitionName() {},
   restoreRootViewTransitionName() {},
   createFragmentInstance() {
-    throw new TypeError('a <Fragment> has nothing of its own to refer to: put the ref on a component in it');
+    throw new seam.Refusal('a <Fragment> has nothing of its own to refer to: put the ref on a component in it');
   },
 
   /** The app may keep a ref of what is gone. What that showed, and its root, are
@@ -858,7 +858,7 @@ const byHandle = new WeakMap();
 
 function refuseIn(around, kind) {
   if (around === '' || around === SLOT || kind === SLOT || seam.slots(around).main !== null) return;
-  throw new TypeError(`<${around}> takes no children${around === 'Text' ? ' but text' : ''}`);
+  throw new seam.Refusal(`<${around}> takes no children${around === 'Text' ? ' but text' : ''}`);
 }
 
 export const react = Reconciler(hostConfig);
@@ -917,9 +917,9 @@ export class Root {
   _open(id, win) {
     this._win = win;
     this._container.open(id, win);
-    const uncaught = (error, { componentStack }) => seam.report('uncaught error in a React component', withStack(error, componentStack));
+    const uncaught = (error, { componentStack }) => seam.report('uncaught error in a React component', withStack(explained(error), componentStack));
     // A boundary shows it: the app goes on.
-    const caught = (error, { componentStack }) => console.error(withStack(error, componentStack));
+    const caught = (error, { componentStack }) => console.error(withStack(explained(error), componentStack));
     this._fiber = react.createContainer(this._container, ConcurrentRoot, null, false, null, '', uncaught, caught, (error) => console.warn(error), null);
     this._show(this._element);
   }
@@ -946,10 +946,45 @@ export class Root {
   }
 }
 
+/** `error`, or what it means if a hook found no React around it: then it is of another copy of React. */
+function explained(error) {
+  // "Cannot read properties of null (reading 'useState')", as each engine says it.
+  if (!(error instanceof TypeError) || !/\bnull\b/.test(error.message) || !/['.]use(?:[A-Z]\w*)?'/.test(error.message)) return error;
+  // The one that shows the app is the reconciler's. (`alu` has no `resolve` here, and one React.)
+  const copies = seam.copiesOf('react', error.stack, [import.meta.url, import.meta.resolve?.('react-reconciler')]);
+  const why = copies.length > 1
+    ? `there are two copies of React, and a hook works only in the one that shows the app: ${copies.join(' and ')}. Keep one of them: \`npm ls react\` says which package brings the other`
+    : `a hook was called outside of a component, or in another copy of React: \`npm ls react\` lists the copies (${error.message})`;
+  const more = new TypeError(why, { cause: error });
+  more.stack = stackOf(why, framesOf(error));
+  return more;
+}
+/** Whether a stack begins with what the error says. In QuickJS it is the frames alone. */
+const SAYS = !/^\s*at /.test(new Error('-').stack);
+/** A stack as this engine has them, of a TypeError that says `message`. */
+const stackOf = (message, ...lines) => (SAYS ? [`TypeError: ${message}`, ...lines] : lines).join('\n');
+/** The stack of `error` without what it says, which some engines have before it. */
+function framesOf({ message, stack = '' }) {
+  const at = SAYS ? stack.indexOf(message) : -1;
+  return at < 0 ? stack : stack.slice(at + message.length + 1);
+}
+/** What `stack` says of the component that only makes the element of its kind (host.js): nothing that the next line does not. */
+const withoutHosts = (stack) => stack.replace(/\n[^\n]*[\\/](?:aluminium-react|ours)[\\/]host\.js:[^\n]*/g, '');
+
+/**
+ * `error` with the components that it came from. What an element was refused for
+ * has nothing of the app's in its own stack, but React's and ours: that comes last.
+ * React's development build knows where the element was written. To be called
+ * while React tells of the error.
+ */
 function withStack(error, stack) {
   if (!(error instanceof Error) || !stack) return error;
   const more = new Error(error.message, { cause: error });
-  more.stack = `${error.stack ?? error}\nin the components${stack}`;
+  const components = `in the components${withoutHosts(stack)}`;
+  if (error instanceof seam.Refusal) {
+    const written = withoutHosts(React.captureOwnerStack?.() ?? '').replace(/\n[^\n]*\(<anonymous>\)/g, '').slice(1);
+    more.stack = stackOf(error.message, ...(written ? [written] : []), components, 'refused', framesOf(error));
+  } else more.stack = `${error.stack ?? error}\n${components}`;
   return more;
 }
 
@@ -1018,15 +1053,15 @@ const Never = () => React.use(NEVER);
 function trial(element, win) {
   let failed = null;
   const container = new Container();
-  const root = react.createContainer(container, ConcurrentRoot, null, false, null, '', (error) => (failed ??= { error }), () => {}, () => {}, null);
+  const root = react.createContainer(container, ConcurrentRoot, null, false, null, '', (error, { componentStack }) => (failed ??= { error, told: withStack(explained(error), componentStack) }), () => {}, () => {}, null);
   const trying = { win, byRows: new Set() };
   for (const shown of [React.createElement(Trying, { value: trying }, element), null]) {
     react.updateContainerSync(shown, root, null, null);
     flush();
   }
   if (failed === null) return;
-  const { error } = failed;
-  if (!trying.byRows.has(error) || !(error instanceof Error)) throw error;
+  const error = failed.told;
+  if (!trying.byRows.has(failed.error) || !(error instanceof Error)) throw error;
   const more = new Error(`${error.message} (in a row of a <List> or <Table>, which dev mode tried before any effect ran)`, { cause: error });
   more.stack = error.stack;
   throw more;
