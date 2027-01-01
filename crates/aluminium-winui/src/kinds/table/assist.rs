@@ -17,7 +17,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{CellKey, ColumnId, Modifiers, RowAlign, RowId, TableSelection};
+use aluminium_core::protocol::{
+    AccessibilityAction, CellKey, ColumnId, Event, Modifiers, RowAlign, RowId, RowRef,
+    TableSelection,
+};
 use aluminium_core::rows::TableState;
 use aluminium_windows::table_reading::{self, Amount, RowKey, RowRead, Sought};
 use windows_collections::{IIterable, IVector, IVectorView};
@@ -27,6 +30,7 @@ use windows_reference::IReference;
 use super::columns;
 use super::windows_only::Table;
 use crate::bindings::*;
+use crate::kinds::Control;
 use crate::xaml::compose::{composed, Base};
 use crate::xaml::local::OneThread;
 use crate::xaml::others::{for_others, hears, raise, raise_children};
@@ -404,6 +408,35 @@ impl Table {
         (self.tell)(event.ok_or_else(gone)?);
         self.changed();
         Ok(())
+    }
+
+    /// Press `line`, if the table offers that. The answer does not wait for the app: it is
+    /// told when its turn comes ([`Table::told`]), of the row by its id from here on.
+    fn press_line(&self, line: &Line) -> Result<()> {
+        self.can_change()?;
+        if !self.offers(AccessibilityAction::Press) {
+            return Err(INVALID_OPERATION.into());
+        }
+        let row = self.realize_line(line)?;
+        if !row.enabled {
+            return Err(NOT_ENABLED.into());
+        }
+        let key = self.row_key(row.index)?.ok_or_else(gone)?;
+        // One that is still to come could be another by then.
+        if key.id.is_none() {
+            return Err(INVALID_OPERATION.into());
+        }
+        (self.tell)(Event::RowPressed {
+            id: self.id,
+            revision: self.reading(|state| state.revision)?,
+            row: RowRef::new(key.index, key.id),
+        });
+        Ok(())
+    }
+
+    /// The object of row `index`, for the test driver.
+    pub(crate) fn peer_of_row(&self, index: u32) -> Result<AutomationPeer> {
+        self.row_peer(self.row_key(index)?.ok_or_else(gone)?)
     }
 
     /// The keyboard goes to `line` ([`table_reading::lead_to`]).
@@ -800,6 +833,9 @@ impl Peer_Impl {
             (Part::Table, P::Table) if is_grid => self.to_interface::<ITableProvider>().cast(),
             (Part::Row(_), P::SelectionItem) if selects => {
                 self.to_interface::<ISelectionItemProvider>().cast()
+            }
+            (Part::Row(_), P::Invoke) if table.offers(AccessibilityAction::Press) => {
+                self.to_interface::<IInvokeProvider>().cast()
             }
             (Part::Row(_), P::ScrollItem) => self.to_interface::<IScrollItemProvider>().cast(),
             (Part::Row(_) | Part::Cell(..), P::VirtualizedItem) => {
@@ -1313,12 +1349,14 @@ impl ITableItemProvider_Impl for Peer_Impl {
 }
 
 impl IInvokeProvider_Impl for Peer_Impl {
-    /// As a click on the title.
+    /// As a click on the title; of a row, the press that the table offers.
     fn Invoke(&self) -> Result<()> {
-        let Part::Title(column) = self.part.get() else {
-            return Err(INVALID_OPERATION.into());
-        };
         let table = self.table()?;
+        let column = match self.part.get() {
+            Part::Title(column) => column,
+            Part::Row(line) => return table.press_line(line),
+            _ => return Err(INVALID_OPERATION.into()),
+        };
         table.can_change()?;
         match self.title(*column)?.1 {
             true => {

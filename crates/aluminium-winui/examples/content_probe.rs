@@ -278,6 +278,8 @@ mod probe {
             "table-assist-plain" => table_assist_cases::assist_plain(),
             "table-assist-cells" => table_assist_cases::assist_cells(),
             "table-assist-far" => table_assist_cases::assist_far(),
+            "table-assist-press" => table_assist_cases::assist_press(),
+            "table-assist-press-plain" => table_assist_cases::assist_press_plain(),
             "table-assist-asks" => table_assist_cases::assist_asks(),
             "table-assist-list" => table_assist_cases::assist_list(),
             "table-assist-list-plain" => table_assist_cases::assist_list_plain(),

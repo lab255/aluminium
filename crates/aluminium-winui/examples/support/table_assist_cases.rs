@@ -2,7 +2,8 @@
 //! with it, as a screen reader would. `table-assist` has the rows, `table-assist-list`
 //! those of a list (with `-plain` too, the same with the controls of Windows, whose
 //! answers count), `table-assist-cells` the header, the controls in cells and what is
-//! told of changes, and `table-assist-far` asks from a process of its own for rows that
+//! told of changes, `table-assist-press` has the press of a row, which opens it (with
+//! `-plain` too), and `table-assist-far` asks from a process of its own for rows that
 //! are far away.
 
 use aluminium_core::components::content::{
@@ -431,6 +432,8 @@ fn reads_list(d: &Driver) {
         lines.iter().map(name).collect::<Vec<_>>(),
     );
     check("with no cells", d.parts(&lines[0]).is_empty(), ());
+    let press = press_of(&lines[0]).is_none();
+    check("and no press, as the app opens none", press, ());
     check(
         "and no grid",
         has::<IUIAutomationGridPattern>(&all, UIA_GridPatternId).is_none(),
@@ -465,7 +468,8 @@ fn with_controls() -> View {
         .column(column("note", 300.0, note))
         .row_test_id(|n: &u32| format!("row {n}"))
         .sort(sort)
-        .multi_selection(chosen);
+        .multi_selection(chosen)
+        .on_activate(|rows| say(format!("activated {rows:?}")));
     ask_when_told(|| {
         let no = AlertButton::new("No").role(ButtonRole::Default);
         show_alert(AlertOptions::new("Sure?").button(no), |_| say("answered"));
@@ -720,6 +724,95 @@ fn asks_far(d: &Driver) {
 
 pub fn assist_far() {
     with_winui(app(rows), asks_far);
+}
+
+fn press_of(row: &Element) -> Option<IUIAutomationInvokePattern> {
+    has(row, UIA_InvokePatternId)
+}
+
+/// The app itself asks for the press of row `n`, as another program would. Its turn
+/// comes once the app is done with what it is doing.
+pub(super) fn press_it(n: &str) {
+    let automation = desk::automation().unwrap();
+    let done = unsafe {
+        let root = automation.ElementFromHandle(window("Content").unwrap());
+        let kind = VARIANT::from(UIA_DataItemControlTypeId.0);
+        let kind = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind);
+        let called = VARIANT::from(BSTR::from(format!("Row {n}")));
+        let called = automation.CreatePropertyCondition(UIA_NamePropertyId, &called);
+        let row = automation.CreateAndCondition(&kind.unwrap(), &called.unwrap());
+        let row = (root.unwrap()).FindFirst(TreeScope_Descendants, &row.unwrap());
+        row.map(|row| press_of(&row).map(|press| press.Invoke()))
+    };
+    say(format!("taken {}", matches!(done, Ok(Some(Ok(()))))));
+}
+
+fn presses(d: &Driver) {
+    d.until("the rows come", || d.line("Row 3").is_some());
+    let grid = d.rows_grid();
+    let press = |row: &Element| press_of(row).map(|press| unsafe { press.Invoke() });
+    let refused = |done: &Option<windows::core::Result<()>>| done.as_ref().map(refusal);
+    let went = |what: &str, done: Option<windows::core::Result<()>>| {
+        check(what, matches!(done, Some(Ok(()))), &done);
+    };
+    d.focus("top");
+    let (one, three) = (d.line("Row 1").unwrap(), d.line("Row 3").unwrap());
+    let at = d.mark();
+    went("press a row", press(&three));
+    d.ends("it opens", at, &["chosen [3]", "activated [3]"]);
+    check("it alone is selected", is_selected(&three), ());
+    d.until("and has the keyboard", || d.with_keyboard() == "Row 3");
+    let at = d.mark();
+    went("again", press(&three));
+    d.ends("it opens again", at, &["activated [3]"]);
+    let cell = d.parts(&three).swap_remove(0);
+    check("its texts have none", press_of(&cell).is_none(), ());
+    // One that nobody sees.
+    let items: IUIAutomationGridPattern = has(&grid, UIA_GridPatternId).unwrap();
+    let far = unsafe { items.GetItem(50_000, 0) }.unwrap();
+    let far = d.parent(&far).unwrap();
+    let at = d.mark();
+    went("one far away", press(&far));
+    d.ends("opens too", at, &["chosen [50000]", "activated [50000]"]);
+    d.table_app("top 0");
+
+    // What the app does between the press and its turn.
+    let between = |what: &str, press: &str, then: &str, lines: &[&str]| {
+        let at = d.mark();
+        d.table_app_in_one(&[press, then]);
+        let did = [format!("did {press}"), format!("did {then}")];
+        let mut all = vec!["taken true", &did[0], &did[1]];
+        all.extend(lines);
+        d.ends(what, at, &all);
+    };
+    let lines = ["chosen [4]", "activated [4]"];
+    between("a row that moves", "press 4", "add 2", &lines);
+    between("one that goes", "press 1", "remove 4", &[]);
+    let why = refused(&press(&one));
+    check("which is gone", why != Some(0), why);
+    d.table_app("add 2");
+    between("one that is disabled", "press 5", "off 1", &[]);
+    let why = refused(&press(&d.line("Row 5").unwrap()));
+    check("and is not pressed", why == Some(0x8004_0200), why);
+    d.table_app("off 0");
+    between("a dialog comes", "press 5", "ask", &[]);
+    d.until("it asks", || window("Sure?").is_some());
+    let why = refused(&press(&d.line("Row 5").unwrap()));
+    check("nor behind it", why == Some(0x8004_0200), why);
+    let at = d.mark();
+    d.answer_in("Sure?", "No");
+    d.ends("nor after it", at, &["answered"]);
+    let at = d.mark();
+    went("but then", press(&d.line("Row 5").unwrap()));
+    d.ends("it opens", at, &["chosen [5]", "activated [5]"]);
+}
+
+pub fn assist_press() {
+    with_winui(app(rows), presses);
+}
+
+pub fn assist_press_plain() {
+    with_windows(app(rows), presses);
 }
 
 /// What builds a row asks for more: 500 for a dialog, 700 for fewer rows, 550 that the

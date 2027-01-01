@@ -87,6 +87,7 @@ fn app_does(state: &State, what: &str) {
             let no = AlertButton::new("No").role(ButtonRole::Default);
             show_alert(AlertOptions::new("Sure?").button(no), |_| say("answered"));
         }
+        "press" => super::table_assist_cases::press_it(with),
         "off" => state.off.set(number() == 1),
         // Until the driver says so, and not for ever.
         "busy" => {
@@ -253,8 +254,14 @@ impl Driver {
     }
 
     pub(super) fn table_app(&self, what: &str) {
+        self.table_app_in_one(&[what]);
+    }
+
+    /// Of several things, all in one turn.
+    pub(super) fn table_app_in_one(&self, all: &[&str]) {
         let at = self.mark();
-        ASKED.lock().unwrap().push(what.into());
+        (ASKED.lock().unwrap()).extend(all.iter().map(|what| what.to_string()));
+        let what = all.last().unwrap();
         let did = format!("did {what}");
         let done = wait(|| self.since(at).contains(&did));
         assert!(done, "the app did not {what}");
