@@ -17,6 +17,7 @@
 // Validate without a GUI:  cargo run -p alu -- run examples/primitives.ts --headless
 
 import {
+  onCleanup,
   signal,
   Column,
   Row,
@@ -263,7 +264,8 @@ run(
     const password = signal('');
     const hovered = signal(false);
     const clock = signal(0);
-    setInterval(() => clock.set(Math.floor(Date.now() / 1000)), 1000);
+    const tick = setInterval(() => clock.set(Math.floor(Date.now() / 1000)), 1000);
+    onCleanup(() => clearInterval(tick));
 
     const glass = () => glassSection(password, hovered, clock, appearance);
 

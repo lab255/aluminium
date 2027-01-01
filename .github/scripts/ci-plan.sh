@@ -34,7 +34,8 @@
 #   pull request, ready    everything (benchmarks only when code changes)
 #   draft with `full-ci`   the same as ready
 #   other drafts           check and test on Linux only: no macOS, no Windows, no
-#                          native jobs, no benchmarks
+#                          benchmarks; and the native job, on Linux too, when
+#                          the change reaches what GTK draws
 #   plus `ios-simulator`   run the iPad suite if macOS native is already
 #                          planned (pull requests only)
 #
@@ -75,6 +76,10 @@ code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
 winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
 content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-(sdk/src|setup/(src|pin))/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|crates/aluminium-capi/src/platform\.rs$|packages/aluminium-ts/(host/(winui|winui-stage|runner)\.js$|test/winui/)|packages/aluminium-(node|bun)/(main-native|ffi)\.js$|\.github/scripts/((test-)?run-winui-content\.sh|run-winui-hosts\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
+# What GTK draws: the backend, the core, the test kit, the layout crate, the
+# examples and scenes that are drawn, and the job itself. A list that is too
+# short costs no more than finding it out on the ready pull request.
+gtk_changed() { changes '^(crates/aluminium-(gtk|core|testkit)/(src/|tests/|build\.rs$|Cargo\.toml$)|vendor/taffy/|examples/|tests/(conformance|visual)/|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
@@ -132,7 +137,9 @@ if [[ -z $full ]]; then
   if ios_requested; then
     echo "::notice::iPad suite requested but not run. Mark the draft ready for review or add full-ci and re-run all jobs." >&2
   fi
-  emit "$LINUX" false false false \
+  native=false
+  if gtk_changed; then native=true; fi
+  emit "$LINUX" "$native" false false \
     "a draft without the full-ci label: Linux only (add full-ci for the evidence run)"
   exit 0
 fi

@@ -30,6 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, WM_CLEAR, WM_COPY, WM_CUT, WM_PASTE, WM_UNDO,
 };
 
+/// The shell's half of a content's test driver.
+pub use super::driver_shell::ShellDriver;
 /// How the user's region writes dates, read from Windows each time.
 pub use super::locale::current as calendar_locale;
 pub use super::modals::Began;

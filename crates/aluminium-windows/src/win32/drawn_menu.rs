@@ -43,7 +43,7 @@ use aluminium_core::theme::{MenuItemLook, MenuLook, ThemePlace};
 
 use super::appearance;
 use super::draw::{paint_marks, Mark};
-use super::driver::MenuPick;
+use super::driver_menus::MenuPick;
 use super::fonts::{make_font, Font};
 use super::line::Lent;
 use super::palette::{self, composite, Palette};
@@ -2702,7 +2702,7 @@ pub(super) fn answer(shared: &Shared, path: Option<Vec<MenuPick>>) {
     }
     #[cfg(test)]
     LIVE_REQUESTS.fetch_add(1, Ordering::SeqCst);
-    super::driver::on_answering_thread(move || {
+    super::driver_menus::on_answering_thread(move || {
         let done = Done(busy);
         press_keys(thread, &answering);
         // Gone before the helper counts as done.
@@ -2823,7 +2823,7 @@ fn press_keys(thread: u32, answering: &Answering) {
         } else {
             info.hwndFocus
         };
-        super::driver::post_key(to, VIRTUAL_KEY(vk));
+        super::driver_shell::post_key(to, VIRTUAL_KEY(vk));
         // Until it was handled: pressed twice, Return would reach the app.
         while ask().is_some_and(|(_, now)| now == keys) {
             if Instant::now() > deadline {

@@ -1,4 +1,4 @@
-//! Lets [`Win32TestDriver`](super::driver::Win32TestDriver)'s `pump` return
+//! Lets [`ShellDriver`](super::driver_shell::ShellDriver)'s `pump` return
 //! while a native modal loop it entered still runs.
 //!
 //! A task dialog that blocks runs its own message loop inside the call that

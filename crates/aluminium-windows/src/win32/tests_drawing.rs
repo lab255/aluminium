@@ -98,7 +98,7 @@ pub(super) fn start_themed(
     // Accept only scripted mouse moves from the first pump. Showing or
     // scaling the window under a stationary pointer can otherwise hover a
     // field, giving its top and bottom edges the same colour.
-    driver.driving_pointer = true;
+    driver.shell.driving_pointer = true;
     driver.pump(SETTLE);
     driver.take_events();
     driver

@@ -16,6 +16,8 @@
 // - a worker that dies after startup fails the session instead of hanging;
 // - an app knows what its backend can do from its first frame on, and sees
 //   it change when the backend declares more once it has started;
+// - a clock that an app left running may find its signal gone once the app has
+//   ended: that, and nothing else, is not the app's error;
 // - `act({cmd:'quit'})` reports the settled quit state.
 //
 // Usage, from a host's test:
@@ -38,6 +40,7 @@ const examples = join(here, '..', '..', '..', 'examples');
 const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
 const CAPABILITIES = join(here, 'fixtures', 'capabilities.mjs');
+const LATE_CLOCK = pathToFileURL(join(here, 'fixtures', 'late-clock.mjs')).href;
 const LEAKS = join(here, 'fixtures', 'leaks-scope.mjs');
 const PENDING = join(here, 'fixtures', 'pending-alert.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
@@ -108,9 +111,14 @@ export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
 
   test('a closed session refuses commands without reaching its driver', async () => {
     const { adapter, stats } = watched(native);
-    const session = await openEntry(adapter, COUNTER);
-    // A settle in flight when the session closes: the click's answer is
-    // still pending, so it awaits at least once.
+    // One more batch than the app was sent, once set: its answer never comes.
+    let unanswered = 0;
+    const delivered = (app) => native.delivered(app) + unanswered;
+    const session = await openEntry({ ...adapter, delivered }, COUNTER);
+    // A settle in flight when the session closes. The click's own answer is
+    // no use for that: the app's worker may have given it before the settle
+    // looks for the first time, and then there is nothing to wait for.
+    unanswered = 1;
     const pending = assert.rejects(session.act({ cmd: 'click', label: '+1' }), /session is closed/);
     await session.close();
     await pending;
@@ -314,6 +322,44 @@ export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
     assert.equal(left.length, 1);
     assert.equal(left[0].scopes, 1);
     left[0].scopes = 0;
+  }));
+
+  /** Holds this thread up, so that the worker is not ended yet: its clock ticks on. */
+  const holdUp = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  const lateClock = (clock) => [{ ...watched(native).adapter, stopped: holdUp }, { href: `${LATE_CLOCK}?clock=${clock}` }];
+  /** How many errors the session says of the app: after `act` and a while, and after its end. */
+  const errorsOf = async (clock, act) => {
+    const session = await openEntry(...lateClock(clock));
+    const errors = [];
+    try {
+      if (act) await session.act(act);
+      await new Promise((done) => setTimeout(done, 50));
+      errors.push(session.errors);
+    } finally {
+      await session.close();
+    }
+    return [...errors, session.errors];
+  };
+
+  test('a clock that finds its signal gone after the end is not an error', balanced(async () => {
+    assert.equal(await runEntry(...lateClock('signal'), { headless: true }), 0);
+    assert.deepEqual(await errorsOf('signal'), [0, 0]);
+  }));
+
+  test('nor is it once the app has closed its last window', balanced(async () => {
+    assert.deepEqual(await errorsOf('signal', { cmd: 'quit' }), [0, 0]);
+  }));
+
+  test('a signal that is gone while the app runs is an error', balanced(async () => {
+    assert.deepEqual(await errorsOf('none', { cmd: 'click', label: 'Use a dead one' }), [1, 1]);
+  }));
+
+  test('what else a clock throws after the end is an error', balanced(async () => {
+    assert.equal(await runEntry(...lateClock('other'), { headless: true }), 1);
+  }));
+
+  test('a signal that is gone in a clean-up at the end is an error', balanced(async () => {
+    assert.equal(await runEntry(...lateClock('cleanup'), { headless: true }), 1);
   }));
 
   let failed = 0;
