@@ -66,6 +66,41 @@ fn error(what: impl std::fmt::Display) -> AluError {
     AluError::Backend(format!("aluminium-winui: {what}"))
 }
 
+/// What the content adds to what the shell offers.
+pub(crate) fn declared(offered: Capabilities) -> Capabilities {
+    let mut c = offered;
+    c.sibling_order = true;
+    c.hidden = true;
+    c.accessibility = true;
+    c.focus = true;
+    c.key_equivalents = true;
+    c.button_roles = true;
+    c.button_styles = true;
+    c.tooltips = true;
+    c.text_truncation = true;
+    c.selectable_text = true;
+    c.font_weights = true;
+    c.slider_step = true;
+    c.overlay_scroll_bars = true;
+    c.ime_composition = true;
+    c.surface_pointer = true;
+    c.key_events = true;
+    c.surface_key_equivalents = true;
+    c.surface_button_roles = true;
+    c.surface_accessibility_state = true;
+    // WinUI's own controls, though they have one size.
+    c.native_controls_preferred = true;
+    c.accessibility_range = true;
+    c.pointer_events = true;
+    c.cursors = true;
+    c.surface_corner_radii = true;
+    c.surface_shadow = true;
+    c.surface_opacity = true;
+    c.shapes = true;
+    c.shape_gradients = true;
+    c
+}
+
 struct WinUiContent {
     me: Weak<WinUiContent>,
     // In the order they end: the widgets, their windows, WinUI.
@@ -140,7 +175,7 @@ impl Drop for InHandler {
 impl WinUiContent {
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
         // All that can fail comes before the core hears of anything.
-        let runtime = crate::xaml::app::prepare()?;
+        let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
         let held = shell.clone();
         around(Some(Rc::new(move || {
@@ -289,37 +324,7 @@ impl Content for WinUiContent {
     }
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
-        let mut c = offered;
-        c.sibling_order = true;
-        c.hidden = true;
-        c.accessibility = true;
-        c.focus = true;
-        c.key_equivalents = true;
-        c.button_roles = true;
-        c.button_styles = true;
-        c.tooltips = true;
-        c.text_truncation = true;
-        c.selectable_text = true;
-        c.font_weights = true;
-        c.slider_step = true;
-        c.overlay_scroll_bars = true;
-        c.ime_composition = true;
-        c.surface_pointer = true;
-        c.key_events = true;
-        c.surface_key_equivalents = true;
-        c.surface_button_roles = true;
-        c.surface_accessibility_state = true;
-        // WinUI's own controls, though they have one size.
-        c.native_controls_preferred = true;
-        c.accessibility_range = true;
-        c.pointer_events = true;
-        c.cursors = true;
-        c.surface_corner_radii = true;
-        c.surface_shadow = true;
-        c.surface_opacity = true;
-        c.shapes = true;
-        c.shape_gradients = true;
-        c
+        declared(offered)
     }
 
     fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {

@@ -8,12 +8,13 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::pin::{files, Arch, Package, CLASSES};
+use crate::progress::{megabytes, Meter};
 use crate::work::Folder;
 use crate::{Error, Result};
 
@@ -22,6 +23,8 @@ const NUGET: &str = "https://api.nuget.org/v3-flatcontainer";
 pub(crate) struct Source {
     base: String,
     cache: PathBuf,
+    /// Whether stderr is told what is fetched.
+    pub progress: bool,
 }
 
 impl Source {
@@ -33,6 +36,7 @@ impl Source {
         Ok(Self {
             base: NUGET.into(),
             cache,
+            progress: false,
         })
     }
 
@@ -42,7 +46,30 @@ impl Source {
         Self {
             base: "file:///nowhere".into(),
             cache,
+            progress: false,
         }
+    }
+
+    /// What `packages` are still to be downloaded, before the first is.
+    pub fn announce(&self, packages: &[Package]) {
+        let bytes = self.to_fetch(packages);
+        if self.progress && bytes > 0 {
+            eprintln!(
+                "Microsoft's WinUI runtime: {} to fetch from nuget.org, once for this version. \
+                 It is kept in {}",
+                megabytes(bytes),
+                self.cache.display()
+            );
+        }
+    }
+
+    fn to_fetch(&self, packages: &[Package]) -> u64 {
+        let there = |p: &&Package| {
+            let name = format!("{}.{}", p.name, p.version);
+            self.cache.join(&name).exists() || self.cache.join(name + ".nupkg").exists()
+        };
+        let missing = packages.iter().filter(|p| !there(p));
+        missing.map(|p| p.bytes).sum()
     }
 
     /// What `take` makes of the folder with the unpacked package.
@@ -97,7 +124,9 @@ impl Source {
             (by_hand.to_path_buf(), by_hand.display().to_string())
         } else {
             let file = work.join("package.zip");
-            download(&url, &file, by_hand)?;
+            let name = format!("{} {version}", package.name);
+            let meter = self.progress.then(|| Meter::new(name, package.bytes));
+            download(&url, &file, by_hand, meter)?;
             (file, url)
         };
         let found = sha512(&file)?;
@@ -108,6 +137,8 @@ impl Source {
                 expected: package.sha512.into(),
             });
         }
+        let size = fs::metadata(&file).map_or(0, |m| m.len());
+        debug_assert_eq!(size, package.bytes, "pin/packages.txt: {id}'s size");
         unpack_package(package, &file, &work.join("package"), all)
     }
 }
@@ -187,7 +218,7 @@ fn run(name: &'static str, command: &mut Command) -> Result<std::process::Output
     })
 }
 
-fn download(url: &str, file: &Path, by_hand: &Path) -> Result<()> {
+fn download(url: &str, file: &Path, by_hand: &Path, mut meter: Option<Meter>) -> Result<()> {
     let mut why = String::new();
     for attempt in 0..3 {
         if attempt > 0 {
@@ -200,7 +231,10 @@ fn download(url: &str, file: &Path, by_hand: &Path) -> Result<()> {
             .args(["--connect-timeout", "20", "--output"])
             .arg(file)
             .arg(url);
-        let output = run("curl", &mut curl)?;
+        let output = match &mut meter {
+            None => run("curl", &mut curl)?,
+            Some(meter) => watched(&mut curl, file, meter)?,
+        };
         if output.status.success() {
             return Ok(());
         }
@@ -211,6 +245,26 @@ fn download(url: &str, file: &Path, by_hand: &Path) -> Result<()> {
         why,
         by_hand: by_hand.to_path_buf(),
     })
+}
+
+/// As [`run`], with the size of `file` told to `meter` meanwhile.
+fn watched(curl: &mut Command, file: &Path, meter: &mut Meter) -> Result<std::process::Output> {
+    // It writes one line of stderr at most, which waits in the pipe.
+    curl.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let failed = |error: std::io::Error| match error.kind() {
+        ErrorKind::NotFound => Error::NoTool("curl"),
+        _ => Error::File("curl".into(), error),
+    };
+    let mut child = curl.spawn().map_err(failed)?;
+    while child.try_wait().map_err(failed)?.is_none() {
+        meter.at(fs::metadata(file).map_or(0, |m| m.len()));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let output = child.wait_with_output().map_err(failed)?;
+    meter.end(output.status.success());
+    Ok(output)
 }
 
 /// `names` of the archive's files, or all when there are none.
@@ -308,6 +362,7 @@ mod tests {
         Package {
             name: "Some.Package",
             version: "1.0",
+            bytes: ZIP.len() as u64,
             sha512: String::from(sha512).leak(),
             classes: None,
         }
@@ -328,6 +383,7 @@ mod tests {
         Source {
             base: format!("file:///{}", path.trim_start_matches('/')),
             cache: root.join("cache"),
+            progress: false,
         }
     }
 
@@ -341,6 +397,43 @@ mod tests {
         entries
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect()
+    }
+
+    /// The size that a command says before it starts.
+    #[test]
+    fn only_what_is_not_there_is_to_be_fetched() {
+        let root = Scratch::new();
+        let source = source(&root);
+        let package = package(&hash_of(ZIP));
+        assert_eq!(source.to_fetch(&[package]), ZIP.len() as u64);
+        fs::create_dir_all(root.join("cache")).unwrap();
+        let by_hand = root.join("cache/Some.Package.1.0.nupkg");
+        fs::write(&by_hand, ZIP).unwrap();
+        assert_eq!(source.to_fetch(&[package]), 0);
+        fs::remove_file(by_hand).unwrap();
+        source.package(&package, |_| Ok(())).unwrap();
+        assert_eq!(source.to_fetch(&[package]), 0);
+    }
+
+    /// The same is fetched, and the same error comes, when it is watched.
+    #[test]
+    fn a_download_that_is_watched_ends_as_another() {
+        let root = Scratch::new();
+        let mut source = source(&root);
+        source.progress = true;
+        let good = package(&hash_of(ZIP));
+        let text = |folder: &Path| Ok(fs::read_to_string(folder.join("a.txt")).unwrap());
+        assert_eq!(source.package(&good, text).unwrap(), "hello");
+        source.base = format!("file:///{}", root.join("none").display());
+        let missing = Package {
+            name: "Other.Package",
+            ..good
+        };
+        let error = source.package(&missing, |_| Ok(())).unwrap_err();
+        assert!(
+            matches!(&error, Error::Download { why, .. } if !why.is_empty()),
+            "{error}"
+        );
     }
 
     #[test]
@@ -517,9 +610,11 @@ mod tests {
         let source = source(&root);
         fs::create_dir_all(&source.cache).unwrap();
         fs::write(source.cache.join("Some.Package.1.0.nupkg"), "no zip").unwrap();
-        let error = source
-            .package(&package(&hash_of(b"no zip")), hello)
-            .unwrap_err();
+        let package = Package {
+            bytes: 6,
+            ..package(&hash_of(b"no zip"))
+        };
+        let error = source.package(&package, hello).unwrap_err();
         assert!(matches!(error, Error::Unpack(..)), "{error}");
         assert!(!source.cache.join("Some.Package.1.0").exists());
     }

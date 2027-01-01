@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Gdi::{
     GetUpdateRgn, MapWindowPoints, PtInRegion, ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
 };
 use windows::Win32::System::ApplicationInstallationAndServicing::{
-    GetCurrentActCtx, ReleaseActCtx,
+    ActivateActCtx, CreateActCtxW, DeactivateActCtx, GetCurrentActCtx, ReleaseActCtx, ACTCTXW,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
@@ -1128,6 +1128,118 @@ fn overlapping_sessions_can_end_in_creation_order() {
     drop(second);
     assert_eq!(current_actctx(), base, "the activation was not undone");
     assert!(VisualStyles::thread_context().is_none());
+}
+
+/// A context that the program around us activated, with a class of its own.
+struct CallersContext {
+    handle: HANDLE,
+    cookie: usize,
+    folder: std::path::PathBuf,
+}
+
+impl CallersContext {
+    /// `more` is put into the manifest beside the class.
+    fn activate(name: &str, more: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("alu-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("caller.dll"), "").unwrap();
+        let manifest = folder.join("caller.manifest");
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <file name="caller.dll">
+    <activatableClass xmlns="urn:schemas-microsoft-com:winrt.v1" name="Caller.Class" threadingModel="both"/>
+  </file>{more}
+</assembly>"#
+            ),
+        )
+        .unwrap();
+        let source = super::util::wide(manifest.to_str().unwrap());
+        let context = ACTCTXW {
+            cbSize: size_of::<ACTCTXW>() as u32,
+            lpSource: windows::core::PCWSTR(source.as_ptr()),
+            ..Default::default()
+        };
+        let mut cookie = 0;
+        // SAFETY: the string outlives the call; undone in `drop`.
+        let handle = unsafe {
+            let handle = CreateActCtxW(&context).expect("CreateActCtxW");
+            ActivateActCtx(Some(handle), &mut cookie).expect("ActivateActCtx");
+            handle
+        };
+        Self {
+            handle,
+            cookie,
+            folder,
+        }
+    }
+
+    /// Whether Windows finds the class where this is asked.
+    fn is_found() -> bool {
+        // ACTIVATION_CONTEXT_SECTION_WINRT_ACTIVATABLE_CLASSES
+        super::comctl::context_with(12, windows::core::w!("Caller.Class")).is_some()
+    }
+}
+
+impl Drop for CallersContext {
+    fn drop(&mut self) {
+        // SAFETY: activated by `activate` on this thread.
+        unsafe {
+            let _ = DeactivateActCtx(0, self.cookie);
+            ReleaseActCtx(self.handle);
+        }
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn cue_banner_of_a_session() -> (Win32TestDriver, Option<String>) {
+    let app = window(|| TextInput::new().placeholder("Cue").into());
+    let driver = start(app);
+    let field = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    (driver, cue_banner(field))
+}
+
+/// Windows looks into the topmost context alone. Ours over the caller's would
+/// hide the caller's classes, WinUI's for one.
+#[test]
+fn a_callers_context_with_comctl32_v6_stays_in_force() {
+    let _serial = serial();
+    let base = current_actctx();
+    let caller = CallersContext::activate(
+        "context-v6",
+        r#"<dependency><dependentAssembly><assemblyIdentity type="win32"
+  name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*"
+  publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency>"#,
+    );
+    assert!(CallersContext::is_found(), "the test's own manifest");
+    // Twice: the first session's end leaves the caller's context whole.
+    for _ in 0..2 {
+        let (driver, cue) = cue_banner_of_a_session();
+        assert_eq!(current_actctx(), caller.handle);
+        assert!(CallersContext::is_found(), "the session hides the class");
+        assert_eq!(cue.as_deref(), Some("Cue"), "not a control of v6");
+        drop(driver);
+        assert_eq!(current_actctx(), caller.handle);
+        assert!(CallersContext::is_found());
+    }
+    drop(caller);
+    assert_eq!(current_actctx(), base);
+    assert!(!CallersContext::is_found());
+}
+
+/// Without comctl32 6.0 in the caller's, the controls need ours.
+#[test]
+fn a_callers_context_without_comctl32_v6_gets_ours_over_it() {
+    let _serial = serial();
+    let caller = CallersContext::activate("context-plain", "");
+    let (driver, cue) = cue_banner_of_a_session();
+    assert_ne!(current_actctx(), caller.handle);
+    assert_eq!(cue.as_deref(), Some("Cue"), "not a control of v6");
+    drop(driver);
+    assert_eq!(current_actctx(), caller.handle);
+    assert!(CallersContext::is_found());
 }
 
 // ---- the host's message queue ---------------------------------------------

@@ -1407,10 +1407,14 @@ jobs:
     needs: plan
     if: needs.plan.outputs.winui_content == 'true'
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
       - name: Runner self-test
         shell: bash
         run: .github/scripts/test-run-winui-content.sh
@@ -1418,7 +1422,8 @@ jobs:
         shell: bash
         run: |
           cargo build --locked -p aluminium-winui-sdk -p aluminium-winui \
-            --bins --example content_probe --example kinds_probe
+            --bins --example content_probe --example kinds_probe --example host_drive
+          cargo build --locked -p aluminium-node -p aluminium-capi --lib
       - name: Put them beside WinUI's files, with its manifest
         shell: bash
         run: |
@@ -1442,6 +1447,11 @@ jobs:
         env:
           RUST_BACKTRACE: 1
         run: .github/scripts/run-winui-content.sh target/winui-content
+      # The packages and the libraries that an app's `windows.winui` uses.
+      - name: WinUI in Node and Bun
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: .github/scripts/run-winui-hosts.sh 'target/winui hosts'
       - name: Delete Microsoft's files
         if: always()
         shell: bash

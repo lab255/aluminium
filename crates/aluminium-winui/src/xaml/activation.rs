@@ -12,7 +12,9 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::ApplicationInstallationAndServicing::{
     ActivateActCtx, CreateActCtxW, DeactivateActCtx, ReleaseActCtx, ACTCTXW,
 };
-use windows::Win32::System::LibraryLoader::SetDllDirectoryW;
+use windows::Win32::System::LibraryLoader::{
+    LoadLibraryExW, SetDllDirectoryW, LOAD_WITH_ALTERED_SEARCH_PATH,
+};
 
 /// Where the runtime's files are, for its own code and for `loadFrom` in
 /// the manifest that `winui-sdk stage` writes. Ends in a backslash.
@@ -27,21 +29,48 @@ pub struct RuntimeFolder {
     cookie: usize,
 }
 
+fn io(error: std::io::Error) -> windows::core::Error {
+    let code = error.raw_os_error().unwrap_or(87); // a wrong parameter
+    windows::core::Error::from_hresult(HRESULT::from_win32(code as u32))
+}
+
 impl RuntimeFolder {
     /// Use the runtime in `folder`, which `winui-sdk stage` made.
     pub fn activate(folder: &Path) -> windows::core::Result<Self> {
-        let folder = std::path::absolute(folder).map_err(|error| {
-            let code = error.raw_os_error().unwrap_or(87); // a wrong parameter
-            windows::core::Error::from_hresult(HRESULT::from_win32(code as u32))
-        })?;
+        let folder = std::path::absolute(folder).map_err(io)?;
         let mut base = folder.clone().into_os_string();
         base.push("\\");
         std::env::set_var(BASE, base);
         // For what the runtime's files load by name.
         // SAFETY: the string outlives the call.
         unsafe { SetDllDirectoryW(&windows::core::HSTRING::from(folder.as_os_str()))? };
+        Self::with(folder, "probe.manifest")
+    }
+
+    /// Use the runtime in `folder`, staged for a host, in a process that is
+    /// somebody else's ([`crate::in_host`]).
+    pub(crate) fn in_host(folder: &Path) -> windows::core::Result<Self> {
+        let this = Self::with(folder.to_path_buf(), "runtime.manifest")?;
+        this.load_all()?;
+        Ok(this)
+    }
+
+    /// Load the DLLs on the folder's list by their full paths: what asks for
+    /// one by its name then gets it, with no search. They stay loaded, so this
+    /// is quick from the second time on.
+    fn load_all(&self) -> windows::core::Result<()> {
+        let list = std::fs::read_to_string(self.folder.join("winui-files.txt")).map_err(io)?;
+        for dll in list.lines().filter(|l| l.ends_with(".dll")) {
+            let path = windows::core::HSTRING::from(self.folder.join(dll).as_os_str());
+            // SAFETY: a file of the runtime's, by its full path.
+            unsafe { LoadLibraryExW(&path, None, LOAD_WITH_ALTERED_SEARCH_PATH)? };
+        }
+        Ok(())
+    }
+
+    fn with(folder: PathBuf, manifest: &str) -> windows::core::Result<Self> {
         let manifest: Vec<u16> = folder
-            .join("runtime.manifest")
+            .join(manifest)
             .as_os_str()
             .encode_wide()
             .chain([0])

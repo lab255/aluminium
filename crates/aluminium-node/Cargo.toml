@@ -15,8 +15,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # Dev mode (`docs/TYPESCRIPT.md`): off for every app that does not ask for it.
-default = ["dev"]
+default = ["dev", "winui"]
 dev = ["aluminium-capi/dev", "dep:serde"]
+# The optional WinUI look on Windows (docs/WINUI.md); loaded only when asked for.
+winui = ["aluminium-capi/winui"]
 # For our own tests (packages/aluminium-react/test/native.mjs): the app runs in
 # the backend's test driver. packages/scripts/stage.mjs refuses such a library.
 native-driver = ["dep:aluminium-macos", "dep:aluminium-gtk", "dep:gtk4", "dep:aluminium-windows"]

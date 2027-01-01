@@ -71,6 +71,10 @@
 // return (a smoke test).
 #define ALU_BACKEND_HEADLESS 1
 
+// `backend` argument of [`alu_app_run`]: WinUI, on Windows only and after
+// [`alu_winui_prepare`].
+#define ALU_BACKEND_WINUI 2
+
 // The result of every call. Anything but `Ok` leaves a message for
 // [`alu_last_error`].
 typedef enum AluStatus {
@@ -192,8 +196,8 @@ enum AluStatus alu_app_apply(struct AluApp *app, const uint8_t *bytes, size_t le
 // `out_len` is valid for writes.
 enum AluStatus alu_app_capabilities(struct AluApp *app, char *buf, size_t cap, size_t *out_len);
 
-// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`] or
-// [`ALU_BACKEND_HEADLESS`]) will declare, as JSON, known before any app
+// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`],
+// [`ALU_BACKEND_HEADLESS`] or [`ALU_BACKEND_WINUI`]) will declare, as JSON, known before any app
 // runs: for a host that builds its first frame before the run. Written like
 // [`alu_app_capabilities`]. From any thread.
 //
@@ -272,8 +276,8 @@ enum AluStatus alu_handle_quit(const struct AluHandle *handle);
 // `handle` is null or a live handle pointer, not used again.
 enum AluStatus alu_handle_free(struct AluHandle *handle);
 
-// Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-// [`ALU_BACKEND_HEADLESS`]) until it quits. Blocks the calling thread,
+// Run the app on a backend ([`ALU_BACKEND_PLATFORM`],
+// [`ALU_BACKEND_HEADLESS`] or [`ALU_BACKEND_WINUI`]) until it quits. Blocks the calling thread,
 // which must be the app's own (on macOS, the main thread).
 //
 // Consumes the app: the pointer is invalid from this call on (inside
@@ -286,6 +290,43 @@ enum AluStatus alu_handle_free(struct AluHandle *handle);
 // `app` is a live app pointer, not used again unless the call returned
 // [`AluStatus::WrongThread`].
 enum AluStatus alu_app_run(struct AluApp *app, uint32_t backend);
+
+// Fill a folder with the WinUI runtime that this library is made for, fetched
+// from nuget.org if this computer has not got it: for a command that the user
+// gives, never at an app's start. `options_json` is `{ folder, arch ("x64" or
+// "arm64"), languages (names such as "de-DE"; all, if left out),
+// acceptMicrosoftLicence }`. Progress goes to stderr, and what the folder has
+// then to stdout. On Windows only.
+//
+// # Safety
+// `options_json` is a NUL-terminated string.
+enum AluStatus alu_winui_stage(const char *options_json);
+
+// Whether `folder` (UTF-8) has the whole WinUI runtime that this library is
+// made for. [`AluStatus::Backend`] if not, and the last error says what is
+// wrong with it. Loads nothing. From any thread.
+//
+// # Safety
+// `folder` is a NUL-terminated string.
+enum AluStatus alu_winui_check(const char *folder);
+
+// Bring WinUI up on this thread from `folder` (UTF-8), for a program whose
+// manifest and folder are not the host's to change. Then [`alu_app_run`]
+// takes [`ALU_BACKEND_WINUI`] on this thread, for one app after the other.
+// The second time, with the same folder, it does nothing.
+//
+// The host calls [`alu_winui_end`] before the process ends: only then is the
+// exit code the host's.
+//
+// # Safety
+// `folder` is a NUL-terminated string.
+enum AluStatus alu_winui_prepare(const char *folder);
+
+// End WinUI, as the last thing of a process that ends with `exit_code`; on
+// the thread of [`alu_winui_prepare`], with no app running there. Without
+// WinUI, and the second time, it does nothing. If the end takes longer than
+// five seconds, the process is ended with `exit_code` all the same.
+enum AluStatus alu_winui_end(int32_t exit_code);
 
 // Run the app on the headless backend for a host's own tests: its first
 // batch is built, validated and applied, and `*out` is set to a driver

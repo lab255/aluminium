@@ -11,6 +11,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Worker } from 'node:worker_threads';
+import { winuiArgument } from './winui.js';
 
 const AGAIN = 75;
 
@@ -44,11 +45,13 @@ is printed.
   --load-timeout <ms>  how long a version may take to load (default: 5000)
   --json               print what happens as JSON, one object for each line
   --headless           run without a window
+  --winui[=<folder>]   WinUI on Windows, a preview (docs/WINUI.md)
   --bench <n>          reload the app n times, print how long it took, and quit
 `;
 
 function parse(args) {
-  const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
+  const { rest, windows } = winuiArgument(args);
+  const { values, positionals } = parseArgs({ args: rest, options, allowPositionals: true });
   if (positionals.length !== 1) throw new Error('one entry file is needed');
   const numbers = Object.fromEntries(
     ['poll', 'debounce', 'load-timeout', 'bench'].map((name) => {
@@ -57,7 +60,7 @@ function parse(args) {
       return [name, n];
     }),
   );
-  return { ...values, ...numbers, poll: Math.max(numbers.poll, 1), file: positionals[0] };
+  return { ...values, ...numbers, poll: Math.max(numbers.poll, 1), file: positionals[0], windows };
 }
 
 /**
@@ -135,7 +138,7 @@ async function runApp(name, given, client, { run, open, devMode }) {
   let code;
   for (;;) {
     const save = new Promise((resolve) => (saved = resolve));
-    code = given.headless ? await runHeadless(open, file, dev) : await run(file, { dev });
+    code = given.headless ? await runHeadless(open, file, dev) : await run(file, { dev, windows: given.windows });
     // An app that never started has not ended either: wait for a save.
     if (code !== 1 || !(await dev.failedToStart())) break;
     if (given.bench > 0) break;
