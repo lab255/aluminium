@@ -47,6 +47,10 @@ pub const CASES: &[Case] = &[
         a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners,
     ),
     (
+        "polish_a_popovers_ring_follows_its_corners",
+        a_popovers_ring_follows_its_corners,
+    ),
+    (
         "polish_a_lists_ring_is_round_its_one_selected_row",
         a_lists_ring_is_round_its_one_selected_row,
     ),
@@ -596,6 +600,49 @@ fn a_ring_is_as_wide_as_the_theme_says_and_follows_the_corners() {
             );
         }
     }
+}
+
+/// The corners of a popover-role surface are the stylesheet's, and differ
+/// between libadwaita's versions: nothing of it shows outside its ring.
+fn a_popovers_ring_follows_its_corners() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let mut driver = boot_with(
+        Theme::system(),
+        || {
+            let popover = Surface::new()
+                .role(SurfaceRole::Popover)
+                .width(120.0)
+                .height(60.0)
+                .on_click(|| {})
+                .focusable(true);
+            VStack::new()
+                .padding(40.0)
+                .align(Align::Start)
+                .child(popover)
+                .into()
+        },
+        Appearance::Light,
+    );
+    let id = nth(&driver, WidgetKind::Surface, 0);
+    let at = frame(&driver, id);
+    driver.tab(MAIN, true);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(id), "focused by Tab");
+    let shot = Shot::of(&driver);
+    let inside = shot.at(at.x + at.width / 2.0, at.y + at.height / 2.0);
+    let corner: Vec<_> = (0..10)
+        .map(|i| shot.at(at.x + i as f32 + 0.5, at.y + i as f32 + 0.5))
+        .collect();
+    let first = corner.iter().find(|pixel| pixel.a > 200);
+    let first = first.expect("the popover's corner");
+    // Not by how much of the pixel it covers.
+    let first = Rgba::rgb(first.r, first.g, first.b);
+    assert!(
+        apart(first, inside) > 12,
+        "the popover shows outside its ring: {corner:?}"
+    );
 }
 
 /// A list takes the focus as one control. Its ring is round the selected
