@@ -24,6 +24,7 @@ fn main() {
 mod probe {
     mod ends_cases;
     mod field_cases;
+    mod kept_cases;
     mod kinds_cases;
     mod late_cases;
     mod press_cases;
@@ -118,6 +119,8 @@ mod probe {
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
             "fields-windows" => field_cases::windows(),
+            "kept-actions" => kept_cases::actions(),
+            "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
             "slider-grid" => review_cases::slider_grid(),
             "slider-tie" => review_cases::slider_tie(),

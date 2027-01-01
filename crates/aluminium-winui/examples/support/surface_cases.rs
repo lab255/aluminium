@@ -5,6 +5,8 @@
 //! (pixels), `surface-fade`, `surface-gone` (what is left of them),
 //! `surface-tree` (what assistive technology has of them).
 
+use std::sync::atomic::AtomicBool;
+
 use aluminium::protocol::{
     AccessibilityRole, CornerRadii, CursorKind, FillRule, GradientStop, LineCap, LinearGradient,
     PathCommand, PointerEvent, PointerMask, Shadow, ShapePath, Size, Stroke,
@@ -744,20 +746,26 @@ pub fn fade() {
     check("the app ends well", done.is_ok(), done);
 }
 
-/// How often the cards came or went.
+/// The cards begin to come and go.
+static GO: AtomicBool = AtomicBool::new(false);
+/// How often they came or went.
 static TURNS: AtomicU32 = AtomicU32::new(0);
 
 /// 50 half-there cards and a shape in each, there and gone by turns.
 fn coming() -> View {
     let there = signal(true);
     interval(30, move || {
+        if !GO.load(Ordering::SeqCst) {
+            return;
+        }
         there.update(|on| *on = !*on);
         TURNS.fetch_add(1, Ordering::SeqCst);
     })
     .detach();
     let cards = || {
-        let card = |_| {
+        let card = |n| {
             Surface::new()
+                .test_id(if n == 49 { "last" } else { "card" })
                 .width(40.0)
                 .height(4.0)
                 .background(RED)
@@ -783,20 +791,27 @@ fn coming() -> View {
 
 pub fn gone() {
     let window = Window::new("Content", coming).size(420.0, 420.0);
-    let done = run(App::new().window(window), WinUiBackend::new(), |_| {
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        // The first drawing of 50 shadows takes about 36 MB, which stay for the
+        // next ones. Cards that come and go this fast may be drawn for the first
+        // time after hundreds of turns, so they are drawn before the count.
+        let (on, beside) = (d.at("last", 30.0, 2.0), d.at("last", 150.0, 2.0));
+        d.until("they are drawn", || desk::pixel(on) != desk::pixel(beside));
+        std::thread::sleep(Duration::from_millis(500));
+        let drawn = desk::private_mb();
+        GO.store(true, Ordering::SeqCst);
         let mut used = Vec::new();
-        for turns in [100, 200, 300, 400] {
-            let until = Instant::now() + Duration::from_secs(40);
-            while TURNS.load(Ordering::SeqCst) < turns && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+        for turns in (100..=400).step_by(20) {
+            wait(|| TURNS.load(Ordering::SeqCst) >= turns);
             used.push(desk::private_mb());
         }
         let turns = TURNS.load(Ordering::SeqCst);
         check("they came and went", turns >= 400, turns);
-        // 5000 cards were made since the first reading.
-        let more = used[3] as i64 - used[1] as i64;
-        check("and left nothing", more < 10, (more, &used));
+        // The heap goes up and down by some MB, what is left behind only up. 5000
+        // cards came between the first five readings and the last.
+        let least = |some: &[u64]| some.iter().copied().min().unwrap_or_default() as i64;
+        let more = least(&used[used.len() - 5..]) - least(&used[..5]);
+        check("and left nothing", more < 10, (more, drawn, &used));
     });
     check("the app ends well", done.is_ok(), done);
 }

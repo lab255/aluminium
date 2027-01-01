@@ -5,8 +5,9 @@
 //! comes past that, and XAML looks at the control alone. But each of its
 //! actions first asks the peer it is asked of whether it is enabled. So every
 //! control has a peer of ours in the place of its own, derived from it, that
-//! says no while the widget is blocked. The control itself stays as it is: it
-//! does not turn grey, and keeps the focus for afterwards.
+//! says no while the widget is blocked, hidden or gone: another program may have
+//! got the action before. The control itself stays as it is: it does not turn
+//! grey, and keeps the focus for afterwards.
 //!
 //! The place is `EventsSource`: XAML gives other programs that peer wherever
 //! it has the control's own (`GetAPEventsSource`), which is how its lists
@@ -36,8 +37,8 @@ use super::local::{on_thread, OneThread};
 use super::Result;
 use crate::bindings::*;
 
-/// Whether the user can do anything with the widget, as far as what is over
-/// its window goes.
+/// Whether the user can do anything with the widget, as far as that it is there
+/// and what is over its window go.
 pub(crate) type Usable = Rc<dyn Fn() -> bool>;
 
 /// What a control's peers ask, and tell, of its widget.
@@ -50,7 +51,7 @@ struct Asked {
     after: Rc<dyn Fn(Option<f64>)>,
     /// What another program is told of a number's steps.
     step: Rc<dyn Fn() -> f64>,
-    /// The control, for a part of one.
+    /// The control, for a part of one, or a row of a list.
     part_of: Option<Weak<UIElement>>,
 }
 
@@ -212,6 +213,44 @@ pub(crate) fn stand_in_parts(
         }
         Ok(())
     })
+}
+
+/// The same for the buttons in the template of `control`, a text field's for
+/// clearing it say: they work behind a dialog else.
+pub(crate) fn stand_in_buttons(control: &UIElement, usable: Usable) -> Result<()> {
+    let mut buttons = Vec::new();
+    buttons_in(&control.cast()?, &mut buttons)?;
+    let asked = Asked {
+        part_of: Some(control.downgrade()?),
+        ..usable.into()
+    };
+    for button in &buttons {
+        let asked = asked.clone();
+        // They come and go by themselves too.
+        each_time(button, move |button| stand_in_shown(button, &asked))?;
+    }
+    each_time(control, move |_| {
+        (buttons.iter()).try_for_each(|button| stand_in_shown(button, &asked))
+    })
+}
+
+/// What does not show has no peer.
+fn stand_in_shown(button: &UIElement, asked: &Asked) -> Result<()> {
+    match button.cast::<IUIElement>()?.Visibility()? {
+        Visibility::Visible => stand_in::<Button>(button, asked),
+        _ => Ok(()),
+    }
+}
+
+fn buttons_in(element: &DependencyObject, buttons: &mut Vec<UIElement>) -> Result<()> {
+    for i in 0..VisualTreeHelper::GetChildrenCount(element)? {
+        let child = VisualTreeHelper::GetChild(element, i)?;
+        match child.cast::<Button>() {
+            Ok(button) => buttons.push(button.cast()?),
+            Err(_) => buttons_in(&child, buttons)?,
+        }
+    }
+    Ok(())
 }
 
 /// Do `put` for `element` now and each time it shows again: XAML forgets the
@@ -382,6 +421,20 @@ impl OurPeer {
         there != Some(true)
     }
 
+    /// Whether another program may do anything with it: XAML's actions ask that.
+    fn is_usable(&self) -> Result<bool> {
+        let asked = self.asked.get();
+        // The rows of a list do not say that the list is disabled.
+        let around = match &asked.part_of {
+            Some(control) => match control.upgrade() {
+                Some(control) => control.cast::<IControl>()?.IsEnabled()?,
+                None => false,
+            },
+            None => true,
+        };
+        Ok((asked.usable)() && around)
+    }
+
     fn asking(&self) -> Result<IInspectable> {
         let asking = IValueProvider::from(Asking {
             field: OneThread::new(self.owner()?.downgrade()?),
@@ -410,7 +463,11 @@ impl IItemsControlAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn OnCreateItemAutomationPeer(&self, item: Ref<IInspectable>) -> Result<ItemAutomationPeer> {
         // SAFETY: called from the object's own methods only.
         let list = unsafe { self.base.get::<ComboBoxAutomationPeer>() }?;
-        let row = ours(Weak::new(), self.asked.get().clone(), |ours| {
+        let asked = Asked {
+            part_of: Some(self.owner()?.downgrade()?),
+            ..self.asked.get().clone()
+        };
+        let row = ours(Weak::new(), asked, |ours| {
             ComboBoxItemDataAutomationPeer::CreateInstanceWithParentAndItem_compose(
                 item.ok()?,
                 &list,
@@ -669,7 +726,7 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
 
     /// XAML's actions ask this before they do anything.
     fn IsEnabledCore(&self) -> Result<bool> {
-        Ok((self.asked.get().usable)() && self.base()?.IsEnabledCore()?)
+        Ok(self.is_usable()? && self.base()?.IsEnabledCore()?)
     }
 
     fn IsKeyboardFocusableCore(&self) -> Result<bool> {
