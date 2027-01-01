@@ -4,7 +4,8 @@
 //! ([`Content`]).
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
-//! * `pointer`: whose a press is; `ring`: a surface's focus ring.
+//! * `pointer`: whose a press is; `hover`: what it is over; `ring`: a surface's
+//!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
 //! * `tables`: what the tables show, and the rows they ask for.
 //! * `widgets`: the widgets and their order; what every kind has.
@@ -28,6 +29,7 @@ mod cells;
 mod colors;
 mod drawn;
 pub(crate) mod driver;
+mod hover;
 mod menu_keys;
 mod modals;
 mod pointer;
@@ -106,6 +108,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     // WinUI's own controls, though they have one size.
     c.native_controls_preferred = true;
     c.accessibility_range = true;
+    c.accessibility_actions = true;
     c.pointer_events = true;
     c.cursors = true;
     c.surface_corner_radii = true;
@@ -145,9 +148,12 @@ struct WinUiContent {
     texts: RefCell<Vec<WidgetId>>,
     tables: tables::Tables,
     grids: RefCell<Vec<WidgetId>>,
-    /// The surfaces the pointer is over that XAML does not tell so: something
-    /// before them lets it through.
-    behind: RefCell<Vec<WidgetId>>,
+    /// The surfaces that are hovered, the outermost first; some may not be any
+    /// more.
+    hovered: RefCell<Vec<WidgetId>>,
+    clock: RefCell<Option<Rc<hover::Clock>>>,
+    /// The pointer that was last seen is the mouse's.
+    by_mouse: Cell<bool>,
     /// The presses that a dialog came over before they were told.
     presses: RefCell<Presses>,
     /// The widgets to be scrolled into view as soon as XAML can, in the order
@@ -249,7 +255,9 @@ impl WinUiContent {
             texts: Default::default(),
             tables: tables::Tables::new(with_tables),
             grids: Default::default(),
-            behind: Default::default(),
+            hovered: Default::default(),
+            clock: Default::default(),
+            by_mouse: Cell::new(false),
             presses: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
@@ -470,6 +478,8 @@ impl Content for WinUiContent {
     /// All of XAML's but the runtime: an island goes before the window it is
     /// in.
     fn stop(&self) {
+        let clock = self.clock.take();
+        drop(clock);
         if let Some(me) = self.me.upgrade() {
             web_view::release_all(&me);
         }
@@ -580,6 +590,13 @@ impl Content for WinUiContent {
                 self.shell.stepped(&step);
                 return Some(step);
             }
+        }
+        // What it offered as it was asked may not be there any more.
+        if let Event::AccessibilityAction { id, action } = event {
+            let widget = self.widget(id)?;
+            let goes =
+                !late(id) && widgets::is_usable(self, &widget) && widget.control.offers(action);
+            return goes.then_some(event);
         }
         if let Event::CellScrolled { id, .. } = event {
             return self.widget(id)?.control.as_cells()?.scrolled();

@@ -3,9 +3,9 @@
 
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{NativeParent, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 
-use super::widgets::Widget;
+use super::widgets::{self, Widget};
 use super::WinUiContent;
 use crate::bindings::UIElement;
 use crate::kinds::Drawn;
@@ -52,5 +52,13 @@ impl Drawn for Around {
             is_enabled: choice.is_enabled,
             group: group.element.clone(),
         })
+    }
+
+    fn list(&self) -> Option<UIElement> {
+        let content = self.content.upgrade()?;
+        let row = content.widget(self.id)?;
+        let list = widgets::around(&content, &row)
+            .find(|around| around.a11y_role.get() == Some(AccessibilityRole::List))?;
+        widgets::can_focus(&content, list.id).then(|| list.element.clone())
     }
 }

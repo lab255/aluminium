@@ -1,7 +1,9 @@
 //! The actions on a widget.
 
 use aluminium_core::inspect::NativeAction;
-use aluminium_core::protocol::{Date, Key, Modifiers, PointerButton, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AccessibilityAction, Date, Key, Modifiers, PointerButton, WidgetId, WidgetKind,
+};
 use aluminium_windows::line::{Content, Focused};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
 use windows_core::Interface;
@@ -34,6 +36,31 @@ pub(super) fn pattern<T: Interface>(
 }
 
 impl WinUiTestDriver {
+    /// What an assistive client does for `action`: the method of the pattern that
+    /// the widget's peer has.
+    pub(super) fn ask(
+        &self,
+        id: WidgetId,
+        action: AccessibilityAction,
+    ) -> std::result::Result<(), String> {
+        let widget = self.widget(id)?;
+        let asked = || -> Result<()> {
+            let peer = peer(&widget.element)?;
+            if action == AccessibilityAction::Press {
+                let press = peer.GetPatternCore(PatternInterface::Invoke)?;
+                return press.cast::<IInvokeProvider>()?.Invoke();
+            }
+            let item = peer.GetPatternCore(PatternInterface::SelectionItem)?;
+            let item = item.cast::<ISelectionItemProvider>()?;
+            match action {
+                AccessibilityAction::Select => item.Select(),
+                AccessibilityAction::AddToSelection => item.AddToSelection(),
+                _ => item.RemoveFromSelection(),
+            }
+        };
+        asked().map_err(|why| format!("{action:?} of {id} is refused: {:?} {why}", why.code()))
+    }
+
     /// Do `action` with widget `id`, as the user would.
     ///
     /// # Errors
@@ -67,6 +94,10 @@ impl WinUiTestDriver {
         let id = widget.id;
         let element = &widget.element;
         match (action, widget.kind) {
+            // A press there is not the same as a click.
+            (A::Click, K::Surface) if widget.control.offers(AccessibilityAction::Press) => {
+                self.click(id)
+            }
             (A::Click, K::Surface) => match press(element).map_err(said)? {
                 true => Ok(()),
                 // It tells assistive technology of no click: the pointer then.

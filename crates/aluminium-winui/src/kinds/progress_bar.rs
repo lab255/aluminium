@@ -6,7 +6,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::Prop;
 use windows_core::Interface;
 
-use super::{Control, Made, Read};
+use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::xaml::Result;
 
@@ -19,9 +19,9 @@ pub struct Progress {
 }
 
 /// It tells the core nothing.
-pub fn make() -> Result<Made<Progress>> {
+pub fn make(tell: &Tell) -> Result<Made<Progress>> {
     let kind = Rc::new(Progress {
-        bar: ProgressBar::new()?,
+        bar: tell.control()?,
         value: Cell::new(0.0),
         range: Cell::new((0.0, 1.0)),
     });

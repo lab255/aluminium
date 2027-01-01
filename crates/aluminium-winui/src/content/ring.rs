@@ -158,7 +158,7 @@ fn add_rows(content: &WinUiContent, around: WidgetId, rows: &mut Vec<FocusRow<Wi
         match widget.a11y_role.get() {
             Some(AccessibilityRole::ListItem) => rows.push(FocusRow {
                 row: id,
-                selected: widget.a11y_selected.get(),
+                selected: widget.a11y_selected.get() == Some(true),
                 enabled: widget.enabled.get(),
                 whole: is_whole(content, id),
             }),

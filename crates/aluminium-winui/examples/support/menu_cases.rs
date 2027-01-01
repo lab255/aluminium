@@ -64,7 +64,7 @@ fn menus() -> App {
 }
 
 /// The shown window of `class` in `parent`, or on the screen, of this process.
-fn shown(parent: Option<HWND>, class: PCWSTR) -> Option<HWND> {
+pub(super) fn shown(parent: Option<HWND>, class: PCWSTR) -> Option<HWND> {
     let mut after = None;
     loop {
         // SAFETY: plain queries.

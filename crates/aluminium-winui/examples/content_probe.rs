@@ -23,6 +23,7 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod assist_cases;
     mod calendar_cases;
     mod cell_cases;
     mod chrome_cases;
@@ -31,6 +32,7 @@ mod probe {
     mod ends_cases;
     mod field_cases;
     mod font_cases;
+    mod hover_cases;
     mod kept_cases;
     mod kinds_cases;
     mod late_cases;
@@ -149,9 +151,18 @@ mod probe {
             "calendar-more" => calendar_cases::others(),
             "calendar-looks" => calendar_cases::looks(),
             "chrome" => chrome_cases::chrome(),
+            "hover-still" => hover_cases::at_rest(),
+            "hover-covers" => hover_cases::covered(),
+            "hover-scroll" => hover_cases::scrolled(),
+            "hover-press" => hover_cases::pressed(),
+            "hover-window" => hover_cases::in_windows(),
+            "hover-tip" => hover_cases::with_tip(),
+            "hover-modal" => hover_cases::behind_modal(),
             "backdrop" => chrome_cases::backdrop(),
             "image-role" => chrome_cases::image_role(),
             "fonts" => font_cases::fonts(),
+            "kinds-fonts" => font_cases::of_kinds(),
+            "kinds-fonts-shown" => font_cases::of_kinds_shown(),
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
             "fields-windows" => field_cases::windows(),
@@ -210,6 +221,7 @@ mod probe {
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),
             "surface-told" => state_cases::told(),
+            "kinds-says" => state_cases::of_kinds(),
             "surface-split" => state_cases::split(),
             "surface-scroll" => state_cases::in_scroll(),
             "surface-through" => surface_cases::through(),
@@ -236,6 +248,7 @@ mod probe {
             "table-rings" => table_input_cases::rings(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "rows-asked" => assist_cases::asked(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),
