@@ -9,12 +9,12 @@
 //! outermost surface first.
 //!
 //! GTK searches again as the pointer moves, and after a layout, which may have
-//! put something else under a still pointer ([`laid_out`]).
+//! put something else under a still pointer ([`LookAgain`]).
 
 use super::{behind, dispatch, Shared};
 use aluminium_core::protocol::{Event, WidgetId};
-use gtk4::gdk;
 use gtk4::prelude::*;
+use gtk4::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -30,7 +30,7 @@ struct Hover {
     inside: Cell<bool>,
     /// What the app was told last.
     told: Cell<bool>,
-    canvas: gtk4::glib::WeakRef<gtk4::Widget>,
+    canvas: glib::WeakRef<gtk4::Widget>,
 }
 
 impl Hover {
@@ -128,10 +128,86 @@ pub(super) fn forget(shared: &Shared, id: WidgetId) {
     shared.hovers.0.borrow_mut().remove(&id);
 }
 
-/// A window of `clock`'s was laid out. GTK looks again what the pointer is over
-/// at the start of its next frame, which only a compositor gives it unasked.
-pub(super) fn laid_out(shared: &Shared, clock: &gdk::FrameClock) {
-    if !shared.hovers.0.borrow().is_empty() {
-        clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS);
+/// Has GTK look again what the pointer is over when a layout of one window put
+/// something else there.
+///
+/// GTK looks again at the start of a frame it is asked for, which only a
+/// compositor does unasked. Each such request is a frame more, and one made
+/// within a frame starts the next at once. So it is asked only if the layout
+/// changed what is hovered: an animation may lay the window out in every frame.
+pub(super) struct LookAgain {
+    window: glib::WeakRef<gtk4::ApplicationWindow>,
+    /// The frame is not over yet.
+    waits: Cell<bool>,
+    /// What was under the pointer when GTK was asked and said nothing new, as
+    /// while a popover or a press has the pointer. It is not asked twice.
+    asked: RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
+}
+
+impl LookAgain {
+    pub(super) fn new(window: &gtk4::ApplicationWindow) -> Rc<Self> {
+        Rc::new(Self {
+            window: window.downgrade(),
+            waits: Cell::new(false),
+            asked: RefCell::new(None),
+        })
     }
+
+    /// The window was laid out. It is looked at once the frame is over.
+    pub(super) fn laid_out(self: &Rc<Self>, shared: &Rc<Shared>) {
+        if shared.hovers.0.borrow().is_empty() || self.waits.replace(true) {
+            return;
+        }
+        let (look, shared) = (self.clone(), Rc::downgrade(shared));
+        // Not behind the drawing: a slow animation leaves that no time.
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+            look.waits.set(false);
+            if let Some(shared) = shared.upgrade() {
+                look.look(&shared);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn look(&self, shared: &Shared) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        // Elsewhere, GTK has told that it left.
+        let Some(under) = under_pointer(&window) else {
+            self.asked.take();
+            return;
+        };
+        let differs = shared.hovers.0.borrow().values().any(|hover| {
+            let canvas = hover.canvas.upgrade();
+            canvas.is_some_and(|canvas| {
+                let its = canvas.root().is_some_and(|root| root == window);
+                let over = under == canvas || under.is_ancestor(&canvas);
+                its && hover.inside.get() != over
+            })
+        });
+        if !differs {
+            self.asked.take();
+            return;
+        }
+        let asked = self.asked.replace(Some(under.downgrade()));
+        if asked.is_some_and(|asked| asked.upgrade() == Some(under)) {
+            return;
+        }
+        if let Some(clock) = window.frame_clock() {
+            clock.request_phase(gdk::FrameClockPhase::FLUSH_EVENTS);
+        }
+    }
+}
+
+/// The widget that the pointer is over, as GTK finds it, if the pointer is on
+/// `window` or on a popover of it.
+fn under_pointer(window: &gtk4::ApplicationWindow) -> Option<gtk4::Widget> {
+    let pointer = WidgetExt::display(window).default_seat()?.pointer()?;
+    let (surface, x, y) = pointer.surface_at_position();
+    let native = gtk4::Native::for_surface(&surface?)?;
+    let (dx, dy) = native.surface_transform();
+    let its = native.root().is_some_and(|root| root == *window);
+    let under = || native.pick(x - dx, y - dy, gtk4::PickFlags::DEFAULT);
+    its.then(under).flatten()
 }
