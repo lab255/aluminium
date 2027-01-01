@@ -338,9 +338,11 @@ fn a_dialog_while_hovered_does_not_stop_the_loop() {
         let mut told = on.edge(0);
         told.extend(on.away());
         let turns = told.iter().enumerate();
-        let in_turn = turns.into_iter().all(|(n, t)| *t == (card, n % 2 == 0));
+        let in_turn = turns
+            .into_iter()
+            .all(|(n, t)| *t == (card, n.is_multiple_of(2)));
         same(in_turn && told.len() >= 2, true, &format!("{told:?}"))?;
-        same(told.len() % 2, 0, "it ended")
+        same(told.len().is_multiple_of(2), true, "it ended")
     });
 }
 

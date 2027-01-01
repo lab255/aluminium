@@ -301,8 +301,10 @@ pub fn a_dialog_while_hovered<P: Pointer>() {
     let told = TOLD.with(|told| told.take());
     assert!(told.len() >= 2, "{told:?}");
     let turns = told.iter().enumerate();
-    let in_turn = turns.into_iter().all(|(n, (_, on))| *on == (n % 2 == 0));
-    assert!(in_turn && told.len() % 2 == 0, "{told:?}");
+    let in_turn = turns
+        .into_iter()
+        .all(|(n, (_, on))| *on == n.is_multiple_of(2));
+    assert!(in_turn && told.len().is_multiple_of(2), "{told:?}");
 }
 
 /// A surface that hides, or is not hoverable any more, is not hovered.
