@@ -22,18 +22,19 @@
 //!   so it follows the row through edits and fails once the row is gone.
 
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use aluminium_core::protocol::{
-    AccessibilityAction, Modifiers, RowAlign, RowId, RowQuery, RowRef, TableSelection,
-    TableSemantics, WidgetId,
+    AccessibilityAction, Modifiers, RowAlign, RowRef, TableSelection, WidgetId,
 };
+use aluminium_core::rows::TableState;
 
 use super::super::asked::{ask, What};
 use super::super::modals::Began;
 use super::super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::super::util::text_variant as text;
 use super::{read, step_now, table_dpi, with};
+pub(in super::super) use crate::table_reading::RowKey;
+use crate::table_reading::{self, Amount, RowRead, Sought, NO_SCROLL};
 use crate::win32::Win32Content;
 
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL};
@@ -44,11 +45,6 @@ use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-
-/// The `LocateRow` request numbers of this process.
-static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-/// How many selected rows `GetSelection` lists at most.
-const SELECTION_LIMIT: usize = 4096;
 
 fn gone() -> windows::core::Error {
     windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into()
@@ -78,26 +74,10 @@ struct TableRef {
     id: WidgetId,
 }
 
-/// A row, by its id once known, else by its index at `revision`.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(in super::super) struct RowKey {
-    index: u32,
-    id: Option<RowId>,
-}
-
 /// One row as UI Automation reads it, on the UI thread.
-struct RowRead {
-    index: u32,
-    name: String,
-    help: String,
-    identifier: String,
-    enabled: bool,
-    selected: bool,
+struct Shown {
+    row: RowRead,
     focused: bool,
-    in_view: bool,
-    count: u32,
-    /// The cells' texts, in column order.
-    cells: Vec<String>,
     /// On the screen, pixels; empty out of view.
     rect: (f64, f64, f64, f64),
 }
@@ -139,32 +119,14 @@ impl TableRef {
 
 /// Where row `key` of table `id` is now.
 fn index_of(shared: &Win32Content, id: WidgetId, key: RowKey) -> Result<u32> {
-    read(shared, id, |t| {
-        let at_index = (key.index < t.state.count).then_some(key.index);
-        match key.id {
-            // A row the table holds is where it is now; one it does not
-            // (a located row, not yet realized) is where it was found,
-            // unless another row is held there.
-            Some(row) => t
-                .state
-                .index_of(row)
-                .or(at_index.filter(|&i| t.state.row(i).is_none())),
-            None => at_index,
-        }
-    })
-    .ok_or_else(gone)?
-    .ok_or_else(gone)
+    read(shared, id, |t| key.index_in(&t.state))
+        .ok_or_else(gone)?
+        .ok_or_else(gone)
 }
 
 /// The key of the row at `index` now.
 pub(in super::super) fn key_at(shared: &Win32Content, id: WidgetId, index: u32) -> Option<RowKey> {
-    read(shared, id, |t| {
-        (index < t.state.count).then(|| RowKey {
-            index,
-            id: t.state.row(index).map(|r| r.id),
-        })
-    })
-    .flatten()
+    read(shared, id, |t| RowKey::at(&t.state, index)).flatten()
 }
 
 /// Ask the core for row `index` if the table does not hold it, and run
@@ -183,27 +145,14 @@ fn realize(shared: &Rc<Win32Content>, id: WidgetId, index: u32) {
     }
 }
 
-fn read_row(shared: &Rc<Win32Content>, id: WidgetId, key: RowKey) -> Result<RowRead> {
+fn read_row(shared: &Rc<Win32Content>, id: WidgetId, key: RowKey) -> Result<Shown> {
     let index = index_of(shared, id, key)?;
     realize(shared, id, index);
     let dpi = table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
     read(shared, id, |t| {
-        let row = t.state.row(index);
-        let cells: Vec<String> = row
-            .map(|r| r.cells.iter().map(|c| c.text.clone()).collect())
-            .unwrap_or_default();
-        let name = row
-            .map(|r| {
-                if r.label.is_empty() {
-                    cells.first().cloned().unwrap_or_default()
-                } else {
-                    r.label.clone()
-                }
-            })
-            .unwrap_or_default();
-        let in_view = t.state.rows_in_view().contains(&index);
-        let rect = if in_view {
+        let row = RowRead::of(&t.state, index);
+        let rect = if row.in_view {
             let mut origin = POINT::default();
             // SAFETY: plain coordinate conversion on a live window.
             unsafe {
@@ -220,29 +169,25 @@ fn read_row(shared: &Rc<Win32Content>, id: WidgetId, key: RowKey) -> Result<RowR
         } else {
             (0.0, 0.0, 0.0, 0.0)
         };
-        RowRead {
-            index,
-            name,
-            help: row.map(|r| r.help.clone()).unwrap_or_default(),
-            identifier: row.map(|r| r.identifier.clone()).unwrap_or_default(),
-            enabled: row.is_none_or(|r| r.enabled),
-            selected: t.state.is_selected(index),
+        Shown {
+            row,
             focused: t.focused && t.state.lead == Some(index),
-            in_view,
-            count: t.state.count,
-            cells,
             rect,
         }
     })
     .ok_or_else(gone)
 }
 
-fn semantics(shared: &Win32Content, id: WidgetId) -> Option<TableSemantics> {
-    read(shared, id, |t| t.state.model.as_ref().map(|m| m.semantics)).flatten()
+fn is_grid(shared: &Win32Content, id: WidgetId) -> bool {
+    read(shared, id, |t| table_reading::is_grid(&t.state)).unwrap_or(false)
 }
 
-fn is_grid(shared: &Win32Content, id: WidgetId) -> bool {
-    semantics(shared, id) == Some(TableSemantics::Table)
+fn is_multiple(shared: &Win32Content, id: WidgetId) -> bool {
+    read(shared, id, |t| table_reading::is_multiple(&t.state)).unwrap_or(false)
+}
+
+fn columns(shared: &Win32Content, id: WidgetId) -> u32 {
+    read(shared, id, |t| table_reading::columns(&t.state)).unwrap_or(0)
 }
 
 /// Whether table `id` offers the press of its rows.
@@ -358,13 +303,9 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
-        let (grid, multiple) = self.table.run(|shared, id| {
-            let multiple = read(shared, id, |t| {
-                t.state.selects() == TableSelection::Multiple
-            })
-            .unwrap_or(false);
-            Ok((is_grid(shared, id), multiple))
-        })?;
+        let (grid, multiple) = self
+            .table
+            .run(|shared, id| Ok((is_grid(shared, id), is_multiple(shared, id))))?;
         Ok(match property {
             p if p == UIA_ControlTypePropertyId => VARIANT::from(if grid {
                 UIA_DataGridControlTypeId.0
@@ -489,11 +430,7 @@ impl IGridProvider_Impl for Root_Impl {
             u32::try_from(column).map_err(|_| invalid())?,
         );
         let key = table.run(move |shared, id| {
-            let columns = read(shared, id, |t| {
-                t.state.model.as_ref().map_or(0, |m| m.columns.len())
-            })
-            .unwrap_or(0);
-            if column as usize >= columns {
+            if column >= columns(shared, id) {
                 return Err(invalid());
             }
             realize(shared, id, row);
@@ -508,12 +445,7 @@ impl IGridProvider_Impl for Root_Impl {
     }
 
     fn ColumnCount(&self) -> Result<i32> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                t.state.model.as_ref().map_or(0, |m| m.columns.len() as i32)
-            })
-            .unwrap_or(0))
-        })
+        self.table.run(|shared, id| Ok(columns(shared, id) as i32))
     }
 }
 
@@ -536,31 +468,14 @@ impl ISelectionProvider_Impl for Root_Impl {
     fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
         let table = self.table;
         let keys = table.run(|shared, id| {
-            let indexes: Vec<u32> = read(shared, id, |t| {
-                t.state
-                    .selection
-                    .iter()
-                    .flat_map(|r| r.first..r.first + r.count)
-                    .take(SELECTION_LIMIT)
-                    .collect()
-            })
-            .unwrap_or_default();
-            Ok(indexes
-                .into_iter()
-                .filter_map(|i| key_at(shared, id, i))
-                .collect::<Vec<_>>())
+            Ok(read(shared, id, |t| table_reading::selected(&t.state)).unwrap_or_default())
         })?;
         array_of(keys.into_iter().map(|k| table.row(k).into()).collect())
     }
 
     fn CanSelectMultiple(&self) -> Result<BOOL> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                t.state.selects() == TableSelection::Multiple
-            })
-            .unwrap_or(false)
-            .into())
-        })
+        self.table
+            .run(|shared, id| Ok(is_multiple(shared, id).into()))
     }
 
     fn IsSelectionRequired(&self) -> Result<BOOL> {
@@ -568,140 +483,85 @@ impl ISelectionProvider_Impl for Root_Impl {
     }
 }
 
-/// `UIA_ScrollPatternNoScroll`.
-const NO_SCROLL: f64 = -1.0;
+/// Go to these places, from the left and from the top.
+fn scroll(
+    shared: &Rc<Win32Content>,
+    id: WidgetId,
+    (x, y): (Option<f64>, Option<f64>),
+) -> Result<()> {
+    let began = Began::now(shared);
+    if let Some(y) = y {
+        super::input::scroll(shared, id, super::input::Scroll::To(y));
+    }
+    if let Some(x) = x {
+        still_reachable(shared, id, began)?;
+        super::input::scroll(shared, id, super::input::Scroll::Sideways(x));
+    }
+    Ok(())
+}
+
+fn amount(of: ScrollAmount) -> Amount {
+    match of {
+        a if a == ScrollAmount_LargeDecrement => Amount::PageBack,
+        a if a == ScrollAmount_SmallDecrement => Amount::LineBack,
+        a if a == ScrollAmount_LargeIncrement => Amount::Page,
+        a if a == ScrollAmount_SmallIncrement => Amount::Line,
+        _ => Amount::Nothing,
+    }
+}
+
+impl Root {
+    /// What `of` says of the table's place, or `gone` if it is no more.
+    fn scrolled(&self, of: fn(&TableState) -> (f64, f64), gone: f64) -> Result<(f64, f64)> {
+        self.table
+            .run(move |shared, id| Ok(read(shared, id, |t| of(&t.state)).unwrap_or((gone, gone))))
+    }
+}
 
 impl IScrollProvider_Impl for Root_Impl {
     fn Scroll(&self, horizontal: ScrollAmount, vertical: ScrollAmount) -> Result<()> {
         self.table.run(move |shared, id| {
             reachable(shared, id)?;
-            let step = |amount: ScrollAmount, line: f64, page: f64| match amount {
-                a if a == ScrollAmount_LargeDecrement => -page,
-                a if a == ScrollAmount_SmallDecrement => -line,
-                a if a == ScrollAmount_LargeIncrement => page,
-                a if a == ScrollAmount_SmallIncrement => line,
-                _ => 0.0,
-            };
-            let (dx, dy, x, y) = read(shared, id, |t| {
-                let line = f64::from(t.state.estimate());
-                let (vw, vh) = t.state.viewport();
-                (
-                    step(horizontal, line, vw),
-                    step(vertical, line, vh),
-                    t.state.sideways(),
-                    t.state.offset(),
-                )
-            })
-            .ok_or_else(gone)?;
-            let began = Began::now(shared);
-            if dy != 0.0 {
-                super::input::scroll(shared, id, super::input::Scroll::To(y + dy));
-            }
-            if dx != 0.0 {
-                still_reachable(shared, id, began)?;
-                super::input::scroll(shared, id, super::input::Scroll::Sideways(x + dx));
-            }
-            Ok(())
+            let (across, down) = (amount(horizontal), amount(vertical));
+            let to = read(shared, id, |t| {
+                table_reading::stepped(&t.state, across, down)
+            });
+            scroll(shared, id, to.ok_or_else(gone)?)
         })
     }
 
     fn SetScrollPercent(&self, horizontal: f64, vertical: f64) -> Result<()> {
         self.table.run(move |shared, id| {
             reachable(shared, id)?;
-            let (max_x, max_y) = read(shared, id, |t| {
-                (t.state.max_sideways(), t.state.max_offset())
-            })
-            .ok_or_else(gone)?;
-            let began = Began::now(shared);
-            if vertical != NO_SCROLL {
-                super::input::scroll(
-                    shared,
-                    id,
-                    super::input::Scroll::To(max_y * vertical.clamp(0.0, 100.0) / 100.0),
-                );
-            }
-            if horizontal != NO_SCROLL {
-                still_reachable(shared, id, began)?;
-                super::input::scroll(
-                    shared,
-                    id,
-                    super::input::Scroll::Sideways(max_x * horizontal.clamp(0.0, 100.0) / 100.0),
-                );
-            }
-            Ok(())
+            let to = read(shared, id, |t| {
+                table_reading::at_percent(&t.state, horizontal, vertical)
+            });
+            scroll(shared, id, to.ok_or_else(gone)?)
         })
     }
 
     fn HorizontalScrollPercent(&self) -> Result<f64> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                let max = t.state.max_sideways();
-                if max > 0.0 {
-                    t.state.sideways() / max * 100.0
-                } else {
-                    NO_SCROLL
-                }
-            })
-            .unwrap_or(NO_SCROLL))
-        })
+        Ok(self.scrolled(table_reading::percent, NO_SCROLL)?.0)
     }
 
     fn VerticalScrollPercent(&self) -> Result<f64> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                let max = t.state.max_offset();
-                if max > 0.0 {
-                    t.state.offset() / max * 100.0
-                } else {
-                    NO_SCROLL
-                }
-            })
-            .unwrap_or(NO_SCROLL))
-        })
+        Ok(self.scrolled(table_reading::percent, NO_SCROLL)?.1)
     }
 
     fn HorizontalViewSize(&self) -> Result<f64> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                let total = t.state.columns_width();
-                if total > 0.0 {
-                    (t.state.viewport().0 / total * 100.0).min(100.0)
-                } else {
-                    100.0
-                }
-            })
-            .unwrap_or(100.0))
-        })
+        Ok(self.scrolled(table_reading::view_size, 100.0)?.0)
     }
 
     fn VerticalViewSize(&self) -> Result<f64> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| {
-                let total = t.state.content_height();
-                if total > 0.0 {
-                    (t.state.viewport().1 / total * 100.0).min(100.0)
-                } else {
-                    100.0
-                }
-            })
-            .unwrap_or(100.0))
-        })
+        Ok(self.scrolled(table_reading::view_size, 100.0)?.1)
     }
 
     fn HorizontallyScrollable(&self) -> Result<BOOL> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| t.state.max_sideways() > 0.0)
-                .unwrap_or(false)
-                .into())
-        })
+        Ok((self.HorizontalScrollPercent()? != NO_SCROLL).into())
     }
 
     fn VerticallyScrollable(&self) -> Result<BOOL> {
-        self.table.run(|shared, id| {
-            Ok(read(shared, id, |t| t.state.max_offset() > 0.0)
-                .unwrap_or(false)
-                .into())
-        })
+        Ok((self.VerticalScrollPercent()? != NO_SCROLL).into())
     }
 }
 
@@ -734,7 +594,10 @@ impl IItemContainerProvider_Impl for Root_Impl {
             }
             // SAFETY: a BSTR variant, checked above; read, not taken.
             let text = unsafe { value.Anonymous.Anonymous.Anonymous.bstrVal.to_string() };
-            Some((property == UIA_NamePropertyId, text))
+            Some(match property == UIA_NamePropertyId {
+                true => Sought::Name(text),
+                false => Sought::Identifier(text),
+            })
         } else {
             return Err(windows::core::Error::from(
                 windows::Win32::Foundation::E_INVALIDARG,
@@ -752,29 +615,16 @@ impl IItemContainerProvider_Impl for Root_Impl {
                 }
                 None => None,
             };
-            let Some((by_name, text)) = wanted else {
+            let Some(sought) = wanted else {
                 let next = after.map_or(0, |i| i + 1);
                 return Ok(key_at(shared, id, next));
             };
-            let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-            let query = if by_name {
-                RowQuery::Name {
-                    text,
-                    after: after_id,
-                }
-            } else {
-                RowQuery::Identifier {
-                    text,
-                    after: after_id,
-                }
-            };
-            with(shared, id, |t| t.state.locate(request, query)).ok_or_else(gone)?;
+            let request = with(shared, id, |t| {
+                table_reading::seek(&mut t.state, sought, after_id)
+            });
+            let request = request.ok_or_else(gone)?;
             step_now(shared);
-            let found = read(shared, id, |t| t.state.located(request)).flatten();
-            Ok(found.and_then(|(_, row)| row).map(|r| RowKey {
-                index: r.index,
-                id: r.id,
-            }))
+            Ok(read(shared, id, |t| table_reading::found(&t.state, request)).flatten())
         })?;
         match key {
             Some(key) => Ok(table.row(key).into()),
@@ -806,30 +656,25 @@ struct Item {
 }
 
 impl Item {
-    fn read(&self) -> Result<RowRead> {
+    fn read(&self) -> Result<Shown> {
         let key = self.key;
         self.table.run(move |shared, id| read_row(shared, id, key))
     }
 
     /// Select the row as a click with `modifiers` does: the table keeps the
-    /// selection and reports it.
-    fn click(
-        &self,
-        modifiers: Modifiers,
-        only_if: impl Fn(&RowRead, bool) -> Result<bool> + Send + 'static,
-    ) -> Result<()> {
+    /// selection and reports it. Not if it is selected as `wanted` already.
+    fn click(&self, modifiers: Modifiers, wanted: Option<bool>) -> Result<()> {
         let key = self.key;
         self.table.run(move |shared, id| {
-            let row = read_row(shared, id, key)?;
+            let row = read_row(shared, id, key)?.row;
             if !row.enabled || !enabled(shared, id) {
                 return Err(not_enabled());
             }
-            let multiple = read(shared, id, |t| {
-                t.state.selects() == TableSelection::Multiple
-            })
-            .unwrap_or(false);
-            if !only_if(&row, multiple)? {
-                return Ok(());
+            if let Some(wanted) = wanted {
+                let multiple = is_multiple(shared, id);
+                if !table_reading::changes(row.selected, wanted, multiple).ok_or_else(invalid)? {
+                    return Ok(());
+                }
             }
             let event = with(shared, id, |t| {
                 t.state.click_selection(id, row.index, modifiers)
@@ -854,7 +699,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
         match (self.column, pattern) {
             (None, p) if p == UIA_InvokePatternId => {
                 let offered = self.table.run(|shared, id| Ok(offers_press(shared, id)))?;
-                if offered && self.read()?.enabled {
+                if offered && self.read()?.row.enabled {
                     self.to_interface::<IInvokeProvider>().cast()
                 } else {
                     none()
@@ -880,7 +725,9 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
-        let r = self.read()?;
+        let Shown {
+            row: r, focused, ..
+        } = self.read()?;
         let grid = self.table.run(|shared, id| Ok(is_grid(shared, id)))?;
         if let Some(column) = self.column {
             let cell = r.cells.get(column as usize).cloned().unwrap_or_default();
@@ -906,7 +753,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             p if p == UIA_AutomationIdPropertyId => text(&r.identifier),
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(r.enabled),
             p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(r.enabled),
-            p if p == UIA_HasKeyboardFocusPropertyId => VARIANT::from(r.focused),
+            p if p == UIA_HasKeyboardFocusPropertyId => VARIANT::from(focused),
             p if p == UIA_IsOffscreenPropertyId => VARIANT::from(!r.in_view),
             p if p == UIA_PositionInSetPropertyId => VARIANT::from(r.index as i32 + 1),
             p if p == UIA_SizeOfSetPropertyId => VARIANT::from(r.count as i32),
@@ -935,10 +782,7 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
         }
         let (index, columns, grid, view) = table.run(move |shared, id| {
             let index = index_of(shared, id, key)?;
-            let columns = read(shared, id, |t| {
-                t.state.model.as_ref().map_or(0, |m| m.columns.len())
-            })
-            .unwrap_or(0) as u32;
+            let columns = columns(shared, id);
             let view = read(shared, id, |t| t.state.rows_in_view()).unwrap_or_default();
             Ok((index, columns, is_grid(shared, id), view))
         })?;
@@ -1087,7 +931,7 @@ impl IInvokeProvider_Impl for Item_Impl {
         let key = self.key;
         self.table.run(move |shared, id| {
             // By its id from here on.
-            let row = read_row(shared, id, key)?;
+            let row = read_row(shared, id, key)?.row;
             let key = key_at(shared, id, row.index).ok_or_else(gone)?;
             let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
             ask(shared, hwnd, id, |w| {
@@ -1105,37 +949,19 @@ impl IInvokeProvider_Impl for Item_Impl {
 
 impl ISelectionItemProvider_Impl for Item_Impl {
     fn Select(&self) -> Result<()> {
-        self.click(Modifiers::NONE, |_, _| Ok(true))
+        self.click(Modifiers::NONE, None)
     }
 
     fn AddToSelection(&self) -> Result<()> {
-        self.click(Modifiers::CONTROL, |row, multiple| {
-            if row.selected {
-                return Ok(false);
-            }
-            if multiple {
-                Ok(true)
-            } else {
-                Err(invalid())
-            }
-        })
+        self.click(Modifiers::CONTROL, Some(true))
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {
-        self.click(Modifiers::CONTROL, |row, multiple| {
-            if !row.selected {
-                return Ok(false);
-            }
-            if multiple {
-                Ok(true)
-            } else {
-                Err(invalid())
-            }
-        })
+        self.click(Modifiers::CONTROL, Some(false))
     }
 
     fn IsSelected(&self) -> Result<BOOL> {
-        Ok(self.read()?.selected.into())
+        Ok(self.read()?.row.selected.into())
     }
 
     fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
@@ -1171,7 +997,7 @@ impl IVirtualizedItemProvider_Impl for Item_Impl {
 
 impl IGridItemProvider_Impl for Item_Impl {
     fn Row(&self) -> Result<i32> {
-        Ok(self.read()?.index as i32)
+        Ok(self.read()?.row.index as i32)
     }
 
     fn Column(&self) -> Result<i32> {
