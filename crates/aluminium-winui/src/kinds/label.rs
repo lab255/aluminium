@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aluminium_core::protocol::{ColorValue, Figures, FontFamily, Prop, TextAlign, Truncation};
@@ -12,6 +13,7 @@ use windows_core::{EventRevoker, Interface};
 use super::{middle, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
+use crate::xaml::fonts::{Font, Installed};
 use crate::xaml::text::BODY;
 use crate::xaml::usable::Usable;
 use crate::xaml::Result;
@@ -43,6 +45,9 @@ pub struct Label {
     part: RefCell<Option<(String, usize)>>,
     /// Shows nothing: it measures parts of the text. There with the first cut.
     ruler: RefCell<Option<TextBlock>>,
+    font: Cell<Font>,
+    /// A font of the app's own, as long as the text is drawn in it.
+    face: RefCell<Option<Arc<Installed>>>,
 }
 
 /// How a cut text gets to the clipboard. `TextBlock` tells nobody that it
@@ -75,6 +80,12 @@ pub fn make(tell: Tell) -> Result<Made<Label>> {
         lines: Cell::new(0),
         ruler: RefCell::default(),
         part: RefCell::default(),
+        font: Cell::new(Font {
+            family: FontFamily::System,
+            weight: 400,
+            figures: Figures::Proportional,
+        }),
+        face: RefCell::default(),
     });
     Ok(Made {
         events: Vec::new(),
@@ -98,16 +109,11 @@ impl Control for Label {
                 text.SetFontSize(size.into())?;
                 self.show()?;
             }
-            Prop::Bold(bold) => {
-                text.SetFontWeight(FontWeight {
-                    weight: if bold { 700 } else { 400 },
-                })?;
-                self.show()?;
-            }
-            Prop::FontWeight(weight) => {
-                text.SetFontWeight(FontWeight { weight: weight.0 })?;
-                self.show()?;
-            }
+            Prop::Bold(bold) => self.dress(|font| font.weight = if bold { 700 } else { 400 })?,
+            Prop::FontWeight(weight) => self.dress(|font| font.weight = weight.0)?,
+            // The same family again: it has another face now.
+            Prop::FontFamily(family) => self.dress(|font| font.family = family)?,
+            Prop::Figures(figures) => self.dress(|font| font.figures = figures)?,
             Prop::Wrap(wrap) => {
                 self.wrap.set(wrap);
                 text.SetTextWrapping(match wrap {
@@ -156,7 +162,6 @@ impl Control for Label {
                 let brush = SolidColorBrush::CreateInstanceWithColor(Color { a, r, g, b })?;
                 text.SetForeground(&brush.cast::<Brush>()?)?
             }
-            Prop::FontFamily(FontFamily::System) | Prop::Figures(Figures::Proportional) => {}
             other => return Ok(Some(other)),
         }
         Ok(None)
@@ -178,6 +183,20 @@ impl Control for Label {
 }
 
 impl Label {
+    fn dress(&self, change: impl FnOnce(&mut Font)) -> Result<()> {
+        let mut font = self.font.get();
+        change(&mut font);
+        self.font.set(font);
+        let face = font.put(&self.text)?;
+        if let Some(ruler) = self.ruler.borrow().clone() {
+            font.put(&ruler)?;
+        }
+        // The one before is in use until here.
+        let before = self.face.replace(face);
+        drop(before);
+        self.show()
+    }
+
     /// One line that is too long loses its middle; of several, only the last
     /// one could be cut, which is XAML's to do, at the end.
     fn is_cut_in_the_middle(&self) -> bool {
@@ -381,11 +400,14 @@ impl Label {
         }
         let ruler = match self.ruler.borrow().clone() {
             Some(ruler) => ruler,
-            None => TextBlock::new()?,
+            None => {
+                let ruler = TextBlock::new()?;
+                self.font.get().put(&ruler)?;
+                ruler
+            }
         };
         *self.ruler.borrow_mut() = Some(ruler.clone());
         ruler.SetFontSize(self.text.FontSize()?)?;
-        ruler.SetFontWeight(self.text.FontWeight()?)?;
         let ui = ruler.cast::<IUIElement>()?;
         middle::cut(whole, |part| {
             ruler.SetText(part)?;

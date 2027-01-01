@@ -7,6 +7,7 @@ pub mod compose;
 pub(crate) mod cursor;
 mod dialog;
 pub(crate) mod fade;
+pub(crate) mod fonts;
 pub mod host;
 pub(crate) mod keep_out;
 pub mod local;

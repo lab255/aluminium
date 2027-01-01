@@ -144,12 +144,10 @@ waits for its turn when the app asks for the dialog is not told either.
 are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
-**What it has not got yet.** An app that uses any of this ends with an error
-that names it ("not supported yet: …"), it does not run without:
-
-- tables and cell grids;
-- context menus on widgets;
-- fonts of the app's own and fixed-width figures in a `Text`.
+**What it has not got yet.** An app that uses context menus on widgets ends with an
+error that names them ("not supported yet: …"), it does not run without. Tables and
+cell grids have no widget of their own: the core makes them of others, as on every
+backend without one. Such a cell grid shows its text in one colour and takes no input.
 
 A web view is left out, and a line on stderr says so.
 

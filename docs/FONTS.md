@@ -170,12 +170,13 @@ font at 100, 400, 600 and 900).
 | macOS (AppKit) | Core Text, process scope (`CTFontManagerRegisterFontDescriptors`), the first time the face is drawn; unregistered when it is replaced. | `NSFont` from the face's own descriptor, with the `wght` and `opsz` variations and the `tnum` feature setting. |
 | GTK | fontconfig application fonts (`FcConfigAppFontAddFile`), under a family name of the face's own, the first time the face is drawn. Fontconfig can only take out every application font at once, the app's own among them, so a replaced face is not taken out: until the process exits it keeps its fontconfig entry, its file copy and whatever Pango has read of it, and nothing draws with it. Registering the same bytes again uses that entry again. An app that clears fontconfig's application fonts itself (`FcConfigAppFontClear`, or a new configuration) takes these with them; they are put back when Pango reports the change, before the next frame, and in any case before a font is next resolved. Fontconfig itself reports nothing: after clearing its fonts the app must tell Pango (`pango_fc_font_map_config_changed`), as it must for its own to be drawn, and until then text on screen may lose its face. Pango's default font map is the one listened to; one the app puts in its place (`pango_cairo_font_map_set_default`) is from the next time a font is resolved. Fontconfig reads files, so the registered bytes are copied to a directory only the user can use, one per process, in `$XDG_RUNTIME_DIR/aluminium-fonts` (else `aluminium-fonts` in the user's cache directory), and compared with them before use. A clean exit removes the process's copies, unless a forked child that still runs has them too; those, and the copies of a process that was killed, go when the next Aluminium app starts. It removes only what is recognizably its own: anything else in that directory stays. On a file system without file locks, copies are never removed. | Pango attributes (family, the face's weight, `wght` and `opsz` variations, `tnum`) and CSS. |
 | Windows (Win32) | GDI, private to the process (`AddFontMemResourceEx`), under a family name of the face's own, the first time the face is drawn: once for all UI threads, and removed (`RemoveFontMemResourceEx`) when it is replaced or no UI uses it. | GDI, by that name. |
+| Windows (WinUI, a [preview](WINUI.md)) | XAML reads an app's fonts from files only, so the registered bytes are written to one in the user's temporary folder the first time the face is drawn. It is open as long as a text uses the face: nobody else can write to it, and Windows deletes it when it is closed, also when the process is killed. | XAML, from that file: static faces, and variable ones with their weight; `tnum` for tabular figures. |
 | Headless | Nothing to register. | Measures with the face's own metrics ([above](#measuring)). |
 
 ### Windows: static faces only
 
 Every Win32 control draws its text with GDI, which knows static faces
-only. So on Windows:
+only. So on the Win32 backend:
 
 * A registered family is drawn in the **static** face the
   [weight rule](#weights) picks. Register the static instances you want drawn; a family that
@@ -198,6 +199,16 @@ only. So on Windows:
   1150/450, 1.6 em on Windows.
 
 DirectWrite (variable instances, features, colour fonts) is not used yet.
+
+### The WinUI preview
+
+`Text` takes fonts and figures; controls keep WinUI's font. A variable font's
+optical size is chosen by XAML's rule, not by the text size in points as on the
+other backends: text in a font with an `opsz` axis is some percent wider or
+narrower there (1 to 4 % wider with Typable Sans, from 14 to 40 pt). Layout
+measures with XAML too, so the text has its room. A font whose family name has
+a comma or `#` in it cannot be addressed, and draws in the system font, with a
+line on standard error.
 
 ## Typable Sans in this repository
 

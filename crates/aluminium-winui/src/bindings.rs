@@ -3912,6 +3912,24 @@ impl windows_core::RuntimeName for FontIcon {
 }
 unsafe impl Send for FontIcon {}
 unsafe impl Sync for FontIcon {}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FontNumeralAlignment(pub i32);
+impl FontNumeralAlignment {
+    pub const Normal: Self = Self(0);
+    pub const Proportional: Self = Self(1);
+    pub const Tabular: Self = Self(2);
+}
+impl windows_core::imp::TypeKind for FontNumeralAlignment {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for FontNumeralAlignment {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.FontNumeralAlignment;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Microsoft.UI.Xaml.FontNumeralAlignment");
+}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FontWeight {
@@ -16979,6 +16997,104 @@ pub struct IRepeatButtonAutomationPeerFactory_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IResourceCandidate,
+    IResourceCandidate_Vtbl,
+    0x6c54bc0c_ef1e_57b8_b478_34fece737356
+);
+impl IResourceCandidate {
+    pub fn ValueAsString(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).ValueAsString)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn ValueAsBytes(&self) -> windows_core::Result<windows_core::Array<u8>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).ValueAsBytes)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| windows_core::Array::<u8>::from_raw_parts(result__.cast(), result_size__))
+        }
+    }
+    pub fn Kind(&self) -> windows_core::Result<ResourceCandidateKind> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Kind)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn QualifierValues(
+        &self,
+    ) -> windows_core::Result<
+        windows_collections::IMapView<windows_core::HSTRING, windows_core::HSTRING>,
+    > {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).QualifierValues)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IResourceCandidate_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub ValueAsString: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub ValueAsBytes: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut u8,
+    ) -> windows_core::HRESULT,
+    pub Kind: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut ResourceCandidateKind,
+    ) -> windows_core::HRESULT,
+    pub QualifierValues: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IResourceCandidateFactory,
+    IResourceCandidateFactory_Vtbl,
+    0xbb2b30f8_c19b_5f43_88d9_69ad728a32f4
+);
+#[repr(C)]
+pub struct IResourceCandidateFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstance: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        ResourceCandidateKind,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub CreateInstance2: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        u32,
+        *const u8,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IResourceContext,
     IResourceContext_Vtbl,
     0x96fb48dc_f77d_55ff_af12_34861e3d4939
@@ -17231,9 +17347,58 @@ windows_core::imp::define_winrt_interface!(
     IResourceNotFoundEventArgs_Vtbl,
     0x64abb08b_e77d_5b26_830f_15941e0e8200
 );
+impl IResourceNotFoundEventArgs {
+    pub fn Context(&self) -> windows_core::Result<ResourceContext> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Context)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn Name(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Name)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn SetResolvedCandidate<P0>(&self, candidate: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<ResourceCandidate>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetResolvedCandidate)(
+                windows_core::Interface::as_raw(self),
+                candidate.param().abi(),
+            )
+            .ok()
+        }
+    }
+}
 #[repr(C)]
 pub struct IResourceNotFoundEventArgs_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+    pub Context: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Name: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetResolvedCandidate: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IRoutedEventArgs,
@@ -19918,7 +20083,10 @@ windows_core::imp::define_winrt_interface!(
 pub struct ITextBlockStatics_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
     FontSizeProperty: usize,
-    FontFamilyProperty: usize,
+    pub FontFamilyProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     FontWeightProperty: usize,
     FontStyleProperty: usize,
     FontStretchProperty: usize,
@@ -22494,6 +22662,148 @@ windows_core::imp::define_winrt_interface!(
 #[repr(C)]
 pub struct ITransform_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ITypography,
+    ITypography_Vtbl,
+    0xfa27e2e3_be5e_5d21_9a5e_90cf102af828
+);
+#[repr(C)]
+pub struct ITypography_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ITypographyStatics,
+    ITypographyStatics_Vtbl,
+    0x55fe4535_2125_533a_ada8_27be2b9e1193
+);
+#[repr(C)]
+pub struct ITypographyStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    AnnotationAlternatesProperty: usize,
+    GetAnnotationAlternates: usize,
+    SetAnnotationAlternates: usize,
+    EastAsianExpertFormsProperty: usize,
+    GetEastAsianExpertForms: usize,
+    SetEastAsianExpertForms: usize,
+    EastAsianLanguageProperty: usize,
+    GetEastAsianLanguage: usize,
+    SetEastAsianLanguage: usize,
+    EastAsianWidthsProperty: usize,
+    GetEastAsianWidths: usize,
+    SetEastAsianWidths: usize,
+    StandardLigaturesProperty: usize,
+    GetStandardLigatures: usize,
+    SetStandardLigatures: usize,
+    ContextualLigaturesProperty: usize,
+    GetContextualLigatures: usize,
+    SetContextualLigatures: usize,
+    DiscretionaryLigaturesProperty: usize,
+    GetDiscretionaryLigatures: usize,
+    SetDiscretionaryLigatures: usize,
+    HistoricalLigaturesProperty: usize,
+    GetHistoricalLigatures: usize,
+    SetHistoricalLigatures: usize,
+    StandardSwashesProperty: usize,
+    GetStandardSwashes: usize,
+    SetStandardSwashes: usize,
+    ContextualSwashesProperty: usize,
+    GetContextualSwashes: usize,
+    SetContextualSwashes: usize,
+    ContextualAlternatesProperty: usize,
+    GetContextualAlternates: usize,
+    SetContextualAlternates: usize,
+    StylisticAlternatesProperty: usize,
+    GetStylisticAlternates: usize,
+    SetStylisticAlternates: usize,
+    StylisticSet1Property: usize,
+    GetStylisticSet1: usize,
+    SetStylisticSet1: usize,
+    StylisticSet2Property: usize,
+    GetStylisticSet2: usize,
+    SetStylisticSet2: usize,
+    StylisticSet3Property: usize,
+    GetStylisticSet3: usize,
+    SetStylisticSet3: usize,
+    StylisticSet4Property: usize,
+    GetStylisticSet4: usize,
+    SetStylisticSet4: usize,
+    StylisticSet5Property: usize,
+    GetStylisticSet5: usize,
+    SetStylisticSet5: usize,
+    StylisticSet6Property: usize,
+    GetStylisticSet6: usize,
+    SetStylisticSet6: usize,
+    StylisticSet7Property: usize,
+    GetStylisticSet7: usize,
+    SetStylisticSet7: usize,
+    StylisticSet8Property: usize,
+    GetStylisticSet8: usize,
+    SetStylisticSet8: usize,
+    StylisticSet9Property: usize,
+    GetStylisticSet9: usize,
+    SetStylisticSet9: usize,
+    StylisticSet10Property: usize,
+    GetStylisticSet10: usize,
+    SetStylisticSet10: usize,
+    StylisticSet11Property: usize,
+    GetStylisticSet11: usize,
+    SetStylisticSet11: usize,
+    StylisticSet12Property: usize,
+    GetStylisticSet12: usize,
+    SetStylisticSet12: usize,
+    StylisticSet13Property: usize,
+    GetStylisticSet13: usize,
+    SetStylisticSet13: usize,
+    StylisticSet14Property: usize,
+    GetStylisticSet14: usize,
+    SetStylisticSet14: usize,
+    StylisticSet15Property: usize,
+    GetStylisticSet15: usize,
+    SetStylisticSet15: usize,
+    StylisticSet16Property: usize,
+    GetStylisticSet16: usize,
+    SetStylisticSet16: usize,
+    StylisticSet17Property: usize,
+    GetStylisticSet17: usize,
+    SetStylisticSet17: usize,
+    StylisticSet18Property: usize,
+    GetStylisticSet18: usize,
+    SetStylisticSet18: usize,
+    StylisticSet19Property: usize,
+    GetStylisticSet19: usize,
+    SetStylisticSet19: usize,
+    StylisticSet20Property: usize,
+    GetStylisticSet20: usize,
+    SetStylisticSet20: usize,
+    CapitalsProperty: usize,
+    GetCapitals: usize,
+    SetCapitals: usize,
+    CapitalSpacingProperty: usize,
+    GetCapitalSpacing: usize,
+    SetCapitalSpacing: usize,
+    KerningProperty: usize,
+    GetKerning: usize,
+    SetKerning: usize,
+    CaseSensitiveFormsProperty: usize,
+    GetCaseSensitiveForms: usize,
+    SetCaseSensitiveForms: usize,
+    HistoricalFormsProperty: usize,
+    GetHistoricalForms: usize,
+    SetHistoricalForms: usize,
+    FractionProperty: usize,
+    GetFraction: usize,
+    SetFraction: usize,
+    NumeralStyleProperty: usize,
+    GetNumeralStyle: usize,
+    SetNumeralStyle: usize,
+    NumeralAlignmentProperty: usize,
+    GetNumeralAlignment: usize,
+    pub SetNumeralAlignment: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        FontNumeralAlignment,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IUIElement,
@@ -28523,6 +28833,92 @@ unsafe impl Send for RepeatButtonAutomationPeer {}
 unsafe impl Sync for RepeatButtonAutomationPeer {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResourceCandidate(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    ResourceCandidate,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl ResourceCandidate {
+    pub fn CreateInstance(kind: ResourceCandidateKind, data: &str) -> windows_core::Result<Self> {
+        Self::IResourceCandidateFactory(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstance)(
+                windows_core::Interface::as_raw(this),
+                kind,
+                core::mem::transmute_copy(&windows_core::HSTRING::from(data)),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn CreateInstance2(data: &[u8]) -> windows_core::Result<Self> {
+        Self::IResourceCandidateFactory(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstance2)(
+                windows_core::Interface::as_raw(this),
+                data.len().try_into().unwrap(),
+                data.as_ptr(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn IResourceCandidateFactory<
+        R,
+        F: FnOnce(&IResourceCandidateFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            ResourceCandidate,
+            IResourceCandidateFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for ResourceCandidate {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IResourceCandidate>();
+}
+unsafe impl windows_core::Interface for ResourceCandidate {
+    type Vtable = <IResourceCandidate as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IResourceCandidate as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for ResourceCandidate {
+    type Target = IResourceCandidate;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for ResourceCandidate {
+    const NAME: &'static str = "Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate";
+}
+unsafe impl Send for ResourceCandidate {}
+unsafe impl Sync for ResourceCandidate {}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ResourceCandidateKind(pub i32);
+impl ResourceCandidateKind {
+    pub const Unknown: Self = Self(0);
+    pub const String: Self = Self(1);
+    pub const FilePath: Self = Self(2);
+    pub const EmbeddedData: Self = Self(3);
+}
+impl windows_core::imp::TypeKind for ResourceCandidateKind {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for ResourceCandidateKind {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind",
+    );
+}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceContext(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     ResourceContext,
@@ -30281,6 +30677,16 @@ impl TextBlock {
         > = windows_core::imp::FactoryCache::new();
         SHARED.call(callback)
     }
+    pub fn FontFamilyProperty() -> windows_core::Result<DependencyProperty> {
+        Self::ITextBlockStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FontFamilyProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
     pub fn ForegroundProperty() -> windows_core::Result<DependencyProperty> {
         Self::ITextBlockStatics(|this| unsafe {
             let mut result__ = core::mem::zeroed();
@@ -31340,6 +31746,59 @@ impl<
         }
     }
 }
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Typography(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    Typography,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl Typography {
+    pub fn SetNumeralAlignment<P0>(
+        element: P0,
+        value: FontNumeralAlignment,
+    ) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::ITypographyStatics(|this| unsafe {
+            (windows_core::Interface::vtable(this).SetNumeralAlignment)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                value,
+            )
+            .ok()
+        })
+    }
+    fn ITypographyStatics<R, F: FnOnce(&ITypographyStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<Typography, ITypographyStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for Typography {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ITypography>();
+}
+unsafe impl windows_core::Interface for Typography {
+    type Vtable = <ITypography as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ITypography as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for Typography {
+    type Target = ITypography;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for Typography {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Documents.Typography";
+}
+unsafe impl Send for Typography {}
+unsafe impl Sync for Typography {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UIElement(windows_core::IUnknown);

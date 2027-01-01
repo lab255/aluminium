@@ -126,7 +126,7 @@ fn text_of(range: &Range) -> String {
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }
 
-fn places(range: &Range) -> Vec<[f64; 4]> {
+pub(super) fn places(range: &Range) -> Vec<[f64; 4]> {
     unsafe {
         let array = range.GetBoundingRectangles().unwrap();
         let len = SafeArrayGetUBound(array, 1).unwrap() + 1;

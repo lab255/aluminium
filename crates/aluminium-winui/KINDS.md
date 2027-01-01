@@ -322,6 +322,14 @@ input: `kinds_probe first`, `second` and `third`.
   `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
   are ours as long as the label is cut, and the selection's bar for touch is off.
   A selection that another program makes behind a dialog is put back at once.
+- Fonts of a `Label` (`xaml/fonts.rs`; the measurer uses the same): a face of the
+  app's own is asked for by an address among XAML's resources that nobody has. The
+  resource manager then asks us, and gets the path of a file with the registered
+  bytes, which is there as long as a text or the measurer uses the face. An address
+  is not used twice. The text gets the weight of the face, not the one asked for:
+  XAML would thicken a lighter face. An address with no such font draws in the system's.
+  A face whose file cannot be written (a full disk, say) is drawn in the system's font
+  until the program starts again: that is not tried twice.
 - `Image`: a file that cannot be opened shows nothing. XAML by itself would
   show it as it remembers it.
 - `ProgressBar`: 3 high, in the middle of a higher frame (45 to 47 in a frame of 12

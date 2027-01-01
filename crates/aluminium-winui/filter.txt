@@ -55,7 +55,7 @@ Microsoft.UI.Xaml.Controls.Panel::{CreateInstance,Children,Background}
 Microsoft.UI.Xaml.Controls.Canvas::{CreateInstance,SetLeft,SetTop}
 Microsoft.UI.Xaml.Controls.Grid::{CreateInstance}
 Microsoft.UI.Xaml.Controls.StackPanel::{CreateInstance}
-Microsoft.UI.Xaml.Controls.TextBlock::{CreateInstance,Text,FontSize,FontWeight,TextWrapping,TextTrimming,TextAlignment,LineHeight,BaselineOffset,FontFamily,Foreground}
+Microsoft.UI.Xaml.Controls.TextBlock::{CreateInstance,Text,FontSize,FontWeight,TextWrapping,TextTrimming,TextAlignment,LineHeight,BaselineOffset,FontFamily,FontFamilyProperty,Foreground}
 Microsoft.UI.Xaml.Controls.Control::{IsEnabled,FontSize,FontWeight,Padding,Background,Foreground,BorderBrush,BorderThickness,CornerRadius,FontFamily,HorizontalContentAlignment,VerticalContentAlignment}
 Microsoft.UI.Xaml.Controls.ContentControl::{Content,ContentTemplateRoot,ContentTemplate}
 Microsoft.UI.Xaml.Controls.Primitives.ButtonBase::{Click}
@@ -346,3 +346,10 @@ Microsoft.UI.Xaml.Automation.SupportedTextSelection
 Microsoft.UI.Xaml.Automation.ScrollAmount
 Microsoft.UI.Xaml.Automation.Text.TextPatternRangeEndpoint
 Microsoft.UI.Xaml.Automation.Text.TextUnit
+// Figures of one width.
+Microsoft.UI.Xaml.Documents.Typography::{SetNumeralAlignment}
+Microsoft.UI.Xaml.FontNumeralAlignment
+// Fonts of the app's own: XAML asks for what its resources do not have.
+Microsoft.Windows.ApplicationModel.Resources.ResourceNotFoundEventArgs
+Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate
+Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind

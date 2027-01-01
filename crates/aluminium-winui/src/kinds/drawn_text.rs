@@ -10,10 +10,8 @@ use std::collections::HashMap;
 use windows_core::Interface;
 
 use crate::bindings::*;
+use crate::xaml::fonts::MONO;
 use crate::xaml::Result;
-
-/// The first that is there: Windows 11 has the one, all have the other.
-const FACES: &str = "Cascadia Mono, Consolas";
 
 /// How many characters are measured at once: a width comes in whole pixels.
 const AT_ONCE: usize = 16;
@@ -33,7 +31,7 @@ pub(super) struct Font {
 impl Font {
     pub fn new(size: f64) -> Result<Self> {
         let mut font = Self {
-            family: FontFamily::CreateInstanceWithName(FACES)?,
+            family: FontFamily::CreateInstanceWithName(MONO)?,
             size,
             width: 0.0,
             height: 0.0,
