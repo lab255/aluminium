@@ -26,6 +26,24 @@ pub trait TextLines {
     fn selection(&self) -> Option<(TextPoint, TextPoint)>;
 }
 
+impl<T: TextLines + ?Sized> TextLines for &T {
+    fn each(&self, line: &mut dyn FnMut(u64, &str, bool)) {
+        (**self).each(line);
+    }
+    fn line(&self, n: u64) -> Option<&str> {
+        (**self).line(n)
+    }
+    fn first_line(&self) -> u64 {
+        (**self).first_line()
+    }
+    fn caret(&self) -> Option<TextPoint> {
+        (**self).caret()
+    }
+    fn selection(&self) -> Option<(TextPoint, TextPoint)> {
+        (**self).selection()
+    }
+}
+
 /// Lines with their offsets (see the module docs).
 pub struct RangeText<T> {
     text: T,
@@ -343,22 +361,44 @@ impl<T: TextLines> RangeText<T> {
         ignore_case: bool,
     ) -> Option<(usize, usize)> {
         let hay = self.string(a, b);
-        let (hay, needle) = if ignore_case {
-            (hay.to_lowercase(), needle.to_lowercase())
-        } else {
-            (hay, needle.to_owned())
-        };
         if needle.is_empty() {
             return None;
         }
-        let byte = if backward {
-            hay.rfind(&needle)
-        } else {
-            hay.find(&needle)
-        }?;
-        let start = a + hay[..byte].chars().count();
-        Some((start, start + needle.chars().count()))
+        let place = |hay: &str, needle: &str| match backward {
+            true => hay.rfind(needle),
+            false => hay.find(needle),
+        };
+        if !ignore_case {
+            let byte = place(&hay, needle)?;
+            let start = a + char_len(&hay[..byte]);
+            return Some((start, start + char_len(needle)));
+        }
+        let (small, needle): (String, String) = (
+            hay.chars().flat_map(lower).collect(),
+            needle.chars().flat_map(lower).collect(),
+        );
+        let from = place(&small, &needle)?;
+        let to = from + needle.len();
+        // Counted in the text itself: a letter can be two in lower case.
+        let (mut start, mut end, mut at) = (a, a, 0);
+        for c in hay.chars() {
+            if at >= to {
+                break;
+            }
+            at += lower(c).map(char::len_utf8).sum::<usize>();
+            end += 1;
+            if at <= from {
+                start = end;
+            }
+        }
+        Some((start, end))
     }
+}
+
+/// `c` as it is compared without regard to case. Sigma has two small letters.
+fn lower(c: char) -> impl Iterator<Item = char> {
+    c.to_lowercase()
+        .map(|c| if c == '\u{3c2}' { '\u{3c3}' } else { c })
 }
 
 /// The characters in `text`, counting ASCII bytes without decoding.
@@ -453,5 +493,15 @@ mod tests {
         assert_eq!(t.find((1, 12), "one", false, true), Some((8, 11)));
         assert_eq!(t.find((1, 12), "one", false, false), None);
         assert_eq!(t.find(all, "", false, false), None);
+
+        // A capital I with a dot is two characters in lower case.
+        let t = text(&["\u{130}x \u{130} one", "\u{39f}\u{394}\u{39f}\u{3a3}"]);
+        let all = (0, t.len());
+        assert_eq!(t.find(all, "ONE", false, true), Some((5, 8)));
+        assert_eq!(t.find(all, "one", true, true), Some((5, 8)));
+        assert_eq!(t.find(all, "\u{130}", true, true), Some((3, 4)));
+        assert_eq!(t.find((1, 8), "x", false, true), Some((1, 2)));
+        let small = "\u{3bf}\u{3b4}\u{3bf}\u{3c2}";
+        assert_eq!(t.find(all, small, false, true), Some((9, 13)));
     }
 }

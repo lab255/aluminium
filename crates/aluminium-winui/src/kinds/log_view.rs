@@ -16,11 +16,12 @@
 //! was last: so it counts from the text that they see, also when lines are added
 //! or cut while they scroll.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
     AccessibilityRole, CornerRadii, CursorKind, FontFamily as Family, PointerButton, Prop,
+    TextPoint,
 };
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -37,7 +38,7 @@ use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::cursor;
-use crate::xaml::panel::{self, Parts};
+use crate::xaml::panel::{self, Ends, Go, Parts, Reads, Text, Way};
 use crate::xaml::text::BODY;
 use crate::xaml::usable::Usable;
 use crate::xaml::Result;
@@ -107,11 +108,16 @@ pub struct LogView {
     timer: DispatcherTimer,
     /// We change the view now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
+    /// The text is another than assistive technology was told of.
+    is_new: Cell<bool>,
+    /// What is selected, as far as it was told.
+    told: Cell<Option<Ends>>,
 }
 
 struct Look {
     usable: Usable,
     is_enabled: Cell<bool>,
+    view: OnceCell<Weak<LogView>>,
 }
 
 /// It tells nothing.
@@ -119,6 +125,7 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
     let look = Rc::new(Look {
         usable: tell.usable(),
         is_enabled: Cell::new(true),
+        view: OnceCell::new(),
     });
     let panel = panel::make(look.clone())?;
     let scroll = tell.control::<ScrollViewer>()?;
@@ -181,7 +188,10 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         held: Cell::default(),
         timer,
         is_busy: Cell::default(),
+        is_new: Cell::default(),
+        told: Cell::default(),
     });
+    let _ = kind.look.view.set(Rc::downgrade(&kind));
     kind.show_bars()?;
     let ui = kind.panel.cast::<IUIElement>()?;
     ui.SetIsTabStop(true)?;
@@ -197,8 +207,14 @@ impl Control for LogView {
 
     fn set(&self, prop: Prop) -> Result<Option<Prop>> {
         match prop {
-            Prop::Text(text) => self.lines.borrow_mut().replace(&text),
-            Prop::MaxLines(max) => self.lines.borrow_mut().set_max(max),
+            Prop::Text(text) => {
+                self.lines.borrow_mut().replace(&text);
+                self.is_new.set(true);
+            }
+            Prop::MaxLines(max) => {
+                self.lines.borrow_mut().set_max(max);
+                self.is_new.set(true);
+            }
             Prop::FollowTail(on) => self.lines.borrow_mut().set_follow_tail(on),
             Prop::Wrap(wrap) => {
                 self.wrap.set(wrap);
@@ -225,6 +241,7 @@ impl Control for LogView {
 
     fn append(&self, text: &str) {
         self.lines.borrow_mut().append(text);
+        self.is_new.set(true);
     }
 
     fn framed(&self) -> Result<()> {
@@ -417,7 +434,11 @@ impl LogView {
             width: (width - 2.0).max(0.0) as f32,
             height: (height - TOP - under).max(0.0) as f32,
         })?;
-        self.draw(&font, width)
+        self.draw(&font, width)?;
+        // Once for all lines that came at once.
+        let now = self.lines.borrow().selection();
+        let selected = self.told.replace(now) != now;
+        panel::tell_text(&self.panel.cast()?, self.is_new.take(), selected)
     }
 
     /// Put the `ScrollViewer` where the text is.
@@ -524,8 +545,7 @@ impl LogView {
         }
         let scroll = self.scroll.cast::<IScrollViewer>()?;
         let font = self.font()?;
-        // One that was whole stays in view.
-        let page = (self.lines.borrow().page() - 1.0).floor().max(1.0);
+        let page = self.rows_of_page();
         let rows = match key {
             VirtualKey::Up if !control => -1.0,
             VirtualKey::Down if !control => 1.0,
@@ -545,8 +565,15 @@ impl LogView {
         if scroll.ScrollableHeight()? <= 0.0 {
             return Ok(false);
         }
+        self.go_down(rows)?;
+        Ok(true)
+    }
+
+    /// Scroll by `rows`, or to an end.
+    fn go_down(&self, rows: f64) -> Result<()> {
+        let font = self.font()?;
         self.hear()?;
-        // A key ends what the wheel began.
+        // It ends what the wheel began.
         self.is_moving.set(false);
         {
             let mut lines = self.lines.borrow_mut();
@@ -555,8 +582,12 @@ impl LogView {
                 false => lines.scroll_to(rows),
             }
         }
-        self.show()?;
-        Ok(true)
+        self.show()
+    }
+
+    /// The rows of a page: one that was whole stays in view.
+    fn rows_of_page(&self) -> f64 {
+        (self.lines.borrow().page() - 1.0).floor().max(1.0)
     }
 
     fn go_sideways(&self, to: f64) -> Result<()> {
@@ -710,10 +741,14 @@ impl LogView {
         self.lines.borrow_mut().extend(step);
         self.show()?;
         let column = self.lines.borrow().head_column();
-        let Some(column) = column.filter(|_| !self.wrap.get()) else {
+        column.map_or(Ok(()), |column| self.bring_column(column))
+    }
+
+    /// Scroll sideways, no further than to have `column` in view.
+    fn bring_column(&self, column: f32) -> Result<()> {
+        if self.wrap.get() {
             return Ok(());
-        };
-        // No further than to have the end in view.
+        }
         let font = self.font()?;
         let (now, x) = (
             self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?,
@@ -769,6 +804,111 @@ impl LogView {
         let ui = self.panel.cast::<IUIElement>()?;
         ui.SetContextFlyout(menu.cast::<FlyoutBase>().as_ref().ok())?;
         Ok([copying, choosing, opening])
+    }
+}
+
+impl Reads for LogView {
+    fn with(&self, what: &mut dyn FnMut(&Text<'_>)) {
+        what(&Text::new(&*self.lines.borrow()));
+    }
+
+    fn in_view(&self) -> Ends {
+        self.lines.borrow().seen()
+    }
+
+    fn at(&self, point: Point) -> Result<TextPoint> {
+        Ok(self.hit(point)?.on)
+    }
+
+    fn places(&self, ends: Ends) -> Result<Vec<Rect>> {
+        let (font, (width, height)) = (self.font()?, self.size.get());
+        let left = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+        let lines = self.lines.borrow();
+        let bottom = (TOP + lines.page() * font.height).min(height);
+        let place = |(row, columns): (f64, std::ops::Range<f32>)| {
+            let x = |column: f32| LEFT - left + f64::from(column) * font.width;
+            let y = TOP + row * font.height;
+            let (from, to) = (x(columns.start).max(0.0), x(columns.end).min(width));
+            let (top, under) = (y.max(TOP), (y + font.height).min(bottom));
+            (from < to && top < under).then_some(Rect {
+                x: from as f32,
+                y: top as f32,
+                width: (to - from) as f32,
+                height: (under - top) as f32,
+            })
+        };
+        Ok(lines.places(ends).into_iter().filter_map(place).collect())
+    }
+
+    fn select(&self, (from, to): Ends) -> Result<()> {
+        self.lines.borrow_mut().select(from, to);
+        self.show()
+    }
+
+    fn bring(&self, (from, to): Ends, to_top: bool) -> Result<()> {
+        self.hear()?;
+        self.is_moving.set(false);
+        let point = if to_top { from } else { to };
+        let column = self.lines.borrow_mut().show(point, to_top);
+        self.show()?;
+        self.bring_column(column)
+    }
+
+    fn ways(&self) -> Result<[Way; 2]> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let across = Way {
+            at: scroll.HorizontalOffset()?,
+            end: match self.wrap.get() {
+                true => 0.0,
+                false => scroll.ScrollableWidth()?,
+            },
+            page: scroll.ViewportWidth()?,
+        };
+        let lines = self.lines.borrow();
+        let down = Way {
+            at: lines.top(),
+            end: lines.most(),
+            page: lines.page(),
+        };
+        Ok([across, down])
+    }
+
+    fn go(&self, across: Go, down: Go) -> Result<()> {
+        let [side, _] = self.ways()?;
+        let by = |back: bool, by: f64| if back { -by } else { by };
+        match down {
+            Go::Stay => {}
+            Go::By { page, back } => {
+                let rows = if page { self.rows_of_page() } else { 1.0 };
+                self.go_down(by(back, rows))?;
+            }
+            Go::To(part) => {
+                self.hear()?;
+                self.is_moving.set(false);
+                {
+                    let mut lines = self.lines.borrow_mut();
+                    let top = lines.most() * part;
+                    lines.scroll_to(top);
+                }
+                self.show()?;
+            }
+        }
+        let to = match across {
+            Go::Stay => return Ok(()),
+            Go::By { page: true, back } => side.at + by(back, side.page),
+            Go::By { page: false, back } => side.at + by(back, self.font()?.width * 8.0),
+            Go::To(part) => side.end * part,
+        };
+        self.go_sideways(to)?;
+        self.show()
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.look.is_enabled()
+    }
+
+    fn element(&self) -> Result<UIElement> {
+        self.panel.cast()
     }
 }
 
@@ -841,4 +981,9 @@ impl Parts for Look {
     }
 
     fn press(&self) {}
+
+    fn reads(&self) -> Option<Rc<dyn Reads>> {
+        let view = self.view.get()?.upgrade()?;
+        Some(view)
+    }
 }

@@ -30,7 +30,7 @@ const ROLE: &str = "log";
 
 impl Driver {
     /// It has no identifier: a log has none in the core.
-    fn log(&self) -> IUIAutomationElement {
+    pub(super) fn log(&self) -> IUIAutomationElement {
         let find = || {
             // SAFETY: a UI Automation client.
             unsafe {

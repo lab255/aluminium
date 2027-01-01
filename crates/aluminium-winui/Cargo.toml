@@ -10,14 +10,15 @@ publish = false
 
 [dependencies]
 aluminium-core = { workspace = true }
+# On Windows the shell: the windows, their bars, menus, dialogs and the loop. On other
+# hosts the plain parts that the lines of a log build on, to test them.
+aluminium-windows = { workspace = true }
 unicode-segmentation = "1.12"
 
 [dev-dependencies]
 aluminium = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# The shell: the windows, their bars, menus, dialogs and the loop.
-aluminium-windows = { workspace = true }
 # Win32 (windows, messages, activation contexts): the version the workspace
 # uses.
 windows = { workspace = true, features = [

@@ -23,6 +23,7 @@ use aluminium_core::cells::screen::grapheme_width;
 use aluminium_core::protocol::TextPoint;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod reading;
 pub(crate) mod selecting;
 
 /// The columns from one tab stop to the next.
@@ -616,7 +617,7 @@ impl Lines {
     }
 
     /// The most rows that can be above the view.
-    fn most(&self) -> f64 {
+    pub fn most(&self) -> f64 {
         (self.rows() as f64 - self.page).max(0.0)
     }
 

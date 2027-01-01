@@ -40,7 +40,7 @@ pub(crate) struct Hit {
     /// Between two characters, the nearest.
     near: End,
     /// Before the character it is on.
-    on: TextPoint,
+    pub on: TextPoint,
 }
 
 /// An end of the selection.
@@ -260,15 +260,26 @@ impl Lines {
         }
     }
 
+    /// The end that moves, or from where it would.
+    fn head(&self) -> End {
+        (self.selecting.head).unwrap_or_else(|| {
+            End::new(match self.follows() {
+                true => self.inside(TextPoint::new(u64::MAX, 0)),
+                false => self.hit(0.0, 0.0).on,
+            })
+        })
+    }
+
+    /// Its place.
+    pub(super) fn head_point(&self) -> TextPoint {
+        self.inside(self.head().at)
+    }
+
     /// Move the end of the selection, and bring it into view. Without one it begins
     /// where the last press was, else with what the user sees: the end of a log that
     /// follows, the top of the view in others.
     pub fn extend(&mut self, step: Step) {
-        let begin = || match self.follows() {
-            true => self.inside(TextPoint::new(u64::MAX, 0)),
-            false => self.hit(0.0, 0.0).on,
-        };
-        let head = (self.selecting.head).unwrap_or_else(|| End::new(begin()));
+        let head = self.head();
         let anchor = self.anchor().unwrap_or(head.at);
         let goal = (self.selecting.goal).unwrap_or_else(|| self.column_of(head));
         let to = self.stepped(head, goal, step);
@@ -290,10 +301,7 @@ impl Lines {
         } = head.at;
         let text = self.line(line).unwrap_or_default();
         let at = byte_of(text, character);
-        let point = |line: u64, byte: usize| {
-            let text = self.line(line).unwrap_or_default();
-            End::new(TextPoint::new(line, letters(&text[..byte])))
-        };
+        let point = |line: u64, byte: usize| End::new(self.point(line, byte));
         let end_of = |line: u64| point(line, self.line(line).unwrap_or_default().len());
         let (first, last) = (self.first, self.numbers().end.saturating_sub(1));
         let page = (self.page() - 1.0).floor().max(1.0) as i64;
@@ -385,6 +393,17 @@ impl Lines {
         last
     }
 
+    /// Byte `byte` of line `line` as a place.
+    pub(super) fn point(&self, line: u64, byte: usize) -> TextPoint {
+        let text = self.line(line).unwrap_or_default();
+        TextPoint::new(line, letters(&text[..byte]))
+    }
+
+    pub(super) fn row_and_column(&self, point: TextPoint) -> (u64, f32) {
+        let end = End::new(self.inside(point));
+        (self.row_of_end(end), self.column_of(end))
+    }
+
     fn row_of_end(&self, end: End) -> u64 {
         let at = self.index(end.at.line);
         let text = self.line(end.at.line).unwrap_or_default();
@@ -400,7 +419,7 @@ impl Lines {
     }
 
     /// The columns of a row before byte `to` of its line.
-    fn columns_to(&self, text: &str, row: &Row, to: usize) -> f32 {
+    pub(super) fn columns_to(&self, text: &str, row: &Row, to: usize) -> f32 {
         let (mut at, mut x) = self.known(row, |(at, _)| *at <= to);
         while at < to.min(row.bytes.end) {
             let Some(cluster) = cluster_at(text, at) else {
@@ -414,7 +433,16 @@ impl Lines {
 
     /// The bytes of its line that are selected in `row`.
     pub(super) fn marked_bytes(&self, row: &Row) -> Option<Range<usize>> {
-        let (from, to) = ordered(self.selection?);
+        self.bytes_between(row, self.selection?)
+    }
+
+    /// The bytes of its line that `row` has of the text between `ends`.
+    pub(super) fn bytes_between(
+        &self,
+        row: &Row,
+        ends: (TextPoint, TextPoint),
+    ) -> Option<Range<usize>> {
+        let (from, to) = ordered(ends);
         if row.line < from.line || row.line > to.line {
             return None;
         }
@@ -444,7 +472,7 @@ impl Lines {
     }
 
     /// The nearest place there is.
-    fn inside(&self, point: TextPoint) -> TextPoint {
+    pub(super) fn inside(&self, point: TextPoint) -> TextPoint {
         let first = TextPoint::new(self.first, 0);
         if point < first {
             return first;

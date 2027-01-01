@@ -17320,6 +17320,327 @@ pub struct IScaleTransform_Vtbl {
     pub SetScaleY: unsafe extern "system" fn(*mut core::ffi::c_void, f64) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IScrollProvider,
+    IScrollProvider_Vtbl,
+    0x7e2e5af3_ff50_5365_bcfe_ef424b2fd590,
+    b"Microsoft.UI.Xaml.Automation.Provider.IScrollProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    IScrollProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl IScrollProvider {
+    pub fn HorizontallyScrollable(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).HorizontallyScrollable)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn HorizontalScrollPercent(&self) -> windows_core::Result<f64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).HorizontalScrollPercent)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn HorizontalViewSize(&self) -> windows_core::Result<f64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).HorizontalViewSize)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn VerticallyScrollable(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).VerticallyScrollable)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn VerticalScrollPercent(&self) -> windows_core::Result<f64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).VerticalScrollPercent)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn VerticalViewSize(&self) -> windows_core::Result<f64> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).VerticalViewSize)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Scroll(
+        &self,
+        horizontalamount: ScrollAmount,
+        verticalamount: ScrollAmount,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Scroll)(
+                windows_core::Interface::as_raw(self),
+                horizontalamount,
+                verticalamount,
+            )
+            .ok()
+        }
+    }
+    pub fn SetScrollPercent(
+        &self,
+        horizontalpercent: f64,
+        verticalpercent: f64,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetScrollPercent)(
+                windows_core::Interface::as_raw(self),
+                horizontalpercent,
+                verticalpercent,
+            )
+            .ok()
+        }
+    }
+}
+impl windows_core::RuntimeName for IScrollProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.IScrollProvider";
+}
+pub trait IScrollProvider_Impl: windows_core::IUnknownImpl {
+    fn HorizontallyScrollable(&self) -> windows_core::Result<bool>;
+    fn HorizontalScrollPercent(&self) -> windows_core::Result<f64>;
+    fn HorizontalViewSize(&self) -> windows_core::Result<f64>;
+    fn VerticallyScrollable(&self) -> windows_core::Result<bool>;
+    fn VerticalScrollPercent(&self) -> windows_core::Result<f64>;
+    fn VerticalViewSize(&self) -> windows_core::Result<f64>;
+    fn Scroll(
+        &self,
+        horizontalAmount: ScrollAmount,
+        verticalAmount: ScrollAmount,
+    ) -> windows_core::Result<()>;
+    fn SetScrollPercent(
+        &self,
+        horizontalPercent: f64,
+        verticalPercent: f64,
+    ) -> windows_core::Result<()>;
+}
+impl IScrollProvider_Vtbl {
+    pub const fn new<Identity: IScrollProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn HorizontallyScrollable<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::HorizontallyScrollable(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn HorizontalScrollPercent<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::HorizontalScrollPercent(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn HorizontalViewSize<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::HorizontalViewSize(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn VerticallyScrollable<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::VerticallyScrollable(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn VerticalScrollPercent<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::VerticalScrollPercent(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn VerticalViewSize<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match IScrollProvider_Impl::VerticalViewSize(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn Scroll<Identity: IScrollProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            horizontalamount: ScrollAmount,
+            verticalamount: ScrollAmount,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IScrollProvider_Impl::Scroll(this, horizontalamount, verticalamount).into()
+            }
+        }
+        unsafe extern "system" fn SetScrollPercent<
+            Identity: IScrollProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            horizontalpercent: f64,
+            verticalpercent: f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                IScrollProvider_Impl::SetScrollPercent(this, horizontalpercent, verticalpercent)
+                    .into()
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            HorizontallyScrollable: HorizontallyScrollable::<Identity, OFFSET>,
+            HorizontalScrollPercent: HorizontalScrollPercent::<Identity, OFFSET>,
+            HorizontalViewSize: HorizontalViewSize::<Identity, OFFSET>,
+            VerticallyScrollable: VerticallyScrollable::<Identity, OFFSET>,
+            VerticalScrollPercent: VerticalScrollPercent::<Identity, OFFSET>,
+            VerticalViewSize: VerticalViewSize::<Identity, OFFSET>,
+            Scroll: Scroll::<Identity, OFFSET>,
+            SetScrollPercent: SetScrollPercent::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<IScrollProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct IScrollProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub HorizontallyScrollable:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub HorizontalScrollPercent:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f64) -> windows_core::HRESULT,
+    pub HorizontalViewSize:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f64) -> windows_core::HRESULT,
+    pub VerticallyScrollable:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub VerticalScrollPercent:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f64) -> windows_core::HRESULT,
+    pub VerticalViewSize:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut f64) -> windows_core::HRESULT,
+    pub Scroll: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        ScrollAmount,
+        ScrollAmount,
+    ) -> windows_core::HRESULT,
+    pub SetScrollPercent:
+        unsafe extern "system" fn(*mut core::ffi::c_void, f64, f64) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IScrollViewer,
     IScrollViewer_Vtbl,
     0x1dc28c2e_996c_5394_89c3_4dc656b4ad46
@@ -20496,6 +20817,1114 @@ pub struct ITextPointer_Vtbl {
     LogicalDirection: usize,
     pub Offset:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITextProvider,
+    ITextProvider_Vtbl,
+    0x37e7dce6_fe7a_56a7_a47a_9462872c67ef,
+    b"Microsoft.UI.Xaml.Automation.Provider.ITextProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    ITextProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl ITextProvider {
+    pub fn DocumentRange(&self) -> windows_core::Result<ITextRangeProvider> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).DocumentRange)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SupportedTextSelection(&self) -> windows_core::Result<SupportedTextSelection> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).SupportedTextSelection)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn GetSelection(&self) -> windows_core::Result<windows_core::Array<ITextRangeProvider>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetSelection)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<ITextRangeProvider>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+    pub fn GetVisibleRanges(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<ITextRangeProvider>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetVisibleRanges)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<ITextRangeProvider>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+    pub fn RangeFromChild<P0>(&self, childelement: P0) -> windows_core::Result<ITextRangeProvider>
+    where
+        P0: windows_core::Param<IRawElementProviderSimple>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RangeFromChild)(
+                windows_core::Interface::as_raw(self),
+                childelement.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn RangeFromPoint(
+        &self,
+        screenlocation: Point,
+    ) -> windows_core::Result<ITextRangeProvider> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).RangeFromPoint)(
+                windows_core::Interface::as_raw(self),
+                screenlocation,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+impl windows_core::RuntimeName for ITextProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.ITextProvider";
+}
+pub trait ITextProvider_Impl: windows_core::IUnknownImpl {
+    fn DocumentRange(&self) -> windows_core::Result<ITextRangeProvider>;
+    fn SupportedTextSelection(&self) -> windows_core::Result<SupportedTextSelection>;
+    fn GetSelection(&self) -> windows_core::Result<windows_core::Array<ITextRangeProvider>>;
+    fn GetVisibleRanges(&self) -> windows_core::Result<windows_core::Array<ITextRangeProvider>>;
+    fn RangeFromChild(
+        &self,
+        childElement: windows_core::Ref<IRawElementProviderSimple>,
+    ) -> windows_core::Result<ITextRangeProvider>;
+    fn RangeFromPoint(&self, screenLocation: &Point) -> windows_core::Result<ITextRangeProvider>;
+}
+impl ITextProvider_Vtbl {
+    pub const fn new<Identity: ITextProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn DocumentRange<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::DocumentRange(this) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn SupportedTextSelection<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut SupportedTextSelection,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::SupportedTextSelection(this) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetSelection<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::GetSelection(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetVisibleRanges<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::GetVisibleRanges(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn RangeFromChild<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            childelement: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::RangeFromChild(
+                    this,
+                    core::mem::transmute_copy(&childelement),
+                ) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn RangeFromPoint<
+            Identity: ITextProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            screenlocation: Point,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextProvider_Impl::RangeFromPoint(this, &*(&raw const screenlocation).cast())
+                {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            DocumentRange: DocumentRange::<Identity, OFFSET>,
+            SupportedTextSelection: SupportedTextSelection::<Identity, OFFSET>,
+            GetSelection: GetSelection::<Identity, OFFSET>,
+            GetVisibleRanges: GetVisibleRanges::<Identity, OFFSET>,
+            RangeFromChild: RangeFromChild::<Identity, OFFSET>,
+            RangeFromPoint: RangeFromPoint::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ITextProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct ITextProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub DocumentRange: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SupportedTextSelection: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut SupportedTextSelection,
+    ) -> windows_core::HRESULT,
+    pub GetSelection: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetVisibleRanges: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub RangeFromChild: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub RangeFromPoint: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        Point,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ITextRangeProvider,
+    ITextRangeProvider_Vtbl,
+    0x84210361_6ce2_5084_bf3b_28afa6e9851f,
+    b"Microsoft.UI.Xaml.Automation.Provider.ITextRangeProvider"
+);
+windows_core::imp::interface_hierarchy!(
+    ITextRangeProvider,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl ITextRangeProvider {
+    pub fn Clone(&self) -> windows_core::Result<Self> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Clone)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn Compare<P0>(&self, textrangeprovider: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<Self>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Compare)(
+                windows_core::Interface::as_raw(self),
+                textrangeprovider.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn CompareEndpoints<P1>(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        textrangeprovider: P1,
+        targetendpoint: TextPatternRangeEndpoint,
+    ) -> windows_core::Result<i32>
+    where
+        P1: windows_core::Param<Self>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CompareEndpoints)(
+                windows_core::Interface::as_raw(self),
+                endpoint,
+                textrangeprovider.param().abi(),
+                targetendpoint,
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ExpandToEnclosingUnit)(
+                windows_core::Interface::as_raw(self),
+                unit,
+            )
+            .ok()
+        }
+    }
+    pub fn FindAttribute<P1>(
+        &self,
+        attributeid: i32,
+        value: P1,
+        backward: bool,
+    ) -> windows_core::Result<Self>
+    where
+        P1: windows_core::Param<windows_core::IInspectable>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FindAttribute)(
+                windows_core::Interface::as_raw(self),
+                attributeid,
+                value.param().abi(),
+                backward,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn FindText(
+        &self,
+        text: &str,
+        backward: bool,
+        ignorecase: bool,
+    ) -> windows_core::Result<Self> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FindText)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(text)),
+                backward,
+                ignorecase,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn GetAttributeValue(
+        &self,
+        attributeid: i32,
+    ) -> windows_core::Result<windows_core::IInspectable> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetAttributeValue)(
+                windows_core::Interface::as_raw(self),
+                attributeid,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn GetBoundingRectangles(
+        &self,
+        returnvalue: &mut windows_core::Array<f64>,
+    ) -> windows_core::Result<()> {
+        returnvalue.clear();
+        unsafe {
+            (windows_core::Interface::vtable(self).GetBoundingRectangles)(
+                windows_core::Interface::as_raw(self),
+                returnvalue.set_abi_len(),
+                returnvalue as *mut _ as _,
+            )
+            .ok()
+        }
+    }
+    pub fn GetEnclosingElement(&self) -> windows_core::Result<IRawElementProviderSimple> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetEnclosingElement)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn GetText(&self, maxlength: i32) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetText)(
+                windows_core::Interface::as_raw(self),
+                maxlength,
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn Move(&self, unit: TextUnit, count: i32) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Move)(
+                windows_core::Interface::as_raw(self),
+                unit,
+                count,
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn MoveEndpointByUnit(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        unit: TextUnit,
+        count: i32,
+    ) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).MoveEndpointByUnit)(
+                windows_core::Interface::as_raw(self),
+                endpoint,
+                unit,
+                count,
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn MoveEndpointByRange<P1>(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        textrangeprovider: P1,
+        targetendpoint: TextPatternRangeEndpoint,
+    ) -> windows_core::Result<()>
+    where
+        P1: windows_core::Param<Self>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).MoveEndpointByRange)(
+                windows_core::Interface::as_raw(self),
+                endpoint,
+                textrangeprovider.param().abi(),
+                targetendpoint,
+            )
+            .ok()
+        }
+    }
+    pub fn Select(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Select)(windows_core::Interface::as_raw(self))
+                .ok()
+        }
+    }
+    pub fn AddToSelection(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).AddToSelection)(windows_core::Interface::as_raw(
+                self,
+            ))
+            .ok()
+        }
+    }
+    pub fn RemoveFromSelection(&self) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).RemoveFromSelection)(
+                windows_core::Interface::as_raw(self),
+            )
+            .ok()
+        }
+    }
+    pub fn ScrollIntoView(&self, aligntotop: bool) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ScrollIntoView)(
+                windows_core::Interface::as_raw(self),
+                aligntotop,
+            )
+            .ok()
+        }
+    }
+    pub fn GetChildren(
+        &self,
+    ) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>> {
+        unsafe {
+            let mut result__ = core::ptr::null_mut();
+            let mut result_size__ = 0;
+            (windows_core::Interface::vtable(self).GetChildren)(
+                windows_core::Interface::as_raw(self),
+                &mut result_size__,
+                &mut result__,
+            )
+            .map(|| {
+                windows_core::Array::<IRawElementProviderSimple>::from_raw_parts(
+                    result__.cast(),
+                    result_size__,
+                )
+            })
+        }
+    }
+}
+impl windows_core::RuntimeName for ITextRangeProvider {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Provider.ITextRangeProvider";
+}
+pub trait ITextRangeProvider_Impl: windows_core::IUnknownImpl {
+    fn Clone(&self) -> windows_core::Result<ITextRangeProvider>;
+    fn Compare(
+        &self,
+        textRangeProvider: windows_core::Ref<ITextRangeProvider>,
+    ) -> windows_core::Result<bool>;
+    fn CompareEndpoints(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        textRangeProvider: windows_core::Ref<ITextRangeProvider>,
+        targetEndpoint: TextPatternRangeEndpoint,
+    ) -> windows_core::Result<i32>;
+    fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> windows_core::Result<()>;
+    fn FindAttribute(
+        &self,
+        attributeId: i32,
+        value: windows_core::Ref<windows_core::IInspectable>,
+        backward: bool,
+    ) -> windows_core::Result<ITextRangeProvider>;
+    fn FindText(
+        &self,
+        text: &windows_core::HSTRING,
+        backward: bool,
+        ignoreCase: bool,
+    ) -> windows_core::Result<ITextRangeProvider>;
+    fn GetAttributeValue(
+        &self,
+        attributeId: i32,
+    ) -> windows_core::Result<windows_core::IInspectable>;
+    fn GetBoundingRectangles(
+        &self,
+        returnValue: &mut windows_core::Array<f64>,
+    ) -> windows_core::Result<()>;
+    fn GetEnclosingElement(&self) -> windows_core::Result<IRawElementProviderSimple>;
+    fn GetText(&self, maxLength: i32) -> windows_core::Result<windows_core::HSTRING>;
+    fn Move(&self, unit: TextUnit, count: i32) -> windows_core::Result<i32>;
+    fn MoveEndpointByUnit(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        unit: TextUnit,
+        count: i32,
+    ) -> windows_core::Result<i32>;
+    fn MoveEndpointByRange(
+        &self,
+        endpoint: TextPatternRangeEndpoint,
+        textRangeProvider: windows_core::Ref<ITextRangeProvider>,
+        targetEndpoint: TextPatternRangeEndpoint,
+    ) -> windows_core::Result<()>;
+    fn Select(&self) -> windows_core::Result<()>;
+    fn AddToSelection(&self) -> windows_core::Result<()>;
+    fn RemoveFromSelection(&self) -> windows_core::Result<()>;
+    fn ScrollIntoView(&self, alignToTop: bool) -> windows_core::Result<()>;
+    fn GetChildren(&self) -> windows_core::Result<windows_core::Array<IRawElementProviderSimple>>;
+}
+impl ITextRangeProvider_Vtbl {
+    pub const fn new<Identity: ITextRangeProvider_Impl, const OFFSET: isize>() -> Self {
+        unsafe extern "system" fn Clone<Identity: ITextRangeProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::Clone(this) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn Compare<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            textrangeprovider: *mut core::ffi::c_void,
+            result__: *mut bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::Compare(
+                    this,
+                    core::mem::transmute_copy(&textrangeprovider),
+                ) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn CompareEndpoints<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            endpoint: TextPatternRangeEndpoint,
+            textrangeprovider: *mut core::ffi::c_void,
+            targetendpoint: TextPatternRangeEndpoint,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::CompareEndpoints(
+                    this,
+                    endpoint,
+                    core::mem::transmute_copy(&textrangeprovider),
+                    targetendpoint,
+                ) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn ExpandToEnclosingUnit<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            unit: TextUnit,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::ExpandToEnclosingUnit(this, unit).into()
+            }
+        }
+        unsafe extern "system" fn FindAttribute<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            attributeid: i32,
+            value: *mut core::ffi::c_void,
+            backward: bool,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::FindAttribute(
+                    this,
+                    attributeid,
+                    core::mem::transmute_copy(&value),
+                    backward,
+                ) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn FindText<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            text: *mut core::ffi::c_void,
+            backward: bool,
+            ignorecase: bool,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::FindText(
+                    this,
+                    &*(&raw const text).cast(),
+                    backward,
+                    ignorecase,
+                ) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetAttributeValue<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            attributeid: i32,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::GetAttributeValue(this, attributeid) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetBoundingRectangles<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            returnvalue_array_size: *mut u32,
+            returnvalue: *mut *mut f64,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::GetBoundingRectangles(
+                    this,
+                    &mut windows_core::imp::array_proxy(
+                        core::mem::transmute_copy(&returnvalue),
+                        returnvalue_array_size,
+                    ),
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn GetEnclosingElement<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::GetEnclosingElement(this) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn GetText<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            maxlength: i32,
+            result__: *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::GetText(this, maxlength) {
+                    Ok(ok__) => {
+                        core::ptr::write(result__.cast(), ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn Move<Identity: ITextRangeProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+            unit: TextUnit,
+            count: i32,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::Move(this, unit, count) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn MoveEndpointByUnit<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            endpoint: TextPatternRangeEndpoint,
+            unit: TextUnit,
+            count: i32,
+            result__: *mut i32,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::MoveEndpointByUnit(this, endpoint, unit, count) {
+                    Ok(ok__) => {
+                        result__.write(ok__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        err.into()
+                    }
+                }
+            }
+        }
+        unsafe extern "system" fn MoveEndpointByRange<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            endpoint: TextPatternRangeEndpoint,
+            textrangeprovider: *mut core::ffi::c_void,
+            targetendpoint: TextPatternRangeEndpoint,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::MoveEndpointByRange(
+                    this,
+                    endpoint,
+                    core::mem::transmute_copy(&textrangeprovider),
+                    targetendpoint,
+                )
+                .into()
+            }
+        }
+        unsafe extern "system" fn Select<Identity: ITextRangeProvider_Impl, const OFFSET: isize>(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::Select(this).into()
+            }
+        }
+        unsafe extern "system" fn AddToSelection<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::AddToSelection(this).into()
+            }
+        }
+        unsafe extern "system" fn RemoveFromSelection<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::RemoveFromSelection(this).into()
+            }
+        }
+        unsafe extern "system" fn ScrollIntoView<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            aligntotop: bool,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                ITextRangeProvider_Impl::ScrollIntoView(this, aligntotop).into()
+            }
+        }
+        unsafe extern "system" fn GetChildren<
+            Identity: ITextRangeProvider_Impl,
+            const OFFSET: isize,
+        >(
+            this: *mut core::ffi::c_void,
+            result_size__: *mut u32,
+            result__: *mut *mut *mut core::ffi::c_void,
+        ) -> windows_core::HRESULT {
+            unsafe {
+                let this: &Identity =
+                    &*((this as *const *const ()).offset(OFFSET) as *const Identity);
+                match ITextRangeProvider_Impl::GetChildren(this) {
+                    Ok(ok__) => {
+                        let (ok_data__, ok_data_len__) = ok__.into_abi();
+                        result__.write(ok_data__.cast());
+                        result_size__.write(ok_data_len__);
+                        windows_core::HRESULT(0)
+                    }
+                    Err(err) => {
+                        result__.write_bytes(0, 1);
+                        result_size__.write(0);
+                        err.into()
+                    }
+                }
+            }
+        }
+        Self {
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
+            Clone: Clone::<Identity, OFFSET>,
+            Compare: Compare::<Identity, OFFSET>,
+            CompareEndpoints: CompareEndpoints::<Identity, OFFSET>,
+            ExpandToEnclosingUnit: ExpandToEnclosingUnit::<Identity, OFFSET>,
+            FindAttribute: FindAttribute::<Identity, OFFSET>,
+            FindText: FindText::<Identity, OFFSET>,
+            GetAttributeValue: GetAttributeValue::<Identity, OFFSET>,
+            GetBoundingRectangles: GetBoundingRectangles::<Identity, OFFSET>,
+            GetEnclosingElement: GetEnclosingElement::<Identity, OFFSET>,
+            GetText: GetText::<Identity, OFFSET>,
+            Move: Move::<Identity, OFFSET>,
+            MoveEndpointByUnit: MoveEndpointByUnit::<Identity, OFFSET>,
+            MoveEndpointByRange: MoveEndpointByRange::<Identity, OFFSET>,
+            Select: Select::<Identity, OFFSET>,
+            AddToSelection: AddToSelection::<Identity, OFFSET>,
+            RemoveFromSelection: RemoveFromSelection::<Identity, OFFSET>,
+            ScrollIntoView: ScrollIntoView::<Identity, OFFSET>,
+            GetChildren: GetChildren::<Identity, OFFSET>,
+        }
+    }
+    pub fn matches(iid: &windows_core::GUID) -> bool {
+        iid == &<ITextRangeProvider as windows_core::Interface>::IID
+    }
+}
+#[repr(C)]
+pub struct ITextRangeProvider_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub Clone: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Compare: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut bool,
+    ) -> windows_core::HRESULT,
+    pub CompareEndpoints: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        TextPatternRangeEndpoint,
+        *mut core::ffi::c_void,
+        TextPatternRangeEndpoint,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub ExpandToEnclosingUnit:
+        unsafe extern "system" fn(*mut core::ffi::c_void, TextUnit) -> windows_core::HRESULT,
+    pub FindAttribute: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        *mut core::ffi::c_void,
+        bool,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FindText: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        bool,
+        bool,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetAttributeValue: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetBoundingRectangles: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut f64,
+    ) -> windows_core::HRESULT,
+    pub GetEnclosingElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetText: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        i32,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub Move: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        TextUnit,
+        i32,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub MoveEndpointByUnit: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        TextPatternRangeEndpoint,
+        TextUnit,
+        i32,
+        *mut i32,
+    ) -> windows_core::HRESULT,
+    pub MoveEndpointByRange: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        TextPatternRangeEndpoint,
+        *mut core::ffi::c_void,
+        TextPatternRangeEndpoint,
+    ) -> windows_core::HRESULT,
+    pub Select: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub AddToSelection: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub RemoveFromSelection:
+        unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
+    pub ScrollIntoView:
+        unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
+    pub GetChildren: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut u32,
+        *mut *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IToggleButton,
@@ -27439,6 +28868,26 @@ unsafe impl Send for ScaleTransform {}
 unsafe impl Sync for ScaleTransform {}
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScrollAmount(pub i32);
+impl ScrollAmount {
+    pub const LargeDecrement: Self = Self(0);
+    pub const SmallDecrement: Self = Self(1);
+    pub const NoAmount: Self = Self(2);
+    pub const LargeIncrement: Self = Self(3);
+    pub const SmallIncrement: Self = Self(4);
+}
+impl windows_core::imp::TypeKind for ScrollAmount {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for ScrollAmount {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Automation.ScrollAmount;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Microsoft.UI.Xaml.Automation.ScrollAmount");
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ScrollBarVisibility(pub i32);
 impl ScrollBarVisibility {
     pub const Disabled: Self = Self(0);
@@ -28490,6 +29939,25 @@ impl windows_core::RuntimeName for Style {
 unsafe impl Send for Style {}
 unsafe impl Sync for Style {}
 #[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SupportedTextSelection(pub i32);
+impl SupportedTextSelection {
+    pub const None: Self = Self(0);
+    pub const Single: Self = Self(1);
+    pub const Multiple: Self = Self(2);
+}
+impl windows_core::imp::TypeKind for SupportedTextSelection {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for SupportedTextSelection {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Automation.SupportedTextSelection;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.UI.Xaml.Automation.SupportedTextSelection",
+    );
+}
+#[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceImageSource(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
@@ -29237,6 +30705,24 @@ impl windows_core::RuntimeName for TextElement {
 unsafe impl Send for TextElement {}
 unsafe impl Sync for TextElement {}
 #[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TextPatternRangeEndpoint(pub i32);
+impl TextPatternRangeEndpoint {
+    pub const Start: Self = Self(0);
+    pub const End: Self = Self(1);
+}
+impl windows_core::imp::TypeKind for TextPatternRangeEndpoint {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for TextPatternRangeEndpoint {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Automation.Text.TextPatternRangeEndpoint;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.UI.Xaml.Automation.Text.TextPatternRangeEndpoint",
+    );
+}
+#[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TextPointer(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
@@ -29281,6 +30767,28 @@ impl windows_core::RuntimeType for TextTrimming {
         windows_core::imp::ConstBuffer::from_slice(b"enum(Microsoft.UI.Xaml.TextTrimming;i4)");
     const NAME: windows_core::imp::ConstBuffer =
         windows_core::imp::ConstBuffer::from_slice(b"Microsoft.UI.Xaml.TextTrimming");
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TextUnit(pub i32);
+impl TextUnit {
+    pub const Character: Self = Self(0);
+    pub const Format: Self = Self(1);
+    pub const Word: Self = Self(2);
+    pub const Line: Self = Self(3);
+    pub const Paragraph: Self = Self(4);
+    pub const Page: Self = Self(5);
+    pub const Document: Self = Self(6);
+}
+impl windows_core::imp::TypeKind for TextUnit {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for TextUnit {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Automation.Text.TextUnit;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Microsoft.UI.Xaml.Automation.Text.TextUnit");
 }
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

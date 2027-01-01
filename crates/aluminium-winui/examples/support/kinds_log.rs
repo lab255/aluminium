@@ -1,6 +1,7 @@
 //! `log <lines>`: what a line more costs in a log of so many, on the UI thread.
 //! `log-long`: lines of a megabyte, and one that grows by pieces.
 //! `text-size`: whether text follows Windows' text size setting.
+//! `log-places`: where its text is for assistive technology, at other scales.
 //! `log-change`: what the reader sees when the log's settings change.
 
 use std::time::Instant;
@@ -8,6 +9,11 @@ use std::time::Instant;
 use aluminium_core::protocol::Prop;
 use aluminium_winui::bindings::*;
 use aluminium_winui::kinds::{log_view, Control, Tell};
+use windows::core::{Interface as _, BSTR};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::*;
 use windows_core::Interface;
 
 use super::desk;
@@ -379,6 +385,84 @@ pub fn change(_: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     look("the cap takes it", &|r| r[0].2.starts_with("00000080"))?;
     set(Prop::Text("other\n".into()))?;
     look("another text", &|r| r.len() == 1 && r[0].2 == "other")?;
+    root.cast::<IPanel>()?.Children()?.Clear()?;
+    match wrong {
+        0 => Ok(()),
+        _ => Err("WRONG".into()),
+    }
+}
+
+/// Where UI Automation says that a row is: as a range of the text, and as the block
+/// that draws it. And the line that it finds in the middle of that block.
+fn places_of(hwnd: isize, row: &str) -> windows::core::Result<([f64; 4], RECT, String)> {
+    let automation = desk::automation()?;
+    // SAFETY: a UI Automation client of a window of this process.
+    unsafe {
+        let root = automation.ElementFromHandle(HWND(hwnd as _))?;
+        let find = |property, value: &str, within: &IUIAutomationElement| {
+            let is = automation.CreatePropertyCondition(property, &VARIANT::from(value))?;
+            within.FindFirst(TreeScope_Subtree, &is)
+        };
+        let log = find(UIA_LocalizedControlTypePropertyId, "log", &root)?;
+        let text: IUIAutomationTextPattern = log.GetCurrentPattern(UIA_TextPatternId)?.cast()?;
+        let range = text
+            .DocumentRange()?
+            .FindText(&BSTR::from(row), false, false)?;
+        let array = range.GetBoundingRectangles()?;
+        let mut place = [f64::NAN; 4];
+        for (n, to) in place.iter_mut().enumerate() {
+            SafeArrayGetElement(array, &(n as i32), (to as *mut f64).cast())?;
+        }
+        SafeArrayDestroy(array)?;
+        let walker = automation.RawViewWalker()?;
+        let mut next = walker.GetFirstChildElement(&log)?;
+        while next.CurrentName()? != row {
+            next = walker.GetNextSiblingElement(&next)?;
+        }
+        let block = next.CurrentBoundingRectangle()?;
+        let under = text.RangeFromPoint(POINT {
+            x: (block.left + block.right) / 2,
+            y: (block.top + block.bottom) / 2,
+        })?;
+        under.ExpandToEnclosingUnit(TextUnit_Line)?;
+        Ok((place, block, under.GetText(-1)?.to_string()))
+    }
+}
+
+pub fn places(_: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (stage, root): (Stage, _) = tree_stage("<Canvas @ x:Name='root'/>")?;
+    let root: Canvas = named(&root, "root")?;
+    stage.show();
+    let kind = log_view::make(Tell::new(|_| {}))?;
+    let log = kind.kind.clone();
+    let sized: IFrameworkElement = log.element()?.cast()?;
+    sized.SetWidth(300.0)?;
+    sized.SetHeight(200.0)?;
+    root.cast::<IPanel>()?.Children()?.Append(&log.element()?)?;
+    log.framed()?;
+    log.append("line 1\nline 2\nline 3\nline 4\n");
+    log.settle()?;
+    let (hwnd, mut wrong) = (stage.hwnd.0 as isize, 0);
+    for scale in [1.0, 1.5, 2.0] {
+        let bridge = stage.island.bridge()?.cast::<IContentSiteBridge>()?;
+        bridge.SetOverrideScale(scale)?;
+        wait(500);
+        let asked =
+            std::thread::spawn(move || places_of(hwnd, "line 3").map_err(|e| e.to_string()));
+        while !asked.is_finished() {
+            wait(20);
+        }
+        let (at, block, under) = asked.join().map_err(|_| "it panicked")??;
+        let near = |a: f64, b: i32| (a - f64::from(b)).abs() <= 2.5;
+        let good = near(at[0], block.left)
+            && near(at[1], block.top)
+            && near(at[0] + at[2], block.right)
+            && under == "line 3\n";
+        wrong += usize::from(!good);
+        let word = if good { "ok" } else { "WRONG" };
+        let line = format!("{word} {at:?} {block:?} {under:?}");
+        result(&format!("at a scale of {scale}"), line);
+    }
     root.cast::<IPanel>()?.Children()?.Clear()?;
     match wrong {
         0 => Ok(()),

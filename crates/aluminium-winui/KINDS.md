@@ -553,8 +553,8 @@ the tests' own.
 Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
 take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
 text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
-`log-wide`, `log-select`, `log-select-keys` and `log-million`, and by `kinds_probe log-change`, `log` and
-`log-long`, which measure.
+`log-wide`, `log-select`, `log-select-keys`, `log-read`, `log-read-wide` and
+`log-million`, and by `kinds_probe log-places`, `log-change`, `log` and `log-long`, which measure.
 
 - **Why not a text control.** A log has many lines, and one line in and one out should
   take less than 5 ms of the UI thread with 10,000 of them. That is another task than a
@@ -587,6 +587,14 @@ text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sidewa
   too.
 - **The selected part of a row** is a block of its own, as it has another colour. What
   marks it lies under the text.
+- **Screen readers** get the `Text`, `Scroll` and `Value` patterns from the panel's peer
+  (`xaml/panel/reading.rs`), for the whole log and not only the rows in view. How a range
+  moves is `aluminium_windows::text_ranges`, as in a cell grid. A range keeps places in
+  the text, so it stays on it. A line is one of the log's, however many rows it has.
+  Without a selection the caret is where one would begin: at the end of a log that
+  follows, else at the top of the view.
+- **New lines are not announced.** One event for each batch tells that the text changed;
+  the log is no live region. An app that wants a line to be said announces it.
 - **The focus ring** is the one of a `Surface` (`content/ring.rs`): it comes with a key
   and goes with a press.
 - **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the

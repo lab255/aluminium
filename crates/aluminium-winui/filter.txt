@@ -338,3 +338,11 @@ Windows.Globalization.NumberFormatting.INumberParser
 Microsoft.UI.Input.PointerPoint::{PointerDeviceType}
 Microsoft.UI.Input.PointerDeviceType
 Microsoft.UI.Xaml.DispatcherTimer::{CreateInstance,Interval,IsEnabled,Start,Stop,Tick}
+// Its text and its scrolling for assistive technology.
+Microsoft.UI.Xaml.Automation.Provider.ITextProvider
+Microsoft.UI.Xaml.Automation.Provider.ITextRangeProvider
+Microsoft.UI.Xaml.Automation.Provider.IScrollProvider
+Microsoft.UI.Xaml.Automation.SupportedTextSelection
+Microsoft.UI.Xaml.Automation.ScrollAmount
+Microsoft.UI.Xaml.Automation.Text.TextPatternRangeEndpoint
+Microsoft.UI.Xaml.Automation.Text.TextUnit

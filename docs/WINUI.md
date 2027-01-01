@@ -182,7 +182,8 @@ A web view is left out, and a line on stderr says so.
   shows after the next start.
 - A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Its text can be
   selected with the mouse, a pen or the keyboard, not with a finger, which scrolls it.
-  Screen readers find a log without its text yet.
+  Screen readers read all of it. They hear that the text changed, and read a new line
+  only when asked to.
 - In a `LogView` characters of scripts that are joined or read from right to left may
   take another width than is counted for them: such a line can end early in its row or
   be cut at the edge.
