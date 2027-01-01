@@ -15,7 +15,8 @@ mkdir -p "$work/bin" "$work/head/testkit" "$work/base/testkit"
 
 # A benchmark program. Built by `cargo bench` it lists its benchmarks; linked
 # by bench-place-cc.sh as <work>/<side>/<program>/<bytes> it writes the time
-# that $TIMES has for <side>-<bytes> (1000 if none), and nothing for `lost`.
+# that $TIMES has for <side>-<bytes>, or for <id>:<side>-<bytes> (1000 if
+# none), and nothing for `lost`.
 cat >"$work/program" <<'FAKE'
 #!/usr/bin/env bash
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,7 +29,7 @@ echo "$side-$bytes ${ALUMINIUM_BENCH_SLOWDOWN:-1}" >>"$LOG"
 id=${*: -1} id=${id#^} id=${id%$}
 id=${id//\\/}
 time=1000
-for word in $TIMES; do [[ $word == "$side-$bytes="* ]] && time=${word#*=}; done
+for word in $TIMES; do [[ $word == "$side-$bytes="* || $word == "$id:$side-$bytes="* ]] && time=${word#*=}; done
 [[ $time == lost ]] && exit 0
 dir=$CRITERION_HOME/$id/placed
 mkdir -p "$dir"
@@ -148,6 +149,7 @@ TIMES="$(every head 1600) $(every base 1600)" case_ both_slow 0 "$green" rows/se
 TIMES="$(every head 1600) base-16=2000 base-32=2000" case_ base_fastest 1 "$red" rows/select_all
 TIMES="$(every head 1490)" case_ below 0 "$green" rows/select_all
 # One of two is red.
+IDS="rows/a rows/b" TIMES="$(every rows/b:head 1600)" case_ one_of_two 1 "$red: rows/b" rows/a rows/b
 IDS="rows/a rows/b" TIMES="$(every head 1600)" case_ two 1 "$red: rows/a, rows/b" rows/a rows/b
 # Without a base's checkout base is head, but for the seed.
 BASE='' ALUMINIUM_BENCH_SLOWDOWN=2 case_ seeded 1 "$red" rows/select_all
