@@ -4,11 +4,15 @@
 use aluminium::view::{ModalOverlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::components::content::{BuildRows, List, ListRow};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
-use aluminium_core::protocol::{AccessibilityRole, Rect, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AccessibilityRole, Event, Key, Modifiers, Rect, WidgetId, WidgetKind,
+};
 use aluminium_core::{AccessibilityAction as Action, AccessibilityActions as Actions};
 use aluminium_winui::WinUiTestDriver;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use windows::Win32::UI::Accessibility::*;
 
 use super::driver_cases::settle;
 use super::*;
@@ -16,13 +20,24 @@ use super::*;
 /// What the app does next, whatever the user can do.
 static WAY: Mutex<Option<&str>> = Mutex::new(None);
 
-fn own(id: &'static str, actions: impl Fn() -> Actions + 'static) -> Surface {
+/// The app's answer to an action of `changes` is to offer no press any more.
+static WITHDRAWS: AtomicBool = AtomicBool::new(false);
+
+fn own(
+    id: &'static str,
+    actions: impl Fn() -> Actions + 'static,
+    then: impl Fn() + 'static,
+) -> Surface {
     Surface::new()
         .width(200.0)
         .height(24.0)
         .a11y_role(AccessibilityRole::ListItem)
-        .a11y_actions(actions, move |action| say(format!("{id} {action:?}")))
+        .a11y_actions(actions, move |action| {
+            say(format!("{id} {action:?}"));
+            then();
+        })
         .child(Text::new(id))
+        .test_id(id)
 }
 
 fn view() -> View {
@@ -44,24 +59,38 @@ fn view() -> View {
     })
     .detach();
     let picked = signal(None::<&str>);
-    let row = |name: &&'static str| ListRow::new(*name).disabled(*name == "c");
+    let row = |name: &&'static str| ListRow::new(*name).disabled(*name == "c").test_id(*name);
     let list = List::new(|| vec!["a", "b", "c"], |name| *name, row)
         .build_rows(BuildRows::All)
         .selection(picked)
         .on_activate(|names| say(format!("opened {}", names.join(" "))));
+    let withdraw = move || {
+        if WITHDRAWS.swap(false, Ordering::SeqCst) {
+            offered.set(Actions::SELECT);
+        }
+    };
     Column::new()
         .padding(20.0)
         .gap(8.0)
         .child(Button::new("Before").control_style(ControlStyle::Native))
         .child(Text::dynamic(move || format!("picked {:?}", picked.get())))
         .child(list)
-        .child(own("changes", move || offered.get()).on_click(|| say("clicked")))
-        .child(own("several", || Actions::EXTEND).a11y_selected(|| true))
+        .child(own("changes", move || offered.get(), withdraw).on_click(|| say("clicked")))
+        .child(own("several", || Actions::EXTEND, || ()).a11y_selected(|| true))
         .into()
 }
 
 fn said() -> Vec<String> {
     std::mem::take(&mut *SAID.lock().unwrap())
+}
+
+/// The element `id` for another program, here in the app's own thread: what it asks
+/// for has its turn when the driver pumps.
+fn element(id: &str) -> IUIAutomationElement {
+    let automation = desk::automation().unwrap();
+    // SAFETY: a UI Automation client of a window of this thread.
+    let root = unsafe { automation.ElementFromHandle(window("Content").unwrap()) };
+    desk::find(&automation, &root.unwrap(), id).unwrap()
 }
 
 pub fn asked() {
@@ -120,6 +149,25 @@ pub fn asked() {
         is == Some(WidgetKind::Button)
     });
     let button = button.expect("a button");
+    let _ = d.try_perform(button, NativeAction::Focus);
+    settle(&mut d);
+    let content = d.window_of(button).expect("its window");
+    let _ = d.send_key(content, Key::Tab, Modifiers::NONE);
+    settle(&mut d);
+    let list = d.focused();
+    check(
+        "Tab goes to the list",
+        list.is_some_and(|id| id != button),
+        list,
+    );
+    let _ = d.try_perform(button, NativeAction::Focus);
+    settle(&mut d);
+    check("and back", d.focused() == Some(button), d.focused());
+    // SAFETY: a UI Automation client.
+    let done = unsafe { element("b").SetFocus() };
+    settle(&mut d);
+    check("a row may have the focus", done.is_ok(), done);
+    check("its list has it then", d.focused() == list, d.focused());
     let _ = d.try_perform(button, NativeAction::Focus);
     settle(&mut d);
     let heard = ask(&mut d, "b", Action::Select);
@@ -184,6 +232,31 @@ pub fn asked() {
     let heard = ask(&mut d, "b", Action::Select);
     check("a row too", heard.is_none(), heard);
     go(&mut d, "close");
+
+    // Two presses in one turn, both offered. The answer to the first ends that.
+    let press: IUIAutomationInvokePattern =
+        // SAFETY: a UI Automation client.
+        unsafe { element("changes").GetCurrentPattern(UIA_InvokePatternId) }
+            .and_then(|press| press.cast())
+            .unwrap();
+    WITHDRAWS.store(true, Ordering::SeqCst);
+    said();
+    d.take_events();
+    // SAFETY: as before.
+    let done = unsafe { [press.Invoke(), press.Invoke()] };
+    check(
+        "two presses are taken",
+        done.iter().all(Result::is_ok),
+        done,
+    );
+    check("none had its turn yet", said().is_empty(), ());
+    settle(&mut d);
+    let heard = said();
+    check("one is for the app", heard == ["changes Press"], heard);
+    // The core would not pass it on either.
+    let mut told = d.take_events();
+    told.retain(|event| matches!(event, Event::AccessibilityAction { .. }));
+    check("nor is the core told of the other", told.len() == 1, told);
     go(&mut d, "select");
     let heard = ask(&mut d, "changes", Action::Press);
     let want = Some(vec!["clicked".into()]);
