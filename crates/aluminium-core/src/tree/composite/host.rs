@@ -918,8 +918,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 return Ok(());
             };
             state.listening.set(events);
+            let heard = state.activation_heard(events);
             match state.listened(events, batch) {
-                Listened::Same => {}
+                Listened::Same => drop(inner),
                 Listened::Rebuild => {
                     drop(inner);
                     bump(rc, id);
@@ -934,7 +935,11 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                             id.0, state.spec.name
                         );
                     }
+                    drop(inner);
                 }
+            }
+            if let Some((signal, now)) = heard {
+                signal.set(now);
             }
             Ok(())
         }
@@ -2372,6 +2377,7 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         NodeEventKind::DownloadRequested(..) | NodeEventKind::DownloadChanged { .. } => {
             EventMask::DOWNLOADS
         }
+        NodeEventKind::DownloadsMissed(..) => EventMask::DOWNLOADS_MISSED,
         NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
 }

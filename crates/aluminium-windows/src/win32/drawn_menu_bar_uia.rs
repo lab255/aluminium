@@ -97,9 +97,8 @@ fn none<T>() -> Result<T> {
 /// Read strip window `hwnd`, on the UI thread.
 fn snapshot(shared: &Shared, hwnd: HWND) -> Option<Snapshot> {
     let window = {
-        let st = shared.state.try_borrow().ok()?;
-        st.shell
-            .windows
+        let st = shared.try_state().ok()?;
+        st.windows
             .iter()
             .find(|(_, w)| w.strip.as_ref().is_some_and(|s| s.hwnd == hwnd))
             .map(|(id, _)| WindowId(*id))?

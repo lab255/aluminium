@@ -36,7 +36,10 @@ pub mod reactive;
 pub mod responsive;
 pub mod rows;
 pub use download_name::{clean_file_name, origin_lines};
-pub use protocol::{AnnouncementPriority, DownloadAnswer, WebDownloadFailure, WebDownloadState};
+pub use protocol::{
+    AnnouncementPriority, DownloadAnswer, DownloadsMissed, DownloadsMissedReason,
+    WebDownloadFailure, WebDownloadState,
+};
 pub use runtime::downloads::{
     Download, DownloadLimits, DownloadRequest, DownloadStrings, NavigationAnswer,
 };
@@ -289,7 +292,8 @@ pub mod prelude {
     pub use crate::components::{HStack, Inset, Page, VStack};
     pub use crate::{
         AnnouncementPriority, Download, DownloadLimits, DownloadRequest, DownloadStrings,
-        NavigationAnswer, WebDownloadFailure, WebDownloadState,
+        DownloadsMissed, DownloadsMissedReason, NavigationAnswer, WebDownloadFailure,
+        WebDownloadState,
     };
     // Content components (WS-10A).
     pub use crate::components::content::{
@@ -359,10 +363,10 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar,
-        NavigationKind, NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane,
-        StandardMenuBar, SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure,
-        WebViewFailureReason, WindowInsets, WindowStyle,
+        AccessibilityAction, AccessibilityActions, ActivationPolicy, FontWeight, Icon,
+        MenuItemStyle, MenuPresentation, ModalToolbar, NavigationKind, NavigationRequest, PaneRole,
+        ScrollBars, SplitChange, SplitPane, StandardMenuBar, SurfaceRole, TextTabKey,
+        ToolbarPlacement, WebViewFailure, WebViewFailureReason, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;

@@ -1,12 +1,33 @@
-// What the tests share: they run on Node and on Bun, against the real core.
+// What the tests share: they run on Node, on Bun and on QuickJS (quickjs.mjs), against the real core.
 //   node test/<name>.test.mjs [words of a test's name]
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 
 export { assert };
 const onBun = typeof Bun !== 'undefined';
-export const HOST = onBun ? 'bun' : 'node';
-const { openEntry } = await import(`../../aluminium-${HOST}/host.js`);
-const { default: native } = await import(`../../aluminium-${HOST}/main-native.js`);
+export const HOST = process.env.ALUMINIUM_QUICKJS_HOST ? 'quickjs' : onBun ? 'bun' : 'node';
+const quickjs = HOST === 'quickjs' && (await import('./quickjs.mjs'));
+const ours = (file) => quickjs || import(`../../aluminium-${HOST}/${file}`);
+/** The host's own: an app by its file, and dev mode. */
+export const { open: openFile } = await ours('index.js');
+export const { devMode } = await ours('dev.js');
+
+/** The program that runs an app by its file, with the arguments before those of its own. */
+export const ALU = quickjs ? [quickjs.ALU] : [process.execPath, fileURLToPath(new URL(`../../aluminium-${HOST}/bin/alu-${HOST}.js`, import.meta.url))];
+
+/** A package of npm as one file, which imports the host's own React: for an app of `alu`. */
+export async function bundled(name) {
+  const { build } = await import('esbuild');
+  const { outputFiles } = await build({
+    stdin: { contents: `export * from '${name}';`, resolveDir: fileURLToPath(new URL('.', import.meta.url)) },
+    bundle: true,
+    format: 'esm',
+    external: ['react', 'react/*'],
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': 'undefined' },
+    write: false,
+  });
+  return outputFiles[0].text;
+}
 
 const opened = [];
 let channels = 0;
@@ -14,6 +35,20 @@ let channels = 0;
 /** Open the test app `name` (test/apps), with what it offers as `app(name, ...args)`. */
 export async function open(name) {
   const url = new URL(`./apps/${name}`, import.meta.url);
+  const session = quickjs ? await onQuickJs(url) : await inWorker(url);
+  opened.push(session);
+  return session;
+}
+
+async function onQuickJs(url) {
+  const session = await quickjs.open(url, { query: url.searchParams });
+  return Object.assign(session, { app: (name, ...args) => quickjs.call(session, name, args) });
+}
+
+const { openEntry } = quickjs || (await ours('host.js'));
+const { default: native } = quickjs || (await ours('main-native.js'));
+
+async function inWorker(url) {
   const id = `react-${process.pid}-${++channels}`;
   url.searchParams.set('channel', id);
   const channel = new BroadcastChannel(id);
@@ -53,21 +88,27 @@ export async function open(name) {
         return { log, held };
       })()),
   });
-  opened.push(session);
   return session;
 }
 
 const [, , ...wanted] = process.argv;
 const tests = [];
-/** A test that ends what it opened, also when it fails. */
-export function test(name, f) {
-  if (tests.push([name, f]) === 1) setImmediate(runAll);
+/** How often StrictMode does what it does twice: that is of React's development build. */
+export const TWICE = process.env.NODE_ENV === 'production' ? 1 : 2;
+/** A test that ends what it opened, also when it fails. `except`: why there is no such thing on a host, by its name. */
+export function test(name, f, { except = {} } = {}) {
+  const why = except[HOST];
+  if (tests.push([name, f, why]) === 1) setImmediate(runAll);
 }
 async function runAll() {
   let failed = 0;
   let ran = 0;
-  for (const [name, f] of tests) {
+  for (const [name, f, why] of tests) {
     if (wanted.length > 0 && !name.includes(wanted.join(' '))) continue;
+    if (why !== undefined) {
+      console.log(`skip ${name}: ${why}`);
+      continue;
+    }
     ran++;
     let late;
     try {
@@ -82,7 +123,7 @@ async function runAll() {
     }
   }
   console.log(`${HOST}: ${ran - failed} passed, ${failed} failed`);
-  process.exit(failed > 0 || ran === 0 ? 1 : 0);
+  process.exit(failed > 0 || (ran === 0 && wanted.length > 0) ? 1 : 0);
 }
 
 export const click = (label) => ({ cmd: 'click', label });

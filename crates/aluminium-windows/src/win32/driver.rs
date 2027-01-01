@@ -190,9 +190,7 @@ impl Win32TestDriver {
         let mut ids: Vec<WindowId> = self
             .session
             .shared
-            .state
-            .borrow()
-            .shell
+            .shell_state()
             .windows
             .keys()
             .map(|id| WindowId(*id))
@@ -240,7 +238,6 @@ impl Win32TestDriver {
             .shared
             .state
             .borrow()
-            .content
             .widgets
             .keys()
             .map(|id| WidgetId(*id))
@@ -256,12 +253,13 @@ impl Win32TestDriver {
     pub fn focused(&self) -> Option<WidgetId> {
         // SAFETY: plain query.
         let mut hwnd = unsafe { GetFocus() };
+        let shell = self.session.shared.shell_state();
         let st = self.session.shared.state.borrow();
         while !hwnd.0.is_null() {
-            if let Some(id) = st.content.widget_ids.get(&key(hwnd)) {
+            if let Some(id) = st.widget_ids.get(&key(hwnd)) {
                 return Some(*id);
             }
-            if st.shell.window_ids.contains_key(&key(hwnd)) {
+            if shell.window_ids.contains_key(&key(hwnd)) {
                 // The top-level window: none, or one behind a dialog.
                 return super::set_aside::focused(&self.session.shared, &st, hwnd);
             }
@@ -305,9 +303,7 @@ impl Win32TestDriver {
         let shared = &self.session.shared;
         shared.system_override.set(appearance);
         let windows: Vec<HWND> = shared
-            .state
-            .borrow()
-            .shell
+            .shell_state()
             .windows
             .values()
             .map(|w| w.hwnd)
@@ -424,7 +420,7 @@ impl Win32TestDriver {
     /// The window widget `id` is in.
     pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
         let st = self.session.shared.state.borrow();
-        st.content.widgets.get(&id.0).map(|w| w.window)
+        st.widgets.get(&id.0).map(|w| w.window)
     }
 
     pub(super) fn session(&self) -> &Driven {
@@ -432,11 +428,11 @@ impl Win32TestDriver {
     }
 
     fn first_window(&self) -> Option<HWND> {
-        let st = self.session.shared.state.borrow();
-        let mut ids: Vec<&u32> = st.shell.windows.keys().collect();
+        let st = self.session.shared.shell_state();
+        let mut ids: Vec<&u32> = st.windows.keys().collect();
         ids.sort();
         ids.first()
-            .and_then(|id| st.shell.windows.get(id))
+            .and_then(|id| st.windows.get(id))
             .map(|w| w.hwnd)
     }
 }
@@ -517,9 +513,8 @@ fn owns(shared: &Shared, hwnd: HWND) -> bool {
     // SAFETY: plain window-manager query.
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     shared
-        .state
-        .try_borrow()
-        .is_ok_and(|st| st.shell.window_ids.contains_key(&super::util::key(root)))
+        .try_state()
+        .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
         || super::drawn_menu::is_popup(shared, root)
 }
 
@@ -613,6 +608,21 @@ impl BackendTestDriver for Win32TestDriver {
         Ok(())
     }
 
+    /// `Invoke`, or a method of `SelectionItem`, asked of the provider UIA
+    /// gets, and the message it posts.
+    fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: aluminium_core::AccessibilityAction,
+    ) -> DriverResult {
+        let shared = self.session.shared.clone();
+        let hwnd = self.hwnd(id).ok_or_else(|| format!("{id} is gone"))?;
+        super::uia_actions::perform(&shared, hwnd, action)
+            .map_err(|e| format!("{id}: {action:?} refused: {:?} {}", e.code(), e.message()))?;
+        self.pump(Duration::from_millis(200));
+        Ok(())
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
         super::table::driver::rows_in_view(&self.session.shared, id)
     }
@@ -698,9 +708,7 @@ impl BackendTestDriver for Win32TestDriver {
             if !self
                 .session
                 .shared
-                .state
-                .borrow()
-                .shell
+                .shell_state()
                 .closed_windows
                 .contains(&window.0)
             {
@@ -721,7 +729,7 @@ impl BackendTestDriver for Win32TestDriver {
         // The content's size: under a standard title bar the command bar
         // is above the content, not in it.
         let bar = {
-            let st = self.session.shared.state.borrow();
+            let st = self.session.shared.shell_state();
             super::command_bar::content_top_px(&st, window)
         };
         let mut snapshot = WindowSnapshot::new(
@@ -742,7 +750,7 @@ impl BackendTestDriver for Win32TestDriver {
         let scale = self.window_scale(window);
         // `height` is the content's: a command bar above it comes on top.
         let bar = {
-            let st = self.session.shared.state.borrow();
+            let st = self.session.shared.shell_state();
             super::command_bar::content_top_px(&st, window)
         };
         let (mut outer, mut client) = (RECT::default(), RECT::default());
@@ -937,7 +945,7 @@ impl BackendTestDriver for Win32TestDriver {
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let (kind, min, max, radio_buttons, value) = {
             let st = self.session.shared.state.borrow();
-            let w = st.content.widgets.get(&id.0)?;
+            let w = st.widgets.get(&id.0)?;
             (
                 w.kind,
                 w.min,
@@ -1020,7 +1028,7 @@ impl BackendTestDriver for Win32TestDriver {
         };
         let (kind, min, max, rows) = {
             let st = self.session.shared.state.borrow();
-            let Some(w) = st.content.widgets.get(&id.0) else {
+            let Some(w) = st.widgets.get(&id.0) else {
                 return;
             };
             (
@@ -1217,9 +1225,7 @@ impl Win32TestDriver {
         let window = self
             .session
             .shared
-            .state
-            .borrow()
-            .shell
+            .shell_state()
             .window_ids
             .get(&key(root))
             .copied()
@@ -1235,7 +1241,7 @@ impl Win32TestDriver {
             let _ = ScreenToClient(root, &mut point);
         }
         // Window space is the content's: below the command bar.
-        point.y -= super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
+        point.y -= super::command_bar::content_top_px(&self.session.shared.shell_state(), window);
         Ok((window, (point.x as f32 / scale, point.y as f32 / scale)))
     }
 
@@ -1281,9 +1287,7 @@ impl Win32TestDriver {
     ) -> Option<aluminium_core::protocol::WindowInsets> {
         self.session
             .shared
-            .state
-            .borrow()
-            .shell
+            .shell_state()
             .windows
             .get(&window.0)
             .and_then(|w| w.insets)
@@ -1301,9 +1305,7 @@ impl Win32TestDriver {
     pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
         self.session
             .shared
-            .state
-            .borrow()
-            .shell
+            .shell_state()
             .windows
             .get(&window.0)
             .map(|w| w.hwnd)
@@ -1396,7 +1398,7 @@ impl Win32TestDriver {
     pub fn simulate_environment(&mut self, environment: Option<Environment>) {
         let shared = self.session.shared.clone();
         shared.environment_override.set(environment);
-        let broadcast = shared.state.borrow().shell.broadcast_hwnd;
+        let broadcast = shared.shell_state().broadcast_hwnd;
         // SAFETY: a message to the session's live broadcast window (sent:
         // Windows refuses to post WM_SETTINGCHANGE).
         unsafe {
@@ -1495,7 +1497,7 @@ impl Win32TestDriver {
             .ok_or_else(|| format!("no window {window:?}"))?;
         let scale = self.window_scale(window);
         // Window space is the content's: below the command bar.
-        let top = super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
+        let top = super::command_bar::content_top_px(&self.session.shared.shell_state(), window);
         let mut point = POINT {
             x: (x * scale).round() as i32,
             y: (y * scale).round() as i32 + top,
@@ -1590,7 +1592,7 @@ impl Win32TestDriver {
         let dpi = (scale * 96.0).round() as usize;
         let old = {
             let st = self.session.shared.state.borrow();
-            st.shell.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
+            st.shell.dpi(window).max(1)
         };
         let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
         let mut client = RECT::default();
@@ -1643,7 +1645,7 @@ impl Win32TestDriver {
 
     /// Requests the backend refused, with the reason (each once).
     pub fn refusals(&self) -> Vec<String> {
-        self.session.shared.state.borrow().shell.notes.clone()
+        self.session.shared.shell_state().notes.clone()
     }
 
     /// The backing scale the backend last reported to the core for
@@ -1651,9 +1653,8 @@ impl Win32TestDriver {
     /// the core's default of 1.0, which goes unreported). 1.0 for a window
     /// that is not open.
     pub fn window_scale(&self, window: WindowId) -> f32 {
-        let st = self.session.shared.state.borrow();
-        st.shell
-            .windows
+        let st = self.session.shared.shell_state();
+        st.windows
             .get(&window.0)
             .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
     }
@@ -1668,8 +1669,8 @@ impl Win32TestDriver {
         window: WindowId,
         color: aluminium_core::protocol::SystemColor,
     ) -> Option<aluminium_core::Rgba> {
-        let st = self.session.shared.state.borrow();
-        let palette = st.shell.windows.get(&window.0)?.palette;
+        let st = self.session.shared.shell_state();
+        let palette = st.windows.get(&window.0)?.palette;
         Some(super::palette::resolve(
             aluminium_core::protocol::ColorValue::System(color),
             palette,

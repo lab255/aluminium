@@ -85,14 +85,7 @@ pub(super) fn dump(shared: &Win32Content, value_of: ValueOf<'_>) -> windows::cor
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
     // SAFETY: plain COM call.
     let walker = unsafe { automation.ControlViewWalker() }?;
-    let windows: Vec<HWND> = {
-        let st = shared.state.borrow();
-        let mut ids: Vec<&u32> = st.shell.windows.keys().collect();
-        ids.sort();
-        ids.into_iter()
-            .map(|id| st.shell.windows[id].hwnd)
-            .collect()
-    };
+    let windows: Vec<HWND> = { shared.shell.roots() };
     let dumper = Dumper {
         shared,
         walker,
@@ -190,8 +183,8 @@ impl Dumper<'_> {
             return None;
         }
         let st = self.shared.state.borrow();
-        let id = *st.content.widget_ids.get(&key(hwnd))?;
-        let w = st.content.widgets.get(&id.0)?;
+        let id = *st.widget_ids.get(&key(hwnd))?;
+        let w = st.widgets.get(&id.0)?;
         // A number input's up-down maps to the widget too; only the EDIT
         // stands for it.
         (w.hwnd == hwnd).then_some((id, w.kind, hwnd))
@@ -227,7 +220,6 @@ impl Dumper<'_> {
             .shared
             .state
             .borrow()
-            .content
             .widgets
             .get(&id.0)
             .is_some_and(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable));
@@ -336,7 +328,6 @@ impl Dumper<'_> {
             .shared
             .state
             .borrow()
-            .content
             .widgets
             .get(&id.0)
             .and_then(|w| w.a11y.role)
@@ -432,14 +423,14 @@ impl Dumper<'_> {
 
     fn is_color_well(&self, id: WidgetId) -> bool {
         let st = self.shared.state.borrow();
-        let w = st.content.widgets.get(&id.0);
+        let w = st.widgets.get(&id.0);
         w.is_some_and(|w| w.a11y.role == Some(AccessibilityRole::ColorWell))
     }
 
     /// Whether widget `id` was given its options (`Prop::Items`).
     fn has_items(&self, id: WidgetId) -> bool {
         let st = self.shared.state.borrow();
-        let w = st.content.widgets.get(&id.0);
+        let w = st.widgets.get(&id.0);
         w.is_some_and(|w| !w.a11y.themed.items.is_empty())
     }
 

@@ -327,6 +327,10 @@ platform's. Under the driver a window has the size the app asks for, without saf
 so that frames compare; those rules, and real touches, are the UI test's
 (`examples/ipad-rs/test-simulator.sh`). CI does not run it.
 
+What no scenario can say of UIKit runs in the app after one, from a
+`run_each!` list (`tests/support/ios_*.rs`). Under its scenario the log has a
+line for each of these tests that passed: `ran answers()`.
+
 The harness runs one extra self-test on iOS 27 and later. It launches a
 copy of the app without `UIApplicationSceneManifest`. On iOS 17 through 26
 the key opts the app into scenes, so the harness reports that case as
@@ -567,6 +571,10 @@ listed as expected failures).
 The `adjust_accessibility` step sets a surface's `AccessibilityRange` through
 `BackendTestDriver::adjust_accessibility`, a trait method, which goes in by
 the platform's own assistive interface. A driver without it fails the step.
+`perform_accessibility` does so with one of a surface's `AccessibilityActions`,
+through `BackendTestDriver::perform_accessibility`: it fails where the surface
+does not offer the action, or refuses it. On macOS `Select` works only in a
+selection of one, and in others the row is added and removed.
 
 The WS-1 Phase D chrome inputs go to the core trait's methods directly
 (`click_toolbar_item`, `click_status_item`, `drag_divider`,

@@ -327,15 +327,15 @@ pub(super) fn set_wrap(shared: &Rc<Win32Content>, id: WidgetId, wrap: bool) {
     // The tooltip and the accessibility annotations are the window's.
     let tooltip = {
         let st = shared.state.borrow();
-        st.content.widgets.get(&id.0).map(|w| w.tooltip.clone())
+        st.widgets.get(&id.0).map(|w| w.tooltip.clone())
     };
     super::tooltip::remove_tooltip(shared, id);
     super::a11y::forget(shared, old);
     {
         let mut st = shared.state.borrow_mut();
-        st.content.widget_ids.remove(&key(old));
-        st.content.widget_ids.insert(key(new), id);
-        if let Some(w) = st.content.widgets.get_mut(&id.0) {
+        st.widget_ids.remove(&key(old));
+        st.widget_ids.insert(key(new), id);
+        if let Some(w) = st.widgets.get_mut(&id.0) {
             w.hwnd = new;
         }
     }

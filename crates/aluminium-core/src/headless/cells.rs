@@ -80,6 +80,8 @@ pub struct Wave6Props {
     pub color_update: Option<ColorUpdate>,
     pub gradient: Option<LinearGradient>,
     pub range: Option<AccessibilityRange>,
+    /// `Prop::AccessibilityActions`.
+    pub actions: AccessibilityActions,
 }
 
 /// Apply a wave 6 prop to a widget that is not a table or a grid; false if
@@ -124,6 +126,10 @@ pub(super) fn wave6_prop(w: &mut FakeWidget, prop: &Prop) -> bool {
         Prop::AccessibilityRange(r) => {
             super::expect_kind(w, "AccessibilityRange", &[WidgetKind::Surface]);
             w.wave6.range = r.as_deref().cloned();
+        }
+        Prop::AccessibilityActions(actions) => {
+            super::expect_kind(w, "AccessibilityActions", &[WidgetKind::Surface]);
+            w.wave6.actions = *actions;
         }
         _ => return false,
     }
@@ -383,5 +389,33 @@ impl HeadlessUi {
             return;
         }
         self.event(Event::AccessibilityAdjusted { id, value });
+    }
+
+    /// An assistive technology asks surface `id` for `action`
+    /// (`Prop::AccessibilityActions`), or presses one that is only
+    /// clickable. `Err` where it is not offered, or may not be done now: the
+    /// surface is disabled, hidden, or behind a modal one.
+    pub fn perform_accessibility(
+        &mut self,
+        id: WidgetId,
+        action: AccessibilityAction,
+    ) -> Result<(), String> {
+        let w = self.widgets.get(&id).ok_or(format!("{id} is gone"))?;
+        let offered = w.wave6.actions.offers(action);
+        let clicked = action == AccessibilityAction::Press && w.clickable;
+        if !offered && !clicked {
+            return Err(format!("{id} does not offer {action:?}"));
+        }
+        if !w.enabled {
+            return Err(format!("{id} is disabled"));
+        }
+        if self.is_out_of_reach(id) {
+            return Err(format!("{id} is hidden, or behind a modal surface"));
+        }
+        self.event(match offered {
+            true => Event::AccessibilityAction { id, action },
+            false => Event::Clicked { id },
+        });
+        Ok(())
     }
 }

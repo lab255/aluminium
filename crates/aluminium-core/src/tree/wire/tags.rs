@@ -109,6 +109,7 @@ pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::RowMenuShown(..) => 29,
         NodeEventKind::DownloadRequested(..) => 30,
         NodeEventKind::DownloadChanged { .. } => 31,
+        NodeEventKind::DownloadsMissed(..) => 32,
     }
 }
 
@@ -303,6 +304,8 @@ pub(super) fn index_event(value: &Event) -> u8 {
         Event::CellSelectRequested { .. } => 60,
         Event::WebDownloadRequested(..) => 61,
         Event::WebDownloadChanged(..) => 62,
+        Event::WebDownloadsMissed { .. } => 63,
+        Event::AccessibilityAction { .. } => 64,
     }
 }
 
@@ -394,6 +397,7 @@ pub(super) fn index_prop(value: &Prop) -> u8 {
         Prop::Figures(..) => 83,
         Prop::TextTabKey(..) => 84,
         Prop::ModalToolbar(..) => 85,
+        Prop::AccessibilityActions(..) => 86,
     }
 }
 
@@ -875,6 +879,16 @@ fn index_text_tab_key(value: &TextTabKey) -> u8 {
     }
 }
 
+fn index_accessibility_action(value: &AccessibilityAction) -> u8 {
+    match value {
+        AccessibilityAction::Press => 0,
+        AccessibilityAction::Select => 1,
+        AccessibilityAction::AddToSelection => 2,
+        AccessibilityAction::RemoveFromSelection => 3,
+        AccessibilityAction::Unknown => 4,
+    }
+}
+
 fn index_modal_toolbar(value: &ModalToolbar) -> u8 {
     match value {
         ModalToolbar::Blocked => 0,
@@ -1243,8 +1257,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             download: 1,
             state: WebDownloadState::Cancelled,
         },
+        NodeEventKind::DownloadsMissed(Box::new(downloads_missed())),
     ];
-    assert_eq!(samples.len(), 32, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 33, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -1864,8 +1879,16 @@ fn every_variant_encodes_as_its_declaration_index() {
             download: 1,
             state: WebDownloadState::Cancelled,
         }),
+        Event::WebDownloadsMissed {
+            id: WidgetId(1),
+            missed: Box::new(downloads_missed()),
+        },
+        Event::AccessibilityAction {
+            id: WidgetId(1),
+            action: AccessibilityAction::Press,
+        },
     ];
-    assert_eq!(samples.len(), 63, "one sample per variant of Event");
+    assert_eq!(samples.len(), 65, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -1970,8 +1993,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Figures(Figures::Proportional),
         Prop::TextTabKey(TextTabKey::MovesFocus),
         Prop::ModalToolbar(ModalToolbar::Blocked),
+        Prop::AccessibilityActions(AccessibilityActions::NONE),
     ];
-    assert_eq!(samples.len(), 86, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 87, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -2900,6 +2924,30 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_text_tab_key(value),
             "TextTabKey tag of {value:?}"
+        );
+    }
+    let samples: Vec<AccessibilityAction> = vec![
+        AccessibilityAction::Press,
+        AccessibilityAction::Select,
+        AccessibilityAction::AddToSelection,
+        AccessibilityAction::RemoveFromSelection,
+        AccessibilityAction::Unknown,
+    ];
+    assert_eq!(
+        samples.len(),
+        5,
+        "one sample per variant of AccessibilityAction"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_accessibility_action(value) as usize,
+            i,
+            "AccessibilityAction samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_accessibility_action(value),
+            "AccessibilityAction tag of {value:?}"
         );
     }
     let samples: Vec<ModalToolbar> = vec![
@@ -3879,7 +3927,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            28, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            33, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3891,7 +3939,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[28, 62, 2, 3, 0, 4, 1, 5],
+        &[33, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3902,36 +3950,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[28, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[33, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[28, 50, 2, 3],
+        &[33, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[28, 51, 2, 4],
+        &[33, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[28, 1]);
-    check(WebDownloadAnswer::Refuse, &[28, 2]);
+    check(WebDownloadAnswer::Export, &[33, 1]);
+    check(WebDownloadAnswer::Refuse, &[33, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[28, 1, 0, 1, b'x'],
+        &[33, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[28, 2, 4, 1, b'!'],
+        &[33, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[28, 3]);
+    check(WebDownloadState::Cancelled, &[33, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[28, index as u8]);
+        check(reason, &[33, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3942,31 +3990,31 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[28, 30, 2, 3, 1, 1, 1, b'n'],
+        &[33, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[28, 0, 0, 1, b'x', 0],
+        &[33, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[28, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[28, 31, 2, 3]);
-    check(Op::EndDownloads, &[28, 32]);
+    check(DownloadAnswer::Refuse, &[33, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[33, 31, 2, 3]);
+    check(Op::EndDownloads, &[33, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[28, 33, 1, 2, 1, b'm', 1],
+        &[33, 33, 1, 2, 1, b'm', 1],
     );
     let batch = BatchId {
         generation: 2,
         number: 300,
     };
-    check(Op::Batch { id: batch }, &[28, 34, 2, 0xac, 2]);
+    check(Op::Batch { id: batch }, &[33, 34, 2, 0xac, 2]);
     check(
         Op::SetRecord {
             id,
@@ -3975,7 +4023,7 @@ fn download_payloads() {
             props: vec![("p".into(), Value::Bool(true))],
             menu: vec![MenuEntrySpec::Separator],
         },
-        &[28, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
+        &[33, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
     );
     check(
         Op::Unreadable {
@@ -3986,14 +4034,14 @@ fn download_payloads() {
             request: Some(4),
             error: "e".into(),
         },
-        &[28, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
+        &[33, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
     );
     check(
         Op::RemoveChildren {
             id,
             also: vec![NodeId(3), NodeId(300)],
         },
-        &[28, 37, 2, 2, 3, 0xac, 2],
+        &[33, 37, 2, 2, 3, 0xac, 2],
     );
     check(
         AppEvent::Rejected {
@@ -4007,7 +4055,7 @@ fn download_payloads() {
             name: "n".into(),
         },
         &[
-            28, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
+            33, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
         ],
     );
     for (error, bytes) in [
@@ -4015,7 +4063,7 @@ fn download_payloads() {
         (OpError::Unreadable("w".into()), &[26, 1, b'w']),
         (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
-        check(error, &[&[28], bytes].concat());
+        check(error, &[&[33], bytes].concat());
     }
     check(
         Mutation::Announce {
@@ -4023,7 +4071,7 @@ fn download_payloads() {
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[28, 32, 0, 1, b'm', 0],
+        &[33, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -4037,7 +4085,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            28, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            33, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -4045,6 +4093,32 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[28, 31, 3, 3],
+        &[33, 31, 3, 3],
     );
+    check(
+        Event::WebDownloadsMissed {
+            id: WidgetId(2),
+            missed: Box::new(downloads_missed()),
+        },
+        &[33, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
+    );
+    check(
+        NodeEventKind::DownloadsMissed(Box::new(DownloadsMissed {
+            reason: DownloadsMissedReason::Limit,
+            origin: None,
+            trusted: false,
+            ..downloads_missed()
+        })),
+        &[33, 32, 0, 49, 1, b'u', 0, 0],
+    );
+}
+
+fn downloads_missed() -> DownloadsMissed {
+    DownloadsMissed {
+        reason: DownloadsMissedReason::Dropped,
+        count: 49,
+        url: "u".into(),
+        origin: Some("o".into()),
+        trusted: true,
+    }
 }

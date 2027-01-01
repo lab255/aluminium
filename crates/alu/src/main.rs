@@ -33,7 +33,8 @@ use std::process::ExitCode;
     version,
     about = "Aluminium CLI: run TypeScript/JavaScript UI apps on real native widgets",
     long_about = "Aluminium CLI. TypeScript apps import the built-in 'aluminium' module \
-                  (types in packages/aluminium-ts/index.d.ts) and call run(...); `alu run` \
+                  (types in packages/aluminium-ts/index.d.ts) and call run(...), or import \
+                  'react' and '@able.online/aluminium-react', which are built in too; `alu run` \
                   type-strips them with oxc, executes them on QuickJS, and maps the UI onto \
                   the platform's native widgets."
 )]
@@ -46,7 +47,7 @@ struct Cli {
 enum Command {
     /// Run an Aluminium app written in TypeScript or JavaScript.
     Run {
-        /// The app's entry file (.ts or .js). Relative imports ('./x.ts')
+        /// The app's entry file (.ts, .js, .tsx or .jsx). Relative imports ('./x.ts')
         /// resolve from the entry file's directory.
         file: PathBuf,
         /// Build the UI against the in-memory headless backend and exit

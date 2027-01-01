@@ -12,10 +12,12 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    ButtonRole, Event, Key, Modifiers, Mutation, PointerPhase, WidgetId, WidgetKind, WindowId,
+    AlertBehavior, AlertButton, AlertOptions, ButtonRole, Event, Key, Modifiers, Mutation,
+    PointerPhase, WidgetId, WidgetKind, WindowId,
 };
+use aluminium_core::show_alert;
 
-use super::content::Win32Content;
+use super::content::{Half, Win32Content};
 use super::driver_front::bring_to_front;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::W;
@@ -24,7 +26,7 @@ use super::tests_refused_changes::{element, pattern, send};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Controls::{EM_SETSEL, TBM_SETPOS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -309,6 +311,53 @@ fn a_click_in_the_queue_is_late_when_the_dialog_is_gone_again() {
     }
 }
 
+/// Two clicks wait in the queue, and at the first the app asks for an alert.
+/// The second was made before it, so it is late if the alert blocks the window,
+/// and the app hears of no click behind an alert that is not on screen yet.
+#[test]
+fn a_click_in_the_queue_is_late_when_the_app_asks_for_an_alert() {
+    let _serial = serial();
+    for (behavior, heard) in [
+        (AlertBehavior::Block, 1),
+        (AlertBehavior::BlockApp, 1),
+        (AlertBehavior::NonBlocking, 2),
+    ] {
+        let clicks = Rc::new(Cell::new(0));
+        let answers = Rc::new(Cell::new(0));
+        let (clicked, answered) = (clicks.clone(), answers.clone());
+        let mut on = midway(move || {
+            let (clicked, answered) = (clicked.clone(), answered.clone());
+            let click = move || {
+                clicked.set(clicked.get() + 1);
+                let answered = answered.clone();
+                let options = AlertOptions::new("Erase it?")
+                    .button(AlertButton::new("OK").role(ButtonRole::Default))
+                    .behavior(behavior);
+                show_alert(options, move |_| answered.set(answered.get() + 1));
+            };
+            Button::new("Erase").on_click(click).into()
+        });
+        let button = nth(&on.driver, WidgetKind::Button, 0);
+        for _ in 0..heard {
+            on.driver.respond_to_next_alert(Some(0));
+        }
+        let shared = on.driver.session().shared.clone();
+        for _ in 0..2 {
+            super::dispatch::push(&shared, Event::Clicked { id: button });
+        }
+        super::dispatch::pump(&shared.shell.shared);
+        on.driver.pump(SETTLE * 4);
+        assert_eq!(clicks.get(), heard, "{behavior:?}");
+        assert_eq!(answers.get(), heard, "{behavior:?}");
+        // After it a click counts again.
+        on.driver.respond_to_next_alert(Some(0));
+        on.driver.perform(button, NativeAction::Click);
+        on.driver.pump(SETTLE * 4);
+        assert_eq!(clicks.get(), heard + 1, "{behavior:?}, after it");
+        assert!(on.driver.take_error().is_none());
+    }
+}
+
 /// Assistive technology puts the focus on a row, which takes it from a number
 /// field: the app hears the number, and moves the rows or removes this one.
 /// The row that was asked for is selected, or none.
@@ -401,7 +450,8 @@ fn what_goes_while_the_state_is_borrowed_is_told_after() {
         WidgetKind::Checkbox,
         WidgetKind::Table,
     ];
-    for from in kinds {
+    let halves = Half::BOTH.map(|half| kinds.map(|from| (half, from)));
+    for (half, from) in halves.into_iter().flatten() {
         for to in kinds {
             if from == to {
                 continue;
@@ -419,36 +469,40 @@ fn what_goes_while_the_state_is_borrowed_is_told_after() {
                 on.driver.key_press(W, seven, Modifiers::NONE).unwrap();
             }
             let hwnd = on.driver.hwnd(there).unwrap();
-            {
-                let _held = shared.state.borrow_mut();
+            half.changing(&shared, || {
                 // SAFETY: a focus change on a live window of this thread.
                 let _ = unsafe { SetFocus(Some(hwnd)) };
-            }
+            });
             on.driver.run_for(Duration::from_millis(50));
             let error = on.driver.take_error();
-            assert!(error.is_none(), "{from:?} to {to:?}: {error:?}");
-            assert_eq!(on.driver.focused(), Some(there), "{from:?} to {to:?}");
+            assert!(error.is_none(), "{half:?}, {from:?} to {to:?}: {error:?}");
+            assert_eq!(
+                on.driver.focused(),
+                Some(there),
+                "{half:?}, {from:?} to {to:?}"
+            );
             if typed {
-                assert_eq!(number.get_untracked(), 7.0, "{from:?} to {to:?}");
+                assert_eq!(number.get_untracked(), 7.0, "{half:?}, {from:?} to {to:?}");
             }
         }
     }
-    for kind in [WidgetKind::Surface, WidgetKind::CellGrid] {
+    let pressed = [WidgetKind::Surface, WidgetKind::CellGrid];
+    let halves = Half::BOTH.map(|half| pressed.map(|kind| (half, kind)));
+    for (half, kind) in halves.into_iter().flatten() {
         let id = nth(&on.driver, kind, 0);
         let hwnd = on.driver.hwnd(id).unwrap();
         send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
         assert_eq!(capture(), hwnd, "{kind:?}");
         on.driver.take_events();
-        {
-            let _held = shared.state.borrow_mut();
+        half.changing(&shared, || {
             // SAFETY: the capture is this thread's.
             let _ = unsafe { ReleaseCapture() };
-        }
+        });
         on.driver.run_for(Duration::from_millis(50));
         let error = on.driver.take_error();
-        assert!(error.is_none(), "{kind:?}: {error:?}");
+        assert!(error.is_none(), "{half:?}, {kind:?}: {error:?}");
         let told = told_of(id, on.driver.take_events());
-        assert_eq!(told, [PointerPhase::Cancel], "{kind:?}");
+        assert_eq!(told, [PointerPhase::Cancel], "{half:?}, {kind:?}");
     }
 }
 
@@ -561,7 +615,7 @@ fn the_wheel_scrolls_nothing_in_the_window_behind() {
         driver.run_for(Duration::from_millis(100));
         let shared = driver.session().shared.clone();
         let ids = [0, 1].map(|n| nth(&driver, kind, n));
-        let window_of = |id: WidgetId| shared.state.borrow().content.widgets[&id.0].window;
+        let window_of = |id: WidgetId| shared.state.borrow().widgets[&id.0].window;
         let of = |w: WindowId| ids.into_iter().find(|id| window_of(*id) == w).unwrap();
         let places = || {
             [of(W), of(WindowId(2))].map(|id| match kind {
@@ -588,17 +642,66 @@ fn the_wheel_scrolls_nothing_in_the_window_behind() {
         assert_eq!(after[1], before[1], "{kind:?}: the rear one does not");
         come.set(true);
         super::tests_drawn_menus::until(&mut driver, "a dialog", |driver| {
-            !driver
-                .session()
-                .shared
-                .state
-                .borrow()
-                .content
-                .modals
-                .is_empty()
+            !driver.session().shared.state.borrow().modals.is_empty()
         });
         let before = places();
         wheel();
         assert_eq!(places(), before, "{kind:?}: behind the dialog");
     }
+}
+
+/// Another program moves a slider's thumb in the middle of a change: it moves,
+/// whichever half is being changed, and the app hears nothing.
+#[test]
+fn a_thumb_moves_the_same_in_a_change_of_either_half() {
+    let _serial = serial();
+    let mut on = midway(|| {
+        let slider = Slider::new(0.0, 10.0).control_style(ControlStyle::Native);
+        slider.on_change(|_| {}).into()
+    });
+    let shared = on.driver.session().shared.clone();
+    let slider = nth(&on.driver, WidgetKind::Slider, 0);
+    let hwnd = on.driver.hwnd(slider).unwrap();
+    let all = super::SLIDER_TICKS as isize;
+    for (half, to) in Half::BOTH.into_iter().zip([all, all / 2]) {
+        half.changing(&shared, || {
+            send(hwnd, TBM_SETPOS, 1, to);
+            assert_eq!(send(hwnd, super::TBM_GETPOS, 0, 0), to, "{half:?}");
+        });
+        on.driver.pump(SETTLE);
+        let told = on.driver.take_events();
+        let moved = |e: &Event| matches!(e, Event::ValueChanged { .. });
+        assert!(!told.iter().any(moved), "{half:?}: {told:?}");
+        assert!(on.driver.take_error().is_none(), "{half:?}");
+    }
+}
+
+/// Neither side calls the other in the middle of a change of its own half: the
+/// debug build says so. Two questions are answered at any time.
+#[test]
+#[cfg(debug_assertions)]
+fn a_call_over_the_line_in_a_change_is_found() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let _serial = serial();
+    let on = midway(|| Button::new("Button").into());
+    let shared = on.driver.session().shared.clone();
+    let root = on.driver.window_hwnd(W).unwrap();
+    let refused = |call: &dyn Fn()| catch_unwind(AssertUnwindSafe(call)).is_err();
+    let shell = &shared.shell;
+    let to_shell = || {
+        shell.is_telling();
+    };
+    let to_content = || drop(shell.shared.content());
+    assert_eq!([refused(&to_shell), refused(&to_content)], [false; 2]);
+    for half in Half::BOTH {
+        half.changing(&shared, || {
+            let its_own = [refused(&to_shell), refused(&to_content)];
+            let shells = matches!(half, Half::Shell);
+            assert_eq!(its_own, [!shells, shells], "{half:?}");
+            assert!(shell.view(W).is_none(), "{half:?}");
+            assert_eq!(shell.window_at(root), None, "{half:?}");
+        });
+    }
+    assert!(shell.view(W).is_some());
+    assert_eq!(shell.window_at(root), Some(W));
 }

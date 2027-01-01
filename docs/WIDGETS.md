@@ -1535,7 +1535,8 @@ surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
 which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with
-the value an assistive client sets. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+the value an assistive client sets. `.a11y_actions(..)` lets assistive
+technology press or select a row you draw yourself. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
 
 ## Presentation primitives
 
@@ -1801,6 +1802,21 @@ WebView::new("https://example.com")
   handle, or call `cancel`. Closing the view or quitting stops transfers.
   See [web downloads](BACKEND_CONTRACT.md#web-downloads) for the trust rules,
   limits and platform support.
+* Some downloads never start: more at once than `download_limits` allows, or
+  dropped by the web engine (before macOS 27 WebKit starts only the last that
+  a page begins in one turn). `on_download` hears nothing of them.
+
+  | | |
+  |---|---|
+  | By default | A line on stderr with their count, reason and origin. The user sees nothing. |
+  | `on_downloads_missed(\|missed\| …)`, `onDownloadsMissed` | Called instead, with the last one's address as well, so that the app can offer that file again. |
+
+  They are collected into at most one report for each reason every 100 ms. What
+  the engine dropped is reported about two seconds after the click, also if the
+  page has changed since. Rarely, a file reported as dropped still comes, if the
+  engine starts it later than that; `on_download` then hears of it as of any
+  other. Once the app removes the view or quits, nothing more
+  of it is reported.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page. The page calls `window.aluminium.postMessage(text)` to send back.
   Only the main frame of a [trusted document](MIGRATING.md#web-view-messages)

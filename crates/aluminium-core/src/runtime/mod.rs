@@ -122,6 +122,8 @@ pub(crate) struct CoreInner {
     handlers: HashMap<WidgetId, Handlers>,
     /// The press going on in a press area (`press.rs`).
     press: Option<press::Held>,
+    /// What assistive technology asks for (`assist.rs`).
+    assist: assist::Assist,
     windows: Vec<WindowState>,
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
@@ -369,6 +371,7 @@ struct PendingFileDialog {
     callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
+mod assist;
 mod batches;
 mod client;
 mod context;
@@ -393,6 +396,7 @@ pub(crate) use shell_ops::window_shell;
 mod theme_at;
 mod windows;
 
+pub(crate) use assist::press_after_focus;
 pub use events::{OwnerReply, WidgetOwner};
 pub use focus::FocusHandle;
 pub(crate) use focus::{FocusMark, MountObserver, WeakFocusHandle};
@@ -455,6 +459,7 @@ impl UiCore {
             next_node: NodeId::RESERVED,
             handlers: HashMap::new(),
             press: None,
+            assist: Default::default(),
             windows: Vec::new(),
             timers: HashMap::new(),
             next_file_dialog: 1,
@@ -940,6 +945,7 @@ impl UiCore {
         downloads::drain(&self.inner);
         let mut inner = self.inner.borrow_mut();
         modal_focus::drop_unreachable(&mut inner);
+        assist::dialog_came(&mut inner);
         let mut out = inner.tree.finish();
         inner.download_batch(&self.inner, &mut out);
         inner.presentation.chrome.batches += 1;

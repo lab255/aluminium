@@ -6,6 +6,13 @@
 // batch (`AppEvent[]`). Enums are externally tagged: a unit variant
 // is its name, any other variant `{ Name: payload }`.
 
+export type AccessibilityAction =
+  | 'Press'
+  | 'Select'
+  | 'AddToSelection'
+  | 'RemoveFromSelection'
+  | 'Unknown';
+
 export interface AccessibilityRange {
   value: number;
   min: number;
@@ -474,6 +481,18 @@ export interface DownloadInfo {
   user_initiated: boolean | null;
 }
 
+export interface DownloadsMissed {
+  reason: DownloadsMissedReason;
+  count: number;
+  url: string;
+  origin: string | null;
+  trusted: boolean;
+}
+
+export type DownloadsMissedReason =
+  | 'Limit'
+  | 'Dropped';
+
 export type Easing =
   | 'linear'
   | 'ease_in'
@@ -784,7 +803,8 @@ export type NodeEventKind =
   | { DownloadChanged: {
     download: number;
     state: WebDownloadState;
-  } };
+  } }
+  | { DownloadsMissed: DownloadsMissed };
 
 export type NodeId = number;
 
@@ -1176,7 +1196,8 @@ export type Prop =
   | { OptionAsMeta: boolean }
   | { Figures: Figures }
   | { TextTabKey: TextTabKey }
-  | { ModalToolbar: ModalToolbar };
+  | { ModalToolbar: ModalToolbar }
+  | { AccessibilityActions: number };
 
 export interface RadiusScale {
   base: number;

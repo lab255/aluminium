@@ -12,8 +12,8 @@
 //! Automation offers no Invoke pattern for it. For a clickable surface the
 //! window answers `WM_GETOBJECT` with this wrapper instead: every property
 //! comes from the standard object (and the annotations in `a11y.rs` still
-//! apply on top), and the default action "Press" posts
-//! [`invoke_message`] to the window, which reports one `Clicked`. UI
+//! apply on top), and the default action "Press" asks the window for one
+//! `Clicked`, or for the press the surface offers (`asked.rs`). UI
 //! Automation's MSAA proxy turns a push button with a default action into
 //! the Invoke pattern, so `IInvokeProvider::Invoke` reaches the same path.
 //! The action is posted, not run, because Invoke must return before the
@@ -27,12 +27,13 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Mutation, Prop, WidgetId, WidgetKind};
+use aluminium_core::protocol::{AccessibilityAction, Mutation, Prop, WidgetId, WidgetKind};
 
+use super::asked::Bound;
 use super::state::WidgetData;
 use super::text::get_window_text;
+use super::uia_provider::gone;
 use super::util::key;
-use super::window::invoke_message;
 use super::Win32Content;
 
 use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
@@ -46,19 +47,24 @@ use windows::Win32::UI::Accessibility::{
     LresultFromObject, NotifyWinEvent, UiaClientsAreListening,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, GetWindowLongW, PostMessageW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE,
-    GW_CHILD, GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
+    GetWindow, GetWindowLongW, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, GWL_STYLE, GW_CHILD,
+    GW_HWNDNEXT, OBJID_CLIENT, WS_VISIBLE,
 };
 
 /// Whether surface `hwnd` answers with an object of its own: it can be
 /// pressed, or its props give it a state.
 pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.content
-        .widget_ids
+    st.widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
-        .is_some_and(|w| w.clickable || own_state(w) != 0)
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| pressable(w) || own_state(w) != 0)
+}
+
+/// Whether it has a default action: a click, or the press it offers
+/// (`AccessibilityActions`).
+pub(super) fn pressable(w: &WidgetData) -> bool {
+    w.clickable || w.a11y.actions.offers(AccessibilityAction::Press)
 }
 
 fn own_state(w: &WidgetData) -> u32 {
@@ -86,9 +92,8 @@ pub(super) fn get_object(
         IAccessible::from_raw(raw)
     };
     let outer: IAccessible = DrawnControl {
-        hwnd: hwnd.0 as isize,
+        of: Bound::at(shared, hwnd)?,
         inner,
-        session: super::ui_thread::session_ref(shared),
     }
     .into();
     // SAFETY: the documented way to hand a server object to oleacc.
@@ -103,64 +108,48 @@ fn is_self(child: &VARIANT) -> bool {
 
 #[implement(IAccessible, Agile = false)]
 struct DrawnControl {
-    hwnd: isize,
-    inner: IAccessible,
     /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
     /// on.
-    session: super::ui_thread::SessionRef<Win32Content>,
+    of: Bound,
+    inner: IAccessible,
 }
 
 impl DrawnControl {
+    /// Do `f` with the surface as it is now. `None`: it is gone, though
+    /// another may have its window by now.
+    fn now<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&WidgetData) -> T + Send + 'static,
+    ) -> Option<T> {
+        let now = self.of.with(move |shared, _, id| {
+            let st = shared.try_state().map_err(|_| gone())?;
+            st.widgets.get(&id.0).map(f).ok_or_else(gone)
+        });
+        now.ok()
+    }
+
     /// The state the surface's own props give, and whether it takes the
     /// focus while it is unavailable, read live.
     fn own_state(&self) -> (u32, bool) {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let Ok(st) = shared.state.try_borrow() else {
-                return (0, false);
-            };
-            st.content
-                .widget_ids
-                .get(&key(HWND(hwnd as *mut _)))
-                .and_then(|id| st.content.widgets.get(&id.0))
-                .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
-        })
-        .unwrap_or_default()
-    }
-
-    /// Whether the surface can be pressed.
-    fn clickable(&self) -> bool {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let st = shared.state.try_borrow().ok()?;
-            let id = st.content.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
-            st.content.widgets.get(&id.0).map(|w| w.clickable)
-        })
-        .flatten()
-        .unwrap_or(false)
+        self.now(|w| (own_state(w), w.reachable_disabled()))
+            .unwrap_or_default()
     }
 
     /// The text inside the surface, if that is what it is called by
     /// (`a11y::content_names`). Empty with no text inside: the standard
     /// object would then answer with a label beside the surface.
     fn content_name(&self) -> Option<String> {
-        let hwnd = self.hwnd;
-        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let hwnd = HWND(hwnd as *mut _);
-            let unnamed = {
-                let st = shared.state.try_borrow().ok()?;
-                let id = st.content.widget_ids.get(&key(hwnd))?;
-                let w = st.content.widgets.get(&id.0)?;
-                super::a11y::content_names(w.kind, &w.a11y, w.clickable)
-            };
-            unnamed.then(|| text_inside(shared, hwnd))
-        })
-        .flatten()
+        let unnamed = self.now(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))?;
+        if !unnamed {
+            return None;
+        }
+        let text = |shared: &Rc<Win32Content>, hwnd, _| Ok(text_inside(shared, hwnd));
+        self.of.with(text).ok()
     }
 }
 
 /// What a surface is called by if the app has not named it.
-fn text_inside(shared: &Win32Content, surface: HWND) -> String {
+pub(super) fn text_inside(shared: &Win32Content, surface: HWND) -> String {
     let mut texts = Vec::new();
     collect_texts(shared, surface, &mut texts);
     texts.join(" ")
@@ -173,14 +162,13 @@ fn collect_texts(shared: &Win32Content, parent: HWND, texts: &mut Vec<String>) {
     let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
     while let Some(child) = next {
         let label = {
-            let Ok(st) = shared.state.try_borrow() else {
+            let Ok(st) = shared.try_state() else {
                 return;
             };
             let widget = st
-                .content
                 .widget_ids
                 .get(&key(child))
-                .and_then(|id| st.content.widgets.get(&id.0));
+                .and_then(|id| st.widgets.get(&id.0));
             // A window that is no widget is part of a control.
             widget
                 .filter(|w| !w.a11y.hidden)
@@ -225,10 +213,7 @@ impl NameChanges {
             | Mutation::Destroy { id }
             | Mutation::Reorder { id, .. } => {
                 let st = shared.state.borrow();
-                st.content
-                    .widgets
-                    .get(&id.0)
-                    .and_then(|w| w.parent.container())
+                st.widgets.get(&id.0).and_then(|w| w.parent.container())
             }
             Mutation::Create { parent, .. } => parent.container(),
             _ => return,
@@ -242,7 +227,7 @@ impl NameChanges {
         while let Some(id) = at {
             let named = {
                 let st = shared.state.borrow();
-                let Some(w) = st.content.widgets.get(&id.0) else {
+                let Some(w) = st.widgets.get(&id.0) else {
                     return;
                 };
                 at = w.parent.container();
@@ -263,7 +248,7 @@ impl NameChanges {
         for (id, before) in self.before {
             let hwnd = {
                 let st = shared.state.borrow();
-                (st.content.widgets.get(&id.0))
+                (st.widgets.get(&id.0))
                     .filter(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))
                     .map(|w| w.hwnd)
             };
@@ -410,7 +395,7 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accSelection() }
     }
     fn get_accDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
-        if is_self(varchild) && self.clickable() {
+        if is_self(varchild) && self.now(pressable) == Some(true) {
             return Ok(BSTR::from(PRESS));
         }
         unsafe { self.inner.get_accDefaultAction(varchild) }
@@ -438,19 +423,12 @@ impl IAccessible_Impl for DrawnControl_Impl {
         unsafe { self.inner.accHitTest(xleft, ytop) }
     }
     fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<()> {
-        if !is_self(varchild) || !self.clickable() {
+        if !is_self(varchild) || self.now(pressable) == Some(false) {
             // SAFETY: as above.
             return unsafe { self.inner.accDoDefaultAction(varchild) };
         }
-        // SAFETY: posting to the surface's window (a stale handle fails).
-        unsafe {
-            PostMessageW(
-                Some(HWND(self.hwnd as *mut _)),
-                invoke_message(),
-                WPARAM(0),
-                LPARAM(0),
-            )
-        }
+        self.of
+            .with(|shared, hwnd, id| super::asked::press(shared, hwnd, id))
     }
     fn put_accName(&self, varchild: &VARIANT, szname: &BSTR) -> windows::core::Result<()> {
         unsafe { self.inner.put_accName(varchild, szname) }

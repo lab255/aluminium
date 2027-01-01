@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// `None` when native focus tells nothing about them (no focus on the thread,
 /// or another app's or session's window has it).
 fn native_focus(shared: &Shared) -> Result<Option<WindowId>, InUse> {
-    let st = shared.state.try_borrow().map_err(|_| InUse)?;
+    let st = shared.try_state().map_err(|_| InUse)?;
     // SAFETY: plain queries.
     let root = unsafe {
         let focus = GetFocus();
@@ -63,7 +63,7 @@ fn native_focus(shared: &Shared) -> Result<Option<WindowId>, InUse> {
             false => GetAncestor(focus, GA_ROOT),
         }
     };
-    Ok(st.shell.window_ids.get(&key(root)).copied())
+    Ok(st.window_ids.get(&key(root)).copied())
 }
 
 /// The next focus report, if the reported focus and the native focus
@@ -117,7 +117,7 @@ fn next_report(shared: &Shared, content: &dyn Content) -> Result<Option<Event>, 
     content.focus_told(id, focused, shared.pointer_press.get());
     if let Some(root) = window.filter(|_| stuck && !focused) {
         let st = shared.state.borrow();
-        let root = st.shell.windows.get(&root.0).map(|w| w.hwnd);
+        let root = st.windows.get(&root.0).map(|w| w.hwnd);
         drop(st);
         // Native focus would stay on the disabled or hidden control; park
         // it on the top-level window (no widget), where Tab starts over.
@@ -151,7 +151,7 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
     }
     let there = content.window_of(id).unwrap_or(None).and_then(|window| {
         let st = shared.state.borrow();
-        let root = st.shell.windows.get(&window.0).map(|w| w.hwnd);
+        let root = st.windows.get(&window.0).map(|w| w.hwnd);
         root.map(|root| (window, root))
     });
     let Some((window, root)) = there else {
@@ -232,14 +232,7 @@ pub(super) fn try_again(shared: &Shared, content: &dyn Content) {
 pub(super) fn apply_window_focus_requests(shared: &Rc<Shared>) {
     let requests = shared.window_focus_requests.take();
     for id in requests {
-        let Some(hwnd) = shared
-            .state
-            .borrow()
-            .shell
-            .windows
-            .get(&id.0)
-            .map(|w| w.hwnd)
-        else {
+        let Some(hwnd) = shared.state.borrow().windows.get(&id.0).map(|w| w.hwnd) else {
             continue; // closed in the same batch
         };
         let prohibited = shared.appliance.services.borrow().policy == ActivationPolicy::Prohibited;

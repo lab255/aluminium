@@ -146,6 +146,7 @@ export interface KitFocusRing {
 /** What the platform's backend supports: the core's `Capabilities`. */
 export interface Capabilities {
   readonly accessibility: boolean;
+  readonly accessibilityActions: boolean;
   readonly accessibilityRange: boolean;
   readonly activationPolicy: boolean;
   readonly alertSuppression: boolean;
@@ -184,6 +185,7 @@ export interface Capabilities {
   readonly materials: boolean;
   readonly menuBar: boolean;
   readonly modalSurfaces: boolean;
+  readonly nativeControlsPreferred: boolean;
   readonly openUrl: boolean;
   readonly overlayScrollBars: boolean;
   readonly pointerEvents: boolean;

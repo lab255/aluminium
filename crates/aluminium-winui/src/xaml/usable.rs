@@ -17,7 +17,10 @@
 //!   lets that one answer, and the window's widgets are in a panel that has a
 //!   peer ([`root`]): without one above, XAML looks in another way, which the
 //!   control's own peer has no part in.
-//! - **The value of a text field**, which our peer has itself ([`Asking`]).
+//! - **The value of a text field** or a password field, which our peer has itself
+//!   ([`Asking`]), and that of a number, which it asks the control's peer for
+//!   once it may ([`Passing`]). A number box has parts with peers of their own
+//!   ([`stand_in_parts`]).
 //! - **The rows of a drop-down.** The control's own peer makes theirs. So a
 //!   `ComboBox` derives from XAML's and makes a peer of ours itself. All
 //!   controls would do as well, but nothing can derive from `ToggleSwitch`.
@@ -43,12 +46,23 @@ struct Asked {
     usable: Usable,
     /// Another program is about to set the value.
     before: Rc<dyn Fn()>,
+    /// It has set it, or could not. Of a number: what it has set.
+    after: Rc<dyn Fn(Option<f64>)>,
+    /// What another program is told of a number's steps.
+    step: Rc<dyn Fn() -> f64>,
+    /// The control, for a part of one.
+    part_of: Option<Weak<UIElement>>,
 }
 
 impl From<Usable> for Asked {
     fn from(usable: Usable) -> Self {
-        let before = Rc::new(|| ());
-        Self { usable, before }
+        Self {
+            usable,
+            before: Rc::new(|| ()),
+            after: Rc::new(|_| ()),
+            step: Rc::new(|| 0.0),
+            part_of: None,
+        }
     }
 }
 
@@ -65,14 +79,14 @@ trait Own: Interface {
 }
 
 macro_rules! own {
-    ($($class:ident: $peer:ident,)*) => {$(
+    ($($class:ident: $peer:ident $make:ident,)*) => {$(
         impl Own for $class {
             fn new() -> Result<Self> {
                 $class::new()
             }
 
             fn peer(of: &UIElement, ours: WithBase<OurPeer>) -> Result<AutomationPeer> {
-                $peer::CreateInstanceWithOwner_compose(&of.cast::<Self>()?, ours)?.cast()
+                $peer::$make(&of.cast::<Self>()?, ours)?.cast()
             }
         }
 
@@ -85,13 +99,16 @@ macro_rules! own {
 }
 
 own! {
-    Button: ButtonAutomationPeer,
-    CheckBox: CheckBoxAutomationPeer,
-    RadioButton: RadioButtonAutomationPeer,
-    ScrollViewer: ScrollViewerAutomationPeer,
-    Slider: SliderAutomationPeer,
-    TextBox: TextBoxAutomationPeer,
-    ToggleSwitch: ToggleSwitchAutomationPeer,
+    Button: ButtonAutomationPeer CreateInstanceWithOwner_compose,
+    CheckBox: CheckBoxAutomationPeer CreateInstanceWithOwner_compose,
+    NumberBox: NumberBoxAutomationPeer CreateInstance_compose,
+    PasswordBox: PasswordBoxAutomationPeer CreateInstanceWithOwner_compose,
+    RadioButton: RadioButtonAutomationPeer CreateInstanceWithOwner_compose,
+    RepeatButton: RepeatButtonAutomationPeer CreateInstanceWithOwner_compose,
+    ScrollViewer: ScrollViewerAutomationPeer CreateInstanceWithOwner_compose,
+    Slider: SliderAutomationPeer CreateInstanceWithOwner_compose,
+    TextBox: TextBoxAutomationPeer CreateInstanceWithOwner_compose,
+    ToggleSwitch: ToggleSwitchAutomationPeer CreateInstanceWithOwner_compose,
 }
 
 impl Class for ComboBox {
@@ -125,20 +142,87 @@ pub(crate) fn root(inside: &UIElement) -> Result<Grid> {
 /// A text field; `before` is called before another program sets its value, in
 /// the same call.
 pub(crate) fn text_box(usable: Usable, before: impl Fn() + 'static) -> Result<TextBox> {
-    let before = Rc::new(before);
-    stood_in(Asked { usable, before })
+    stood_in(Asked {
+        before: Rc::new(before),
+        ..usable.into()
+    })
+}
+
+/// The same for a password, and `after` is called after it.
+pub(crate) fn password_box(
+    usable: Usable,
+    before: impl Fn() + 'static,
+    after: impl Fn() + 'static,
+) -> Result<PasswordBox> {
+    stood_in(Asked {
+        before: Rc::new(before),
+        after: Rc::new(move |_| after()),
+        ..usable.into()
+    })
+}
+
+/// The same for a number box, and `after` is called after it, with the number if
+/// it could be set: the control says nothing of one that it has already. `step`
+/// is what is told of its steps, for the control knows of none. Its parts are
+/// for [`stand_in_parts`].
+pub(crate) fn number_box(
+    usable: Usable,
+    before: impl Fn() + 'static,
+    after: impl Fn(Option<f64>) + 'static,
+    step: impl Fn() -> f64 + 'static,
+) -> Result<NumberBox> {
+    stood_in(Asked {
+        before: Rc::new(before),
+        after: Rc::new(after),
+        step: Rc::new(step),
+        ..usable.into()
+    })
 }
 
 fn stood_in<C: Own>(asked: Asked) -> Result<C> {
     let control = C::new()?;
     let element = control.cast::<UIElement>()?;
-    stand_in::<C>(&element, &asked)?;
-    // XAML forgets the peer of an element that is hidden and makes another.
+    each_time(&element, move |element| stand_in::<C>(element, &asked))?;
+    Ok(control)
+}
+
+/// The same for the parts of `control`'s template that other programs can
+/// work: they come with it, and have the peers XAML makes. `before` and `after`
+/// are called when one sets the text, in the same call.
+pub(crate) fn stand_in_parts(
+    control: &UIElement,
+    fields: Vec<TextBox>,
+    buttons: Vec<RepeatButton>,
+    usable: Usable,
+    before: impl Fn() + 'static,
+    after: impl Fn() + 'static,
+) -> Result<()> {
+    let asked = Asked {
+        before: Rc::new(before),
+        after: Rc::new(move |_| after()),
+        part_of: Some(control.downgrade()?),
+        ..usable.into()
+    };
+    each_time(control, move |_| {
+        for field in &fields {
+            stand_in::<TextBox>(&field.cast()?, &asked)?;
+        }
+        for button in &buttons {
+            stand_in::<RepeatButton>(&button.cast()?, &asked)?;
+        }
+        Ok(())
+    })
+}
+
+/// Do `put` for `element` now and each time it shows again: XAML forgets the
+/// peers of what is hidden and makes others.
+fn each_time(element: &UIElement, put: impl Fn(&UIElement) -> Result<()> + 'static) -> Result<()> {
+    put(element)?;
     let again = on_thread(move |element: &DependencyObject| {
         let shown = || -> Result<()> {
             let element = element.cast::<UIElement>()?;
             match element.cast::<IUIElement>()?.Visibility()? {
-                Visibility::Visible => stand_in::<C>(&element, &asked),
+                Visibility::Visible => put(&element),
                 _ => Ok(()),
             }
         };
@@ -154,7 +238,7 @@ fn stood_in<C: Own>(asked: Asked) -> Result<C> {
     element
         .cast::<IDependencyObject>()?
         .RegisterPropertyChangedCallback(&UIElement::VisibilityProperty()?, &changed)?;
-    Ok(control)
+    Ok(())
 }
 
 /// Put a peer of ours in the place of that of `element`, which shows.
@@ -282,6 +366,39 @@ struct OurPeer {
 }
 
 impl OurPeer {
+    fn owner(&self) -> Result<UIElement> {
+        // SAFETY: called from the object's own methods only.
+        unsafe { self.base.get::<IFrameworkElementAutomationPeer>() }?.Owner()
+    }
+
+    /// Whether it is of a part whose control has left the window. The part
+    /// itself does not say so.
+    fn has_left(&self) -> bool {
+        let Some(control) = &self.asked.get().part_of else {
+            return false;
+        };
+        let there = (control.upgrade())
+            .and_then(|control| control.cast::<IFrameworkElement>().ok()?.IsLoaded().ok());
+        there != Some(true)
+    }
+
+    fn asking(&self) -> Result<IInspectable> {
+        let asking = IValueProvider::from(Asking {
+            field: OneThread::new(self.owner()?.downgrade()?),
+            asked: OneThread::new(self.asked.get().clone()),
+        });
+        asking.cast()
+    }
+
+    fn passing(&self, own: IInspectable) -> Result<IInspectable> {
+        let passing = IRangeValueProvider::from(Passing {
+            control: OneThread::new(self.owner()?.downgrade()?),
+            asked: OneThread::new(self.asked.get().clone()),
+            own: OneThread::new(own.downgrade()?),
+        });
+        passing.cast()
+    }
+
     fn base(&self) -> Result<IAutomationPeerOverrides> {
         // SAFETY: called from the object's own methods only.
         unsafe { self.base.get() }
@@ -309,19 +426,100 @@ implement_decl! {
     impl Asking as Asking_Impl: [IValueProvider]
 }
 
-/// The value of a text field for assistive technology, refused while the field
-/// cannot be used, as the other actions are.
+/// The value of a text field or a password field for assistive technology,
+/// refused while the field cannot be used, as the other actions are.
 struct Asking {
     /// Another program may keep this for longer than the field lives.
-    field: OneThread<Weak<ITextBox>>,
+    field: OneThread<Weak<UIElement>>,
     asked: OneThread<Asked>,
 }
 
 impl Asking {
-    fn field(&self) -> Result<ITextBox> {
-        /// `UIA_E_ELEMENTNOTAVAILABLE`.
-        const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+    fn field(&self) -> Result<UIElement> {
         Ok(self.field.get().upgrade().ok_or(GONE)?)
+    }
+}
+
+implement_decl! {
+    impl Passing as Passing_Impl: [IRangeValueProvider]
+}
+
+/// The value of a number box: asks whether the control may be used, and then
+/// its own peer.
+struct Passing {
+    /// Another program may keep this for longer than the control lives.
+    control: OneThread<Weak<UIElement>>,
+    asked: OneThread<Asked>,
+    /// The pattern of the control's own kind of peer.
+    own: OneThread<Weak<IInspectable>>,
+}
+
+impl Passing {
+    /// The pattern, while there is a control.
+    fn own<P: Interface>(&self) -> Result<P> {
+        self.control.get().upgrade().ok_or(GONE)?;
+        self.own.get().upgrade().ok_or(GONE)?.cast()
+    }
+
+    /// The same for a change, which the user must be able to do too, and which
+    /// is about to be made.
+    fn allowed<P: Interface>(&self) -> Result<P> {
+        let control = self.control.get().upgrade().ok_or(GONE)?;
+        let asked = self.asked.get();
+        allowed(&control, &asked.usable)?;
+        (asked.before)();
+        self.own()
+    }
+}
+
+/// Windows' own, for this release of `windows-core`.
+const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
+
+/// `UIA_E_ELEMENTNOTAVAILABLE`.
+const GONE: HRESULT = HRESULT(0x8004_0201_u32 as i32);
+
+impl IRangeValueProvider_Impl for Passing_Impl {
+    fn IsReadOnly(&self) -> Result<bool> {
+        self.own::<IRangeValueProvider>()?.IsReadOnly()
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        self.own::<IRangeValueProvider>()?;
+        Ok((self.asked.get().step)() * 10.0)
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        self.own::<IRangeValueProvider>()?.Maximum()
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        self.own::<IRangeValueProvider>()?.Minimum()
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        self.own::<IRangeValueProvider>()?;
+        Ok((self.asked.get().step)())
+    }
+
+    fn Value(&self) -> Result<f64> {
+        self.own::<IRangeValueProvider>()?.Value()
+    }
+
+    fn SetValue(&self, value: f64) -> Result<()> {
+        let own = self.allowed::<IRangeValueProvider>()?;
+        let done = own.SetValue(value);
+        (self.asked.get().after)(done.is_ok().then_some(value));
+        done
+    }
+}
+
+/// An error unless the user could do it too.
+fn allowed(control: &UIElement, usable: &Usable) -> Result<()> {
+    /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
+    const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
+    match usable() && control.cast::<IControl>()?.IsEnabled()? {
+        true => Ok(()),
+        false => Err(NOT_ENABLED.into()),
     }
 }
 
@@ -331,38 +529,48 @@ impl IValueProvider_Impl for Asking_Impl {
     }
 
     fn Value(&self) -> Result<HSTRING> {
-        self.field()?.Text().map(Into::into)
+        match self.field()?.cast::<ITextBox>() {
+            Ok(field) => field.Text().map(Into::into),
+            // Nobody reads a password.
+            Err(_) => Err(E_ACCESSDENIED.into()),
+        }
     }
 
     fn SetValue(&self, value: &HSTRING) -> Result<()> {
-        /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
-        const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
         let field = self.field()?;
         let asked = self.asked.get();
-        if !(asked.usable)() || !field.cast::<IControl>()?.IsEnabled()? {
-            return Err(NOT_ENABLED.into());
-        }
+        allowed(&field, &asked.usable)?;
         (asked.before)();
-        field.SetText(&value.to_string_lossy())
+        let value = value.to_string_lossy();
+        let done = match field.cast::<ITextBox>() {
+            Ok(field) => field.SetText(&value),
+            Err(_) => field
+                .cast::<IPasswordBox>()
+                .and_then(|field| field.SetPassword(&value)),
+        };
+        (asked.after)(None);
+        done
     }
 }
 
 impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn GetPatternCore(&self, patternInterface: PatternInterface) -> Result<IInspectable> {
         // SAFETY: called from the object's own methods only.
-        let field = match patternInterface {
-            PatternInterface::Value => unsafe { self.base.get::<TextBoxAutomationPeer>() }.ok(),
-            _ => None,
+        let (text, password, number) = unsafe {
+            (
+                self.base.get::<TextBoxAutomationPeer>().is_ok(),
+                self.base.get::<PasswordBoxAutomationPeer>().is_ok(),
+                self.base.get::<NumberBoxAutomationPeer>().is_ok(),
+            )
         };
-        let Some(field) = field else {
-            return self.base()?.GetPatternCore(patternInterface);
-        };
-        let owner = field.cast::<IFrameworkElementAutomationPeer>()?.Owner()?;
-        let asking = IValueProvider::from(Asking {
-            field: OneThread::new(owner.cast::<ITextBox>()?.downgrade()?),
-            asked: OneThread::new(self.asked.get().clone()),
-        });
-        asking.cast()
+        match patternInterface {
+            // Ours has the value itself, and asks whether the field may be used.
+            PatternInterface::Value if text || password => self.asking(),
+            PatternInterface::RangeValue if number => {
+                self.passing(self.base()?.GetPatternCore(patternInterface)?)
+            }
+            _ => self.base()?.GetPatternCore(patternInterface),
+        }
     }
 
     fn GetAutomationControlTypeCore(&self) -> Result<AutomationControlType> {
@@ -414,8 +622,12 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     /// Its parent has the control's own peer among its children, and XAML
-    /// looks for the very one it asks.
+    /// looks for the very one it asks. Another program may ask a part of a
+    /// control for longer than that is in the window: it has no place then.
     fn NavigateCore(&self, direction: AutomationNavigationDirection) -> Result<IInspectable> {
+        if self.has_left() {
+            return Err(GONE.into());
+        }
         let own = self.own.get().upgrade();
         match (direction, own) {
             (

@@ -55,7 +55,7 @@ use super::dispatch::dispatch_event;
 use super::palette::{
     high_contrast, high_contrast_appearance, palette_for, registry_dword, Palette,
 };
-use super::state::{Shared, State};
+use super::state::{Shared, ShellState};
 use super::util::key;
 
 use windows::core::{w, BOOL, PCWSTR};
@@ -138,7 +138,7 @@ pub(super) fn update_window(
 fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppearance>, force: bool) {
     let (requested, reported, old_palette) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.shell.windows.get_mut(&window.0) else {
+        let Some(w) = st.windows.get_mut(&window.0) else {
             return;
         };
         if let Some(r) = requested {
@@ -149,13 +149,13 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
     let appearance = effective(shared, requested);
     let palette = palette_for(appearance);
     if force || reported.is_none() || palette != old_palette {
-        if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
+        if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
             w.palette = palette;
         }
         restyle(shared, window, palette);
     }
     if reported != Some(appearance) {
-        if let Some(w) = shared.state.borrow_mut().shell.windows.get_mut(&window.0) {
+        if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
             w.reported_appearance = Some(appearance);
         }
         dispatch_event(
@@ -170,7 +170,7 @@ fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppeara
 fn restyle(shared: &Shared, window: WindowId, palette: Palette) {
     let hwnd = {
         let st = shared.state.borrow();
-        st.shell.windows.get(&window.0).map(|w| w.hwnd)
+        st.windows.get(&window.0).map(|w| w.hwnd)
     };
     let Some(hwnd) = hwnd else {
         return;
@@ -205,13 +205,7 @@ pub(super) fn on_setting_change(shared: &Rc<Shared>, hwnd: HWND, action: u32, ar
     if !relevant {
         return;
     }
-    let window = shared
-        .state
-        .borrow()
-        .shell
-        .window_ids
-        .get(&key(hwnd))
-        .copied();
+    let window = shared.state.borrow().window_ids.get(&key(hwnd)).copied();
     if let Some(window) = window {
         // Restyle even if the palette stays: the accent colour (also an
         // ImmersiveColorSet change) or the high-contrast scheme's colours
@@ -251,9 +245,8 @@ pub(super) unsafe fn matches_wide(ptr: *const u16, expected: &str) -> bool {
 }
 
 impl Palette {
-    pub(super) fn of(st: &State, window: WindowId) -> Palette {
-        st.shell
-            .windows
+    pub(super) fn of(st: &ShellState, window: WindowId) -> Palette {
+        st.windows
             .get(&window.0)
             .map_or(Palette::Light, |w| w.palette)
     }

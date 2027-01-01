@@ -1,6 +1,9 @@
 //! Actual WebKit downloads. Every destination is inside this test's pages.
 use super::*;
-use aluminium_core::{WebDownloadFailure as Failure, WebDownloadState as State};
+use aluminium_core::{
+    DownloadsMissed, DownloadsMissedReason, WebDownloadFailure as Failure,
+    WebDownloadState as State,
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -1082,6 +1085,19 @@ pub(super) fn survives_cancels() {
     });
 }
 
+/// Forty clicks in frames that are gone before WebKit starts anything.
+const DISCARD: &str = r#"(() => {
+    for (let i = 0; i < 40; ++i) {
+        const f = document.createElement('iframe');
+        document.body.append(f);
+        const link = f.contentDocument.createElement('a');
+        link.download = 'discarded';
+        link.href = '/pending/discarded-' + i;
+        link.click();
+        f.remove();
+    }
+})()"#;
+
 pub(super) fn removed_frames() {
     let server = server();
     let first = signal(format!("{}/page?first", server.base));
@@ -1109,25 +1125,14 @@ pub(super) fn removed_frames() {
         && find(d, "?second").is_some()));
     let a = find(&driver, "?first").unwrap();
     let b = find(&driver, "?second").unwrap();
-    let discard = r#"(() => {
-        for (let i = 0; i < 40; ++i) {
-            const f = document.createElement('iframe');
-            document.body.append(f);
-            const link = f.contentDocument.createElement('a');
-            link.download = 'discarded';
-            link.href = '/pending/discarded-' + i;
-            link.click();
-            f.remove();
-        }
-    })()"#;
-    driver.evaluate_js(a, discard, WAIT).unwrap();
+    driver.evaluate_js(a, DISCARD, WAIT).unwrap();
     driver.run_for(Duration::from_millis(200));
     assert_eq!(driver.web_view_downloads_live(a), Some(0));
     wait_for_conversions(&mut driver, a);
     assert_eq!(driver.web_view_download_slots_used(a), Some(0));
     start_pending(&mut driver, b, true, 3, 6);
     // An app load must also clear reservations without waiting for expiry.
-    driver.evaluate_js(a, discard, WAIT).unwrap();
+    driver.evaluate_js(a, DISCARD, WAIT).unwrap();
     driver.run_for(Duration::from_millis(100));
     first.set(format!("{}/page?next", server.base));
     driver.apply(driver.core().flush());
@@ -1244,4 +1249,96 @@ pub(super) fn burst() {
     assert!(p
         .driver
         .pump_until(WAIT, |_| window.attachedSheet().is_none()));
+}
+
+/// Every click of a page ends as a transfer or in a report, on every macOS:
+/// before 27 WebKit starts only the last of a turn and drops the others, from
+/// 27 on the limit refuses what is above it.
+pub(super) fn missed() {
+    let server = server();
+    let url = signal(format!("{}/page", server.base));
+    let visible = signal(true);
+    let heard: Rc<RefCell<Vec<DownloadsMissed>>> = Rc::default();
+    let log = heard.clone();
+    let mut driver = driver(App::new().window(Window::new("Missed", move || {
+        let log = log.clone();
+        Column::new()
+            .child(show(
+                move || visible.get(),
+                move || {
+                    let log = log.clone();
+                    WebView::new(move || url.get())
+                        .on_downloads_missed(move |m| log.borrow_mut().push(m))
+                        .into()
+                },
+            ))
+            .into()
+    })));
+    let id = only(&driver, WidgetKind::WebView);
+    let loaded = |d: &MacosTestDriver, page: &str| {
+        d.web_view_url(id).is_some_and(|u| u.ends_with(page))
+            && d.web_view_loading(id) == Some(false)
+    };
+    assert!(driver.pump_until(WAIT, |d| loaded(d, "/page")));
+    let count = || heard.borrow().iter().map(|m| m.count).sum::<u32>();
+    // All missed downloads are counted, and none twice.
+    let settle = |driver: &mut MacosTestDriver, clicks: u32| {
+        let all = driver.pump_until(WAIT, |d| {
+            count() + d.web_view_downloads_live(id).unwrap() as u32 == clicks
+        });
+        driver.run_for(Duration::from_millis(2500));
+        let live = driver.web_view_downloads_live(id).unwrap() as u32;
+        assert!(all && count() + live == clicks, "{live} live, {heard:?}");
+        heard.take()
+    };
+    driver
+        .evaluate_js(
+            id,
+            r#"(() => {
+            for (let i = 0; i < 50; i++) {
+                const a = document.createElement('a');
+                a.download = 'missed';
+                a.href = '/pending/missed-' + i;
+                a.click();
+            }
+        })()"#,
+            WAIT,
+        )
+        .unwrap();
+    let reports = settle(&mut driver, 50);
+    assert!(reports.len() <= 6, "collected: {reports:?}");
+    for m in &reports {
+        assert!(
+            m.url
+                .starts_with(&format!("{}/pending/missed-", server.base)),
+            "{m:?}"
+        );
+        assert_eq!(m.origin.as_deref(), Some(&*server.base), "{m:?}");
+        assert!(m.trusted, "{m:?}");
+    }
+    // Another page takes over: what the last one missed is still reported.
+    url.set(format!("{}/page?next", server.base));
+    driver.apply(driver.core().flush());
+    assert!(driver.pump_until(WAIT, |d| loaded(d, "?next")));
+    assert_eq!(driver.web_view_downloads_live(id), Some(0));
+    heard.take();
+    driver.evaluate_js(id, DISCARD, WAIT).unwrap();
+    url.set(format!("{}/page?last", server.base));
+    driver.apply(driver.core().flush());
+    let reports = settle(&mut driver, 40);
+    assert!(
+        reports
+            .iter()
+            .any(|m| m.reason == DownloadsMissedReason::Dropped),
+        "{reports:?}"
+    );
+    // The app closes the view: no report comes any more.
+    assert!(driver.pump_until(WAIT, |d| loaded(d, "?last")));
+    driver.evaluate_js(id, DISCARD, WAIT).unwrap();
+    visible.set(false);
+    driver.apply(driver.core().flush());
+    let before = count();
+    driver.run_for(Duration::from_millis(2500));
+    assert_eq!(count(), before, "{heard:?}");
+    close(&mut driver, true);
 }

@@ -457,7 +457,8 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         .separators(rows.separators)
         .type_select(rows.type_select)
         .handle(&rows.handle)
-        .on_activate(c.emitter_with(NodeEventKind::Activated));
+        .on_activate(c.emitter_with(NodeEventKind::Activated))
+        .activates_while(c.hears_activation());
         // These say something only of a list that builds the visible rows,
         // which the list tells an app that sets them on another.
         if let Some(overscan) = rows.overscan {

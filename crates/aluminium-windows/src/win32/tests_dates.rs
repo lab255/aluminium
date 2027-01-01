@@ -118,8 +118,7 @@ fn labels(driver: &Win32TestDriver) -> Vec<(i32, String)> {
     let shared = driver.session().shared.clone();
     let hwnds: Vec<_> = {
         let st = shared.state.borrow();
-        st.content
-            .widgets
+        st.widgets
             .iter()
             .filter(|(_, w)| w.kind == WidgetKind::Label)
             .map(|(id, w)| (*id, w.hwnd))
@@ -143,7 +142,7 @@ fn labels(driver: &Win32TestDriver) -> Vec<(i32, String)> {
 
 /// What Windows sends each top-level window when Region settings change.
 fn region_changed(driver: &mut Win32TestDriver) {
-    let hwnd = driver.session().shared.state.borrow().shell.broadcast_hwnd;
+    let hwnd = driver.session().shared.shell_state().broadcast_hwnd;
     let area = w!("intl");
     // SAFETY: a live window of this thread; the area is a static string.
     unsafe {
@@ -292,7 +291,6 @@ fn ids(driver: &Win32TestDriver) -> Vec<WidgetId> {
     let ids = shared
         .state
         .borrow()
-        .content
         .widgets
         .keys()
         .copied()
@@ -340,7 +338,6 @@ fn an_unavailable_day_is_disabled_and_reachable() {
     let day_named = |driver: &Win32TestDriver, name: &str| {
         let st = driver.session().shared.state.borrow();
         let found = st
-            .content
             .widgets
             .iter()
             .find(|(_, w)| w.a11y.label == name)
@@ -421,7 +418,7 @@ impl Client {
 impl adjustable::Assistive for Client {
     fn find(&self, test_id: &str) -> Option<WidgetId> {
         let st = self.driver.session().shared.state.borrow();
-        let mut widgets = st.content.widgets.iter();
+        let mut widgets = st.widgets.iter();
         let found = widgets.find(|(_, w)| w.a11y.identifier == test_id)?;
         Some(WidgetId(*found.0))
     }

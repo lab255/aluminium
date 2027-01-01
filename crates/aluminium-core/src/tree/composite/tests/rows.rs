@@ -2467,3 +2467,49 @@ fn a_callback_that_was_gone_or_is_of_another_row_keeps_no_view() {
         }
     }
 }
+
+/// A client's rows offer assistive technology a press while it listens for
+/// `Activated`, and what they are asked for comes back as from a click.
+#[test]
+fn a_clients_rows_offer_a_press_while_it_listens() {
+    use crate::protocol::{AccessibilityAction as Action, AccessibilityActions as Actions};
+    for kind in ["List", "Table"] {
+        let mut ops = vec![
+            create(1, kind),
+            name_column_of(kind),
+            prop(1, "selection", text("Single")),
+            prop(1, "buildRows", text("All")),
+        ];
+        ops.extend([items(kind, &ROWS), open(1)]);
+        let mut ui = client_on(false, &ops);
+        let row = |ui: &HeadlessUi, title: &str| {
+            let is = |w: &crate::headless::FakeWidget| {
+                w.a11y_role == Some(AccessibilityRole::ListItem)
+                    && w.a11y_label.as_deref() == Some(title)
+            };
+            let mut all = ui.widgets.iter().filter(|(_, w)| is(w));
+            *all.next().expect("a row").0
+        };
+        let listen = |events| Op::Listen {
+            id: NodeId(1),
+            events,
+        };
+        let id = row(&ui, "bea");
+        let offered = |ui: &HeadlessUi| ui.widget(id).wave6.actions;
+        assert_eq!(offered(&ui), Actions::SELECT, "{kind}");
+        ui.perform_accessibility(id, Action::Press).unwrap_err();
+        // It listens later, and stops: the row is the same widget.
+        for _ in 0..2 {
+            let events = EventMask::ACTIVATED | EventMask::SELECTION;
+            apply(&mut ui, &[listen(events)]);
+            assert_eq!(offered(&ui), Actions::SELECT | Actions::PRESS, "{kind}");
+            heard(&mut ui);
+            ui.perform_accessibility(id, Action::Press).unwrap();
+            let heard = format!("{:?}", heard(&mut ui));
+            assert!(heard.contains("Activated"), "{kind}: {heard}");
+            assert!(heard.contains("bea"), "{kind}: {heard}");
+            apply(&mut ui, &[listen(EventMask::NONE)]);
+            assert_eq!(offered(&ui), Actions::SELECT, "{kind}");
+        }
+    }
+}

@@ -1401,6 +1401,10 @@ pub struct Capabilities {
     /// value and reports `Event::AccessibilityAdjusted`. Without it the
     /// surface is only pressable.
     pub accessibility_range: bool,
+    /// Offers assistive technology what `Prop::AccessibilityActions` names
+    /// and reports `Event::AccessibilityAction`. Without it a drawn list's
+    /// rows are neither selected nor pressed that way.
+    pub accessibility_actions: bool,
     /// Shows `WidgetKind::CellGrid` and honours its props, mutations and
     /// events. Without it the core shows read-only text, one label per
     /// line.
@@ -1408,6 +1412,10 @@ pub struct Capabilities {
     pub web_downloads: bool,
     pub web_navigation_downloads: bool,
     pub web_download_export: bool,
+    /// The platform's own controls are what `ControlStyle::Auto` means here,
+    /// also where they do not follow the theme's variants or sizes. A theme or
+    /// a control that asks for `Themed` is still drawn.
+    pub native_controls_preferred: bool,
 }
 
 impl Capabilities {
@@ -1482,6 +1490,8 @@ impl Capabilities {
 /// Added before wave 7 (W7-0, wire 25): `TextArea` takes `TextTabKey`.
 ///
 /// Added in wave 7 (wire 27): `Surface` takes `ModalToolbar`.
+///
+/// Added in wave 7 (wire 33): `Surface` takes `AccessibilityActions`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1765,6 +1775,11 @@ pub enum Prop {
     /// it, and it means nothing on one that is not modal. Added in version
     /// 27.
     ModalToolbar(ModalToolbar),
+    /// What assistive technology may do with a `Surface` as with a row of a
+    /// native table ([`AccessibilityActions`]): press it, select it. `NONE`
+    /// when never sent. Only `Surface` takes it, and reports what is asked
+    /// for with [`Event::AccessibilityAction`]. Added in version 33.
+    AccessibilityActions(AccessibilityActions),
 }
 
 /// What the window's toolbar does while a modal surface is shown
@@ -2929,6 +2944,20 @@ pub enum Event {
     // Keep the strings for this rare event out of every input event.
     WebDownloadRequested(Box<WebDownloadRequest>),
     WebDownloadChanged(WebDownloadChange),
+    /// Downloads that the page in `id` asked for and that will not come. No
+    /// [`Event::WebDownloadRequested`] was sent for them, and none will be.
+    /// Collected: one report for each reason, at most every 100 ms.
+    WebDownloadsMissed {
+        id: WidgetId,
+        missed: Box<DownloadsMissed>,
+    },
+    /// Assistive technology asked for `action` on a surface that offers it
+    /// ([`Prop::AccessibilityActions`]). An action the surface does not
+    /// offer now, or that the core does not know, does nothing.
+    AccessibilityAction {
+        id: WidgetId,
+        action: AccessibilityAction,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -3994,6 +4023,102 @@ impl std::ops::BitOr for PointerMask {
     fn bitor(self, rhs: PointerMask) -> PointerMask {
         PointerMask(self.0 | rhs.0)
     }
+}
+
+/// What assistive technology may ask of a surface, carried by
+/// [`Prop::AccessibilityActions`]. Combine flags with `|`. Bits this build
+/// does not know are dropped.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(
+    feature = "wire",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "u8", into = "u8")
+)]
+pub struct AccessibilityActions(u8);
+
+impl AccessibilityActions {
+    /// Nothing (the default).
+    pub const NONE: AccessibilityActions = AccessibilityActions(0);
+    /// [`AccessibilityAction::Press`].
+    pub const PRESS: AccessibilityActions = AccessibilityActions(1);
+    /// [`AccessibilityAction::Select`].
+    pub const SELECT: AccessibilityActions = AccessibilityActions(1 << 1);
+    /// [`AccessibilityAction::AddToSelection`] and
+    /// [`AccessibilityAction::RemoveFromSelection`]: several can be selected
+    /// at a time.
+    pub const EXTEND: AccessibilityActions = AccessibilityActions(1 << 2);
+    const KNOWN: u8 = 0b111;
+
+    pub const fn contains(self, other: AccessibilityActions) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw bits (press 1, select 2, extend 4).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// From raw bits; unknown bits are dropped.
+    pub const fn from_bits(bits: u8) -> AccessibilityActions {
+        AccessibilityActions(bits & Self::KNOWN)
+    }
+
+    /// Whether `action` is among them.
+    pub const fn offers(self, action: AccessibilityAction) -> bool {
+        match action {
+            AccessibilityAction::Press => self.contains(Self::PRESS),
+            AccessibilityAction::Select => self.contains(Self::SELECT),
+            AccessibilityAction::AddToSelection | AccessibilityAction::RemoveFromSelection => {
+                self.contains(Self::EXTEND)
+            }
+            AccessibilityAction::Unknown => false,
+        }
+    }
+}
+
+impl From<u8> for AccessibilityActions {
+    fn from(bits: u8) -> Self {
+        Self::from_bits(bits)
+    }
+}
+
+impl From<AccessibilityActions> for u8 {
+    fn from(actions: AccessibilityActions) -> u8 {
+        actions.0
+    }
+}
+
+impl std::ops::BitOr for AccessibilityActions {
+    type Output = AccessibilityActions;
+    fn bitor(self, rhs: AccessibilityActions) -> AccessibilityActions {
+        AccessibilityActions(self.0 | rhs.0)
+    }
+}
+
+/// What assistive technology asks of a surface
+/// ([`Event::AccessibilityAction`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AccessibilityAction {
+    /// Do what a click that opens it does.
+    Press,
+    /// Select it alone.
+    Select,
+    /// Select it as well as what is selected.
+    AddToSelection,
+    /// Select it no longer, and leave the others.
+    RemoveFromSelection,
+    /// A value from a newer peer that this build does not know: ignored,
+    /// never read as another. Never sent. Stays last: new variants go
+    /// before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
 }
 
 /// The stage of a pointer interaction.
@@ -5362,6 +5487,38 @@ pub struct WebDownloadChange {
     pub id: WidgetId,
     pub download: u64,
     pub state: WebDownloadState,
+}
+
+/// Downloads that a page asked for and that never started: what
+/// [`WebView::on_downloads_missed`](crate::view::WebView::on_downloads_missed)
+/// is called with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct DownloadsMissed {
+    pub reason: DownloadsMissedReason,
+    /// How many. What follows is about the last of them.
+    pub count: u32,
+    /// The file's address, cut as
+    /// [`DownloadRequest::url`](crate::DownloadRequest::url) is. It may hold a
+    /// token: do not log it.
+    pub url: String,
+    /// Where the file would have come from.
+    pub origin: Option<String>,
+    /// Whether the page entitled to exchange messages with the app asked for
+    /// a file of its own origin.
+    pub trusted: bool,
+}
+
+/// Why downloads never started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum DownloadsMissedReason {
+    /// More at once than [`DownloadLimits`](crate::DownloadLimits) allows.
+    Limit,
+    /// The web engine started none, though it was allowed to. Before macOS 27
+    /// WebKit starts only the last of the downloads a page begins in one turn.
+    Dropped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

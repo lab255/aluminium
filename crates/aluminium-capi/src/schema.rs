@@ -32,7 +32,7 @@ const ROOTS: [&str; 2] = ["Op", "AppEvent"];
 
 /// Every [`EventMask`] bit, by the name of its constant. ALL covers
 /// reporting only. DOWNLOADS takes over a decision and requires opting in.
-pub const EVENT_MASK_BITS: [(&str, EventMask); 17] = [
+pub const EVENT_MASK_BITS: [(&str, EventMask); 18] = [
     ("CLICKED", EventMask::CLICKED),
     ("TEXT", EventMask::TEXT),
     ("SUBMITTED", EventMask::SUBMITTED),
@@ -50,6 +50,7 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 17] = [
     ("ROWS", EventMask::ROWS),
     ("CELLS", EventMask::CELLS),
     ("DOWNLOADS", EventMask::DOWNLOADS),
+    ("DOWNLOADS_MISSED", EventMask::DOWNLOADS_MISSED),
 ];
 
 /// Trace the vocabulary into a registry of every named type.
@@ -130,10 +131,12 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         ScrollBars,
         aluminium_core::TextTabKey,
         aluminium_core::ModalToolbar,
+        aluminium_core::AccessibilityAction,
         WebViewFailureReason,
         aluminium_core::DownloadAnswer,
         aluminium_core::WebDownloadState,
         aluminium_core::WebDownloadFailure,
+        aluminium_core::DownloadsMissedReason,
         SurfaceRole,
         Icon,
         PaneRole,

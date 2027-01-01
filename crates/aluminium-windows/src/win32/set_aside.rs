@@ -35,7 +35,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, PointerEvent, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::modals::Began;
-use super::state::State;
+use super::state::ContentState;
 use super::util::key;
 use super::widget_focus::{can_take_focus, focus_owner, focus_window};
 use super::widget_keys::{behind_modal, topmost_modal};
@@ -73,14 +73,14 @@ struct Control {
 }
 
 /// A batch is applied: count the modal surfaces it showed.
-fn note_came(shared: &Win32Content, st: &State) {
+fn note_came(shared: &Win32Content, st: &ContentState) {
     let mut shown = shared.modals_shown.borrow_mut();
-    if st.content.modals.is_empty() && shown.is_empty() {
+    if st.modals.is_empty() && shown.is_empty() {
         return;
     }
     let mut now = HashSet::new();
-    for id in &st.content.modals {
-        let Some(w) = st.content.widgets.get(id) else {
+    for id in &st.modals {
+        let Some(w) = st.widgets.get(id) else {
             continue;
         };
         // SAFETY: a plain query.
@@ -101,25 +101,25 @@ impl Began {
     pub(super) fn goes_on(self, shared: &Win32Content, hwnd: HWND) -> bool {
         // SAFETY: a plain query.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        let state = shared.state.try_borrow();
+        let state = shared.try_state();
         state.is_ok_and(|st| {
-            let window = st.shell.window_ids.get(&key(root));
-            !is_covered(shared, &st, hwnd) && !window.is_some_and(|w| self.is_over(shared, *w))
+            let window = st.shell.window_at(root);
+            !is_covered(shared, &st, hwnd) && !window.is_some_and(|w| self.is_over(shared, w))
         })
     }
 
     /// Whether what the user did to widget `id` is from before a modal surface
     /// that came over it.
-    pub(super) fn is_late(self, shared: &Win32Content, st: &State, id: WidgetId) -> bool {
-        let window = st.content.widgets.get(&id.0).map(|w| w.window);
+    pub(super) fn is_late(self, shared: &Win32Content, st: &ContentState, id: WidgetId) -> bool {
+        let window = st.widgets.get(&id.0).map(|w| w.window);
         behind_modal(st, id) || window.is_some_and(|w| self.is_over(shared, w))
     }
 }
 
 /// Whether `hwnd`, in one of the session's windows, is behind a modal
 /// surface: it is (in) a widget there, or in the command bar.
-fn is_covered(shared: &Win32Content, st: &State, hwnd: HWND) -> bool {
-    if st.content.modals.is_empty() {
+fn is_covered(shared: &Win32Content, st: &ContentState, hwnd: HWND) -> bool {
+    if st.modals.is_empty() {
         return false;
     }
     // A scroll bar's thumb is beside what it scrolls, not in it.
@@ -136,16 +136,18 @@ fn is_covered(shared: &Win32Content, st: &State, hwnd: HWND) -> bool {
 /// Whether the keyboard may go to `hwnd`: no modal surface is over it. What
 /// cannot be checked, with the state borrowed, may not.
 pub(super) fn in_reach(shared: &Win32Content, hwnd: HWND) -> bool {
-    let state = shared.state.try_borrow();
+    let state = shared.try_state();
     state.is_ok_and(|st| !is_covered(shared, &st, hwnd))
 }
 
 /// Whether the user may change control `hwnd` now, directly or through
 /// assistive technology: it is enabled, as is its window
-/// ([`usable`](super::window::usable)), and it is [`in_reach`]. Asked where the
-/// change is made; the app's own do not ask.
+/// ([`usable`](super::window::usable)), it shows as far as its window does, and
+/// it is [`in_reach`]. Asked where the change is made; the app's own do not ask.
 pub(super) fn may_change(shared: &Win32Content, hwnd: HWND) -> bool {
-    super::window::usable(hwnd) && in_reach(shared, hwnd)
+    // SAFETY: a plain query.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    super::window::usable(hwnd) && super::window::is_shown_in(root, hwnd) && in_reach(shared, hwnd)
 }
 
 /// A batch is applied, and what it asks the focus for has not got it yet. What
@@ -156,7 +158,7 @@ pub(super) fn may_change(shared: &Win32Content, hwnd: HWND) -> bool {
 pub(super) fn dialog_came(shared: &Rc<Win32Content>) {
     note_came(shared, &shared.state.borrow());
     forget_unusable(shared);
-    if shared.state.borrow().content.modals.is_empty() {
+    if shared.state.borrow().modals.is_empty() {
         return;
     }
     // SAFETY: plain queries.
@@ -183,7 +185,7 @@ pub(super) fn dialog_came(shared: &Rc<Win32Content>) {
 fn forget_unusable(shared: &Win32Content) {
     let st = shared.state.borrow();
     for aside in shared.set_aside.borrow_mut().iter_mut() {
-        let root = st.shell.windows.get(&aside.window.0).map(|w| w.hwnd);
+        let root = st.shell.root(aside.window);
         aside.control = aside.control.filter(|control| {
             root.is_some_and(|root| still_usable(shared, &st, root, *control).is_some())
         });
@@ -204,7 +206,7 @@ pub(super) fn taken_away(shared: &Win32Content, began: Began, event: &Event) -> 
         return None;
     }
     // Where it was before the release, as any other `Cancel`.
-    let (x, y) = st.content.widgets.get(&up.id.0)?.last_pointer;
+    let (x, y) = st.widgets.get(&up.id.0)?.last_pointer;
     let cancel = PointerEvent::new(up.id, PointerPhase::Cancel, x, y);
     Some(Event::Pointer(cancel.button(up.button)))
 }
@@ -238,6 +240,7 @@ pub(super) fn too_late(shared: &Win32Content, began: Began, event: &Event) -> bo
         | Event::ColumnResized { id, .. }
         | Event::SortRequested { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
+        | Event::AccessibilityAction { id, .. }
         | Event::CellText { id, .. }
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),
@@ -266,15 +269,15 @@ pub(super) fn keep_in_reach(shared: &Rc<Win32Content>) {
     // SAFETY: a plain query.
     let root = unsafe { GetAncestor(focus, GA_ROOT) };
     let covered = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
-        aside.retain(|aside| st.shell.windows.contains_key(&aside.window.0));
-        if st.content.modals.is_empty() && aside.is_empty() {
+        aside.retain(|aside| st.shell.root(aside.window).is_some());
+        if st.modals.is_empty() && aside.is_empty() {
             return;
         }
-        !st.content.modals.is_empty()
+        !st.modals.is_empty()
     };
     if covered {
         // Before the focus: a menu that has a page's gives it back.
@@ -284,10 +287,10 @@ pub(super) fn keep_in_reach(shared: &Rc<Win32Content>) {
         return;
     }
     let step = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
-        let Some(window) = st.shell.window_ids.get(&key(root)).copied() else {
+        let Some(window) = st.shell.window_at(root) else {
             return;
         };
         let mut aside = shared.set_aside.borrow_mut();
@@ -365,10 +368,10 @@ pub(super) fn keep_in_reach(shared: &Rc<Win32Content>) {
 }
 
 /// The control `focus` is, or is in.
-fn control_at(st: &State, focus: HWND) -> Control {
+fn control_at(st: &ContentState, focus: HWND) -> Control {
     let widget = focus_owner(st, focus);
     let page = widget
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .filter(|w| w.kind == WidgetKind::WebView);
     Control {
         // The page's own window is the browser's.
@@ -381,7 +384,7 @@ fn control_at(st: &State, focus: HWND) -> Control {
 /// disabled or hidden meanwhile, or is gone: then it has lost the focus.
 fn still_usable(
     shared: &Win32Content,
-    st: &State,
+    st: &ContentState,
     root: HWND,
     control: Control,
 ) -> Option<Control> {
@@ -390,11 +393,7 @@ fn still_usable(
     let live = |hwnd| unsafe { IsChild(root, hwnd).as_bool() && IsWindowEnabled(hwnd).as_bool() };
     match widget {
         Some(id) => {
-            let w = st
-                .content
-                .widgets
-                .get(&id.0)
-                .filter(|_| can_take_focus(st, id))?;
+            let w = st.widgets.get(&id.0).filter(|_| can_take_focus(st, id))?;
             let same = live(hwnd) && focus_owner(st, hwnd) == Some(id);
             // A radio group's is the row chosen by now: Windows chooses the
             // one that gets the focus.
@@ -442,7 +441,7 @@ pub(super) fn ask(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
     if !is_covered(shared, &st, hwnd) {
         return false;
     }
-    let Some(window) = st.content.widgets.get(&id.0).map(|w| w.window) else {
+    let Some(window) = st.widgets.get(&id.0).map(|w| w.window) else {
         return true;
     };
     let Some(modal) = topmost_modal(&st, window) else {
@@ -477,10 +476,10 @@ pub(super) fn ask(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> bool {
 
 /// The widget of the window `root` that is set aside, which has the focus for
 /// the core still.
-pub(super) fn focused(shared: &Win32Content, st: &State, root: HWND) -> Option<WidgetId> {
-    let window = st.shell.window_ids.get(&key(root))?;
+pub(super) fn focused(shared: &Win32Content, st: &ContentState, root: HWND) -> Option<WidgetId> {
+    let window = st.shell.window_at(root)?;
     let all = shared.set_aside.borrow();
-    let aside = all.iter().find(|aside| aside.window == *window)?;
+    let aside = all.iter().find(|aside| aside.window == window)?;
     aside.control?.widget
 }
 

@@ -671,6 +671,9 @@ impl ScenarioTarget for HeadlessTarget {
                 // A widget without a context menu ignores it, as natively.
                 self.ui.request_context_menu(*id, *x, *y);
             }
+            Input::PerformAccessibility { id, action } => {
+                self.ui.perform_accessibility(*id, *action)?;
+            }
             Input::AdjustAccessibility { id, value } => {
                 self.widget(*id)?;
                 aluminium_core::inspect::BackendTestDriver::adjust_accessibility(

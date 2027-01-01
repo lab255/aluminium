@@ -86,7 +86,7 @@ impl End {
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
     let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
     let its = me.clone();
-    let field = usable::text_box(tell.usable(), move || {
+    let field = usable::text_box(tell.changeable(), move || {
         if let Some(kind) = its.get().and_then(Weak::upgrade) {
             kind.close_end();
         }
@@ -212,6 +212,19 @@ pub(super) fn dress(field: &IFrameworkElement, plain: bool) -> Result<()> {
     field.SetResources(&resources)
 }
 
+/// `text`, which `field` has, and the same without what is selected there: what
+/// a composition that is cancelled leaves.
+pub(super) fn without_draft(field: &TextBox, text: String) -> [String; 2] {
+    let cut = || {
+        let field = field.cast::<ITextBox>().ok()?;
+        let from = usize::try_from(field.SelectionStart().ok()?).ok()?;
+        let to = from + usize::try_from(field.SelectionLength().ok()?).ok()?;
+        middle::without(&text, from, to)
+    };
+    let cut = cut().unwrap_or_else(|| text.clone());
+    [text, cut]
+}
+
 /// Whether it is Return, with no other key held.
 pub(super) fn is_enter(args: &KeyRoutedEventArgs) -> bool {
     let plain = [VK_SHIFT, VK_CONTROL, VK_MENU]
@@ -223,15 +236,7 @@ pub(super) fn is_enter(args: &KeyRoutedEventArgs) -> bool {
 impl TextInput {
     /// The text now, and without what is selected.
     fn without_draft(&self) -> [String; 2] {
-        let text = self.known.borrow().clone();
-        let cut = || {
-            let field = self.field.cast::<ITextBox>().ok()?;
-            let from = usize::try_from(field.SelectionStart().ok()?).ok()?;
-            let to = from + usize::try_from(field.SelectionLength().ok()?).ok()?;
-            middle::without(&text, from, to)
-        };
-        let cut = cut().unwrap_or_else(|| text.clone());
-        [text, cut]
+        without_draft(&self.field, self.known.borrow().clone())
     }
 
     /// The text changed, and not by the core: queue the edit.

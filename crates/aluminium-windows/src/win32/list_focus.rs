@@ -11,6 +11,11 @@
 //! its scroll bar stays inside.
 //!
 //! When it shows at all is `cues.rs`'s.
+//!
+//! A row can still be given the native focus from outside: a UI Automation
+//! client does so before it selects or presses one, unless it has set
+//! `AutoSetFocus` off. As a row cannot have the focus it would be lost, so
+//! the row hands it to its list ([`list_of`]), where a native list has it.
 
 use std::rc::Rc;
 
@@ -19,7 +24,7 @@ use aluminium_core::theme::{focused_row, FocusRow};
 
 use super::draw::Ring;
 use super::palette::{resolve, Palette};
-use super::state::{State, WidgetData};
+use super::state::{ContentState, WidgetData};
 use super::util::key;
 use super::Win32Content;
 use crate::logic::{ring_px, to_px};
@@ -96,12 +101,12 @@ pub(super) fn strips((x, y, w, h): Px, width: i32) -> Vec<Px> {
 /// up.
 pub(super) fn set_host_strips(shared: &Win32Content, id: WidgetId, strips: Vec<Px>) {
     let hosts: Vec<(u64, HWND)> = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
         let hosted =
             |w: &WidgetData| matches!(w.parent, NativeParent::TableCell(k) if k.table == id);
-        let hosts = st.content.widgets.iter().filter(|(_, w)| hosted(w));
+        let hosts = st.widgets.iter().filter(|(_, w)| hosted(w));
         hosts.map(|(host, w)| (*host, w.hwnd)).collect()
     };
     leave_strips(shared, hosts, &strips);
@@ -188,15 +193,7 @@ pub(super) fn set(shared: &Rc<Win32Content>, focus: HWND) {
     if was == now {
         return;
     }
-    let window = |id: WidgetId| {
-        shared
-            .state
-            .borrow()
-            .content
-            .widgets
-            .get(&id.0)
-            .map(|w| w.hwnd)
-    };
+    let window = |id: WidgetId| shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
     for ListFocus { list, at } in [was, now].into_iter().flatten() {
         let on = match at {
             At::Row { row, .. } => Some(row),
@@ -219,28 +216,22 @@ pub(super) fn set(shared: &Rc<Win32Content>, focus: HWND) {
 }
 
 /// The list that has the focus and shows it, and its window's DPI.
-fn focused_list(st: &State, focus: HWND) -> Option<(WidgetId, u32)> {
-    let list = *st.content.widget_ids.get(&key(focus))?;
-    let w = st.content.widgets.get(&list.0)?;
+fn focused_list(st: &ContentState, focus: HWND) -> Option<(WidgetId, u32)> {
+    let list = *st.widget_ids.get(&key(focus))?;
+    let w = st.widgets.get(&list.0)?;
     let is_list = w.kind == WidgetKind::Surface
         && w.focusable
         && w.a11y.role == Some(AccessibilityRole::List);
     let shows = is_list && super::window::focus_cues_shown(focus);
-    shows.then(|| {
-        (
-            list,
-            st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi),
-        )
-    })
+    shows.then(|| (list, st.shell.dpi(w.window)))
 }
 
 /// Where the focus visual of `list`, `width` pixels wide, goes.
-fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<ListFocus> {
-    let dpi = st
-        .shell
-        .windows
-        .get(&st.content.widgets.get(&list.0)?.window.0)?
-        .dpi;
+fn list_focus(st: &ContentState, focus: HWND, list: WidgetId, width: i32) -> Option<ListFocus> {
+    let window = st.widgets.get(&list.0)?.window;
+    // None once the window is gone.
+    st.shell.root(window)?;
+    let dpi = st.shell.dpi(window);
     // Only a selected row is looked at closely, and no further than two.
     let rows = rows(st, list).into_iter().map(|(id, w)| {
         let selected = w.a11y.selected;
@@ -256,12 +247,9 @@ fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<Lis
     });
     let on_row = focused_row(rows).map(|(row, clear)| At::Row { row, clear });
     let at = on_row.unwrap_or_else(|| {
-        let inside = st
-            .content
-            .top_order
-            .get(&NativeParent::SurfaceContent(list));
+        let inside = st.top_order.get(&NativeParent::SurfaceContent(list));
         let under = inside.into_iter().flatten().find_map(|id| {
-            let scroll = st.content.widgets.get(&id.0)?;
+            let scroll = st.widgets.get(&id.0)?;
             let shown = scroll.kind == WidgetKind::Scroll && !scroll.hidden;
             shown.then_some((*id, client_in(focus, Some(scroll.hwnd))?))
         });
@@ -273,8 +261,22 @@ fn list_focus(st: &State, focus: HWND, list: WidgetId, width: i32) -> Option<Lis
     Some(ListFocus { list, at })
 }
 
+/// The window of the list that has the focus for `hwnd`, one of its rows.
+pub(super) fn list_of(shared: &Win32Content, hwnd: HWND) -> Option<HWND> {
+    let st = shared.try_state().ok()?;
+    let id = st.widget_ids.get(&key(hwnd))?;
+    let row = st.widgets.get(&id.0)?;
+    if row.focusable || row.a11y.role != Some(AccessibilityRole::ListItem) {
+        return None;
+    }
+    let list = super::a11y::ancestors(&st, row.parent)
+        .filter_map(|id| st.widgets.get(&id.0))
+        .find(|w| w.a11y.role == Some(AccessibilityRole::List))?;
+    list.focusable.then_some(list.hwnd)
+}
+
 /// The rows of `list`, in document order within what holds them.
-fn rows(st: &State, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
+fn rows(st: &ContentState, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
     let mut rows = Vec::new();
     let mut inside = vec![list];
     while let Some(id) = inside.pop() {
@@ -284,10 +286,10 @@ fn rows(st: &State, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
         ];
         for child in children
             .iter()
-            .filter_map(|p| st.content.top_order.get(p))
+            .filter_map(|p| st.top_order.get(p))
             .flatten()
         {
-            let Some(w) = st.content.widgets.get(&child.0) else {
+            let Some(w) = st.widgets.get(&child.0) else {
                 continue;
             };
             match w.a11y.role {
@@ -303,7 +305,7 @@ fn rows(st: &State, list: WidgetId) -> Vec<(WidgetId, &WidgetData)> {
 
 /// `None` if anything `hwnd` is inside cuts part of it off, else how much of
 /// its trailing edge the scroll bars of the views it is in may cover.
-fn clear_of_bars(st: &State, hwnd: HWND, dpi: u32) -> Option<i32> {
+fn clear_of_bars(st: &ContentState, hwnd: HWND, dpi: u32) -> Option<i32> {
     let mut rect = RECT::default();
     // SAFETY: plain queries on live windows of this thread.
     let root = unsafe {
@@ -322,9 +324,9 @@ fn clear_of_bars(st: &State, hwnd: HWND, dpi: u32) -> Option<i32> {
         {
             return None;
         }
-        let widget = st.content.widget_ids.get(&key(inside));
+        let widget = st.widget_ids.get(&key(inside));
         let overflows = widget
-            .and_then(|id| st.content.widgets.get(&id.0))
+            .and_then(|id| st.widgets.get(&id.0))
             .is_some_and(|w| {
                 let content = w.scroll.as_ref().map_or(0.0, |s| s.content.height);
                 !w.classic_bars && to_px(content, dpi) > to_px(w.frame.height, dpi)

@@ -2791,7 +2791,7 @@ function componentEvent(m, seq, kind, subject = m.subject) {
     value = payload.length ? payload[0] : null;
   } else if (event === 'SplitChanged') {
     value = { sizes: payload.sizes, collapsed: payload.collapsed };
-  } else if (event === 'LoadFailed') {
+  } else if (event === 'LoadFailed' || event === 'DownloadsMissed') {
     value = { ...payload, reason: apiName(payload.reason) };
   } else if (event === 'Pointer') {
     value = pointerEvent(payload);

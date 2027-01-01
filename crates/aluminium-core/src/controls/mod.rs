@@ -309,7 +309,9 @@ pub fn resolve_tier_for(
 /// What `Auto` resolves to for `kind` on a backend with `caps`, with the
 /// themed tier allowed by `Auto` or not ([`AUTO_RESOLVES_THEMED`]):
 /// themed when allowed, the kind is themed by `Auto`, the native controls
-/// fall short of the bar and the backend implements the themed primitives.
+/// fall short of the bar and are not preferred all the same
+/// (`native_controls_preferred`), and the backend implements the themed
+/// primitives.
 ///
 /// Accessibility beats appearance: a kind with state assistive technology
 /// reads ([`ControlKind::reports_state`]) stays native where themed
@@ -318,6 +320,7 @@ pub fn resolve_auto(kind: ControlKind, caps: &Capabilities, themed_allowed: bool
     if themed_allowed
         && kind.themed_by_auto()
         && !native_controls_meet_the_bar(caps)
+        && !caps.native_controls_preferred
         && themed_tier_supported(caps)
         && (!kind.reports_state() || caps.surface_accessibility_state)
     {

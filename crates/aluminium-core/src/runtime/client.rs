@@ -364,6 +364,7 @@ impl UiCore {
             | Event::SplitChanged(_)
             | Event::WebDownloadChanged(_)
             | Event::WebDownloadRequested(_)
+            | Event::WebDownloadsMissed { .. }
             | Event::NavigationRequested(_)
             | Event::WebViewNavigated { .. }
             | Event::WebViewTitleChanged { .. }
@@ -374,6 +375,8 @@ impl UiCore {
             | Event::MenuBarShown { .. }
             | Event::Reopen { .. }
             | Event::QuitRequested => false,
+            // A composed list's row: the list handles it.
+            Event::AccessibilityAction { .. } => false,
             // Wave 6's widget events (protocol version 16) are routed by
             // W6-A2; the ops vocabulary carries them as node events.
             Event::RowsVisible { .. }

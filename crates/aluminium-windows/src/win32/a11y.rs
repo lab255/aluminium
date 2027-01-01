@@ -56,7 +56,7 @@ use aluminium_core::protocol::{
 };
 
 use super::annotate::{clear, non_empty, services, set, set_str};
-use super::state::{A11yData, State};
+use super::state::{A11yData, ContentState};
 use super::Win32Content;
 
 use windows::core::GUID;
@@ -110,7 +110,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
 /// and `AccessibilityRequired` on any widget, and on a surface the themed
 /// control state (`Enabled`, `Checked`, `Value`, `Range`,
 /// `AccessibilityRange`, `Items`, `Selected`), which a native widget shows
-/// itself.
+/// itself, and what may be done with it (`AccessibilityActions`).
 pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
     match prop {
         Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
@@ -119,6 +119,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
         | Prop::Value(_)
         | Prop::Range { .. }
         | Prop::AccessibilityRange(_)
+        | Prop::AccessibilityActions(_)
         | Prop::Items(_)
         | Prop::Selected(_)
         | Prop::Text(_) => kind == WidgetKind::Surface,
@@ -130,15 +131,25 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let selection = matches!(prop, Prop::Selected(_));
     let mut was = None;
-    let mut options = false;
+    let (mut options, mut chosen) = (false, false);
     {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let a = &mut w.a11y;
         match prop {
-            Prop::AccessibilitySelected(on) => a.selected = on,
+            Prop::AccessibilitySelected(on) => {
+                chosen = std::mem::replace(&mut a.selected, on) != on
+            }
+            // Read when it is asked for (`uia_actions.rs`), but one that
+            // offers something is not presentational.
+            Prop::AccessibilityActions(actions) => {
+                let was = std::mem::replace(&mut a.actions, actions);
+                if was.is_empty() == actions.is_empty() {
+                    return;
+                }
+            }
             Prop::AccessibilityRequired(on) => a.required = on,
             Prop::Enabled(on) => a.themed.enabled = on,
             Prop::Checked(on) => a.themed.checked = on,
@@ -157,6 +168,9 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         }
     }
     refresh(shared, id);
+    if chosen {
+        super::uia_actions::selected_changed(shared, id);
+    }
     if options {
         super::uia_choice::options_changed(shared, id);
     }
@@ -247,7 +261,7 @@ pub(super) fn apply(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     };
     {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let a = &mut w.a11y;
@@ -271,8 +285,7 @@ pub(super) fn apply(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         // it again): every descendant re-reads its inherited state.
         let descendants: Vec<WidgetId> = {
             let st = shared.state.borrow();
-            st.content
-                .widgets
+            st.widgets
                 .iter()
                 .filter(|(_, w)| ancestors(&st, w.parent).any(|a| a == id))
                 .map(|(k, _)| WidgetId(*k))
@@ -292,12 +305,14 @@ enum PropKind {
 
 /// The container widgets (Surface and Scroll contents) above `parent`,
 /// nearest first.
-fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = WidgetId> + 'a {
+pub(super) fn ancestors<'a>(
+    st: &'a ContentState,
+    parent: NativeParent,
+) -> impl Iterator<Item = WidgetId> + 'a {
     let mut next = parent;
     std::iter::from_fn(move || match next {
         NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => {
             next = st
-                .content
                 .widgets
                 .get(&p.0)
                 .map_or(NativeParent::Window(WindowId(0)), |w| w.parent);
@@ -308,15 +323,14 @@ fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = Wi
 }
 
 /// Whether an enclosing container is hidden from assistive technology.
-fn inherited_hidden(st: &State, parent: NativeParent) -> bool {
-    ancestors(st, parent).any(|a| st.content.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
+fn inherited_hidden(st: &ContentState, parent: NativeParent) -> bool {
+    ancestors(st, parent).any(|a| st.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
 }
 
 /// Whether widget `id` is hidden from accessibility, by its own prop or a
 /// hidden ancestor.
-pub(super) fn effectively_hidden(st: &State, id: WidgetId) -> bool {
-    st.content
-        .widgets
+pub(super) fn effectively_hidden(st: &ContentState, id: WidgetId) -> bool {
+    st.widgets
         .get(&id.0)
         .is_some_and(|w| w.a11y.hidden || inherited_hidden(st, w.parent))
 }
@@ -358,15 +372,16 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
         && !w.clickable
         && !w.focusable
         && w.pointer_mask.is_empty()
+        && w.a11y.actions.is_empty()
 }
 
 /// Re-annotate widget `id` from its stored props (also after `Clickable`,
-/// `Focusable` or `PointerEvents` changes, which decide a surface's
+/// `Focusable`, `PointerEvents` or `AccessibilityActions` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         (
@@ -516,7 +531,6 @@ fn set_internal_children_hidden(shared: &Rc<Win32Content>, hwnd: HWND, hidden: b
         let is_widget = shared
             .state
             .borrow()
-            .content
             .widget_ids
             .contains_key(&super::util::key(child));
         if !is_widget {

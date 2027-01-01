@@ -18,8 +18,8 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 
 use super::a11y::effectively_hidden;
-use super::state::State;
-use super::ui_thread::{on_ui, session_ref, SessionRef};
+use super::asked::{refused, Bound, What};
+use super::state::ContentState;
 use super::util::{key, text_variant as text};
 use super::Win32Content;
 
@@ -48,14 +48,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, PostMessageW};
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
-/// The group `hwnd` of a session: plain data, so any thread may hold it;
-/// each call reads the widget on the UI thread ([`on_ui`]).
+/// The group: each call reads the widget on the UI thread.
 #[derive(Clone, Copy)]
 struct Group {
-    hwnd: isize,
-    session: SessionRef<Win32Content>,
+    of: Bound,
 }
 
 /// What the group reports, read from its widget on the UI thread.
@@ -72,8 +70,9 @@ struct Choice {
     focusable: bool,
     /// The group has the keyboard focus.
     focused: bool,
-    /// The windows the options are drawn in, if there is one for each.
-    parts: Vec<isize>,
+    /// The surfaces the options are drawn in and their windows, if there is
+    /// one for each.
+    parts: Vec<(WidgetId, isize)>,
 }
 
 impl Choice {
@@ -94,8 +93,8 @@ fn generation(items: &[String]) -> u32 {
 }
 
 /// Widget `id` as a themed choice, if it is one.
-fn is_choice(st: &State, id: WidgetId) -> bool {
-    st.content.widgets.get(&id.0).is_some_and(|w| {
+fn is_choice(st: &ContentState, id: WidgetId) -> bool {
+    st.widgets.get(&id.0).is_some_and(|w| {
         w.kind == WidgetKind::Surface
             && w.a11y.role == Some(AccessibilityRole::RadioGroup)
             && !w.a11y.themed.items.is_empty()
@@ -107,20 +106,48 @@ fn gone() -> windows::core::Error {
     windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into()
 }
 
+/// An option that a client chose, on its way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Chosen {
+    group: WidgetId,
+    index: usize,
+    /// Of the options as they were ([`Choice::generation`]).
+    generation: u32,
+}
+
+impl Chosen {
+    /// Whether the group is a choice still, enabled, and has the option, drawn
+    /// in surface `part`.
+    pub(super) fn is_still(
+        &self,
+        shared: &Win32Content,
+        st: &ContentState,
+        part: WidgetId,
+    ) -> bool {
+        let group = st.widgets.get(&self.group.0);
+        let choice = group.and_then(|group| read_choice(shared, group.hwnd));
+        choice.is_some_and(|c| {
+            c.enabled
+                && c.generation() == self.generation
+                && c.parts.get(self.index).is_some_and(|(id, _)| *id == part)
+        })
+    }
+}
+
 /// Read choice `hwnd` of `shared` (on the UI thread).
 fn read_choice(shared: &Win32Content, hwnd: HWND) -> Option<Choice> {
-    let st = shared.state.try_borrow().ok()?;
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    let st = shared.try_state().ok()?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
     if !is_choice(&st, id) {
         return None;
     }
-    let w = st.content.widgets.get(&id.0)?;
+    let w = st.widgets.get(&id.0)?;
     let a = &w.a11y;
-    let parts: Vec<isize> = super::order::document_children(&st, NativeParent::SurfaceContent(id))
+    let parts: Vec<_> = super::order::document_children(&st, NativeParent::SurfaceContent(id))
         .into_iter()
-        .filter_map(|c| st.content.widgets.get(&c.0))
-        .filter(|c| c.kind == WidgetKind::Surface && !c.backdrop && !c.hidden)
-        .map(|c| c.hwnd.0 as isize)
+        .filter_map(|c| Some((c, st.widgets.get(&c.0)?)))
+        .filter(|(_, c)| c.kind == WidgetKind::Surface && !c.backdrop && !c.hidden)
+        .map(|(id, c)| (id, c.hwnd.0 as isize))
         .collect();
     Some(Choice {
         selected: a.themed.selected,
@@ -143,22 +170,15 @@ fn read_choice(shared: &Win32Content, hwnd: HWND) -> Option<Choice> {
 }
 
 impl Group {
-    fn hwnd(&self) -> HWND {
-        HWND(self.hwnd as *mut _)
-    }
-
     /// Run `work` on the choice as it is now, on the UI thread.
     fn with<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Rc<Win32Content>, HWND, Choice) -> T + Send + 'static,
     ) -> Result<T> {
-        let hwnd = self.hwnd;
-        on_ui(self.session, self.hwnd(), move |shared| {
-            let hwnd = HWND(hwnd as *mut _);
-            read_choice(shared, hwnd).map(|c| work(shared, hwnd, c))
+        self.of.with(move |shared, hwnd, _| {
+            let choice = read_choice(shared, hwnd).ok_or_else(gone)?;
+            Ok(work(shared, hwnd, choice))
         })
-        .flatten()
-        .ok_or_else(gone)
     }
 
     fn read(&self) -> Result<Choice> {
@@ -242,7 +262,7 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
         // SAFETY: the window is live while UIA queries its provider.
-        unsafe { UiaHostProviderFromHwnd(self.group.hwnd()) }
+        unsafe { UiaHostProviderFromHwnd(self.group.of.hwnd()) }
     }
 }
 
@@ -287,7 +307,7 @@ impl IRawElementProviderFragment_Impl for Root_Impl {
 impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
         let c = self.group.read()?;
-        let at = c.parts.iter().position(|part| {
+        let at = c.parts.iter().position(|(_, part)| {
             let r = screen_rect(HWND(*part as *mut _));
             x >= r.left as f64 && x < r.right as f64 && y >= r.top as f64 && y < r.bottom as f64
         });
@@ -436,7 +456,7 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
         let c = self.read()?;
         Ok(c.parts
             .get(self.index)
-            .map(|part| {
+            .map(|(_, part)| {
                 let r = screen_rect(HWND(*part as *mut _));
                 UiaRect {
                     left: r.left as f64,
@@ -466,27 +486,28 @@ impl ISelectionItemProvider_Impl for Item_Impl {
     fn Select(&self) -> Result<()> {
         let (index, generation) = (self.index, self.generation);
         // Checked and posted on the UI thread, against the options as they
-        // are when the click is posted.
-        self.group.with(move |shared, hwnd, c| {
+        // are now, and again as the message comes.
+        self.group.of.with(move |shared, hwnd, group| {
+            let c = read_choice(shared, hwnd).ok_or_else(gone)?;
             if c.generation() != generation || index >= c.items.len() {
                 return Err(gone());
             }
-            if !c.enabled || !super::set_aside::may_change(shared, hwnd) {
-                return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
+            if !c.enabled {
+                return Err(refused(UIA_E_ELEMENTNOTENABLED));
             }
-            let part = *c.parts.get(index).ok_or_else(gone)?;
+            let (id, part) = *c.parts.get(index).ok_or_else(gone)?;
+            let option = Chosen {
+                group,
+                index,
+                generation,
+            };
             // As invoking a clickable surface does: one click, from the
             // part's own message handling.
-            // SAFETY: posting to a live window.
-            unsafe {
-                PostMessageW(
-                    Some(HWND(part as *mut _)),
-                    super::window::invoke_message(),
-                    WPARAM(0),
-                    LPARAM(0),
-                )
-            }
-        })?
+            super::asked::ask(shared, HWND(part as *mut _), id, |w| match w.clickable {
+                true => Ok(Some(What::Choose(option))),
+                false => Err(refused(UIA_E_INVALIDOPERATION)),
+            })
+        })
     }
 
     fn AddToSelection(&self) -> Result<()> {
@@ -520,11 +541,22 @@ fn screen_rect(hwnd: HWND) -> RECT {
 
 fn group(shared: &Rc<Win32Content>, hwnd: HWND) -> Option<Group> {
     let st = shared.state.borrow();
-    let id = *st.content.widget_ids.get(&key(hwnd))?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
     is_choice(&st, id).then(|| Group {
-        hwnd: hwnd.0 as isize,
-        session: session_ref(shared),
+        of: Bound::new(shared, hwnd, id),
     })
+}
+
+/// Option `index` of choice `hwnd`, as a client has it.
+#[cfg(test)]
+pub(super) fn option(
+    shared: &Rc<Win32Content>,
+    hwnd: HWND,
+    index: usize,
+) -> ISelectionItemProvider {
+    let group = group(shared, hwnd).expect("a choice");
+    let choice = read_choice(shared, hwnd).expect("a choice");
+    group.option(&choice, index).into()
 }
 
 /// Answer `WM_GETOBJECT` for a themed choice's window: its provider for
@@ -550,13 +582,7 @@ pub(super) fn selection_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let hwnd = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.hwnd);
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
     let Some((group, c)) =
         hwnd.and_then(|hwnd| Some((group(shared, hwnd)?, read_choice(shared, hwnd)?)))
     else {
@@ -576,13 +602,7 @@ pub(super) fn options_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let hwnd = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.hwnd);
+    let hwnd = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd);
     let Some(group) = hwnd.and_then(|hwnd| group(shared, hwnd)) else {
         return;
     };

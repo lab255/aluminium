@@ -587,6 +587,7 @@ pub fn scenarios() -> Vec<Scenario> {
         line_limit(),
         truncation(),
         list_rows(),
+        assistive_rows(),
         selectable(),
         ime_commit(),
         ime_tab(),
@@ -617,6 +618,7 @@ pub fn scenarios() -> Vec<Scenario> {
         split_view(),
         web_view(),
         web_download(),
+        web_download_limit(),
         web_view_failure(),
         web_view_new_url(),
         log_view(),
@@ -1880,6 +1882,50 @@ fn list_rows() -> Scenario {
     .expect_shown("pressed all")
 }
 
+/// What assistive technology does with the rows of composed lists
+/// (`AccessibilityActions`): where one may be selected it selects one, and
+/// presses one, which activates it; where several may it adds and removes.
+fn assistive_rows() -> Scenario {
+    use aluminium_core::components::content::{BuildRows, List, ListRow};
+    use aluminium_core::AccessibilityAction as Action;
+    let row = |name: &str| Locator::test_id(format!("row-{name}"));
+    let list = |names: &'static [&'static str]| {
+        let row = |name: &&'static str| ListRow::new(*name).test_id(format!("row-{name}"));
+        List::new(|| names.to_vec(), |name| *name, row).build_rows(BuildRows::All)
+    };
+    Scenario::new("assistive-rows", move || {
+        window("Assistive rows", move || {
+            let (one, many) = (signal(None::<&str>), signal(Vec::<&str>::new()));
+            let opened = signal("nothing".to_string());
+            let single = list(&["a", "b"])
+                .selection(one)
+                .on_activate(move |names| opened.set(names.join(" ")));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("one {:?}", one.get())))
+                .child(Text::dynamic(move || format!("many {:?}", many.get())))
+                .child(Text::dynamic(move || format!("opened {}", opened.get())))
+                .child(single)
+                .child(list(&["c", "d"]).multi_selection(many))
+                .into()
+        })
+    })
+    .expect_shown("one None")
+    .perform_accessibility(row("b"), Action::Select)
+    .expect_shown("one Some(\"b\")")
+    .expect_shown("opened nothing")
+    .perform_accessibility(row("a"), Action::Press)
+    .expect_shown("one Some(\"a\")")
+    .expect_shown("opened a")
+    .perform_accessibility(row("d"), Action::AddToSelection)
+    .expect_shown("many [\"d\"]")
+    .perform_accessibility(row("c"), Action::AddToSelection)
+    .expect_shown("many [\"c\", \"d\"]")
+    .perform_accessibility(row("d"), Action::RemoveFromSelection)
+    .expect_shown("many [\"c\"]")
+}
+
 /// `Selectable` labels, read back, including after the text changes.
 fn selectable() -> Scenario {
     Scenario::new("selectable", || {
@@ -2927,6 +2973,34 @@ fn web_download() -> Scenario {
     .expect_shown("cancelled")
     .web_post_from_page(Locator::nth(WidgetKind::WebView, 0), "ping")
     .expect_shown("page still here")
+}
+
+/// A download above the app's limit never starts, and the app hears of it.
+fn web_download_limit() -> Scenario {
+    Scenario::new("web-download-limit", || {
+        window("Files", || {
+            let result = signal(String::from("waiting"));
+            Column::new()
+                .child(Text::dynamic(move || result.get()).test_id("result"))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigation(|_| NavigationAnswer::Download)
+                        .download_limits(DownloadLimits {
+                            live: 0,
+                            ..Default::default()
+                        })
+                        .on_download(move |_| result.set("asked".into()))
+                        .on_downloads_missed(move |missed| {
+                            result.set(format!("{:?} {}", missed.reason, missed.count))
+                        })
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(Locator::nth(WidgetKind::WebView, 0), "about:blank?report")
+    .expect_text(Locator::test_id("result"), "Limit 1")
+    .expect_shown("Limit 1")
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
@@ -4654,15 +4728,16 @@ mod tests {
 
     #[test]
     fn unsupported_navigation_downloads_fail_on_the_result_label() {
-        let scenario = web_download();
-        let mut caps = aluminium_core::headless::headless_capabilities();
-        caps.web_downloads = false;
-        caps.web_navigation_downloads = false;
-        let mut target = crate::HeadlessTarget::with_capabilities(scenario.app(), caps);
-        let failure = crate::scenario::run(&scenario, &mut target).unwrap_err();
-        assert_eq!(failure.step, 1);
-        assert_eq!(failure.kind, FailureKind::Expectation);
-        assert!(failure.message.contains("waiting"), "{failure}");
+        for scenario in [web_download(), web_download_limit()] {
+            let mut caps = aluminium_core::headless::headless_capabilities();
+            caps.web_downloads = false;
+            caps.web_navigation_downloads = false;
+            let mut target = crate::HeadlessTarget::with_capabilities(scenario.app(), caps);
+            let failure = crate::scenario::run(&scenario, &mut target).unwrap_err();
+            assert_eq!(failure.step, 1);
+            assert_eq!(failure.kind, FailureKind::Expectation);
+            assert!(failure.message.contains("waiting"), "{failure}");
+        }
     }
 
     #[test]
