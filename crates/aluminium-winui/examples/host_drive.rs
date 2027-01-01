@@ -166,9 +166,9 @@ mod drive {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        // Nobody ended WinUI: this has to see it, or it sees nothing.
+        // The control: a run whose end our listener did not see to.
         let right = match case {
-            "left-up" => status != 0,
+            "no-listener" => status != 0,
             _ => status == code,
         };
         match right {

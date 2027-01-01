@@ -304,8 +304,8 @@ enum AluStatus alu_winui_check(const char *folder);
 // takes [`ALU_BACKEND_WINUI`] on this thread, for one app after the other.
 // The second time, with the same folder, it does nothing.
 //
-// The host calls [`alu_winui_end`] before the process ends, or WinUI ends it
-// with an exit code of its own.
+// The host calls [`alu_winui_end`] before the process ends: only then is the
+// exit code the host's.
 //
 // # Safety
 // `folder` is a NUL-terminated string.

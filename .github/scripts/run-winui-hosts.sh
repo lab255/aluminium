@@ -17,7 +17,8 @@
 #   dialog       the same while a dialog is open
 #   main-exit    the program calls process.exit() after the app
 #   main-throws  the program throws after the app
-#   left-up      WinUI is not ended, and the driver has to see that
+#   no-listener  the program removes our `exit` listener, and the driver has to
+#                tell that run from the others
 set -euo pipefail
 
 app=${1:?usage: run-winui-hosts.sh <folder> [times]} times=${2:-1}
@@ -38,6 +39,6 @@ for host in node bun; do
   program=$(cygpath -w "$(node -p 'process.argv[1] === "node" ? process.execPath : require("node:child_process").execFileSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).trim()' "$host")")
   echo "== $program $("$program" --version)"
   target/debug/examples/host_drive.exe "$app" "$program" "$times" \
-    plain two cli broken fails leaves dialog main-exit main-throws left-up || red=1
+    plain two cli broken fails leaves dialog main-exit main-throws no-listener || red=1
 done
 exit $red

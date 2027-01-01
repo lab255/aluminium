@@ -23,7 +23,9 @@ export interface WindowsOptions {
    * app (docs/WINUI.md): with `true`, `winui/win32-x64` or `winui/win32-arm64`
    * beside the app's `package.json`, or first beside the program, for an app
    * packed into one; with `runtime`, the folder that you name, by its path or
-   * its `file:` URL. It is not an address to download from: nothing is.
+   * its `file:` URL. A relative path is taken from the process's current
+   * directory, not from the app's file. It is not an address to download from:
+   * nothing is.
    *
    * Without the whole runtime the app does not start, and says what is
    * missing. Bun has to be 1.4 or later.
