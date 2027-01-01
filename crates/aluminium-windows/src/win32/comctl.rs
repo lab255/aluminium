@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use windows::core::{s, w, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::ApplicationInstallationAndServicing::{
-    ActivateActCtx, CreateActCtxW, DeactivateActCtx, ReleaseActCtx, ACTCTXW,
+    ActivateActCtx, CreateActCtxW, DeactivateActCtx, GetCurrentActCtx, ReleaseActCtx, ACTCTXW,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -207,7 +207,8 @@ struct ThreadStyles {
 }
 
 /// A use of this thread's comctl32 6.0 activation context. The context is
-/// created and activated once per thread, by the first guard, and
+/// created, or taken over from the caller if it has one
+/// ([`callers_context`]), and activated once per thread, by the first guard, and
 /// deactivated when the last guard drops — so sessions on one thread may
 /// overlap and end in any order without ever deactivating a cookie that is
 /// not on top of the activation stack (`STATUS_SXS_EARLY_DEACTIVATION`).
@@ -226,7 +227,9 @@ impl VisualStyles {
         THREAD_STYLES.with(|t| {
             let mut t = t.borrow_mut();
             if t.users == 0 {
-                t.context = create_context().and_then(activate_context);
+                t.context = callers_context()
+                    .or_else(create_context)
+                    .and_then(activate_context);
             }
             t.users += 1;
         });
@@ -306,6 +309,55 @@ impl Drop for VisualStyles {
             }
         }
     }
+}
+
+/// The context that the caller activated on this thread, if it has comctl32
+/// 6.0. Windows looks into the topmost context alone (and the program's), so
+/// one of ours over it would hide what else it has, as WinUI's classes.
+fn callers_context() -> Option<HANDLE> {
+    let mut handle = HANDLE::default();
+    // SAFETY: handle is valid for writes. The reference this adds is the one
+    // that the last guard gives back.
+    unsafe { GetCurrentActCtx(&mut handle) }.ok()?;
+    if handle.is_invalid() || handle.0.is_null() {
+        return None;
+    }
+    if finds_comctl32() {
+        return Some(handle);
+    }
+    // SAFETY: the reference of above.
+    unsafe { ReleaseActCtx(handle) };
+    None
+}
+
+/// Whether the contexts in force send `comctl32.dll` to a side-by-side one.
+fn finds_comctl32() -> bool {
+    /// `ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION` (WinNT.h).
+    const DLLS: u32 = 2;
+    context_finds(DLLS, w!("comctl32.dll"))
+}
+
+/// Whether the topmost activation context of this thread, or the program's,
+/// has `name` in a section (`ACTIVATION_CONTEXT_SECTION_*`, WinNT.h).
+pub(super) fn context_finds(section: u32, name: PCWSTR) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindActCtxSectionStringW(
+            flags: u32,
+            extension: *const c_void,
+            section: u32,
+            string: PCWSTR,
+            found: *mut usize,
+        ) -> i32;
+    }
+    // `ACTCTX_SECTION_KEYED_DATA` of 64-bit Windows, 112 bytes: its size
+    // first.
+    let mut found = [0usize; 14];
+    found[0] = std::mem::size_of_val(&found);
+    // SAFETY: `name` ends in a zero; `found` says its own size and is as
+    // aligned as the structure. No flag: no handle comes back that would have
+    // to be released.
+    unsafe { FindActCtxSectionStringW(0, std::ptr::null(), section, name, found.as_mut_ptr()) != 0 }
 }
 
 /// Create the comctl32 6.0 activation context: from `shell32.dll`'s
