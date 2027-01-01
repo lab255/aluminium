@@ -32,6 +32,14 @@ fn view() -> View {
             let shown = aluminium::view::ModalOverlay::new(place, inside).show();
             open.borrow_mut().replace(shown);
         }
+        Some(panel @ ("panel" | "panel with a field")) => {
+            let field = panel != "panel";
+            let inside = move || match field {
+                true => TextInput::new().bind(signal("a name".into())).into(),
+                false => Text::new("Notice").into(),
+            };
+            open.borrow_mut().replace(Popover::new(inside).show());
+        }
         Some("alert") => {
             let button = AlertButton::new("Ok").role(ButtonRole::Default);
             show_alert(AlertOptions::new("Sure?").button(button), |_| ());
@@ -79,7 +87,7 @@ pub fn after_dialog() {
     for (kind, style) in ALL {
         let nth = usize::from(style != ControlStyle::Native);
         let field = of(&d, kind)[nth];
-        for what in ["dialog", "alert"] {
+        for what in ["dialog", "alert", "panel", "panel with a field"] {
             let name = format!("{kind:?} {style:?} after a {what}");
             let _ = d.try_perform(field, A::SetText("abcdef".into()));
             let _ = d.try_perform(field, A::Focus);

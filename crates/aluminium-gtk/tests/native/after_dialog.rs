@@ -1,4 +1,4 @@
-//! After a dialog, a field has the focus again as it had it: what was
+//! After a dialog or a popover, a field has the focus again as it had it: what was
 //! selected, and the caret, so that the next letter does not replace all.
 
 use crate::harness::Case;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const MAIN: WindowId = WindowId(1);
 const SETTLE: Duration = Duration::from_millis(40);
 /// What opens, each with a key and a button, and the ways it closes.
-const OPENS: [(&str, &[&str]); 7] = [
+const OPENS: [(&str, &[&str]); 9] = [
     ("Form", &["Escape", "Return", "button", "outside", "app"]),
     (
         "Question",
@@ -25,12 +25,14 @@ const OPENS: [(&str, &[&str]); 7] = [
     ("Rename", &["Escape", "button"]),
     ("Form twice", &["Escape", "Return"]),
     ("Alert", &["Escape", "Return", "button"]),
+    ("Panel", &["Escape", "outside", "app"]),
+    ("Filled panel", &["Escape", "outside", "app"]),
     ("File", &["cancel"]),
     ("File scripted", &["itself"]),
 ];
 
 thread_local! {
-    static OPEN: RefCell<Vec<DialogHandle>> = const { RefCell::new(Vec::new()) };
+    static OPEN: RefCell<Vec<Box<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub const CASES: &[Case] = &[
@@ -65,9 +67,20 @@ fn actions(dialog: Dialog) -> Dialog {
 
 fn open(what: &str) {
     let form = || actions(Dialog::new("Form", TextInput::new));
-    let keep = |handle| OPEN.with(|open| open.borrow_mut().push(handle));
+    let keep = |dialog: DialogHandle| {
+        OPEN.with(|open| open.borrow_mut().push(Box::new(move || dialog.close())))
+    };
+    let panel = |content: fn() -> View| {
+        let shown = Popover::new(content).show();
+        OPEN.with(|open| open.borrow_mut().push(Box::new(move || shown.close())))
+    };
     match what {
         "Form" => keep(form().show()),
+        "Panel" => panel(|| Text::new("Really").into()),
+        "Filled panel" => panel(|| {
+            let name = signal("a name".to_string());
+            TextInput::new().bind(name).into()
+        }),
         "Rename" => {
             let name = signal("a name".to_string());
             keep(actions(Dialog::new("Rename", move || TextInput::new().bind(name))).show())
@@ -118,8 +131,8 @@ fn form(kind: WidgetKind) -> Form {
         .menu_bar(|| {
             let key = |n: usize| Shortcut::new(Key::F(n as u8 + 2), Modifiers::NONE);
             let close = MenuItem::new("Close", || {
-                for dialog in OPEN.take() {
-                    dialog.close();
+                for close in OPEN.take() {
+                    close();
                 }
             });
             let menu = Menu::new("Test").item(close.shortcut(key(OPENS.len())));
@@ -325,13 +338,13 @@ fn a_number() {
 /// What the app asks for meanwhile has the focus after, as if it had asked
 /// without a dialog; and the first field, asked for later, is nothing special.
 fn the_app_moves_it() {
-    for what in ["Form", "Question", "Alert"] {
+    for what in ["Form", "Question", "Alert", "Panel"] {
         let mut on = form(WidgetKind::TextInput);
         on.start(2, 6);
         on.open(what, "key");
         on.other.focus();
         on.driver.pump(SETTLE);
-        on.close(what, "Escape");
+        on.close(what, if what == "Panel" { "app" } else { "Escape" });
         let other = of(&on.driver, WidgetKind::TextInput)[1];
         let first = std::mem::replace(&mut on.field, other);
         assert!(
@@ -344,6 +357,16 @@ fn the_app_moves_it() {
         on.driver.pump(SETTLE);
         assert_eq!(on.selection(), (0, 11, 11), "{what}: the first, later");
     }
+    // Nothing over it: from field to field.
+    let mut on = form(WidgetKind::TextInput);
+    on.start(2, 6);
+    on.other.focus();
+    on.driver.flush();
+    on.driver.pump(SETTLE);
+    assert!(on.focused() != Some(on.view()));
+    on.driver.perform(on.field, NativeAction::Focus);
+    on.driver.pump(SETTLE);
+    assert_eq!(on.selection(), (0, 11, 11), "from another");
 }
 
 /// Asked for meanwhile, it still has what it had selected; not where its text
@@ -373,27 +396,46 @@ fn the_app_writes() {
     assert_eq!(start, end, "another text");
 }
 
-/// A surface with nothing that takes the focus, and then a field.
+/// A surface with nothing that takes the focus, and then a field; and a popover
+/// whose field gives way to another.
 fn a_late_field() {
+    for popover in [false, true] {
+        late_field_in(popover);
+    }
+}
+
+fn late_field_in(popover: bool) {
     thread_local!(static SHOWN: RefCell<Option<OverlayHandle>> = const { RefCell::new(None) });
     let value = signal("a kept text".to_string());
     let ready = signal(false);
+    // The popover's first, which gets the focus at once.
+    let first = FocusHandle::new();
     let show = move || {
+        let bound = first.clone();
         let inside = move || {
+            let bound = bound.clone();
             let content = Dyn::new(move || -> View {
                 match ready.get() {
                     true => TextInput::new().into(),
+                    false if popover => TextInput::new().focus_handle(&bound).into(),
                     false => Text::new("Loading").into(),
                 }
             });
             content.into()
         };
-        let shown = ModalOverlay::new(OverlayPlacement::Center, inside).show();
+        let shown = match popover {
+            true => {
+                let shown = Popover::new(inside).show();
+                first.focus();
+                shown
+            }
+            false => ModalOverlay::new(OverlayPlacement::Center, inside).show(),
+        };
         SHOWN.set(Some(shown));
     };
     let window = move || {
         let field = TextInput::new().bind(value);
-        let open = Button::new("Open").on_click(show);
+        let open = Button::new("Open").on_click(show.clone());
         Column::new().child(field).child(open).into()
     };
     let app = App::new().window(Window::new("Late", window).size(500.0, 480.0));
@@ -423,5 +465,5 @@ fn a_late_field() {
     SHOWN.take().expect("shown").close();
     on.driver.flush();
     let back = on.until(|on| on.focused() == Some(on.view()) && on.selection() == (2, 6, 6));
-    assert!(back, "{:?}", on.selection());
+    assert!(back, "popover {popover}: {:?}", on.selection());
 }
