@@ -290,10 +290,6 @@ fn cursor_edge(shared: &Win32Content, id: WidgetId, hwnd: HWND) -> Option<usize>
 fn header_move(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
     let (x, y) = (signed_x(lparam), signed_y(lparam));
     let dpi = super::dpi_of(shared, hwnd);
-    // A dialog that came ends it: the pointer is still captured.
-    if !enabled(shared, id) {
-        let _ = with(shared, id, |t| t.header.resizing = None);
-    }
     let resized = with(shared, id, |t| {
         if let Some(r) = &t.header.resizing {
             let width = r.of.by(to_pt(x - r.start_x, dpi));
