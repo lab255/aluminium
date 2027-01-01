@@ -45,7 +45,7 @@ pub(super) struct Inner {
     pub root: Root,
     /// The entry module, relative to the root.
     entry: String,
-    link: Option<Arc<AppLink>>,
+    pub link: Option<Arc<AppLink>>,
     headless: bool,
     /// Oldest first; the last one runs.
     applied: Vec<Applied>,

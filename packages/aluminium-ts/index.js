@@ -4115,11 +4115,11 @@ const ABOUT_REQUESTS = new Set(['ShowAlert', 'ShowFileDialog', 'ShowDialog', 'Cl
 /** What `make` gives belongs to no version of the app's code. */
 const nobodys = (make) => (dev === null ? make() : dev.kept(make));
 
-/** @internal */
 /** A prop or a child that an element of React's is refused for: `<Button>` there, `ui.Button()` here. */
 class Refusal extends TypeError {}
 const asRefusal = (e) => (e instanceof ViewError ? new Refusal(e.message.replace(/^ui\.(\w+)(\(\))?/, '<$1>')) : e);
 
+/** @internal */
 export const __renderer = Object.freeze({
   Refusal,
   /**

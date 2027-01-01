@@ -202,6 +202,20 @@ test('a version that throws as it renders is refused with its place, and nothing
     assert.deepEqual(app.log.filter((l) => l.includes('effect')), []);
   }));
 
+test('a file is imported by its whole name in dev mode too: what it takes, `run` takes', () =>
+  inDevMode({ 'app.tsx': COUNTER, 'Row.tsx': 'export const row = 1;\n' }, async (app) => {
+    const written = (name) => COUNTER.replace('\n\n', `\nimport { row } from '${name}';\n\n`).replace('Count:', 'Row {row}:');
+    // Bun finds it by itself.
+    if (HOST === 'bun') await app.save({ 'app.tsx': written('./Row.js') });
+    else {
+      const { errors } = await app.save({ 'app.tsx': written('./Row.js') }, { outcome: 'failed' });
+      assert.deepEqual([errors[0].kind, errors[0].message, errors[0].at.line], ['resolve', "cannot find './Row.js', but './Row.tsx' is there: import it by that name", 3]);
+      assert.ok(app.texts().includes('Count: 5'), app.texts().join());
+      await app.save({ 'app.tsx': written('./Row.tsx') });
+    }
+    assert.ok(app.texts().includes('Row 1: 5'), app.texts().join());
+  }));
+
 test('what throws only with the state there is: the error is told, and the next good save shows the window again', () =>
   inDevMode({ 'app.tsx': COUNTER }, async (app) => {
     await app.do(click('More'));
