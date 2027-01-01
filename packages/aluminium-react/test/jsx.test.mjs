@@ -6,12 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPILER } from '../../aluminium-ts/host/jsx.js';
-import { assert, HOST, test } from './kit.mjs';
+import { ALU, assert, devMode, HOST, openFile as open, test } from './kit.mjs';
 
-const { devMode } = await import(`../../aluminium-${HOST}/dev.js`);
-const { open } = await import(`../../aluminium-${HOST}/index.js`);
 const packageDir = fileURLToPath(new URL('../', import.meta.url));
-const cli = fileURLToPath(new URL(`../../aluminium-${HOST}/bin/alu-${HOST}.js`, import.meta.url));
+const [program, ...first] = ALU;
 const onNode = HOST === 'node';
 
 /** Run `use` in a project (spaces and a sign in its name) with these files, which has our packages. */
@@ -30,7 +28,7 @@ async function inProject(files, use, { compiler = true } = {}) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-const run = (file) => spawnSync(process.execPath, [cli, 'run', '--headless', file], { encoding: 'utf8', timeout: 30_000 });
+const run = (file) => spawnSync(program, [...first, 'run', '--headless', file], { encoding: 'utf8', timeout: 30_000 });
 const texts = (session) => session.command({ cmd: 'dump' }).widgets.map((w) => w.text).filter(Boolean);
 
 const APP = `import { useState } from 'react';
@@ -105,7 +103,7 @@ test('without the compiler Node says what to install, and an app without JSX run
     } else assert.deepEqual([jsx.status, jsx.stderr], [0, '']);
     const plain = run(join(dir, 'plain.ts'));
     assert.deepEqual([plain.status, plain.stderr], [0, '']);
-  }, { compiler: false }));
+  }, { compiler: false }), { except: { quickjs: '`alu` has the compiler' } });
 
 // A React app is refused there (dev.test.mjs), but not JSX.
 const DEV = `import { run, ui } from '@able.online/aluminium';
@@ -155,7 +153,7 @@ test('dev mode replaces .tsx files with JSX, and its errors have their places', 
       assert.deepEqual([message, at.path, at.line, at.column], ['far', 'app.tsx', 19, onNode ? 15 : 19]);
       const broken = await apply(DEV.replace('title={title}', "/* 😀é */ title={title} title=;"));
       assert.deepEqual([broken.outcome, broken.reason], ['failed', 'load']);
-      assert.deepEqual([broken.errors[0].kind, broken.errors[0].at.path, broken.errors[0].at.line, broken.errors[0].at.column], ['syntax', 'app.tsx', 8, 35]);
+      assert.deepEqual([broken.errors[0].kind, broken.errors[0].at.path, broken.errors[0].at.line, broken.errors[0].at.column], ['syntax', 'app.tsx', 8, HOST === 'quickjs' ? 34 : 35], '`alu` counts 😀 as one');
       const twice = await apply(DEV.replace('run({', 'const shown = 1;\nrun({'));
       assert.deepEqual([twice.errors[0].kind, twice.errors[0].at.line], ['syntax', 12]);
       const missing = await apply(DEV.replace('{ run, ui }', '{ run, nothing, ui }').replace("text: ", 'text: nothing ?? '));
@@ -169,7 +167,7 @@ test('dev mode replaces .tsx files with JSX, and its errors have their places', 
 
 test('what an app prints in dev mode has the places in the .tsx file', () =>
   inProject({ 'app.tsx': DEV.replace('run({', "console.error(new Error('printed'));\nrun({") }, async (dir) => {
-    const child = spawn(process.execPath, [cli, 'dev', '--headless', join(dir, 'app.tsx')], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(program, [...first, 'dev', '--headless', join(dir, 'app.tsx')], { stdio: ['ignore', 'ignore', 'pipe'] });
     const ended = new Promise((done) => child.on('exit', done));
     try {
       let said = '';

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Args)]
 pub struct DevArgs {
-    /// The app's entry file (.ts or .js).
+    /// The app's entry file (.ts, .js, .tsx or .jsx).
     file: PathBuf,
     /// The directory of the files that are reloaded [default: the entry
     /// file's]. A change outside of it is not seen.

@@ -67,6 +67,9 @@ done
 
 cargo clippy "${PACKAGES[@]}" --no-default-features --all-targets --locked -- -D warnings
 cargo test "${PACKAGES[@]}" --no-default-features --locked
+# React without dev mode: what a shipped `alu` may be.
+cargo clippy -p alu -p aluminium-js --no-default-features --features alu/react --all-targets --locked -- -D warnings
+cargo test -p aluminium-js --no-default-features --features react --lib --locked
 cargo build "${PACKAGES[@]}" --no-default-features --locked
 look_all no
 cargo build "${PACKAGES[@]}" --locked

@@ -19,6 +19,8 @@ const dev = install({
   failure: () => JSON.parse(failure()),
   reply,
   now,
+  // Where React is (react.rs).
+  engines: ['/alu:react/'],
   timers: [
     ['setTimeout', 'clearTimeout'],
     ['setInterval', 'clearInterval'],

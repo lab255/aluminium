@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assert, click, HOST, labelled, test, texts, type, widgets } from './kit.mjs';
+import { assert, bundled, click, devMode, HOST, labelled, openFile as open, test, texts, type, widgets } from './kit.mjs';
 
 // As `alu-bun dev` runs an app: Bun has to be told before it starts.
 if (HOST === 'bun' && process.env.BUN_JSC_useTailCalls === undefined) {
@@ -12,30 +12,48 @@ if (HOST === 'bun' && process.env.BUN_JSC_useTailCalls === undefined) {
   process.exit(spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit', env }).status ?? 1);
 }
 
-const { devMode } = await import(`../../aluminium-${HOST}/dev.js`);
-const { open } = await import(`../../aluminium-${HOST}/index.js`);
 const packageDir = fileURLToPath(new URL('../', import.meta.url));
+
+const onQuickJs = HOST === 'quickjs';
+/**
+ * `alu` finds no packages. There an app has them in files of its own, one for each, and
+ * `--pin` loads those once, as the others load a package.
+ */
+const PINNED = 'packages';
+const forHost = (text) => (onQuickJs ? text?.replace(/\b(import|from) '(said|zustand|level|due|boundary)'/g, `$1 './${PINNED}/$2.js'`) : text);
+const placeForHost = (path) => (onQuickJs ? path.replace(/^node_modules\/(\w+)\/index\.js$/, `${PINNED}/$1.js`) : path);
 
 /** An app with these `files` in dev mode; `app.tsx` is its entry. */
 async function inDevMode(files, use, { without = [], entry = 'app.tsx', options = {} } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'react refresh ')));
   const now = { ...files };
   const write = (name, text) => {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
+    const path = join(dir, placeForHost(name));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, forHost(text));
   };
   for (const [name, text] of Object.entries(files)) write(name, text);
   // What the app says in its worker, and what is said to it.
   const said = `refresh ${dir}`;
-  write('node_modules/said/index.js', `for (const name of ['log', 'warn', 'error']) {
+  const saying = (say) => `const print = console.log;
+for (const name of ['log', 'warn', 'error']) {
   console[name] = (...what) => {
-    const channel = new BroadcastChannel(${JSON.stringify(said)});
-    channel.postMessage(what.map((x) => x?.message ?? String(x)).join(' '));
-    channel.close();
+    const text = what.map((x) => x?.message ?? String(x)).join(' ');
+    ${say}
   };
 }
-`);
+`;
+  const SAID = '\x01';
+  write('node_modules/said/index.js', saying(onQuickJs
+    ? `print(${JSON.stringify(SAID)} + JSON.stringify(text));`
+    : `const channel = new BroadcastChannel(${JSON.stringify(said)});
+    channel.postMessage(text);
+    channel.close();`));
   write('node_modules/said/package.json', '{ "type": "module", "main": "index.js" }');
+  if (onQuickJs) {
+    options = { pinned: [`${PINNED}/**`], ...options };
+    write('node_modules/zustand/index.js', await bundled('zustand'));
+  }
   write(entry, `import 'said';${now[entry]}`);
   const channel = new BroadcastChannel(said);
   channel.onmessage = ({ data }) => log.push(data);
@@ -51,6 +69,7 @@ async function inDevMode(files, use, { without = [], entry = 'app.tsx', options 
   let saves = 0;
   try {
     session = await open(join(dir, entry), { dev });
+    session.onLine?.((line) => line.startsWith(SAID) && log.push(JSON.parse(line.slice(SAID.length))));
     assert.deepEqual((await client.status()).errors, []);
     await use({
       session,
@@ -60,6 +79,7 @@ async function inDevMode(files, use, { without = [], entry = 'app.tsx', options 
         Object.assign(now, files);
         const { digest } = await client.status();
         if (files[entry]) files = { ...files, [entry]: `import 'said';${files[entry]}` };
+        if (onQuickJs) files = Object.fromEntries(Object.entries(files).map(([path, text]) => [path, forHost(text)]));
         const result = await client.apply({ id: `save ${++saves}`, base: digest, files, strict });
         assert.equal(result.outcome, outcome, JSON.stringify([result.errors, result.runtimeErrors]));
         await session.settle();
@@ -169,7 +189,7 @@ test('a version that throws as it renders is refused with its place, and nothing
     const before = [app.ids(), app.texts()];
     const bad = COUNTER.replace("  return (\n    <VStack>", "  useEffect(() => console.log('an effect ran'));\n  if (count === 5) throw new Error('nothing to show');\n  return (\n    <VStack>").replace('{ useState }', '{ useEffect, useState }');
     const result = await app.save({ 'app.tsx': bad }, { outcome: 'failed' });
-    assert.deepEqual(result.errors.map((e) => [e.kind, e.message, e.at.path, e.at.line, e.at.column]), [['root', 'nothing to show', 'app.tsx', 7, HOST === 'bun' ? 30 : 26]]);
+    assert.deepEqual(result.errors.map((e) => [e.kind, e.message, e.at.path, e.at.line, e.at.column]), [['root', 'nothing to show', 'app.tsx', 7, HOST === 'node' ? 26 : 30]]);
     assert.deepEqual([app.ids(), app.texts()], before);
     // What the binding does not take is found as well.
     const props = await app.save({ 'app.tsx': COUNTER.replace('label="More"', 'lable="More"') }, { outcome: 'failed' });
@@ -514,7 +534,7 @@ test('what is in `keep` and waits for `node:timers/promises` is settled, whateve
     await app.save({ 'app.tsx': two });
     await app.until('two is there');
   });
-});
+}, { except: { quickjs: '`alu` has none of the modules of Node' } });
 
 const ROWS = `import { useState } from 'react';
 import { Button, List, run, Table, Text, VStack } from '@able.online/aluminium-react';
@@ -688,7 +708,7 @@ console.log(\`tried with \${due.ran}\`);
       assert.match(title(), new RegExp(`^n ${n} `));
       assert.ok(app.texts().includes(`shows ${n}`), app.texts().join());
     }
-  }));
+  }), { except: { quickjs: 'a file that waits at its top level for a timer does not load in `alu`' } });
 
 const ENDS = `import { useEffect } from 'react';
 import { computed, createScope, effect, keep, showDialog, Text as Label } from '@able.online/aluminium';
@@ -733,6 +753,47 @@ test('a clean-up of old code reads what its module computes, and what it begins 
     assert.ok(app.log.includes('kept of new code'), app.log.join('\n'));
   }));
 
+test('a hook in a file that names no React, and is loaded before it, is known', () => {
+  const HOOK = 'export const box: any = {};\nexport const useIt = () => {\n  const [a] = box.useState(1);\n  return `it ${a}`;\n};\n';
+  const APP = `import { box, useIt } from './it.ts';
+import { useState } from 'react';
+import { Button, run } from '@able.online/aluminium-react';
+
+box.useState = useState;
+function App() {
+  const it = useIt();
+  const [n, setN] = useState(0);
+  return <Button label={\`\${it}, \${n}\`} onInvoke={() => setN(n + 1)} />;
+}
+run({ title: 'Hook' }, <App />);
+`;
+  return inDevMode({ 'app.tsx': APP, 'it.ts': HOOK }, async (app) => {
+    await app.do(click('it 1, 0'));
+    const kept = await app.edit('it.ts', '`it $', '`IT $');
+    assert.deepEqual([kept.runtimeErrors, kept.lost.remounted, app.texts()], [[], [], ['IT 1, 1']]);
+    // One hook more: App cannot go on with the state it has.
+    const anew = await app.edit('it.ts', '  return', '  box.useState(2);\n  return');
+    assert.deepEqual([anew.runtimeErrors, anew.lost.remounted, app.texts()], [[], ['<App>'], ['IT 1, 0']]);
+  });
+});
+
+test('in `alu`, what files told before React was loaded is that of the last version', async () => {
+  const late = await import('../../../crates/aluminium-js/src/react/late.js');
+  const Shown = () => {};
+  for (const mark of [0, 1, 2]) {
+    late.register(Shown, `it.ts of ${mark}`, mark);
+    assert.equal(late.sign(mark)(Shown, 'one hook'), Shown);
+  }
+  const told = [];
+  late.begin({
+    register: (type, id, mark) => told.push([id, mark]),
+    sign: () => (type, how) => (told.push(how), type),
+  });
+  assert.deepEqual(told, [['it.ts of 2', 2], 'one hook']);
+  late.register(Shown, 'another', 3);
+  assert.deepEqual(told.at(-1), ['another', 3], 'and what comes later is told at once');
+});
+
 test('what is thrown is no error: it is said', () =>
   inDevMode({ 'app.tsx': COUNTER }, async (app) => {
     for (const text of [COUNTER.replace('  return (', '  if (count) throw null;\n  return ('), `${COUNTER}throw null;\n`]) {
@@ -760,7 +821,7 @@ test('without the compiler dev mode says what is missing, and an app of signals 
     await app.edit('app.js', "'plain'", "'plainer'");
     assert.deepEqual(app.texts(), ['plainer']);
   }, { entry: 'app.js', without: ['oxc-transform'] });
-});
+}, { except: { quickjs: '`alu` has the compiler' } });
 
 const BOUNDARY = `import { Component, StrictMode, useState, useTransition } from 'react';
 import { Button, run, Text, VStack } from '@able.online/aluminium-react';
@@ -805,11 +866,11 @@ test('what a boundary catches is its to show, and it recovers with the next save
     await app.until('count 2');
   }));
 
-const BUSY = `import { readFile } from 'node:fs/promises';
+const BUSY = `${onQuickJs ? '' : "import { readFile } from 'node:fs/promises';"}
 import { useEffect, useState, useTransition } from 'react';
 import { Button, flushSync, run } from '@able.online/aluminium-react';
 // It is replaced as something is read, which is between a timer and what React does next.
-for (let i = 0; i < 5; i++) await readFile(${JSON.stringify(fileURLToPath(import.meta.url))});
+${onQuickJs ? '' : `for (let i = 0; i < 5; i++) await readFile(${JSON.stringify(fileURLToPath(import.meta.url))});`}
 
 function App() {
   const [n, setN] = useState(0);
