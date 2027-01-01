@@ -1308,7 +1308,7 @@ WS-8 Phase A merges.
 
 ### Optimised tests
 
-The `test` job builds `aluminium-core`, `aluminium-testkit` and `taffy` with
+The `test` job builds `aluminium-core`, `aluminium-testkit` and `aluminium-taffy` with
 `opt-level = 1` (`.github/optimised-tests.toml`, given to cargo with
 `--config`). The tests then take about a quarter of the CPU time. Debug
 assertions and overflow checks stay on, because the file sets nothing but
