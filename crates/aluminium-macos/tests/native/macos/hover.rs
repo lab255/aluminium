@@ -47,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
         shared::behind_a_modal_surface_elsewhere::<MacosTestDriver>,
     ),
     (
+        "hover::a_dialog_while_hovered",
+        shared::a_dialog_while_hovered::<MacosTestDriver>,
+    ),
+    (
         "hover::hidden_or_not_hoverable",
         shared::hidden_or_not_hoverable::<MacosTestDriver>,
     ),

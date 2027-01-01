@@ -3,6 +3,7 @@
 //! radii) and the environment, through the headless reference backend.
 
 mod common;
+use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::AnimatedValue;
 use aluminium_core::{
     AnimationCurve, ColorValue, CornerRadii, CursorKind, Environment, FileDialogKind,
@@ -1677,4 +1678,101 @@ fn an_explicit_size_overrides_the_shapes_view_box() {
     });
     let w = ui.widget(ui.find_by_test_id("s").unwrap());
     assert_eq!((w.frame.width, w.frame.height), (40.0, 20.0));
+}
+
+/// Two cards, one in the other, and a surface beside them that covers neither:
+/// what the app is told of their hovers.
+fn hovered_cards() -> (
+    HeadlessUi,
+    [WidgetId; 3],
+    Rc<RefCell<Vec<(&'static str, bool)>>>,
+) {
+    let told: Rc<RefCell<Vec<_>>> = Rc::default();
+    let app = {
+        let told = told.clone();
+        App::new().window(Window::new("Hover", move || {
+            let card = |name: &'static str| {
+                let told = told.clone();
+                let hover = move |on| told.borrow_mut().push((name, on));
+                Surface::new().padding(24.0).on_hover(hover).test_id(name)
+            };
+            let inner = card("inner").child(Text::new("Inside"));
+            let other = Surface::new().width(60.0).height(30.0);
+            Column::new()
+                .child(card("outer").child(inner))
+                .child(other.test_id("elsewhere"))
+                .into()
+        }))
+    };
+    let ui = HeadlessUi::new(app);
+    let ids = ["outer", "inner", "elsewhere"].map(|id| ui.find_by_test_id(id).unwrap());
+    (ui, ids, told)
+}
+
+/// The shared native case `behind_a_modal_surface_elsewhere`
+/// (`tests/native/hover.rs`).
+#[test]
+fn nothing_behind_a_modal_surface_is_hovered() {
+    let (mut ui, [outer, inner, elsewhere], told) = hovered_cards();
+    let both = [("outer", true), ("inner", true)];
+    let neither = [("inner", false), ("outer", false)];
+    let modal = |ui: &mut HeadlessUi, on| {
+        let prop = Prop::Modal(on);
+        ui.apply_mutations(vec![Mutation::SetProp {
+            id: elsewhere,
+            prop,
+        }]);
+        told.take()
+    };
+    let point = |ui: &mut HeadlessUi, on| {
+        let order = if on { [outer, inner] } else { [inner, outer] };
+        order.into_iter().for_each(|id| ui.hover(id, on));
+        told.take()
+    };
+    assert_eq!(point(&mut ui, true), both);
+    for _ in 0..2 {
+        assert_eq!(modal(&mut ui, true), neither, "it comes");
+        assert_eq!(modal(&mut ui, false), both, "it goes");
+    }
+    assert_eq!(point(&mut ui, false), neither);
+    assert_eq!(modal(&mut ui, true), []);
+    assert_eq!(point(&mut ui, true), [], "onto them behind it");
+    assert_eq!(modal(&mut ui, false), both, "it goes");
+    assert_eq!(modal(&mut ui, true), neither, "again");
+    assert_eq!(point(&mut ui, false), [], "away behind it");
+    assert_eq!(modal(&mut ui, false), [], "the pointer is elsewhere");
+    // What is in the modal surface, or after it, is in reach.
+    modal(&mut ui, true);
+    ui.hover(elsewhere, true);
+    assert_eq!(modal(&mut ui, false), []);
+}
+
+/// A dialog that a hover shows, and that the end of the hover closes: the
+/// reference tells each once, and does not go round for ever.
+#[test]
+fn a_dialog_while_hovered_is_told_once() {
+    let told: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let app = {
+        let told = told.clone();
+        App::new().window(Window::new("Hover", move || {
+            let told = told.clone();
+            let shown: Rc<RefCell<Option<_>>> = Rc::default();
+            let hover = move |on| {
+                told.borrow_mut().push(on);
+                let before = shown.take();
+                if on {
+                    let dialog = Dialog::new("Sure", || Text::new("Really?"));
+                    *shown.borrow_mut() = Some(dialog.action(AlertAction::cancel()).show());
+                } else if let Some(shown) = before {
+                    shown.close();
+                }
+            };
+            Surface::new().on_hover(hover).test_id("card").into()
+        }))
+    };
+    let mut ui = HeadlessUi::new(app);
+    let card = ui.find_by_test_id("card").unwrap();
+    ui.hover(card, true);
+    assert_eq!(told.take(), [true, false]);
+    assert_eq!(ui.topmost_modal(WindowId(1)), None, "it is closed");
 }

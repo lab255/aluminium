@@ -288,6 +288,62 @@ fn a_covered_surface_does_not_start_its_hover_through_a_control() {
     });
 }
 
+/// Two cards, and a surface below them that covers neither.
+fn cards_and_another() -> View {
+    let other = Surface::new().width(60.0).height(30.0);
+    Column::new().child(cards(2)).child(other).into()
+}
+
+/// The shared case `behind_a_modal_surface_elsewhere` (`tests/native/hover.rs`)
+/// with the real pointer.
+#[test]
+fn behind_a_modal_surface_elsewhere_nothing_is_hovered() {
+    steadily(cards_and_another, |on| {
+        let (outer, inner) = (on.surface(0), on.surface(1));
+        let (modal, button) = (on.surface(2), on.button(0));
+        let both = vec![(outer, true), (inner, true)];
+        let neither = vec![(inner, false), (outer, false)];
+        let (up, gone) = (Prop::Modal(true), Prop::Modal(false));
+        same(on.onto(button), both.clone(), "onto the control")?;
+        for _ in 0..2 {
+            same(on.set(modal, up.clone()), neither.clone(), "it comes")?;
+            same(on.onto(button), vec![], "a move")?;
+            same(on.set(modal, gone.clone()), both.clone(), "it goes")?;
+            same(on.onto(button), vec![], "a move after it")?;
+        }
+        on.away();
+        same(on.set(modal, up.clone()), vec![], "nothing is hovered")?;
+        same(on.onto(button), vec![], "onto the control behind it")?;
+        same(on.set(modal, gone.clone()), both, "it goes")?;
+        same(on.set(modal, up.clone()), neither, "again")?;
+        same(on.away(), vec![], "away behind it")?;
+        same(on.set(modal, gone), vec![], "it goes, and nothing is there")
+    });
+}
+
+/// An app that shows a dialog as a hover starts and closes it as that ends
+/// flickers, and goes on.
+#[test]
+fn a_dialog_while_hovered_does_not_stop_the_loop() {
+    let content = || {
+        let turn = |on: bool| match on {
+            true => super::tests_midway::notice(),
+            false => super::tests_midway::close_notice(),
+        };
+        let card = Surface::new().width(200.0).height(100.0).on_hover(turn);
+        card.child(Text::new("Card")).into()
+    };
+    steadily(content, |on| {
+        let card = on.surface(0);
+        let mut told = on.edge(0);
+        told.extend(on.away());
+        let turns = told.iter().enumerate();
+        let in_turn = turns.into_iter().all(|(n, t)| *t == (card, n % 2 == 0));
+        same(in_turn && told.len() >= 2, true, &format!("{told:?}"))?;
+        same(told.len() % 2, 0, "it ended")
+    });
+}
+
 /// A modal surface that covers nothing: the pointer is on the control, but it
 /// takes no input.
 #[test]

@@ -1287,12 +1287,24 @@ inside it that is part of its window, however the pointer got there: straight
 onto a control inside, enabled or not, counts as much as over the edge. Report
 `HoverChanged` only when that changes, so moving between the surface and what is
 inside it reports nothing. Of hoverable surfaces inside one another each is
-hovered by itself. A hover does not start for a surface that is hidden, is not
-`Hoverable` at the moment, or lies behind a modal surface, also when the pointer
-gets to a control inside it. On Win32 the moves over a web page go to the
-browser's process: a pointer straight onto a page inside a surface starts no
-hover before it touches the surface or another control in it. `HeadlessUi` has
-no pointer to follow: it reports the hover that a test says.
+hovered by itself. A hover does not start for a surface that is hidden or is not
+`Hoverable` at the moment, also when the pointer gets to a control inside it.
+
+While a modal surface is up, nothing behind the topmost one is hovered, wherever
+the pointer is and whether or not the modal surface covers that place. What was
+hovered as it came ends with one `false`. As it goes, the hover is there again
+with no move of the pointer, if that is still over the surface. Behind is what
+comes before it in document order, as for the keyboard; the modal surface, what
+is in it and what comes after it are hovered as ever. Never tell the return
+inside the app's answer to a hover: it may show a modal surface as a hover
+starts and end it with the hover, and the two would be told inside one another
+without end. A short pause before the return also leaves the time to draw.
+
+On Win32 the moves over a web page go to the browser's process: a pointer
+straight onto a page inside a surface starts no hover before it touches the
+surface or another control in it. `HeadlessUi` has no pointer to follow: it
+reports the hover that a test says, and remembers it while a modal surface is
+up.
 
 `CreateWindow`'s appended fields control transparent/full-size titlebars,
 background, background dragging, and initial appearance. Applications use the
