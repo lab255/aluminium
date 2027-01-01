@@ -624,7 +624,7 @@ pub fn late() {
 
 impl Driver {
     /// Press `button` in the dialog called `title`.
-    fn answer_in(&self, title: &str, button: &str) {
+    pub(super) fn answer_in(&self, title: &str, button: &str) {
         use windows::Win32::System::Variant::VARIANT;
         use windows::Win32::UI::Accessibility::{TreeScope_Descendants, UIA_NamePropertyId};
         let Some(dialog) = window(title) else {

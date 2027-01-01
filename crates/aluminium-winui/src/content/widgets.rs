@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
-    NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
+    NativeParent, Prop, Rect, Rgba, Shortcut, TableLook, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
@@ -566,6 +566,13 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
                 Prop::FieldChrome(on) => widget.chrome.set(on),
+                Prop::TableLook(ref look) => widget.fill.set(match look.as_deref() {
+                    Some(TableLook {
+                        background: ColorValue::Rgba(color),
+                        ..
+                    }) => *color,
+                    _ => Rgba::new(0, 0, 0, 0),
+                }),
                 _ => {}
             }
             let other = widget.control.set(prop)?;

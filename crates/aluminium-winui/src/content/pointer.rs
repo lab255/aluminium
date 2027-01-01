@@ -27,7 +27,11 @@ pub(super) fn target(
     if is_held(content, window) {
         return None;
     }
-    let at = content.window(window)?.at(args).ok()?;
+    at(content, window, content.window(window)?.at(args).ok()?)
+}
+
+/// The widget that a press at `at` in `window` is for.
+pub(super) fn at(content: &WinUiContent, window: WindowId, at: (f32, f32)) -> Option<Rc<Widget>> {
     let takes = |widget: &Widget| match widget.control.pointer() {
         Some(pointer) => pointer.takes_press(),
         None => !lets_through(widget.kind),

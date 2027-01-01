@@ -1,0 +1,467 @@
+//! `content_probe table-press`, `table-keys`, `table-menu` and `table-touch`: what the
+//! user does with the rows of a native table, and what the app hears of it. The first
+//! three are there with `-plain` too, the same with the controls of Windows, whose
+//! answers count. `table-rings` takes pictures of where the focus is.
+
+use aluminium_core::components::content::Activation;
+use aluminium_core::theme::Theme;
+use aluminium_windows::WindowsBackend;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_A, VK_APPS, VK_DOWN, VK_END, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_UP,
+};
+use windows::Win32::UI::Input::Pointer::*;
+
+use super::menu_cases::{finger, is_open, menu_at};
+use super::press_cases::fingers;
+use super::table_cases::{around, table, State};
+use super::*;
+
+/// Longer than two clicks may be apart to be one double click.
+const APART: Duration = Duration::from_millis(700);
+
+/// The app says what is chosen, what was activated, and whose menu was asked for.
+fn view() -> View {
+    let state = State::new(1000);
+    let chosen = state.chosen;
+    effect(move || {
+        let now = chosen.get();
+        if !now.is_empty() {
+            say(format!("chosen {}", short(&now)));
+        }
+    });
+    let table = table(&state, false)
+        .activation(Activation::DoubleClick)
+        .on_activate(|rows| say(format!("activated {rows:?}")))
+        .context_menu(|rows| {
+            let does = MenuItem::new("Do it", move || say(format!("did {rows:?}")));
+            Menu::new("Rows").item(does)
+        });
+    Column::new()
+        .child(around(table))
+        .child(plain("OK").role(ButtonRole::Default))
+        .into()
+}
+
+/// The first ones, and how many.
+fn short(rows: &[u32]) -> String {
+    match rows.len() {
+        0..=4 => format!("{rows:?}"),
+        many => format!("{many}"),
+    }
+}
+
+fn app() -> App {
+    App::new().window(Window::new("Content", view).size(420.0, 480.0))
+}
+
+fn with_winui(drive: fn(&Driver)) {
+    let done = run(app(), WinUiBackend::new().with_tables(), drive);
+    check("the app ends well", done.is_ok(), done);
+}
+
+fn with_windows(drive: fn(&Driver)) {
+    let done = run_by(app(), WindowsBackend::new(), drive);
+    check("the app ends well", done.is_ok(), done);
+}
+
+impl Driver {
+    /// Where row `n` is, or its first cell. One backend draws it, with its texts in the
+    /// raw view, and the other tells another program of its rows.
+    fn row_rect(&self, n: u32) -> Option<RECT> {
+        let name = format!("Row {n}");
+        let is_it = |element: &IUIAutomationElement| {
+            // SAFETY: a plain read.
+            let said = unsafe { element.CurrentName() }.unwrap_or_default();
+            let said = said.to_string();
+            (said.strip_prefix(&name)).is_some_and(|rest| !rest.starts_with(char::is_numeric))
+        };
+        fn walk(
+            d: &Driver,
+            from: &IUIAutomationElement,
+            is_it: &dyn Fn(&IUIAutomationElement) -> bool,
+            deep: u32,
+        ) -> Option<IUIAutomationElement> {
+            let inside = d.inside(from);
+            if let Some(found) = inside.iter().find(|element| is_it(element)) {
+                return Some(found.clone());
+            }
+            let mut inside = inside.iter().filter(|_| deep > 0);
+            inside.find_map(|element| walk(d, element, is_it, deep - 1))
+        }
+        let found = walk(self, &self.root, &is_it, 8)?;
+        // SAFETY: a plain read.
+        let at = unsafe { found.CurrentBoundingRectangle() }.ok()?;
+        (at.bottom > at.top).then_some(at)
+    }
+
+    /// A place on row `n`.
+    fn on_row(&self, n: u32) -> POINT {
+        let found = wait(|| self.row_rect(n).is_some());
+        assert!(found, "no row {n}");
+        let r = self.row_rect(n).unwrap();
+        POINT {
+            x: r.left + 8,
+            y: (r.top + r.bottom) / 2,
+        }
+    }
+
+    fn click_with(&self, n: u32, key: VIRTUAL_KEY) {
+        let at = self.on_row(n);
+        desk::key_half(key, false);
+        desk::click(at);
+        desk::key_half(key, true);
+    }
+
+    /// What the app says of the rows after `at`, and no more than that.
+    fn rows_told(&self, what: &str, at: usize, lines: &[&str]) {
+        let rows = || {
+            let mut said = self.since(at);
+            said.retain(|line| !line.starts_with("focus"));
+            said
+        };
+        wait(|| rows().len() >= lines.len());
+        self.settle();
+        check(what, rows() == lines, rows());
+    }
+}
+
+fn presses(d: &Driver) {
+    let said = |what: &str, act: &dyn Fn(), lines: &[&str]| {
+        std::thread::sleep(APART);
+        let at = d.mark();
+        act();
+        d.rows_told(what, at, lines);
+    };
+    said("a click", &|| desk::click(d.on_row(2)), &["chosen [2]"]);
+    said("one that is chosen", &|| desk::click(d.on_row(2)), &[]);
+    let from = d.on_row(3);
+    said("nothing at the press", &|| desk::press(from), &[]);
+    said(
+        "nor let go over another",
+        &|| {
+            desk::move_to(d.on_row(5));
+            desk::release();
+        },
+        &[],
+    );
+    let back = || {
+        desk::press(from);
+        desk::move_to(d.on_row(5));
+        desk::move_to(from);
+        desk::release();
+    };
+    said("back on the same", &back, &["chosen [3]"]);
+    let more = || d.click_with(5, VK_SHIFT);
+    said("with Shift up to it", &more, &["chosen [3, 4, 5]"]);
+    let less = || d.click_with(4, VK_CONTROL);
+    said("with Ctrl without it", &less, &["chosen [3, 5]"]);
+    said("with Ctrl with it", &less, &["chosen [3, 4, 5]"]);
+    let twice = |n| {
+        let at = d.on_row(n);
+        desk::click(at);
+        desk::click(at);
+    };
+    said("two clicks", &|| twice(6), &["chosen [6]", "activated [6]"]);
+    let other = || {
+        desk::click(d.on_row(1));
+        desk::click(d.on_row(2));
+    };
+    said("of two rows", &other, &["chosen [1]", "chosen [2]"]);
+
+    // The app is faster.
+    let first = d.on_row(0);
+    said("nothing yet", &|| desk::press(first), &[]);
+    let gone = || {
+        d.table_app("remove 1");
+        desk::release();
+    };
+    said("a row that went under the press", &gone, &["did remove 1"]);
+    let from = d.on_row(4);
+    said("nothing once more", &|| desk::press(from), &[]);
+    let at = d.mark();
+    d.table_app("ask");
+    d.until("it asks", || window("Sure?").is_some());
+    desk::release();
+    d.settle();
+    d.answer_in("Sure?", "No");
+    d.rows_told("a dialog ends a press", at, &["did ask", "answered"]);
+    said(
+        "and after it",
+        &|| desk::click(d.on_row(4)),
+        &["chosen [4]"],
+    );
+}
+
+pub fn press() {
+    with_winui(presses);
+}
+
+pub fn press_plain() {
+    with_windows(presses);
+}
+
+fn by_keys(d: &Driver) {
+    d.focus("top");
+    let keys = |what: &str, act: &dyn Fn(), lines: &[&str]| {
+        let at = d.mark();
+        act();
+        d.rows_told(what, at, lines);
+    };
+    let key = |key| move || desk::key_with(key, None);
+    let with = |key, held| move || desk::key_with(key, Some(held));
+    keys("Tab only brings the focus", &key(VK_TAB), &[]);
+    keys(
+        "Return is the default button's",
+        &key(VK_RETURN),
+        &["clicked OK"],
+    );
+    keys("down", &key(VK_DOWN), &["chosen [0]"]);
+    keys("down again", &key(VK_DOWN), &["chosen [1]"]);
+    keys("more", &with(VK_DOWN, VK_SHIFT), &["chosen [1, 2]"]);
+    keys("and up", &key(VK_UP), &["chosen [1]"]);
+    keys("Return", &key(VK_RETURN), &["activated [1]"]);
+    keys("to the end", &key(VK_END), &["chosen [999]"]);
+    d.until("which shows", || d.row_rect(999).is_some());
+    let at = d.mark();
+    d.key(VK_PRIOR);
+    d.settle();
+    let said = d.since(at);
+    let good = said.len() == 1 && said[0] != "chosen [998]" && said[0].starts_with("chosen [99");
+    check("a page up", good, said);
+    keys("and back", &key(VK_NEXT), &["chosen [999]"]);
+    keys("to the start", &key(VK_HOME), &["chosen [0]"]);
+    d.until("which shows too", || d.row_rect(0).is_some());
+    keys("the lead off", &with(VK_SPACE, VK_CONTROL), &[]);
+    keys("and on", &with(VK_SPACE, VK_CONTROL), &["chosen [0]"]);
+    keys("no room at the side", &key(VK_LEFT), &[]);
+    keys("all", &with(VK_A, VK_CONTROL), &["chosen 1000"]);
+    let typed = || {
+        for key in "ROW 42".bytes() {
+            desk::key_with(VIRTUAL_KEY(key.into()), None);
+        }
+    };
+    let at = d.mark();
+    typed();
+    d.ends("typed", at, &["chosen [42]"]);
+    d.until("the row shows", || d.row_rect(42).is_some());
+    // The wheel does not take it out again.
+    let over = d.on_row(42);
+    desk::wheel(over, 60);
+    std::thread::sleep(Duration::from_millis(60));
+    let at = d.mark();
+    desk::key_with(VK_DOWN, None);
+    d.ends("a key while the wheel turns", at, &["chosen [43]"]);
+    std::thread::sleep(Duration::from_secs(1));
+    check("it stays in view", d.row_rect(43).is_some(), ());
+    let at = d.mark();
+    d.key(VK_TAB);
+    d.until("Tab goes on", || d.focused() == "last");
+    d.key_with(VK_TAB, VK_SHIFT);
+    d.settle();
+    d.key(VK_DOWN);
+    d.rows_told("and back", at, &["chosen [44]"]);
+
+    // Behind a dialog it has none.
+    d.table_app("ask");
+    d.until("it asks", || window("Sure?").is_some());
+    let at = d.mark();
+    d.key(VK_DOWN);
+    d.key(VK_RETURN);
+    d.rows_told("the keys are the dialog's", at, &["answered"]);
+    let at = d.mark();
+    d.key(VK_DOWN);
+    d.rows_told("and the table's again", at, &["chosen [45]"]);
+}
+
+pub fn keys() {
+    with_winui(by_keys);
+}
+
+pub fn keys_plain() {
+    with_windows(by_keys);
+}
+
+fn menus(d: &Driver) {
+    let right = |at: POINT| {
+        desk::move_to(at);
+        std::thread::sleep(Duration::from_millis(50));
+        desk::right_click(at);
+    };
+    let opened = |what: &str, act: &dyn Fn(), from: Option<POINT>, lines: &[&str]| {
+        std::thread::sleep(APART);
+        let at = d.mark();
+        act();
+        check(&format!("{what}: a menu"), wait(is_open), ());
+        d.settle();
+        let (x, y) = menu_at();
+        if let Some(from) = from {
+            let near = (x - from.x).abs() < 40 && (y - from.y).abs() < 40;
+            check(&format!("{what}: where"), near, (x - from.x, y - from.y));
+        }
+        // The first item, or the one that the keyboard already has.
+        d.key(VK_HOME);
+        d.key(VK_RETURN);
+        check(&format!("{what}: it goes"), wait(|| !is_open()), ());
+        d.rows_told(what, at, lines);
+    };
+    let on = d.on_row(3);
+    let click = || right(on);
+    opened(
+        "a right click",
+        &click,
+        Some(on),
+        &["chosen [3]", "did [3]"],
+    );
+    d.click_with(5, VK_SHIFT);
+    d.settle();
+    let on = d.on_row(4);
+    let click = || right(on);
+    opened("on what is chosen", &click, Some(on), &["did [3, 4, 5]"]);
+    let lead = d.on_row(5);
+    let keys = || desk::key_with(VK_F10, Some(VK_SHIFT));
+    opened("Shift+F10", &keys, Some(lead), &["did [3, 4, 5]"]);
+    let key = || desk::key_with(VK_APPS, None);
+    opened("the menu key", &key, Some(lead), &["did [3, 4, 5]"]);
+}
+
+pub fn menu() {
+    with_winui(menus);
+}
+
+pub fn menu_plain() {
+    with_windows(menus);
+}
+
+pub fn touch() {
+    with_winui(|d| {
+        // SAFETY: input on a test machine.
+        let ready = unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) };
+        check("a finger", ready.is_ok(), ready);
+        let said = |what: &str, act: &dyn Fn(), lines: &[&str]| {
+            std::thread::sleep(APART);
+            let at = d.mark();
+            act();
+            d.rows_told(what, at, lines);
+        };
+        said("a tap", &|| finger(d.on_row(2)), &["chosen [2]"]);
+        let at = d.on_row(4);
+        let twice = || {
+            finger(at);
+            finger(at);
+        };
+        said("two taps", &twice, &["chosen [4]", "activated [4]"]);
+        let before = d.row_rect(1);
+        let pulls = || {
+            let down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+            let stay = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+            let from = d.on_row(5);
+            let place = |step: i32| POINT {
+                x: from.x,
+                y: from.y - step * 20,
+            };
+            let _ = fingers(&[(0, place(0), down)]);
+            for step in 1..=5 {
+                let _ = fingers(&[(0, place(step), stay)]);
+            }
+            let _ = fingers(&[(0, place(5), POINTER_FLAG_UP)]);
+        };
+        said("one that scrolls", &pulls, &[]);
+        check("it did", d.row_rect(1) != before, ());
+        // It asks for a menu, which is for what it holds.
+        let at = d.mark();
+        let on = d.on_row(8);
+        let flags = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        let _ = fingers(&[(0, on, POINTER_FLAG_DOWN | flags)]);
+        for _ in 0..60 {
+            let _ = fingers(&[(0, on, POINTER_FLAG_UPDATE | flags)]);
+        }
+        let _ = fingers(&[(0, on, POINTER_FLAG_UP)]);
+        check("a long press: a menu", wait(is_open), ());
+        d.key(VK_ESCAPE);
+        check("it goes", wait(|| !is_open()), ());
+        d.rows_told("of its row", at, &["chosen [8]"]);
+    });
+}
+
+/// The focus on a row, on the table, and on neither, in the system's look and in
+/// another.
+pub fn rings() {
+    for (name, theme) in [("own", Theme::fluent()), ("themed", Theme::macos())] {
+        static NAME: Mutex<&str> = Mutex::new("");
+        *NAME.lock().unwrap() = name;
+        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let done = run(app().theme(theme), backend, |d| {
+            let name = *NAME.lock().unwrap();
+            let shot = |what: &str| {
+                d.settle();
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = desk::capture_screen(&format!("rings-{name}-{what}.bmp"));
+            };
+            d.focus("top");
+            d.key(VK_TAB);
+            shot("table");
+            d.key(VK_DOWN);
+            d.key(VK_DOWN);
+            shot("row");
+            desk::click(d.on_row(4));
+            shot("pressed");
+            d.key_with(VK_DOWN, VK_SHIFT);
+            shot("two");
+            desk::wheel(d.on_row(4), 3);
+            std::thread::sleep(Duration::from_millis(400));
+            shot("scrolled");
+        });
+        check("the app ends well", done.is_ok(), done);
+    }
+    let ended = Runtime::end();
+    check("WinUI ends", ended.is_ok(), ended);
+}
+
+/// Over the table: a label, which lets a press through, and a surface that takes it.
+fn covered() -> View {
+    let over = |up: f32| Edges {
+        top: up,
+        ..Edges::default()
+    };
+    let state = State::new(20);
+    let chosen = state.chosen;
+    effect(move || say(format!("chosen {:?}", chosen.get())));
+    Column::new()
+        .child(Column::new().height(260.0).child(table(&state, false)))
+        .child(Text::new("A label").margin(over(-200.0)).test_id("label"))
+        .child(
+            Surface::new()
+                .width(80.0)
+                .height(30.0)
+                .margin(over(40.0))
+                .background(super::surface_cases::RED)
+                .on_click(|| say("clicked lid"))
+                .test_id("lid"),
+        )
+        .into()
+}
+
+fn lids(d: &Driver) {
+    for (what, on, row) in [("a label", "label", true), ("a surface", "lid", false)] {
+        std::thread::sleep(APART);
+        let r = d.rect(on);
+        let at = d.mark();
+        desk::click(POINT {
+            x: r.left + 10,
+            y: (r.top + r.bottom) / 2,
+        });
+        d.settle();
+        let said = d.since(at);
+        let good = match row {
+            true => said.len() == 1 && said[0].starts_with("chosen ["),
+            false => said == ["clicked lid"],
+        };
+        check(what, good, said);
+    }
+}
+
+pub fn through() {
+    let app = App::new().window(Window::new("Content", covered).size(420.0, 480.0));
+    let done = run(app, WinUiBackend::new().with_tables(), lids);
+    check("the app ends well", done.is_ok(), done);
+}

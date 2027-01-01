@@ -42,7 +42,8 @@ pub(super) fn asked(
     let Some(widget) = content.widget(id) else {
         return Ok(());
     };
-    if !widgets::is_unblocked(content, &widget) {
+    let table = widget.control.as_table();
+    if !widgets::is_unblocked(content, &widget) || (table.is_some() && !widget.enabled.get()) {
         return Ok(());
     }
     // A finger that is still down has pressed no surface. XAML's controls hear
@@ -53,11 +54,14 @@ pub(super) fn asked(
         }
     }
     let frame = widgets::in_window(content, &widget);
-    let (x, y) = match at {
-        Some((x, y)) => (x - frame.x, y - frame.y),
-        None => (frame.width / 2.0, frame.height / 2.0),
+    let inside = at.map(|(x, y)| (x - frame.x, y - frame.y));
+    let event = match table {
+        Some(table) => table.menu(inside),
+        None => {
+            let (x, y) = inside.unwrap_or((frame.width / 2.0, frame.height / 2.0));
+            Event::ContextMenuRequested { id, x, y }
+        }
     };
-    let event = Event::ContextMenuRequested { id, x, y };
     content.shell.menu_asked(event, at.is_none());
     Ok(())
 }

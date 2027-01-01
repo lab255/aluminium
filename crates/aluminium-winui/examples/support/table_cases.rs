@@ -44,15 +44,15 @@ static LATEST: AtomicUsize = AtomicUsize::new(0);
 static DRAWN: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone)]
-struct State {
+pub(super) struct State {
     rows: RowStore<u32>,
     handle: RowsHandle<u32>,
-    chosen: Signal<Vec<u32>>,
+    pub(super) chosen: Signal<Vec<u32>>,
     off: Signal<bool>,
 }
 
 impl State {
-    fn new(count: u32) -> Self {
+    pub(super) fn new(count: u32) -> Self {
         let state = Self {
             rows: RowStore::new((0..count).collect()),
             handle: RowsHandle::new(),
@@ -82,6 +82,10 @@ fn app_does(state: &State, what: &str) {
         "add" => (0..number()).for_each(|n| state.rows.insert(0, 1_000_000 + n)),
         "remove" => state.rows.splice(0..number() as usize, []),
         "choose" => state.chosen.set(vec![number(), number() + 1]),
+        "ask" => {
+            let no = AlertButton::new("No").role(ButtonRole::Default);
+            show_alert(AlertOptions::new("Sure?").button(no), |_| say("answered"));
+        }
         "off" => state.off.set(number() == 1),
         _ => panic!("the app cannot {what}"),
     }
@@ -92,7 +96,7 @@ fn lines(n: u32) -> u32 {
     1 + n % 4
 }
 
-fn table(state: &State, heights: bool) -> Table<u32, u32> {
+pub(super) fn table(state: &State, heights: bool) -> Table<u32, u32> {
     let off = state.off;
     let name = move |n: &u32| match heights {
         true => {
@@ -113,7 +117,7 @@ fn table(state: &State, heights: bool) -> Table<u32, u32> {
         .disabled(move |_| off.get())
 }
 
-fn around(table: impl Into<View>) -> View {
+pub(super) fn around(table: impl Into<View>) -> View {
     Column::new()
         .padding(20.0)
         .spacing(10.0)
@@ -185,7 +189,7 @@ impl Driver {
         find().unwrap()
     }
 
-    fn table_place(&self) -> RECT {
+    pub(super) fn table_place(&self) -> RECT {
         // SAFETY: a plain read.
         unsafe { self.table().CurrentBoundingRectangle() }.unwrap_or_default()
     }
@@ -199,7 +203,7 @@ impl Driver {
     }
 
     /// The texts that are drawn, from top to bottom.
-    fn texts_of_table(&self) -> Vec<Shown> {
+    pub(super) fn texts_of_table(&self) -> Vec<Shown> {
         let table = self.table();
         let (r, scale) = (self.table_place(), self.scale());
         let points = |x: i32, from: i32| f64::from(x - from) / scale;
@@ -247,7 +251,7 @@ impl Driver {
         last
     }
 
-    fn table_app(&self, what: &str) {
+    pub(super) fn table_app(&self, what: &str) {
         let at = self.mark();
         ASKED.lock().unwrap().push(what.into());
         let did = format!("did {what}");

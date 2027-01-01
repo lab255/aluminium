@@ -260,7 +260,9 @@ Microsoft.UI.Xaml.Automation.Peers.ComboBoxItemDataAutomationPeer::{CreateInstan
 Microsoft.UI.Xaml.Controls.TextBlock::{SelectedText,SelectionStart,SelectionEnd,SelectionFlyout,SelectAll,Select,SelectionChanged,Inlines}
 Microsoft.UI.Xaml.UIElement::{ContextFlyout}
 // The app's menu of a widget.
-Microsoft.UI.Xaml.UIElement::{ContextRequested,RightTapped}
+Microsoft.UI.Xaml.UIElement::{ContextRequested,RightTapped,DoubleTapped}
+Microsoft.UI.Xaml.Input.TappedRoutedEventArgs::{GetPosition,Handled,PointerDeviceType}
+Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs::{GetPosition,Handled,PointerDeviceType}
 Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs::{GetPosition,Handled}
 Microsoft.UI.Xaml.Input.ContextRequestedEventArgs::{TryGetPosition,Handled}
 Microsoft.UI.Xaml.Controls.Primitives.FlyoutBase::{Opening}
