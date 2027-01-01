@@ -7,10 +7,13 @@
 //!   the capture, cancels. A focusable surface also takes focus on the
 //!   press.
 //! * **Hover.** The pointer entering the surface reports `hovered: true`,
-//!   and leaving its bounds `hovered: false`. Moving onto a control inside
-//!   the surface is still inside: Windows sends the surface `WM_MOUSELEAVE`
-//!   then, so the surface polls the cursor position on a short timer until
-//!   the pointer really leaves its rectangle, or another widget of the
+//!   and leaving its bounds `hovered: false`. It may come straight onto a
+//!   control inside, whose window gets the move: so each move of the loop
+//!   counts for all surfaces around its window ([`moved_over`]), but for
+//!   those over a web page, which go to the browser's process. Moving onto a
+//!   control inside is still inside: Windows sends the surface
+//!   `WM_MOUSELEAVE` then, so it polls the cursor position on a short timer
+//!   until the pointer really leaves its rectangle, or another widget of the
 //!   window covers the spot under it (a sibling raised over the surface,
 //!   an overlay): that widget has the pointer then, as the core's hit test
 //!   gives it. A surface that becomes hidden
@@ -66,11 +69,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics, GetWindow,
-    GetWindowRect, IsChild, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, GA_ROOT,
-    GW_OWNER, HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
-    IDC_SIZENS, IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_TIMER,
+    GetWindowRect, IsChild, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer,
+    GA_PARENT, GA_ROOT, GW_OWNER, HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 /// Timer id (per surface window) of the hover-leave poll.
@@ -154,20 +157,10 @@ pub(super) fn surface_message(
             None
         }
         WM_MOUSEMOVE => {
-            let start = {
-                let mut st = shared.state.borrow_mut();
-                let w = st.widgets.get_mut(&id.0)?;
-                let start = w.hoverable && !w.hovered && !w.hidden;
-                if start {
-                    w.hovered = true;
-                }
-                start
-            };
-            if start {
-                track_leave(hwnd);
-                shared
-                    .shell
-                    .deliver_now(Event::HoverChanged { id, hovered: true });
+            // One that this loop did not see (`moved_over`): one of the
+            // system's delivered it.
+            if can_start(shared, id) {
+                begin_hover(shared, id, true);
             }
             pointer_move(shared, hwnd, id, wparam, lparam);
             None
@@ -177,10 +170,7 @@ pub(super) fn surface_message(
                 if cursor_within(hwnd) {
                     // Onto a control inside the surface: poll until the
                     // pointer leaves the surface's rectangle.
-                    // SAFETY: hwnd is live; the timer dies with it.
-                    unsafe {
-                        SetTimer(Some(hwnd), HOVER_POLL_TIMER, HOVER_POLL_MS, None);
-                    }
+                    start_poll(hwnd);
                 } else {
                     end_hover(shared, id, hwnd);
                 }
@@ -201,6 +191,71 @@ pub(super) fn surface_message(
         }
         _ => None,
     }
+}
+
+/// The pointer moves over `hwnd`, a message of the loop says: it is over each
+/// surface around that window too, whichever of them had it before. The
+/// outermost hears of it first.
+///
+/// Nothing starts in the middle of a change of either half of the state, nor
+/// where the pointer is not any more: the next move does it.
+pub(super) fn moved_over(shared: &Rc<Win32Content>, hwnd: HWND) {
+    let around: Vec<(WidgetId, HWND)> = {
+        let Ok(st) = shared.try_state() else {
+            return;
+        };
+        let up = |hwnd: &HWND| {
+            // SAFETY: a plain query; of a top-level window it is the desktop.
+            let parent = unsafe { GetAncestor(*hwnd, GA_PARENT) };
+            (!parent.0.is_null()).then_some(parent)
+        };
+        std::iter::successors(Some(hwnd), up)
+            .filter_map(|hwnd| {
+                let id = *st.widget_ids.get(&key(hwnd))?;
+                let w = st.widgets.get(&id.0)?;
+                let starts = w.hoverable && !w.hovered && !w.hidden;
+                (starts && w.kind == WidgetKind::Surface).then_some((id, hwnd))
+            })
+            .collect()
+    };
+    for (id, surface) in around.into_iter().rev() {
+        // The app's answer to the one before may have changed this one.
+        if can_start(shared, id) && cursor_within(surface) {
+            begin_hover(shared, id, surface == hwnd);
+        }
+    }
+}
+
+/// Whether surface `id` can be hovered now: shown, asked for, and with no
+/// modal surface over it.
+fn can_start(shared: &Win32Content, id: WidgetId) -> bool {
+    shared.try_state().is_ok_and(|st| {
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| w.hoverable && !w.hovered && !w.hidden)
+            && !super::widget_keys::behind_modal(&st, id)
+    })
+}
+
+/// The pointer is over surface `id` now; `itself`: not over what is inside it.
+fn begin_hover(shared: &Rc<Win32Content>, id: WidgetId, itself: bool) {
+    let hwnd = {
+        let Ok(mut st) = shared.try_state_mut() else {
+            return;
+        };
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        w.hovered = true;
+        w.hwnd
+    };
+    if itself {
+        track_leave(hwnd);
+    } else {
+        start_poll(hwnd);
+    }
+    shared
+        .shell
+        .deliver_now(Event::HoverChanged { id, hovered: true });
 }
 
 /// End a hover that no longer applies after a prop change: the surface was
@@ -262,6 +317,13 @@ fn track_leave(hwnd: HWND) {
     // SAFETY: tme is fully initialized; hwnd is live.
     unsafe {
         let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
+fn start_poll(hwnd: HWND) {
+    // SAFETY: hwnd is live; the timer dies with it.
+    unsafe {
+        SetTimer(Some(hwnd), HOVER_POLL_TIMER, HOVER_POLL_MS, None);
     }
 }
 
