@@ -623,6 +623,17 @@ impl BackendTestDriver for Win32TestDriver {
         Ok(())
     }
 
+    /// The press a client of UI Automation makes, of the row's own pattern.
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> DriverResult {
+        let shared = self.session.shared.clone();
+        super::table::uia::press(&shared, id, index).map_err(|e| {
+            let (code, why) = (e.code(), e.message());
+            format!("row {index} of {id}: its press is refused: {code:?} {why}")
+        })?;
+        self.pump(Duration::from_millis(200));
+        Ok(())
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
         super::table::driver::rows_in_view(&self.session.shared, id)
     }

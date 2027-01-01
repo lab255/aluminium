@@ -1,0 +1,264 @@
+//! The press of a drawn table's rows through UI Automation (`table/uia.rs`).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use aluminium_core::components::content::{Cell as Content, Table, TableColumn};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind};
+use aluminium_core::AccessibilityActions as Actions;
+
+use super::asked::What;
+use super::driver::Win32TestDriver;
+use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests_midway::{midway, Answer, Midway};
+use super::tests_refused_changes::{element, send};
+use super::Win32Content;
+
+use windows::core::Interface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Accessibility::*;
+
+/// The rows in `keys`, of which `off` is disabled; `said` has what the app is
+/// told.
+fn machines(
+    keys: Signal<Vec<u32>>,
+    off: Signal<Option<u32>>,
+    said: Signal<Vec<Vec<u32>>>,
+) -> Table<u32, u32> {
+    Table::new(move || keys.get(), |i: &u32| *i)
+        .label("Machines")
+        .column(TableColumn::new("name", "Name", |i: &u32| {
+            Content::text(format!("Machine {i}"))
+        }))
+        .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+            Content::text(format!("{i}%"))
+        }))
+        .disabled(move |i: &u32| Some(*i) == off.get())
+        .selection(signal(None))
+        .on_activate(move |rows| said.update(|all| all.push(rows)))
+}
+
+struct On {
+    driver: Win32TestDriver,
+    id: WidgetId,
+    keys: Signal<Vec<u32>>,
+    off: Signal<Option<u32>>,
+    said: Signal<Vec<Vec<u32>>>,
+}
+
+/// The rows 0 to 4, and 3 is disabled.
+fn on() -> On {
+    let (keys, off, said) = (
+        signal((0..5).collect()),
+        signal(Some(3)),
+        signal(Vec::new()),
+    );
+    let mut driver = start(window(move || machines(keys, off, said).into()));
+    driver.pump(SETTLE);
+    driver.take_events();
+    let id = nth(&driver, WidgetKind::Table, 0);
+    On {
+        driver,
+        id,
+        keys,
+        off,
+        said,
+    }
+}
+
+impl On {
+    fn row(&self, index: u32) -> IRawElementProviderSimple {
+        super::table::uia::row(&self.driver.session().shared, self.id, index).expect("a row")
+    }
+
+    fn offer(&mut self, actions: Actions) {
+        let prop = Prop::AccessibilityActions(actions);
+        let set = Mutation::SetProp { id: self.id, prop };
+        self.driver
+            .apply_mutations(vec![set])
+            .expect("it is applied");
+    }
+
+    /// The rows that were pressed since, by their index, and what the app was
+    /// told.
+    fn pressed(&mut self) -> (Vec<u32>, Vec<Vec<u32>>) {
+        self.driver.pump(SETTLE);
+        let of = |event: Event| match event {
+            Event::RowPressed { row, .. } => Some(row.index),
+            _ => None,
+        };
+        let pressed = self.driver.take_events().into_iter().filter_map(of);
+        (pressed.collect(), self.said.get_untracked())
+    }
+}
+
+/// Row `index` of table `id` is asked for; the message that says so, to be sent.
+fn accepted(shared: &Rc<Win32Content>, id: WidgetId, index: u32) -> usize {
+    let key = super::table::uia::key_at(shared, id, index).expect("a row");
+    super::asked::accept(shared, id, What::Row(key))
+}
+
+fn arrives(hwnd: HWND, number: usize) {
+    send(hwnd, super::window::asked_message(), number, 0);
+}
+
+fn pattern(row: &IRawElementProviderSimple) -> Option<IInvokeProvider> {
+    // SAFETY: a plain call on a live object.
+    let its = unsafe { row.GetPatternProvider(UIA_InvokePatternId) };
+    its.ok()?.cast().ok()
+}
+
+/// The code a press is refused with; `None`: it was taken.
+fn press(its: &IInvokeProvider) -> Option<u32> {
+    // SAFETY: a plain call on a live object.
+    let result = unsafe { its.Invoke() };
+    result.err().map(|e| e.code().0 as u32)
+}
+
+/// A client finds the press on an enabled row, not on a cell, and the row is
+/// selected and activated, with the focus on the table.
+#[test]
+fn a_client_presses_a_row() {
+    let _serial = serial();
+    let (keys, off, said) = (signal(vec![0, 1, 2]), signal(Some(2)), signal(Vec::new()));
+    let mut driver = start(window(move || {
+        let table = machines(keys, off, said);
+        Column::new().child(TextInput::new()).child(table).into()
+    }));
+    driver.pump(SETTLE);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let hwnd = driver.hwnd(table).unwrap();
+    let invoke = |name: &str| {
+        let element = element(hwnd, Some(name));
+        // SAFETY: a plain call on a live object.
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
+    };
+    assert!(invoke("Machine 2").is_err(), "it is disabled");
+    assert!(invoke("1%").is_err(), "a cell");
+    let its = invoke("Machine 1").expect("the press of a row");
+    // SAFETY: as above.
+    unsafe { its.Invoke() }.expect("it is taken");
+    driver.pump(Duration::from_millis(300));
+    assert_eq!(said.get_untracked(), [[1]]);
+    assert_eq!(driver.focused(), Some(table));
+    let selection = driver.table_selection(table).unwrap();
+    assert_eq!((selection.ranges.len(), selection.lead), (1, Some(1)));
+}
+
+/// What a client keeps from before is refused when the row has it no more.
+#[test]
+fn a_kept_press_is_refused_when_it_is_over() {
+    let _serial = serial();
+    let mut on = on();
+    let its = pattern(&on.row(1)).expect("the press");
+    assert!(pattern(&on.row(3)).is_none(), "it is disabled");
+    on.offer(Actions::NONE);
+    assert!(pattern(&on.row(1)).is_none(), "the table offers nothing");
+    assert_eq!(press(&its), Some(UIA_E_INVALIDOPERATION));
+    on.offer(Actions::PRESS);
+    on.off.set(Some(1));
+    on.driver.pump(SETTLE);
+    assert_eq!(press(&its), Some(UIA_E_ELEMENTNOTENABLED));
+    on.off.set(None);
+    on.keys.set(vec![0, 2]);
+    on.driver.pump(SETTLE);
+    assert_eq!(press(&its), Some(UIA_E_ELEMENTNOTAVAILABLE));
+    assert_eq!(on.pressed(), (vec![], vec![]));
+}
+
+/// A press that was taken is done on its row, where that is by then, or not at
+/// all.
+#[test]
+fn an_accepted_press_is_checked_as_it_comes() {
+    let _serial = serial();
+    type Change = fn(&mut On);
+    let changes: [(&str, Change, Option<u32>); 6] = [
+        ("nothing", |_| {}, Some(1)),
+        ("it moved", |on| on.keys.set(vec![4, 0, 1]), Some(2)),
+        ("it is gone", |on| on.keys.set(vec![0, 2]), None),
+        ("it is disabled", |on| on.off.set(Some(1)), None),
+        ("another is disabled", |on| on.off.set(Some(2)), Some(1)),
+        ("it is withdrawn", |on| on.offer(Actions::NONE), None),
+    ];
+    for (what, change, index) in changes {
+        let mut on = on();
+        let number = accepted(&on.driver.session().shared.clone(), on.id, 1);
+        change(&mut on);
+        on.driver.pump(SETTLE);
+        arrives(on.driver.hwnd(on.id).unwrap(), number);
+        let said = index.map(|_| vec![1]);
+        let expected = (Vec::from_iter(index), Vec::from_iter(said));
+        assert_eq!(on.pressed(), expected, "{what}");
+    }
+}
+
+fn table_in(on: &Midway) -> WidgetId {
+    nth(&on.driver, WidgetKind::Table, 0)
+}
+
+/// Behind a dialog the press is refused, and one that was taken before the
+/// dialog came is not done, though it is gone by then.
+#[test]
+fn a_press_does_not_come_past_a_dialog() {
+    let _serial = serial();
+    let said = signal(Vec::new());
+    let mut on = midway(move || machines(signal(vec![0, 1]), signal(None), said).into());
+    let id = table_in(&on);
+    let shared = on.driver.session().shared.clone();
+    let its = pattern(&super::table::uia::row(&shared, id, 1).unwrap()).expect("the press");
+    on.open();
+    assert_eq!(press(&its), Some(UIA_E_ELEMENTNOTENABLED));
+    on.close();
+    let hwnd = on.driver.hwnd(id).unwrap();
+    for dialog in [true, false] {
+        let number = accepted(&shared, id, 1);
+        if dialog {
+            on.open();
+            on.close();
+        }
+        arrives(hwnd, number);
+        on.driver.run_for(Duration::from_millis(300));
+        let times = usize::from(!dialog);
+        assert_eq!(said.get_untracked(), vec![vec![1]; times], "{dialog}");
+    }
+}
+
+/// The press waits for its turn while the app answers a click by a dialog, and
+/// is not told after it.
+#[test]
+fn a_press_that_waits_as_the_dialog_comes_is_not_told() {
+    let _serial = serial();
+    for answer in Answer::ALL {
+        let said = signal(Vec::new());
+        type Ask = Box<dyn Fn()>;
+        let ask: Rc<RefCell<Option<Ask>>> = Default::default();
+        let asks = ask.clone();
+        let mut on = midway(move || {
+            let asks = asks.clone();
+            let go = Button::new("Go").on_click(move || {
+                asks.borrow().as_ref().expect("a row")();
+                answer.give();
+            });
+            let table = machines(signal(vec![0, 1]), signal(None), said);
+            Column::new().child(table).child(go).into()
+        });
+        let (shared, id) = (on.driver.session().shared.clone(), table_in(&on));
+        let hwnd = on.driver.hwnd(id).unwrap();
+        ask.replace(Some(Box::new(move || {
+            // Its message is there before the app has given its answer.
+            arrives(hwnd, accepted(&shared, id, 1));
+        })));
+        let go = nth(&on.driver, WidgetKind::Button, 0);
+        on.driver.perform(go, NativeAction::Click);
+        on.driver.run_for(Duration::from_millis(300));
+        answer.was_given(&on, "a table");
+        let times = usize::from(!answer.comes());
+        assert_eq!(said.get_untracked(), vec![vec![1]; times], "{answer:?}");
+    }
+}
