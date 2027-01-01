@@ -169,13 +169,13 @@ pub struct NativeDriver {
 /// returns, so only another thread can see it. It reads the open menu
 /// itself (`MN_GETHMENU`), while the driver's own helper walks it with the
 /// arrow keys.
-struct MenuWatch {
+pub(super) struct MenuWatch {
     items: Arc<Mutex<Option<Vec<String>>>>,
     stop: Arc<AtomicBool>,
 }
 
 impl MenuWatch {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let watch = MenuWatch {
             items: Arc::default(),
             stop: Arc::default(),
@@ -191,6 +191,11 @@ impl MenuWatch {
             }
         });
         watch
+    }
+
+    /// The items of the menu that has opened since.
+    pub(super) fn read(&self) -> Option<Vec<String>> {
+        self.items.lock().unwrap().clone()
     }
 }
 
@@ -639,7 +644,7 @@ impl TestDriverExt for NativeDriver {
     fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
         // A menu the backend draws is no `HMENU`: the backend tells.
         Ok(self.menu_watch.as_ref().and_then(|watch| {
-            let native = watch.items.lock().unwrap().clone();
+            let native = watch.read();
             native.or_else(|| self.driver.last_drawn_menu_items())
         }))
     }
@@ -962,7 +967,7 @@ fn draw_dialog(
 }
 
 /// The client area of `hwnd` printed into memory (see `capture`).
-fn print(
+pub(super) fn print(
     hwnd: windows::Win32::Foundation::HWND,
     scale: f32,
 ) -> Result<crate::visual::Image, String> {

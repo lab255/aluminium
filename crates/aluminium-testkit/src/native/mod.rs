@@ -43,6 +43,10 @@ mod ios;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+/// The WinUI content, the other backend for Windows. It needs Microsoft's
+/// files beside the program, so only a build that asks for it has it.
+#[cfg(all(target_os = "windows", feature = "winui"))]
+pub mod winui;
 
 #[cfg(target_os = "linux")]
 pub use gtk::{launch, launch_for_capture, launch_production, NativeDriver};

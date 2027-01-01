@@ -188,6 +188,7 @@ dependencies = [
  "aluminium-macos",
  "aluminium-mobile",
  "aluminium-windows",
+ "aluminium-winui",
  "criterion",
  "gtk4",
  "libc",

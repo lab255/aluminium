@@ -1,0 +1,58 @@
+# What the WinUI content is known to fail: conformance scenarios, one per line:
+#   <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
+#   <scenario>: start "<message>" — <reason> (owner WS-<n>[, WS-<m>...])
+# The first form is that of the other lists (see windows.txt). The second, in
+# this list alone, is for an app that the content refuses because it asks for
+# what is not there yet: the message is the backend's, whole. A scenario that
+# fails with another one, or starts, fails CI, as does a crash or a hang.
+# See tests/conformance/README.md.
+# Remove an entry in the PR that makes the scenario pass.
+
+# Dialogs that the core draws: `modal_surfaces` is not declared, so what is
+# behind one is not closed off.
+modal-dialog: step 4 expectation — a key equivalent reaches the button behind the dialog: no modal surfaces yet (owner WS-5)
+key-after-a-dialog: step 1 mismatch #1.text — the Return that opened a dialog presses the default button too: no modal surfaces yet (owner WS-5)
+toolbar-behind-dialog: step 6 expectation — the toolbar runs its items behind a dialog: no modal surfaces yet (owner WS-5)
+
+# Input methods.
+ime-commit: step 3 mismatch #2.text — a composition that ends with another text than its last draft is told as two edits, the draft and the text, where one is right (owner WS-5)
+ime-tab: step 5 mismatch #2.text — as ime-commit (owner WS-5)
+ime-reconvert: step 3 mismatch #1.text,#2.text — a composition that ends with the text from before it is taken for a cancelled one, so the app's own write counts and not the user's text (owner WS-5)
+
+# Kinds and inputs that are not there yet, or never.
+split-view: step 0 missing-hook drag_split_divider — `split_views` is not declared, as on Win32: the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
+reopen: step 0 missing-hook simulate_reopen — the shell declares `reopen` off, as on Win32: Windows has no Dock icon to click (owner WS-5)
+web-view: step 0 missing-hook web_post_from_page — no web view yet (owner WS-5)
+web-view-new-url: step 1 missing-readback web_messages — no web view yet (owner WS-5)
+web-view-failure: step 0 missing-hook web_navigate — no web view yet (owner WS-5)
+web-download: step 0 missing-hook web_navigate — no web view yet (owner WS-5)
+web-download-limit: step 0 missing-hook web_navigate — no web view yet (owner WS-5)
+table-scroll: step 1 missing-hook scroll_table — no native table yet: the core composes it (owner WS-5)
+table-hosted-focus: step 2 missing-hook scroll_table — no native table yet (owner WS-5)
+table-splice-while-scrolled: step 0 missing-hook scroll_table — no native table yet (owner WS-5)
+table-anchor: step 0 missing-hook scroll_table — no native table yet (owner WS-5)
+table-dialog-buttons: step 5 missing-hook scroll_table — no native table yet (owner WS-5)
+table-select: step 3 missing-hook table_selection — no native table yet (owner WS-5)
+table-keys: step 3 missing-hook table_selection — no native table yet (owner WS-5)
+table-sort: step 2 expectation — no native table yet: the composed one shows its first rows after the sort, where a table keeps the place of the selected row (owner WS-5)
+cells-type: step 0 missing-hook cells — no cell grid yet: the core composes it, without a selection and without keys (owner WS-5)
+cells-select-copy: step 0 missing-hook cells — no cell grid yet (owner WS-5)
+cells-scroll-history: step 0 missing-hook cells — no cell grid yet (owner WS-5)
+cells-paste: step 0 missing-hook cells — no cell grid yet (owner WS-5)
+cells-focus-escape: step 0 missing-hook cells — no cell grid yet (owner WS-5)
+cells-keys: step 0 refused — no cell grid yet: the composed one cannot have the focus (owner WS-5)
+cells-compose: step 0 refused — as cells-keys (owner WS-5)
+cells-resize: step 1 expectation — no cell grid yet: the composed one tells of no size (owner WS-5)
+assistive-rows: step 1 missing-hook perform_accessibility — the content does not declare `accessibility_actions` yet (owner WS-5)
+table-assistive-press: step 1 missing-hook perform_accessibility — as assistive-rows (owner WS-5)
+
+# Props the content does not have yet.
+text-styles: start "backend error: aluminium-winui: not supported yet: FontFamily(Mono) of SecureInput" — the scenario has a password field with a fixed-pitch font (owner WS-5)
+
+# Where WinUI's controls differ.
+accessibility-states: step 0 a11y-mismatch 0a75fd8d750f5512 — a button does not tell that it is selected: `window "Accessibility states" > button "Row" #0: flags are [], expected [selected]` (owner WS-5)
+gallery-accessibility: step 0 a11y-mismatch b413ceee9bb2640a — WinUI puts its word for busy before the name of a bar without a value: `window "Controls" > scroll-area #2 > group "Selection and range" #6 > progress "Progress, Small" #29: name is Some("BusyProgress, Small"), expected Some("Progress, Small")` (owner WS-5)
+control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
+scroll-bars: step 0 mismatch #2.frame — WinUI's text field is 32 points high at least, and the scenario's text area is lower (owner WS-5)
+color-picker-flyout: step 7 expectation — the scenario presses where controls 24 points high have the hue, and WinUI's are 32 (owner WS-5, WS-7)
+color-picker-low-window: step 6 mismatch #15.frame,#22.text — XAML scrolls a field that gets the focus two points further into view than the core does (owner WS-5)
