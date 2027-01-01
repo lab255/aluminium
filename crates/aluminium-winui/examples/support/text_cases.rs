@@ -67,7 +67,10 @@ fn view() -> View {
                     .text(move || name.get())
                     .on_input(move |text| {
                         say(format!("name {text}"));
-                        name.set(text);
+                        name.set(match text == "over" {
+                            true => "the app's".into(),
+                            false => text,
+                        });
                     })
                     .on_submit(|| say("submitted"))
                     .on_focus(|on| say(format!("focus name {on}")))
@@ -346,7 +349,7 @@ unsafe extern "system" fn method(_: HWND, _: u32, _: usize, _: u32) {
     let order = {
         let mut order = ORDER.lock().unwrap();
         let ours = |o: &mut String| {
-            ["draft", "commit", "cancel", "type", "both", "turn"]
+            ["draft", "over", "commit", "cancel", "type", "both", "turn"]
                 .iter()
                 .any(|w| o.starts_with(w))
         };
@@ -437,6 +440,12 @@ pub(super) fn compose(order: &str) -> windows::core::Result<()> {
     }
     if what == "both" {
         return both(with);
+    }
+    if what == "over" {
+        // The app's answer to the first is a write that crosses the draft.
+        // From the field itself, which so keeps the focus.
+        turn("name:over")?;
+        return compose(&format!("draft {with}"));
     }
     if what == "type" {
         // And the app writes before it hears of it.
@@ -573,6 +582,25 @@ pub fn composed() {
             d.order(end);
             d.shows(&format!("a write, then {end}"), "name", want);
             println!("WRITE {end} {:?}", d.since(at));
+            d.order("write next");
+            d.shows("the next write counts", "name", "next");
+        }
+
+        // The same with a write that crosses the first draft: the app had not
+        // heard of any as it wrote.
+        for (end, want) in [("commit", "かover"), ("cancel", "the app's")] {
+            start("ab");
+            let at = d.mark();
+            d.order("over か");
+            d.does("it wrote", at, &["name over", "name かover"]);
+            check(
+                "the draft stays",
+                d.text("name") == "かover",
+                d.text("name"),
+            );
+            d.order(end);
+            d.shows(&format!("a write that crosses, then {end}"), "name", want);
+            println!("CROSSES {end} {:?}", d.since(at));
             d.order("write next");
             d.shows("the next write counts", "name", "next");
         }
