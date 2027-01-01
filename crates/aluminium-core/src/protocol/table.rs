@@ -528,7 +528,8 @@ impl RowLook {
 /// How a themed table is drawn: resolved colours, radii and border widths,
 /// [`Prop::TableLook`](super::Prop::TableLook). The core sends it whenever
 /// the theme in scope is not the platform's own preset, and always on
-/// Win32; `None` means the platform's own look.
+/// Win32, whose backend draws its rows; `None` means the platform's own look
+/// ([`PlatformMetrics::own_table_look`](crate::metrics::PlatformMetrics::own_table_look)).
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]

@@ -2809,6 +2809,97 @@ fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
     }
 }
 
+/// A backend on Windows that has WinUI's look is sent none for the Windows
+/// theme, and one as soon as the app changes what a table is drawn with: its
+/// colours, by token or by component, its control style, or the theme.
+#[test]
+fn a_backend_with_windows_own_look_is_sent_the_apps() {
+    use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+    use crate::protocol as p;
+    use crate::theme::{ControlStyle, Length, Platform, Theme, ThemeScope};
+    struct Windows {
+        own: bool,
+    }
+    impl PlatformMetrics for Windows {
+        fn control_metrics(&self, kind: WidgetKind, size: p::ControlSize) -> ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> p::TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: p::SystemColor, appearance: p::Appearance) -> p::Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> Platform {
+            Platform::Windows
+        }
+        fn own_table_look(&self) -> bool {
+            self.own
+        }
+    }
+    type Change = fn(&mut Theme);
+    const RED: p::Rgba = p::Rgba::new(200, 0, 0, 255);
+    let changes: [(&str, bool, Change); 10] = [
+        ("nothing", false, |_| ()),
+        ("a space", false, |t| t.layout.control += 2.0),
+        ("another control's colour", false, |t| {
+            t.components.button.prominent.rest.background = Some(RED.into())
+        }),
+        ("a hovered row", true, |t| {
+            t.components.list_row.hover.background = Some(RED.into())
+        }),
+        ("the marker", true, |t| {
+            t.components.row_indicator.selected.background = Some(RED.into())
+        }),
+        ("a pressed header", true, |t| {
+            t.components.table_header.pressed.background = Some(RED.into())
+        }),
+        ("a token", true, |t| {
+            t.colors.label = RED.into();
+        }),
+        ("the corners", true, |t| {
+            t.components.list_row.rest.radius = Some(Length::Points(9.0))
+        }),
+        ("themed", true, |t| t.control_style = ControlStyle::Themed),
+        ("a kit", true, |t| *t = Theme::aluminium()),
+    ];
+    for (what, sent, change) in changes {
+        for own in [true, false] {
+            let theme = signal(Theme::for_platform(Platform::Windows));
+            let items = signal(vms(20));
+            let window = Window::new("t", move || {
+                let list = List::new(
+                    move || items.get(),
+                    |vm: &Vm| vm.id,
+                    |vm: &Vm| ListRow::new(vm.name.clone()),
+                )
+                .build_rows(BuildRows::Visible);
+                let both = Column::new().child(vm_table(items)).child(list);
+                ThemeScope::new(theme, both).into()
+            });
+            let mut ui = HeadlessUi::with_metrics(App::new().window(window), Windows { own });
+            let widgets = ui.widgets.iter();
+            let tables: Vec<WidgetId> = (widgets.filter(|(_, w)| w.kind == WidgetKind::Table))
+                .map(|(id, _)| *id)
+                .collect();
+            assert_eq!(tables.len(), 2);
+            let looks = |ui: &HeadlessUi| {
+                tables
+                    .iter()
+                    .map(|t| ui.table(*t).look.is_some())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(looks(&ui), [!own; 2], "the Windows theme, own: {own}");
+            theme.update(change);
+            ui.flush();
+            assert_eq!(looks(&ui), [sent || !own; 2], "{what}, own: {own}");
+            theme.set(Theme::for_platform(Platform::Windows));
+            ui.flush();
+            assert_eq!(looks(&ui), [!own; 2], "back from {what}, own: {own}");
+        }
+    }
+}
+
 /// A theme change measures the rows again as a fresh mount under the new
 /// theme does: the row metrics are read with the core's measurer even when
 /// the change runs outside a host.

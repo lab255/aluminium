@@ -2118,6 +2118,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         look: {
             let theme = theme.clone();
             let platform = table::mounting_platform();
+            let own = table::mounting_own_look();
             // In the list's box, which draws the background and border
             // round the table, as round the composed list's rows.
             Rc::new(move || {
@@ -2131,7 +2132,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
                 ) {
                     drawn_table_look(&theme, list_style)
                 } else {
-                    table_look(&theme, list_style, platform)
+                    table_look(&theme, list_style, platform, own)
                 };
                 look.map(|l| in_box(&theme, l))
             })
@@ -2405,16 +2406,52 @@ fn paint_list(surface: Surface, list_style: ListStyle) -> Surface {
 /// The look a table of `list_style` rows is drawn with on `platform`
 /// where the platform does not draw its own (`theme::sends_table_look`):
 /// the composed list's paints, state by state, so the two lists look the
-/// same. Tracked: the theme and the appearance.
+/// same. `own`: the backend has the platform's own look
+/// ([`PlatformMetrics::own_table_look`](crate::metrics::PlatformMetrics::own_table_look)).
+/// Tracked: the theme and the appearance.
 pub(crate) fn table_look(
     theme: &ThemeHandle,
     list_style: ListStyle,
     platform: crate::theme::Platform,
+    own: bool,
 ) -> Option<crate::protocol::TableLook> {
     if !theme.with(|t| crate::theme::sends_table_look(t, platform)) {
         return None;
     }
+    if own && keeps_table_look(theme, list_style, platform) {
+        return None;
+    }
     drawn_table_look(theme, list_style)
+}
+
+/// Whether the app left everything that a table is drawn with as `platform`'s
+/// preset has it: then the platform's own look is the theme's. Its spacing is
+/// no part of that, for it is no part of a look.
+fn keeps_table_look(
+    theme: &ThemeHandle,
+    list_style: ListStyle,
+    platform: crate::theme::Platform,
+) -> bool {
+    let is_native = theme.with(|t| {
+        t.native_palette == Some(platform) && t.control_style != crate::theme::ControlStyle::Themed
+    });
+    let paints = |theme: &ThemeHandle| {
+        let rows = RowLook::resolve(theme, list_style);
+        let states = [
+            rows.rest,
+            rows.hovered,
+            rows.selected,
+            rows.unfocused,
+            rows.disabled,
+        ];
+        let marker = rows.indicator.map(|i| (i.width, i.height, i.radius));
+        // What a backend reads of the theme beside the look.
+        let header = theme.with(|t| t.components.table_header);
+        let header = [header.hover, header.pressed, header.selected]
+            .map(|s| [s.background, s.foreground].map(|c| c.map(|c| theme.resolve(c))));
+        (drawn_table_look(theme, list_style), states, marker, header)
+    };
+    is_native && paints(theme) == paints(&theme.preset(platform))
 }
 
 /// [`table_look`] whatever the platform draws: the composed list's paints.

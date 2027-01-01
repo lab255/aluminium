@@ -2419,6 +2419,13 @@ pub(crate) fn mounting_platform() -> crate::theme::Platform {
         .unwrap_or_else(crate::runtime::host_platform)
 }
 
+/// Whether the mounting backend has the platform's own look for a table.
+/// Asked as the table mounts: the core may be busy with the change that a
+/// look follows.
+pub(crate) fn mounting_own_look() -> bool {
+    crate::runtime::with_current_host(|host, _, _| host.metrics().own_table_look()).unwrap_or(false)
+}
+
 pub(crate) fn warn_when_long(name: String, why: Option<&'static str>, rows: Memo<usize>) {
     let warned = StdCell::new(false);
     effect(move || {
@@ -3111,7 +3118,9 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .collect();
     let look: Rc<dyn Fn() -> Option<crate::protocol::TableLook>> = {
         let (theme, platform) = (theme.clone(), mounting_platform());
-        Rc::new(move || super::list::table_look(&theme, super::list::ListStyle::Plain, platform))
+        let own = mounting_own_look();
+        let style = super::list::ListStyle::Plain;
+        Rc::new(move || super::list::table_look(&theme, style, platform, own))
     };
     let table_style = match style {
         super::list::ListStyle::Sidebar => crate::protocol::TableStyle::Sidebar,
