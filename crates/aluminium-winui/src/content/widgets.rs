@@ -6,8 +6,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ButtonRole, ColorValue, Event, Key, Modifiers, Mutation, NativeParent, Prop,
-    Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
+    NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
 use windows::Win32::Foundation::{POINT, RECT};
@@ -16,11 +16,11 @@ use windows_core::{EventRevoker, Interface};
 
 use super::colors::{self, Named};
 use super::drawn::Around;
-use super::WinUiContent;
+use super::{modals, WinUiContent};
 use crate::bindings::{
     AccessibilityView, AutomationProperties, Canvas, DependencyObject, FocusState, IControl,
-    IFrameworkElement, IUIElement, IUIElementCollection, ToolTipService, UIElement,
-    UIElementCollection, Visibility,
+    IFrameworkElement, IUIElement, IUIElementCollection, KeyboardNavigationMode, ToolTipService,
+    UIElement, UIElementCollection, Visibility,
 };
 use crate::handler;
 use crate::kinds::{self, Control, Own, Tell};
@@ -47,6 +47,10 @@ pub(super) struct Widget {
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
     pub(super) a11y_selected: Cell<bool>,
     pub(super) fill: Cell<Rgba>,
+    /// Whether it is one, of a surface that is modal, and what it leaves of the
+    /// toolbar.
+    modal: Cell<bool>,
+    pub(super) modal_toolbar: Cell<ModalToolbar>,
     /// A surface that is the box of the field in it.
     chrome: Cell<bool>,
     named: RefCell<Named>,
@@ -211,7 +215,7 @@ fn create(
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
-    let tell = tongue(content, window);
+    let tell = tongue(content, window, id);
     let front = content.me.clone();
     let held = content.me.clone();
     let covered = content.me.clone();
@@ -297,6 +301,8 @@ fn create(
         a11y_role: Cell::new(None),
         a11y_selected: Cell::new(false),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
+        modal: Cell::new(false),
+        modal_toolbar: Cell::default(),
         chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
@@ -338,12 +344,19 @@ fn create(
 }
 
 /// How a control tells.
-fn tongue(content: &WinUiContent, window: WindowId) -> Tell {
+fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
     let (me, shell) = (content.me.clone(), content.shell.clone());
     let event = move |event| shell.emit(event);
     Tell::with(event, move || {
-        let window = me.upgrade().and_then(|content| content.window(window));
-        window.is_some_and(|window| window.is_usable())
+        let Some(content) = me.upgrade() else {
+            return false;
+        };
+        match content.widget(id) {
+            Some(widget) => is_unblocked(&content, &widget),
+            None => content
+                .window(window)
+                .is_some_and(|window| window.is_usable()),
+        }
     })
 }
 
@@ -456,6 +469,20 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
             // What has one of its own, a label or a number field, leaves it.
             widget.control.set(Prop::ContextMenu(on))?;
         }
+        Prop::Modal(on) => {
+            widget.modal.set(on);
+            let mut all = content.modals.borrow_mut();
+            all.retain(|id| *id != widget.id);
+            all.extend(on.then_some(widget.id));
+            drop(all);
+            // Tab goes round in it.
+            let ui = widget.element.cast::<IUIElement>()?;
+            ui.SetTabFocusNavigation(match on {
+                true => KeyboardNavigationMode::Cycle,
+                false => KeyboardNavigationMode::Local,
+            })?;
+        }
+        Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
             match prop {
@@ -537,6 +564,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
+    content.modals.borrow_mut().retain(|modal| *modal != id);
     content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();
@@ -576,10 +604,13 @@ pub(super) fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
 /// Whether the user can do something with `widget`: it shows, is enabled, and
 /// no dialog blocks its window.
 pub(super) fn is_usable(content: &WinUiContent, widget: &Widget) -> bool {
+    widget.enabled.get() && is_shown(content, widget) && is_unblocked(content, widget)
+}
+
+/// Whether no dialog is over `widget`.
+pub(super) fn is_unblocked(content: &WinUiContent, widget: &Widget) -> bool {
     let window = content.window(widget.window);
-    widget.enabled.get()
-        && is_shown(content, widget)
-        && window.is_some_and(|window| window.is_usable())
+    !modals::is_behind(content, widget) && window.is_some_and(|window| window.is_usable())
 }
 
 /// The app asks to see a widget.
@@ -679,10 +710,11 @@ fn add_key_buttons(content: &WinUiContent, parent: NativeParent, found: &mut Vec
         let Some(w) = content.widget(id).filter(|w| !w.hidden.get()) else {
             continue;
         };
-        let clicks = match w.control.keys() {
-            Some(keys) => keys.click,
-            None => w.kind == WidgetKind::Button && w.enabled.get(),
-        };
+        let clicks = !modals::is_behind(content, &w)
+            && match w.control.keys() {
+                Some(keys) => keys.click,
+                None => w.kind == WidgetKind::Button && w.enabled.get(),
+            };
         if clicks {
             found.push(KeyButton {
                 id,
@@ -730,6 +762,6 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
             right: origin.x + pixels(frame.x + frame.width),
             bottom: origin.y + pixels(frame.y + frame.height),
         },
-        shows: is_shown(content, &widget),
+        shows: is_shown(content, &widget) && !modals::is_behind(content, &widget),
     })
 }

@@ -229,6 +229,18 @@ impl Control for TextInput {
         self.composing.get().is_some() || self.turns.borrow().iter().any(ends)
     }
 
+    /// XAML has no word for it. So the composition ends here, and the text is
+    /// what it was; what XAML says of the end later finds none.
+    fn abandon(&self) -> Result<()> {
+        if self.composing.get().is_none() {
+            return Ok(());
+        }
+        let [before, ..] = self.before.borrow().clone();
+        self.ended();
+        self.open_end(|end| end.is(before.clone(), true));
+        self.put(&before)
+    }
+
     fn edit(&self, command: Edit) -> Result<()> {
         self.close_end();
         edit(&self.field.cast()?, command)

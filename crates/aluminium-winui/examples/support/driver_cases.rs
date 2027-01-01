@@ -109,7 +109,7 @@ fn state(d: &WinUiTestDriver) -> Vec<String> {
 }
 
 /// Whatever a wrong action would do has been done.
-fn settle(d: &mut WinUiTestDriver) {
+pub(super) fn settle(d: &mut WinUiTestDriver) {
     let until = Instant::now() + SOON;
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         d.pump(left);

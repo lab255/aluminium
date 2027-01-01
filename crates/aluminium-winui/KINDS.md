@@ -353,6 +353,19 @@ input: `kinds_probe first`, `second` and `third`.
   the content takes the pointer from whatever holds it when another window is
   active.
 
+**Behind a dialog that the core draws** in the window (`Prop::Modal`; `content_probe
+modal`, `content/modals.rs`):
+
+- **The window itself has the keyboard** while what had it is behind: XAML keeps its
+  focused element, and would give it what an input method or a program types. For the
+  core that widget has the focus still, and it has it again afterwards, with its
+  selection, if nothing in the dialog had it.
+- **Nothing behind it does anything,** by a key, the pointer, a menu or UI Automation:
+  the peers say that it is disabled, and it does not turn grey. Tab goes round in
+  the dialog.
+- **As it comes,** a press and a drag end, an open list closes, and a draft in a
+  `TextInput` or a `TextArea` is cancelled. One in a `NumberInput` is not yet.
+
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
 

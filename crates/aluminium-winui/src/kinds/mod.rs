@@ -429,6 +429,10 @@ mod windows_only {
         /// is `hidden`. It keeps the focus if it has it. Nothing happens where
         /// there is none.
         fn cancel(&self, _hidden: bool) {}
+        /// A dialog came over it: what is being composed in it is cancelled.
+        fn abandon(&self) -> Result<()> {
+            Ok(())
+        }
         /// Where the pointer's events go, of a surface or a shape. `None`: a
         /// control of XAML's, which has them itself, or nothing takes them.
         fn pointer(&self) -> Option<&Pointer> {
