@@ -1569,8 +1569,10 @@ fn ns_frame(view: &NSView) -> Rect {
     )
 }
 
-/// How long `pump` waits for an armed dialog answer to be reported.
-const DIALOG_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+/// How long `pump` waits for an armed dialog answer to be reported: longer
+/// than the driver waits for a save panel.
+const DIALOG_ANSWER_LIMIT: Duration =
+    super::dialog::SAVE_FOLDER_LIMIT.saturating_add(Duration::from_secs(5));
 
 impl BackendTestDriver for MacosTestDriver {
     /// Run the event loop until a slice of it passes with no event handled
