@@ -503,7 +503,15 @@ pub fn set_clipboard(text: &str) -> Outcome {
     // SAFETY: the memory is as long as the text with its end, and is the
     // clipboard's after the call.
     unsafe {
-        OpenClipboard(None)?;
+        // Another program may have it for a moment, one that looks at each text
+        // that is copied say.
+        let end = Instant::now() + Duration::from_secs(2);
+        while let Err(why) = OpenClipboard(None) {
+            if Instant::now() > end {
+                return Err(why.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         EmptyClipboard()?;
         let global = GlobalAlloc(GMEM_MOVEABLE, (wide.len() + 1) * 2)?;
         let to = GlobalLock(global).cast::<u16>();

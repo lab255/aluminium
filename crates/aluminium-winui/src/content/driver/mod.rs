@@ -30,8 +30,8 @@ use aluminium_core::inspect::{
     WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    AccessibilityAction, Appearance, Environment, Key, Modifiers, PointerButton, StatusItemId,
-    TextMeasurer, ToolbarItemId, WidgetId, WindowId,
+    AccessibilityAction, Appearance, Environment, Event, Key, Modifiers, PointerButton,
+    StatusItemId, TextMeasurer, ToolbarItemId, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 use aluminium_windows::line::{Content, Measuring, ShellDriver};
@@ -102,6 +102,11 @@ impl WinUiTestDriver {
         // A pointer that a run before left over the window hovers in it.
         driver.park_pointer().map_err(AluError::Backend)?;
         Ok(driver)
+    }
+
+    /// What the core was told since the last call, oldest first.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        self.shell.take_events()
     }
 
     /// The widgets there are, in the order of their numbers.
