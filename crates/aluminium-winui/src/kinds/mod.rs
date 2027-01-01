@@ -21,6 +21,8 @@ mod outline;
 #[cfg(target_os = "windows")]
 pub mod button;
 #[cfg(target_os = "windows")]
+pub mod calendar;
+#[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
@@ -76,17 +78,19 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        Event, Key, Modifiers, Prop, TextEdit, TextTabPress, WidgetId, WidgetKind,
+        ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress, Truncation, WidgetId,
+        WidgetKind,
     };
-    use aluminium_windows::line::Edit;
+    use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
     use windows_core::EventRevoker;
 
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, checkbox, divider, image, label, log_view, number_input, progress_bar, radio_group,
-        scroll, secure_input, select, shape, slider, surface, switch, text_input, web_view,
+        button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
+        radio_group, scroll, secure_input, select, shape, slider, surface, switch, text_input,
+        web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -401,6 +405,15 @@ mod windows_only {
         fn edit(&self, _command: Edit) -> Result<()> {
             Ok(())
         }
+        /// Who has this key while the focus is in it, where the contract's table
+        /// does not say so for its kind.
+        fn own_key(&self, _key: Key, _modifiers: Modifiers) -> Option<FocusedKey> {
+            None
+        }
+        /// The user's region may be another one: how dates are written.
+        fn region(&self) -> Result<()> {
+            Ok(())
+        }
         /// What Tab does in it. `None`: as in every other control, or it is no
         /// press of Tab.
         fn tab(&self, _key: Key, _modifiers: Modifiers) -> Option<TextTabPress> {
@@ -433,6 +446,10 @@ mod windows_only {
         /// is `hidden`. It keeps the focus if it has it. Nothing happens where
         /// there is none.
         fn cancel(&self, _hidden: bool) {}
+        /// A dialog came over it: what is being composed in it is cancelled.
+        fn abandon(&self) -> Result<()> {
+            Ok(())
+        }
         /// Where the pointer's events go, of a surface or a shape. `None`: a
         /// control of XAML's, which has them itself, or nothing takes them.
         fn pointer(&self) -> Option<&Pointer> {
@@ -494,6 +511,7 @@ mod windows_only {
             WidgetKind::Shape => shape::make(id, tell)?.into(),
             WidgetKind::LogView => log_view::make(tell)?.into(),
             WidgetKind::WebView => web_view::make(tell)?.into(),
+            WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }
@@ -507,6 +525,11 @@ mod windows_only {
         pub value: Option<f64>,
         pub selected: Option<usize>,
         pub indeterminate: Option<bool>,
+        /// Where a label cuts a text that is too long for it.
+        pub truncation: Option<Truncation>,
+        pub style: Option<ButtonStyle>,
+        /// How much there is of a surface or a shape, from 0 to 1.
+        pub opacity: Option<f32>,
     }
 }
 

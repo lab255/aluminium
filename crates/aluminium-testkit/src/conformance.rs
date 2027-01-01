@@ -43,13 +43,20 @@ use std::rc::Rc;
 
 /// The platforms with a native conformance run, as named in the
 /// expected-failure file names.
-pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "ios"];
+///
+/// `winui` is the WinUI content, which also runs on Windows; `windows` is the
+/// backend with the common controls.
+pub const PLATFORMS: [&str; 5] = ["macos", "windows", "linux", "ios", WINUI];
+
+/// The platform whose list may have `start` entries ([`ExpectedFailures`]): the
+/// content refuses an app that asks for what it has not got yet.
+pub const WINUI: &str = "winui";
 
 /// The platforms whose windows are captured ([`crate::visual`]).
 pub const CAPTURED_PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
 /// The checked-in expected-failure list of each platform.
-pub const EXPECTED_FAILURES: [(&str, &str); 4] = [
+pub const EXPECTED_FAILURES: [(&str, &str); 5] = [
     (
         "macos",
         include_str!(concat!(
@@ -76,6 +83,13 @@ pub const EXPECTED_FAILURES: [(&str, &str); 4] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/conformance/expected-fail/ios.txt"
+        )),
+    ),
+    (
+        WINUI,
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/conformance/expected-fail/winui.txt"
         )),
     ),
 ];
@@ -115,7 +129,12 @@ pub(crate) fn platform_list(platform: &str) -> Result<ExpectedFailures, String> 
         .iter()
         .find(|(name, _)| *name == platform)
         .ok_or_else(|| format!("no expected-failure list for {platform:?}"))?;
-    ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
+    let list = if platform == WINUI {
+        ExpectedFailures::parse_with_starts(text)
+    } else {
+        ExpectedFailures::parse(text)
+    };
+    list.map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
 }
 
 /// The scenarios `platform` is expected to fail (on Linux with libadwaita
@@ -165,7 +184,16 @@ pub const VISUAL_PREFIX: &str = "visual/";
 /// the entry (an `a11y-mismatch` only with the same differences, which its
 /// fingerprint names): failing at another step or with
 /// another kind is an unlisted failure, and a process failure (a crash, a
-/// panic, a hang, a driver that cannot start) always fails the run. Blank
+/// panic, a hang, a driver that cannot start) always fails the run.
+///
+/// The list of [`WINUI`] may also say that the backend refuses the scenario's
+/// app, in exactly these words, to the end of them:
+///
+/// ```text
+/// <scenario>: start "<message>" — <reason> (owner WS-<n>[, WS-<m>...])
+/// ```
+///
+/// Blank
 /// lines and lines starting with `#` are ignored; a reason and an owner are
 /// required, and a scenario may be listed once. `<scene>` is a visual
 /// scene's name with or without its appearance
@@ -178,8 +206,8 @@ pub struct ExpectedFailures {
 /// One entry of [`ExpectedFailures`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExpectedFailure {
-    pub step: usize,
-    pub kind: FailureKind,
+    /// A [`Cause::Step`] or a [`Cause::Start`].
+    pub cause: Cause,
     /// The reason as written, the owner included.
     pub reason: String,
     /// The reason's closing `(owner ...)` lists the workstreams responsible
@@ -218,9 +246,10 @@ fn parse_owners(reason: &str) -> Result<Vec<String>, String> {
 }
 
 impl ExpectedFailure {
-    /// The failure this entry accepts, as `step <n> <kind>`.
+    /// The failure this entry accepts, as the list has it: `step <n> <kind>`
+    /// or `start "<message>"`.
     pub fn failure(&self) -> String {
-        format!("step {} {}", self.step, self.kind)
+        self.cause.to_string()
     }
 }
 
@@ -230,8 +259,51 @@ impl fmt::Display for ExpectedFailure {
     }
 }
 
+/// The failure at the start of `rest` and the reason after it, by
+/// [`ExpectedFailures`]' format.
+fn parse_failure(rest: &str) -> Result<(Cause, &str), String> {
+    if let Some(rest) = rest.trim_start().strip_prefix("start ") {
+        let quoted = rest.strip_prefix('"').and_then(|r| r.split_once("\" — "));
+        let (message, reason) =
+            quoted.ok_or("expected `start \"<message>\" — <reason>` after the name")?;
+        if message.trim().is_empty() {
+            return Err("name the message the backend refuses the app with".into());
+        }
+        return Ok((Cause::Start(message.to_string()), reason));
+    }
+    let (failure, reason) = rest
+        .split_once(" — ")
+        .ok_or("expected `step <n> <kind> — <reason>` after the name")?;
+    let rest = failure
+        .trim()
+        .strip_prefix("step ")
+        .ok_or("the failure must start with `step <n>`")?;
+    let (step, kind) = rest.split_once(' ').ok_or("expected `step <n> <kind>`")?;
+    let step: usize = step.parse().map_err(|_| "the step must be a number")?;
+    let kind = FailureKind::parse(kind)?;
+    if !kind.listable() {
+        return Err(format!(
+            "`{kind}` cannot be listed: name the specific failure"
+        ));
+    }
+    Ok((Cause::Step { step, kind }, reason))
+}
+
 impl ExpectedFailures {
+    /// A list without `start` entries.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let list = Self::parse_with_starts(text)?;
+        let starts = |entry: &ExpectedFailure| matches!(entry.cause, Cause::Start(_));
+        match list.entries.iter().find(|(_, entry)| starts(entry)) {
+            Some((name, _)) => Err(format!(
+                "{name}: only {WINUI}.txt may list an app that the backend refuses to start"
+            )),
+            None => Ok(list),
+        }
+    }
+
+    /// The list of [`WINUI`].
+    pub fn parse_with_starts(text: &str) -> Result<Self, String> {
         let mut entries = BTreeMap::new();
         for (number, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -246,33 +318,14 @@ impl ExpectedFailures {
             if name.is_empty() || name.contains(char::is_whitespace) {
                 return Err(fail("the scenario name must be one word"));
             }
-            let (failure, reason) = rest
-                .split_once(" — ")
-                .ok_or_else(|| fail("expected `step <n> <kind> — <reason>` after the name"))?;
+            let (cause, reason) = parse_failure(rest).map_err(|e| fail(&e))?;
             let reason = reason.trim();
             if reason.is_empty() {
                 return Err(fail("every expected failure needs a reason"));
             }
             let owners = parse_owners(reason).map_err(|e| fail(&e))?;
-            let failure = failure.trim();
-            let rest = failure
-                .strip_prefix("step ")
-                .ok_or_else(|| fail("the failure must start with `step <n>`"))?;
-            let (step, kind) = rest
-                .split_once(' ')
-                .ok_or_else(|| fail("expected `step <n> <kind>`"))?;
-            let step: usize = step
-                .parse()
-                .map_err(|_| fail("the step must be a number"))?;
-            let kind = FailureKind::parse(kind).map_err(|e| fail(&e))?;
-            if !kind.listable() {
-                return Err(fail(&format!(
-                    "`{kind}` cannot be listed: name the specific failure"
-                )));
-            }
             let entry = ExpectedFailure {
-                step,
-                kind,
+                cause,
                 reason: reason.to_string(),
                 owners,
             };
@@ -350,6 +403,15 @@ impl Failure {
         }
     }
 
+    /// The backend refuses the app, with `message`.
+    pub fn start(message: impl Into<String>) -> Failure {
+        let message = message.into();
+        Failure {
+            cause: Cause::Start(message.clone()),
+            message,
+        }
+    }
+
     /// A process failure: never an expected one.
     pub fn process(what: impl Into<String>, message: impl Into<String>) -> Failure {
         Failure {
@@ -361,22 +423,23 @@ impl Failure {
     /// Whether `entry` lists exactly this failure.
     pub fn matches(&self, entry: &ExpectedFailure) -> bool {
         match &self.cause {
-            Cause::Step { step, kind } => {
-                *step == entry.step && *kind == entry.kind && kind.listable()
-            }
+            Cause::Step { kind, .. } => self.cause == entry.cause && kind.listable(),
+            Cause::Start(_) => self.cause == entry.cause,
             Cause::Process(_) => false,
         }
     }
 }
 
-/// What failed: a step, with its kind, or the scenario's process.
-#[derive(Clone, PartialEq, Debug)]
+/// What failed: a step, with its kind, the start, or the scenario's process.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Cause {
     Step {
         step: usize,
         kind: FailureKind,
     },
-    /// The process crashed, panicked, hung, or could not start the driver.
+    /// The backend said that it cannot run the app, in these words.
+    Start(String),
+    /// The process crashed, panicked or hung.
     Process(String),
 }
 
@@ -384,6 +447,7 @@ impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Cause::Step { step, kind } => write!(f, "step {step} {kind}"),
+            Cause::Start(message) => write!(f, "start \"{message}\""),
             Cause::Process(what) => write!(f, "process failure: {what}"),
         }
     }
@@ -738,6 +802,10 @@ fn toolbar_behind_dialog(toolbar_is: ModalToolbar) -> Scenario {
     .click_toolbar_item("Delete")
     .click_toolbar_item("Pin")
     .wait(300)
+    .expect(
+        Locator::nth(WidgetKind::Label, 0),
+        Expect::Text(format!("ran Delete, {meanwhile}")),
+    )
     .expect_shown(&format!("ran Delete, {meanwhile}"))
     .click("Done")
     .click_toolbar_item("Pin")
@@ -4831,8 +4899,10 @@ mod tests {
 
     fn entry(step: usize, kind: &str) -> ExpectedFailure {
         ExpectedFailure {
-            step,
-            kind: FailureKind::parse(kind).unwrap(),
+            cause: Cause::Step {
+                step,
+                kind: FailureKind::parse(kind).unwrap(),
+            },
             reason: "r (owner WS-7)".into(),
             owners: vec!["WS-7".into()],
         }
@@ -4846,6 +4916,44 @@ mod tests {
             },
             message: format!("failed at {step}"),
         })
+    }
+
+    /// An app that a backend refuses is listed with the whole message, in the
+    /// list of WinUI alone, and matches no crash or hang that says the same.
+    #[test]
+    fn a_refused_start() {
+        let line = "fonts: start \"no: Mono — \"x\" of Label; y\" — no fonts yet (owner WS-5)";
+        let list = ExpectedFailures::parse_with_starts(line).unwrap();
+        let why = "no: Mono — \"x\" of Label; y";
+        let entry = &list.entries["fonts"];
+        assert_eq!(entry.cause, Cause::Start(why.into()));
+        assert_eq!(entry.failure(), format!("start \"{why}\""));
+        let refused = ExpectedFailures::parse(line).unwrap_err();
+        assert!(refused.contains("only winui.txt"), "{refused}");
+        for bad in [
+            "a: start — x (owner WS-5)",
+            "a: start no — x (owner WS-5)",
+            "a: start \"\" — x (owner WS-5)",
+            "a: start \"no\" (owner WS-5)",
+            "a: start \"no\" — (owner WS-5)",
+            "a: start \"no\" — x",
+        ] {
+            assert!(ExpectedFailures::parse_with_starts(bad).is_err(), "{bad}");
+        }
+        assert!(Failure::start(why).matches(entry));
+        for other in [
+            Failure::start("no: Mono"),
+            Failure::start(format!("{why}; z")),
+            Failure::process(why, why),
+            Failure::process("start", why),
+        ] {
+            assert!(!other.matches(entry), "{other:?}");
+        }
+        for platform in PLATFORMS {
+            let starts = platform_list(platform).unwrap().entries.into_values();
+            let starts = starts.filter(|e| matches!(e.cause, Cause::Start(_)));
+            assert!(platform == WINUI || starts.count() == 0, "{platform}");
+        }
     }
 
     #[test]
@@ -4872,8 +4980,8 @@ mod tests {
             .into()
         );
         assert_eq!(
-            list.entries["b"].kind.to_string(),
-            "mismatch #1.frame,#2.text"
+            list.entries["b"].failure(),
+            "step 0 mismatch #1.frame,#2.text"
         );
         for bad in [
             "form",

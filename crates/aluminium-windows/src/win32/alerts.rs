@@ -376,12 +376,20 @@ struct StandingState {
     /// Held, or a key was pressed that closed nothing.
     waiting: bool,
     answer: Option<Answer>,
+    /// A key was pressed, and the next tick says whether it closed it.
+    pressed: bool,
     closed: bool,
 }
 
 impl Standing {
     fn lock(&self) -> MutexGuard<'_, StandingState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An answer is under way: what it does is not known yet.
+    fn is_answering(&self) -> bool {
+        let state = self.lock();
+        !state.closed && (state.pressed || state.answer.is_some())
     }
 
     /// Give it `armed`, if it waits for an answer.
@@ -410,8 +418,6 @@ pub(super) struct Answering {
     standing: Option<Arc<Standing>>,
     /// What `created` or the next tick carries out.
     next: Cell<Option<Answer>>,
-    /// The last tick pressed a key.
-    pressed: Cell<bool>,
     /// The dialog's loop holds the test up.
     blocks: bool,
     /// Ticks an alert has waited in a loop the test cannot leave.
@@ -451,7 +457,6 @@ impl Answering {
         Answering {
             standing,
             next: Cell::new(answer),
-            pressed: Cell::new(false),
             blocks,
             stuck: Cell::new(0),
             gave_up: Cell::new(false),
@@ -487,11 +492,10 @@ impl Answering {
         let Some(standing) = &self.standing else {
             return;
         };
-        if self.pressed.take() {
-            standing.lock().waiting = true; // the key closed nothing
-        }
         let idle = {
-            let state = standing.lock();
+            let mut state = standing.lock();
+            // The key closed nothing.
+            state.waiting |= std::mem::take(&mut state.pressed);
             state.waiting && state.answer.is_none()
         };
         if idle && self.blocks {
@@ -515,7 +519,7 @@ impl Answering {
         match offered.or(self.next.take()) {
             Some(Answer::Click(button)) => click(dialog, button),
             Some(Answer::Key(vk)) => {
-                self.pressed.set(true);
+                standing.lock().pressed = true;
                 type_key(dialog, vk);
             }
             Some(Answer::Hold) | None => {}
@@ -568,6 +572,12 @@ pub(super) fn may_hold(shared: &Shared) -> bool {
 pub(super) fn held_one_is_opening(shared: &Shared) -> bool {
     let alerts = shared.alerts.borrow();
     alerts.notices.iter().any(|n| n.held_and_opening())
+}
+
+/// Whether an answer of the driver's to an alert is under way.
+pub(super) fn one_is_answering(shared: &Shared) -> bool {
+    let alerts = shared.alerts.borrow();
+    alerts.standing.iter().any(|one| one.is_answering())
 }
 
 /// The dialogs on screen for `window`'s alerts, front first.

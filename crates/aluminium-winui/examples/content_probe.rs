@@ -23,8 +23,10 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod calendar_cases;
     mod chrome_cases;
     mod composed_cases;
+    mod driver_cases;
     mod ends_cases;
     mod field_cases;
     mod font_cases;
@@ -33,6 +35,7 @@ mod probe {
     mod late_cases;
     mod log_cases;
     mod menu_cases;
+    mod modal_cases;
     mod press_cases;
     mod read_cases;
     mod review_cases;
@@ -134,6 +137,14 @@ mod probe {
             "number-drafts" => field_cases::number_drafts(),
             "number-steps" => field_cases::steps(),
             "composed" => composed_cases::composed(),
+            "calendar" => calendar_cases::choose(),
+            "calendar-limits" => calendar_cases::limits(),
+            "calendar-dialog" => calendar_cases::dialog(),
+            "calendar-writes" => calendar_cases::writes(),
+            "calendar-told" => calendar_cases::told(),
+            "calendar-ends" => calendar_cases::ends(),
+            "calendar-more" => calendar_cases::others(),
+            "calendar-looks" => calendar_cases::looks(),
             "chrome" => chrome_cases::chrome(),
             "backdrop" => chrome_cases::backdrop(),
             "image-role" => chrome_cases::image_role(),
@@ -198,6 +209,8 @@ mod probe {
             "surface-looks" => surface_cases::looks(),
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
+            "driver" => driver_cases::driver(),
+            "modal" => modal_cases::modal(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

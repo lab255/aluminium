@@ -5,7 +5,7 @@
 // Loaded once per thread; every thread gets the same library image.
 
 import { CString, dlopen, ptr, toArrayBuffer } from 'bun:ffi';
-import { findNativeLibrary, loadFailure, cdylibName } from './host.js';
+import { bunFault, findNativeLibrary, loadFailure, cdylibName } from './host.js';
 
 const FORMAT_JSON = 1;
 const STATUS = ['Ok', 'NullPointer', 'InvalidArgument', 'Decode', 'Op', 'Closed', 'WrongThread', 'Backend', 'Panic'];
@@ -42,6 +42,8 @@ let libPath = null;
 
 function open() {
   if (lib) return lib;
+  const fault = bunFault(process.versions.bun);
+  if (fault) throw new Error(fault);
   const path = findNativeLibrary({
     env: 'ALUMINIUM_CAPI_LIB',
     scope: '@able.online/aluminium-bun',

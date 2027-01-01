@@ -177,6 +177,12 @@ impl Control for Label {
     fn read(&self) -> Result<Read> {
         Ok(Read {
             text: Some(self.whole.borrow().clone()),
+            // XAML has no cut in the middle: that one is ours.
+            truncation: Some(match self.text.cast::<ITextBlock>()?.TextTrimming()? {
+                _ if self.is_cut_in_the_middle() => Truncation::Middle,
+                TextTrimming::None => Truncation::None,
+                _ => Truncation::End,
+            }),
             ..Read::default()
         })
     }
