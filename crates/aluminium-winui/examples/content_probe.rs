@@ -155,6 +155,7 @@ mod probe {
             "calendar-dialog" => calendar_cases::dialog(),
             "calendar-writes" => calendar_cases::writes(),
             "calendar-told" => calendar_cases::told(),
+            "calendar-point" => calendar_cases::point(),
             "calendar-ends" => calendar_cases::ends(),
             "calendar-more" => calendar_cases::others(),
             "calendar-looks" => calendar_cases::looks(),
