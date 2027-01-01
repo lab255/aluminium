@@ -22,6 +22,11 @@
 # benchmark the baseline does not have (one this change adds) is measured
 # and not compared.
 #
+# PLACE, if set, is asked after the last attempt (bench-place.py): with the ids
+# of all benchmarks that were slower on any of them as arguments, and the last
+# table's file as $MEASURED. It exits 0 when they are slower only where the
+# linker put the code, and the check passes then.
+#
 # BENCH is the benchmark command (default: the testkit's list benchmarks).
 set -uo pipefail
 baseline=${1:?usage: bench-check.sh <baseline> [attempts]}
@@ -30,7 +35,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 criterion=${CRITERION_HOME:-target/criterion}
 read -r -a bench <<<"${BENCH:-cargo bench -p aluminium-testkit --bench list --locked --}"
 list=$(mktemp "${TMPDIR:-/tmp}/bench-check.XXXXXX") || exit 2
-trap 'rm -f "$list"' EXIT
+table=$list.table
+trap 'rm -f "$list" "$table"' EXIT
 
 fail() {
   echo "bench-check: $*" >&2
@@ -89,6 +95,19 @@ measure_base() {
   fi
 }
 
+slower=()
+# The ids of the benchmarks that the table calls slower, into $slower.
+note_slower() {
+  local name k id
+  while read -r name; do
+    for k in "${!expected[@]}"; do
+      [[ ${expected[$k]#"$criterion"/} == "$name" ]] || continue
+      id=$(jq -r 'map(values) | join("/")' <<<"${ids[$k]}")
+      [[ " ${slower[*]-} " == *" $id "* ]] || slower+=("$id")
+    done
+  done < <(awk '$NF == "SLOWER" { print $1 }' "$table")
+}
+
 for ((i = 1; i <= attempts; i++)); do
   if ((i > 1)) && [[ -n ${MEASURE_BASE:-} ]]; then
     measure_base
@@ -112,10 +131,17 @@ for ((i = 1; i <= attempts; i++)); do
   if ((${#missing[@]})); then
     fail "${#missing[@]} benchmark(s) of the baseline gave no result as themselves (renamed, removed or not run): ${missing[*]}"
   fi
-  if "$here/bench-compare.sh" "$criterion"; then
+  if "$here/bench-compare.sh" "$criterion" | tee "$table"; then
     echo "bench-check: no regression (attempt $i)"
     exit 0
   fi
+  note_slower
 done
 echo "bench-check: regressed on all $attempts attempts"
+if [[ -n ${PLACE:-} ]] && ((${#slower[@]})); then
+  if MEASURED=$table "$PLACE" "${slower[@]}"; then
+    echo "bench-check: no regression but for the placement of the code"
+    exit 0
+  fi
+fi
 exit 1
