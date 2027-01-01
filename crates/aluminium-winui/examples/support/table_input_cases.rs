@@ -51,7 +51,12 @@ fn short(rows: &[u32]) -> String {
 }
 
 fn app() -> App {
-    App::new().window(Window::new("Content", view).size(420.0, 480.0))
+    app_in(WindowAppearance::System)
+}
+
+fn app_in(look: WindowAppearance) -> App {
+    let window = Window::new("Content", view).size(420.0, 480.0);
+    App::new().window(window.appearance(look))
 }
 
 fn with_winui(drive: fn(&Driver)) {
@@ -295,7 +300,8 @@ fn menus(d: &Driver) {
         d.settle();
         let (x, y) = menu_at();
         if let Some(from) = from {
-            let near = (x - from.x).abs() < 40 && (y - from.y).abs() < 40;
+            let far = (40.0 * d.scale()) as i32;
+            let near = (x - from.x).abs() < far && (y - from.y).abs() < far;
             check(&format!("{what}: where"), near, (x - from.x, y - from.y));
         }
         // The first item, or the one that the keyboard already has.
@@ -386,11 +392,21 @@ pub fn touch() {
 /// The focus on a row, on the table, and on neither, in the system's look and in
 /// another.
 pub fn rings() {
-    for (name, theme) in [("own", Theme::fluent()), ("themed", Theme::macos())] {
+    let (light, dark) = (WindowAppearance::Light, WindowAppearance::Dark);
+    for (name, theme, look) in [
+        ("own", Theme::fluent(), light),
+        ("themed", Theme::macos(), light),
+        ("dark", Theme::fluent(), dark),
+        ("contrast", Theme::fluent(), light),
+    ] {
+        if name == "contrast" {
+            println!("CONTRAST {:?}", desk::high_contrast(true));
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         static NAME: Mutex<&str> = Mutex::new("");
         *NAME.lock().unwrap() = name;
         let backend = WinUiBackend::new().with_tables().keep_runtime();
-        let done = run(app().theme(theme), backend, |d| {
+        let done = run(app_in(look).theme(theme), backend, |d| {
             let name = *NAME.lock().unwrap();
             let shot = |what: &str| {
                 d.settle();
@@ -413,6 +429,7 @@ pub fn rings() {
         });
         check("the app ends well", done.is_ok(), done);
     }
+    println!("CONTRAST {:?}", desk::high_contrast(false));
     let ended = Runtime::end();
     check("WinUI ends", ended.is_ok(), ended);
 }
