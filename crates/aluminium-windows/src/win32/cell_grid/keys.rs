@@ -31,6 +31,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId};
 
+use super::super::cell_rows::char_cells;
 use super::{read, send, with};
 use crate::win32::Win32Content;
 
@@ -88,23 +89,6 @@ pub(super) fn enable_ime(hwnd: HWND, on: bool) {
     // disassociates, IACE_DEFAULT restores the default context.
     unsafe {
         let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
-    }
-}
-
-/// How many cells a character of marked text takes: two for the wide
-/// ranges of East Asian scripts and emoji, one otherwise. Only for placing
-/// marked text and the candidate window; the grid's own cells come from
-/// the core.
-pub(super) fn char_cells(c: char) -> u16 {
-    let code = c as u32;
-    let wide = matches!(code,
-        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD);
-    if wide {
-        2
-    } else {
-        1
     }
 }
 

@@ -31,9 +31,10 @@ use aluminium_core::protocol::{
 };
 
 use super::draw;
+use super::line::{Shell, View};
 use super::palette::{resolve, Palette};
+use super::state::Shared;
 use super::util::colorref;
-use crate::win32::Win32Content;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{RECT, SIZE};
@@ -46,26 +47,27 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, DeleteDC, DeleteObject,
-    DrawTextW, ExtTextOutW, FillRect, GetGlyphIndicesW, GetStockObject, GetTextExtentPoint32W,
-    IntersectClipRect, Polyline, RestoreDC, SaveDC, SelectObject, SetDCBrushColor, SetTextAlign,
-    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_NOCLIP, DT_NOPREFIX,
-    DT_SINGLELINE, ETO_CLIPPED, FF_DONTCARE, GGI_MARK_NONEXISTING_GLYPHS, HBITMAP, HBRUSH, HDC,
-    HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TA_LEFT,
+    DrawTextW, ExtTextOutW, FillRect, GdiFlush, GetGlyphIndicesW, GetStockObject,
+    GetTextExtentPoint32W, IntersectClipRect, Polyline, RestoreDC, SaveDC, SelectObject, SetBkMode,
+    SetDCBrushColor, SetTextAlign, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DT_CALCRECT, DT_NOCLIP, DT_NOPREFIX, DT_SINGLELINE, ETO_CLIPPED, FF_DONTCARE,
+    GGI_MARK_NONEXISTING_GLYPHS, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    PS_SOLID, SRCCOPY, TA_BASELINE, TA_LEFT, TRANSPARENT,
 };
 
 /// The viewport's state before a patch, for invalidation and the
 /// accessibility events.
-pub(super) struct Before {
-    pub(super) size: (u16, u16),
-    pub(super) cursor: Option<u16>,
-    pub(super) caret: Option<(u16, u16)>,
-    pub(super) selection: Vec<u16>,
-    pub(super) spans: usize,
+pub struct Before {
+    pub size: (u16, u16),
+    pub cursor: Option<u16>,
+    pub caret: Option<(u16, u16)>,
+    pub selection: Vec<u16>,
+    pub spans: usize,
 }
 
 impl Before {
-    pub(super) fn of(v: &CellViewport) -> Self {
+    pub fn of(v: &CellViewport) -> Self {
         Self {
             size: v.size,
             cursor: v.cursor.map(|c| c.row),
@@ -78,23 +80,23 @@ impl Before {
 
 /// The drawing caches of one grid.
 #[derive(Default)]
-pub(super) struct PaintState {
-    pub(super) fonts: Option<Fonts>,
+pub struct CellRows {
+    fonts: Option<Fonts>,
     pub(super) rows: Option<RowsBuffer>,
     /// Each viewport row needs drawing.
-    pub(super) dirty: Vec<bool>,
-    pub(super) all_dirty: bool,
+    dirty: Vec<bool>,
+    all_dirty: bool,
     /// Whether the buffer's rows were drawn with the keyboard focus.
-    pub(super) drawn_focused: bool,
+    drawn_focused: bool,
 }
 
-impl PaintState {
-    pub(super) fn fonts_changed(&mut self) {
+impl CellRows {
+    pub fn fonts_changed(&mut self) {
         self.fonts = None;
         self.all_dirty = true;
     }
 
-    pub(super) fn dirty_all(&mut self) {
+    pub fn dirty_all(&mut self) {
         self.all_dirty = true;
     }
 
@@ -105,19 +107,14 @@ impl PaintState {
         }
     }
 
-    pub(super) fn dirty_cursor(&mut self, v: &CellViewport) {
+    pub fn dirty_cursor(&mut self, v: &CellViewport) {
         if let Some(c) = v.cursor {
             self.dirty_row(c.row);
         }
     }
 
     /// Mark the rows a patch changed; a shift moves the buffer's rows.
-    pub(super) fn invalidate_patch(
-        &mut self,
-        v: &CellViewport,
-        patch: &CellPatch,
-        before: &Before,
-    ) {
+    pub fn invalidate_patch(&mut self, v: &CellViewport, patch: &CellPatch, before: &Before) {
         if patch.is_snapshot() || !patch.paints.is_empty() || v.size != before.size {
             self.all_dirty = true;
             return;
@@ -162,6 +159,132 @@ impl PaintState {
                 self.dirty_row(span.row);
             }
         }
+    }
+
+    /// Bring the rows up to date with `v`. Returns those that were drawn, each a
+    /// row of the viewport. `marked`: the input method has text at the cursor.
+    pub fn draw(
+        &mut self,
+        shell: &Shell,
+        v: &CellViewport,
+        (size, family): (f32, FontFamily),
+        f: &Frame,
+        colors: &Colors,
+        marked: bool,
+    ) -> Vec<u16> {
+        let (width, height) = (i32::from(v.size.0) * f.cw, i32::from(v.size.1) * f.ch);
+        let key = (size.to_bits(), family, f.dpi);
+        if self.fonts.as_ref().is_none_or(|fonts| fonts.key != key) {
+            self.fonts = Some(Fonts::new(size, family, f.dpi));
+            self.all_dirty = true;
+        }
+        if self
+            .rows
+            .as_ref()
+            .is_none_or(|r| r.width != width || r.height != height || r.row_h != f.ch)
+        {
+            self.rows = RowsBuffer::new(width.max(1), height.max(1), f.ch);
+            self.all_dirty = true;
+        }
+        if self.drawn_focused != f.focused {
+            self.drawn_focused = f.focused;
+            self.all_dirty = true;
+        }
+        self.dirty.resize(usize::from(v.size.1), true);
+        if std::mem::take(&mut self.all_dirty) {
+            self.dirty.iter_mut().for_each(|d| *d = true);
+        }
+        let (Some(buffer), Some(fonts)) = (self.rows.as_ref(), self.fonts.as_mut()) else {
+            return Vec::new();
+        };
+        let dc = buffer.dc;
+        // SAFETY: the buffer's own DC.
+        unsafe {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextAlign(dc, TA_LEFT | TA_BASELINE);
+        }
+        let mut drawn = Vec::new();
+        for row in 0..v.size.1 {
+            if !std::mem::replace(&mut self.dirty[usize::from(row)], false) {
+                continue;
+            }
+            draw_row(&shell.shared, dc, fonts, marked, v, row, f, colors, width);
+            drawn.push(row);
+        }
+        drawn
+    }
+
+    /// The width of a row in pixels, and the pixels of row `row` of those drawn
+    /// last: four bytes each (BGRA, none lets anything through), the top line
+    /// first.
+    pub fn pixels(&self, row: u16) -> Option<(i32, Vec<u8>)> {
+        let rows = self.rows.as_ref()?;
+        rows.pixels(i32::from(row) * rows.row_h, rows.row_h)
+    }
+
+    /// Draw `text`, which an input method has marked, at `x`, `y` in `dc`, each
+    /// character in its cells. With no text drawn in the same font before it, there
+    /// is nothing to draw it in.
+    pub(super) fn draw_marked(
+        &mut self,
+        dc: HDC,
+        text: &str,
+        (x, y): (i32, i32),
+        f: &Frame,
+        colors: &Colors,
+    ) {
+        let r = rect(x, y, x + f.cw * text_cells(text), y + f.ch);
+        fill(dc, &r, colors.base);
+        let fg = colors.fg(PAINT_DEFAULT);
+        let Some(fonts) = self.fonts.as_mut() else {
+            return;
+        };
+        // SAFETY: plain GDI state on the caller's DC.
+        unsafe {
+            SetBkMode(dc, TRANSPARENT);
+        }
+        // Each character in its cells, as the grid will show it.
+        let mut col = x;
+        for c in text.chars() {
+            let span = i32::from(char_cells(c));
+            let cell = rect(col, y, col + span * f.cw, y + f.ch);
+            draw_cluster(dc, fonts, 0, fg, &c.to_string(), &cell, f);
+            col += span * f.cw;
+        }
+        let thick = ((fonts.height as f32 / 14.0).round() as i32).max(1);
+        let under = (y + f.base + 2).min(y + f.ch - thick);
+        fill(dc, &rect(r.left, under, r.right, under + thick), fg);
+    }
+
+    /// `text`, which an input method has marked, in a picture of its own: as
+    /// [`CellRows::pixels`].
+    pub fn marked(&mut self, text: &str, f: &Frame, colors: &Colors) -> Option<(i32, Vec<u8>)> {
+        let picture = RowsBuffer::new(f.cw * text_cells(text), f.ch, f.ch)?;
+        self.draw_marked(picture.dc, text, (0, 0), f, colors);
+        picture.pixels(0, f.ch)
+    }
+}
+
+/// How many cells marked text takes: one at least.
+fn text_cells(text: &str) -> i32 {
+    let cells: i32 = text.chars().map(|c| i32::from(char_cells(c))).sum();
+    cells.max(1)
+}
+
+/// How many cells a character of marked text takes: two for the wide
+/// ranges of East Asian scripts and emoji, one otherwise. Only for placing
+/// marked text and the candidate window; the grid's own cells come from
+/// the core.
+pub fn char_cells(c: char) -> u16 {
+    let code = c as u32;
+    let wide = matches!(code,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD);
+    if wide {
+        2
+    } else {
+        1
     }
 }
 
@@ -242,9 +365,23 @@ pub(super) fn cell_metrics(hdc: HDC, style: &TextStyle, scale: f32) -> CellMetri
     CellMetrics::new(px(size.cx), px(line), px(ascent), style.size)
 }
 
+/// `cell_metrics`, for a measurer with no DC of its own.
+pub fn measure(style: &TextStyle, scale: f32) -> Option<CellMetrics> {
+    // SAFETY: a memory DC that is deleted here.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.0.is_null() {
+            return None;
+        }
+        let metrics = cell_metrics(dc, style, scale);
+        let _ = DeleteDC(dc);
+        Some(metrics)
+    }
+}
+
 /// The faces a grid draws in at one size: regular, bold, italic, bold
 /// italic; with each character's advance (`None`: the face lacks it).
-pub(super) struct Fonts {
+struct Fonts {
     pub(super) key: (u32, FontFamily, u32),
     faces: [HFONT; 4],
     face: [u16; 32],
@@ -259,7 +396,7 @@ pub(super) struct Fonts {
 }
 
 impl Fonts {
-    pub(super) fn new(size: f32, family: FontFamily, dpi: u32) -> Self {
+    fn new(size: f32, family: FontFamily, dpi: u32) -> Self {
         let (face, weight, installed) = terminal_face(family);
         // `font_height_px` is GDI's negative character height.
         let gdi = crate::logic::font_height_px(size, dpi);
@@ -358,9 +495,8 @@ pub(super) struct RowsBuffer {
     pub(super) dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
-    /// The section's pixels (BGRA, top row first), for the tests.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) bits: *mut std::ffi::c_void,
+    /// The section's pixels (BGRA, top row first).
+    bits: *mut std::ffi::c_void,
     pub(super) width: i32,
     pub(super) height: i32,
     pub(super) row_h: i32,
@@ -401,6 +537,24 @@ impl RowsBuffer {
                 row_h,
             })
         }
+    }
+
+    /// The width, and `height` lines of pixels from `top` on.
+    pub(super) fn pixels(&self, top: i32, height: i32) -> Option<(i32, Vec<u8>)> {
+        if top < 0 || height < 0 || top + height > self.height {
+            return None;
+        }
+        let line = self.width as usize * 4;
+        // SAFETY: the section has `width` by `height` pixels of four bytes, and the
+        // lines are in it. GDI has done what it was told.
+        let mut pixels = unsafe {
+            let _ = GdiFlush();
+            let first = self.bits.cast::<u8>().add(top as usize * line);
+            std::slice::from_raw_parts(first, height as usize * line).to_vec()
+        };
+        // GDI leaves the fourth byte as it likes.
+        pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        Some((self.width, pixels))
     }
 
     /// Move rows `top..bottom` by `by`: up when positive.
@@ -480,8 +634,9 @@ pub(super) fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
 }
 
 /// The colours of a viewport's paints, final over paint 0's background.
-pub(super) struct Colors {
-    pub(super) base: Rgba,
+pub struct Colors {
+    /// Behind the cells.
+    pub base: Rgba,
     paints: HashMap<u32, (Rgba, Option<Rgba>)>,
 }
 
@@ -509,6 +664,11 @@ impl Colors {
         }
     }
 
+    /// Those of `v` in the window that `view` is of, over `behind`.
+    pub fn of(v: &CellViewport, view: &View, behind: Rgba) -> Self {
+        Self::new(v, view.palette, behind)
+    }
+
     pub(super) fn fg(&self, paint: u32) -> Rgba {
         self.paints.get(&paint).map_or(Rgba::rgb(0, 0, 0), |p| p.0)
     }
@@ -523,13 +683,16 @@ impl Colors {
 // ---------------------------------------------------------------------------
 
 /// What a frame is drawn with, read once per paint.
-pub(super) struct Frame {
-    pub(super) cw: i32,
-    pub(super) ch: i32,
-    pub(super) base: i32,
-    pub(super) dpi: u32,
-    pub(super) focused: bool,
-    pub(super) blink_on: bool,
+pub struct Frame {
+    /// A cell, in pixels, and where its text sits.
+    pub cw: i32,
+    pub ch: i32,
+    pub base: i32,
+    pub dpi: u32,
+    /// The grid has the keyboard.
+    pub focused: bool,
+    /// The cursor is not at the dark half of a blink.
+    pub blink_on: bool,
 }
 
 /// A box part, from the core's points to pixels in the row.
@@ -550,8 +713,8 @@ enum BoxPx {
 
 /// One row, drawn at `row × height` in the buffer.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_row(
-    shared: &Win32Content,
+fn draw_row(
+    shared: &Shared,
     dc: HDC,
     fonts: &mut Fonts,
     marked: bool,
@@ -786,7 +949,7 @@ impl Batch {
 /// Text that is not a plain glyph (a cluster, a character the face lacks,
 /// a glyph wider than its cells): `DrawTextW` with Uniscribe's fallback,
 /// centred in `cell`, smaller when wider, clipped to `cell`.
-pub(super) fn draw_cluster(
+fn draw_cluster(
     dc: HDC,
     fonts: &mut Fonts,
     face: usize,
@@ -985,7 +1148,7 @@ fn draw_box(
 /// The arcs and diagonals of a row's box characters, with Direct2D, each
 /// clipped to its cell.
 fn draw_box_strokes(
-    shared: &Win32Content,
+    shared: &Shared,
     dc: HDC,
     width: i32,
     height: i32,

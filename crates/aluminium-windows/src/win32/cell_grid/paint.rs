@@ -5,19 +5,15 @@
 //!   paint 0's background, the rows' buffer at viewport row 0's place, the
 //!   marked text, the scroll indicator; then copied to the window at once.
 
-use aluminium_core::protocol::{WidgetId, PAINT_DEFAULT};
+use aluminium_core::protocol::WidgetId;
 
-use super::super::cell_rows::{
-    draw_cluster, draw_row, fill, rect, Colors, Fonts, Frame, RowsBuffer,
-};
+use super::super::cell_rows::{fill, Colors, Frame};
 use super::super::draw::{self, Mark};
-use super::{keys, Grid};
+use super::Grid;
 use crate::win32::Win32Content;
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::{
-    BitBlt, SetBkMode, SetTextAlign, HDC, SRCCOPY, TA_BASELINE, TA_LEFT, TRANSPARENT,
-};
+use windows::Win32::Graphics::Gdi::{BitBlt, HDC, SRCCOPY};
 
 /// Draw every row of grid `id` as at `dpi` (the tests' scales) and read
 /// them back: the cell's width and height in pixels, then the rows'
@@ -49,18 +45,12 @@ pub(super) fn rows_at(
         focused: g.focused,
         blink_on: true,
     };
-    g.paint.all_dirty = true;
+    g.paint.dirty_all();
     draw_rows(shared, g, &frame, &colors);
     let rows = g.paint.rows.as_ref()?;
-    let len = (rows.width * rows.height * 4) as usize;
-    // SAFETY: the section's pixels, `width × height` BGRA, alive while
-    // the buffer is; GDI has finished drawing (GdiFlush).
-    let pixels = unsafe {
-        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
-        std::slice::from_raw_parts(rows.bits as *const u8, len).to_vec()
-    };
+    let pixels = rows.pixels(0, rows.height)?.1;
     let out = (cw, ch, rows.width, rows.height, pixels);
-    g.paint.all_dirty = true;
+    g.paint.dirty_all();
     Some(out)
 }
 
@@ -149,50 +139,11 @@ pub(super) fn paint(shared: &Win32Content, id: WidgetId, hdc: HDC, window: bool)
     }
 }
 
-/// Bring the rows' buffer up to date: size, fonts, dirty rows.
+/// Bring the rows' buffer up to date.
 fn draw_rows(shared: &Win32Content, g: &mut Grid, f: &Frame, colors: &Colors) {
-    let marked = g.ime.marked.is_some();
-    let v = &g.grid.viewport;
-    let (cols, rows) = (i32::from(v.size.0), i32::from(v.size.1));
-    let (width, height) = (cols * f.cw, rows * f.ch);
-    let st = &mut g.paint;
-    let Some(m) = g.metrics else { return };
-    let key = (m.font_size.to_bits(), g.family, f.dpi);
-    if st.fonts.as_ref().is_none_or(|fonts| fonts.key != key) {
-        st.fonts = Some(Fonts::new(m.font_size, g.family, f.dpi));
-        st.all_dirty = true;
-    }
-    if st
-        .rows
-        .as_ref()
-        .is_none_or(|r| r.width != width || r.height != height || r.row_h != f.ch)
-    {
-        st.rows = RowsBuffer::new(width.max(1), height.max(1), f.ch);
-        st.all_dirty = true;
-    }
-    if st.drawn_focused != f.focused {
-        st.drawn_focused = f.focused;
-        st.all_dirty = true;
-    }
-    st.dirty.resize(usize::from(v.size.1), true);
-    if std::mem::take(&mut st.all_dirty) {
-        st.dirty.iter_mut().for_each(|d| *d = true);
-    }
-    let (Some(buffer), Some(fonts)) = (st.rows.as_ref(), st.fonts.as_mut()) else {
-        return;
-    };
-    let dc = buffer.dc;
-    // SAFETY: the buffer's own DC.
-    unsafe {
-        SetBkMode(dc, TRANSPARENT);
-        SetTextAlign(dc, TA_LEFT | TA_BASELINE);
-    }
-    for row in 0..v.size.1 {
-        if !std::mem::replace(&mut st.dirty[usize::from(row)], false) {
-            continue;
-        }
-        draw_row(shared, dc, fonts, marked, v, row, f, colors, width);
-    }
+    let Some(metrics) = g.metrics else { return };
+    let (font, marked) = ((metrics.font_size, g.family), g.ime.marked.is_some());
+    (g.paint).draw(&shared.shell, &g.grid.viewport, font, f, colors, marked);
 }
 
 /// Marked text, at the cursor, underlined, over the cells.
@@ -200,15 +151,10 @@ fn draw_marked(dc: HDC, g: &mut Grid, (cw, ch, base): (i32, i32, i32), colors: &
     let (Some((text, _)), Some(cursor)) = (g.ime.marked.clone(), g.grid.viewport.cursor) else {
         return;
     };
-    let y = g.row_y(cursor.row, ch).round() as i32;
-    let cells: i32 = text.chars().map(|c| i32::from(keys::char_cells(c))).sum();
-    let x = i32::from(cursor.column) * cw;
-    let r = rect(x, y, x + cw * cells.max(1), y + ch);
-    fill(dc, &r, colors.base);
-    let fg = colors.fg(PAINT_DEFAULT);
-    let Some(fonts) = g.paint.fonts.as_mut() else {
-        return;
-    };
+    let at = (
+        i32::from(cursor.column) * cw,
+        g.row_y(cursor.row, ch).round() as i32,
+    );
     let frame = Frame {
         cw,
         ch,
@@ -217,19 +163,5 @@ fn draw_marked(dc: HDC, g: &mut Grid, (cw, ch, base): (i32, i32, i32), colors: &
         focused: true,
         blink_on: true,
     };
-    // SAFETY: plain GDI state on the frame's DC.
-    unsafe {
-        SetBkMode(dc, TRANSPARENT);
-    }
-    // Each character in its cells, as the grid will show it.
-    let mut col = x;
-    for c in text.chars() {
-        let span = i32::from(keys::char_cells(c));
-        let cell = rect(col, y, col + span * cw, y + ch);
-        draw_cluster(dc, fonts, 0, fg, &c.to_string(), &cell, &frame);
-        col += span * cw;
-    }
-    let thick = ((fonts.height as f32 / 14.0).round() as i32).max(1);
-    let under = (y + base + 2).min(y + ch - thick);
-    fill(dc, &rect(r.left, under, r.right, under + thick), fg);
+    g.paint.draw_marked(dc, &text, at, &frame, colors);
 }

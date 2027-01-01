@@ -64,7 +64,7 @@ use aluminium_core::protocol::{
     PointerPhase, Prop, WidgetId, WindowId,
 };
 
-use super::cell_rows::{Before, PaintState};
+use super::cell_rows::{Before, CellRows};
 use super::modals::Began;
 use super::procs::class_proc;
 use super::util::{key, signed_x, signed_y, wheel_delta};
@@ -156,7 +156,7 @@ pub(super) struct Grid {
     blink_on: bool,
     blink_running: bool,
     /// The drawing caches (`paint.rs`).
-    paint: PaintState,
+    paint: CellRows,
     /// Frames drawn, kept while the test driver reads them.
     presented: Vec<PresentedFrame>,
     /// The UI-thread time spent taking the patches not yet drawn.
@@ -205,7 +205,7 @@ impl Grid {
             page: 0.0,
             blink_on: true,
             blink_running: false,
-            paint: PaintState::default(),
+            paint: CellRows::default(),
             presented: Vec::new(),
             pending_work: None,
             recorded: None,

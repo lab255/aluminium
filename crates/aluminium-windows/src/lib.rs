@@ -126,7 +126,7 @@ pub use win32::log_view::LogStats;
 /// apps.
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
-pub use win32::{line, run_with, web_view};
+pub use win32::{cell_rows, line, run_with, web_view};
 
 use aluminium_core::{AluError, Backend, UiCore};
 
