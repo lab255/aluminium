@@ -15,6 +15,9 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/after_dialog.rs"]
+mod after_dialog;
+#[cfg(target_os = "linux")]
 #[path = "native/alert_behavior.rs"]
 mod alert_behavior;
 #[cfg(target_os = "linux")]
@@ -51,6 +54,9 @@ mod conformance;
 #[path = "native/dates.rs"]
 mod dates;
 #[cfg(target_os = "linux")]
+#[path = "native/edit_menu.rs"]
+mod edit_menu;
+#[cfg(target_os = "linux")]
 #[path = "native/fonts.rs"]
 mod fonts;
 #[cfg(target_os = "linux")]
@@ -62,6 +68,9 @@ mod hover;
 #[cfg(target_os = "linux")]
 #[path = "native/list_rows.rs"]
 mod list_rows;
+#[cfg(target_os = "linux")]
+#[path = "native/menu_focus.rs"]
+mod menu_focus;
 #[cfg(target_os = "linux")]
 #[path = "native/overrides.rs"]
 mod overrides;
@@ -125,7 +134,9 @@ fn main() {
                 behind::CASES,
                 behind_again::CASES,
                 composition::CASES,
+                menu_focus::CASES,
                 conformance::CASES,
+                after_dialog::CASES,
                 primitives::CASES,
                 review_c::CASES,
                 phase_d::CASES,
@@ -142,6 +153,7 @@ fn main() {
                 hover::CASES,
                 list_rows::CASES,
                 fonts::CASES,
+                edit_menu::CASES,
                 cell_grid::CASES,
                 table::CASES,
                 toolbar::CASES,

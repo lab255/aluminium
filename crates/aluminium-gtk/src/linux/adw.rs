@@ -75,16 +75,26 @@ pub(crate) fn casts_own_shadow(widget: &gtk4::Widget) -> bool {
 }
 
 /// The corner radius the stylesheet gives `widget` for its role: 12 for
-/// libadwaita's `card`, 14 inside the hairline of a popover's 15.
+/// libadwaita's `card`, and a popover's inside its hairline.
 pub(crate) fn role_radius(widget: &gtk4::Widget) -> Option<f32> {
     match () {
         _ if widget.has_css_class("card") => Some(12.0),
-        _ if widget.has_css_class("alu-role-popover") => Some(14.0),
+        _ if widget.has_css_class("alu-role-popover") => Some(popover_radius() - 1.0),
         _ => None,
     }
 }
 
-/// The backend's role rules (libadwaita 1.5+ names every colour used).
+/// The corner radius of libadwaita's own popovers, which 1.7 made rounder.
+fn popover_radius() -> f32 {
+    #[cfg(feature = "libadwaita")]
+    if (libadwaita::major_version(), libadwaita::minor_version()) < (1, 7) {
+        return 12.0;
+    }
+    15.0
+}
+
+/// The backend's role rules (libadwaita 1.5+ names every colour used), but for
+/// a popover's corners ([`popover_radius`]).
 ///
 /// The popover's are libadwaita's own for `popover > contents`, which no
 /// style class offers. Its one-point hairline is drawn just outside the
@@ -95,7 +105,7 @@ const ROLE_CSS_RULES: &str = "\
 .alu-role-toolbar { background-color: @headerbar_bg_color; color: @headerbar_fg_color; }
 .alu-role-banner { background-color: alpha(@accent_bg_color, 0.3); }
 .alu-role-popover { background-color: @popover_bg_color; color: @popover_fg_color; \
-background-clip: padding-box; border: 1px solid alpha(black, 0.14); margin: -1px; border-radius: 15px; \
+background-clip: padding-box; border: 1px solid alpha(black, 0.14); margin: -1px; \
 box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05); }
 ";
 
@@ -125,7 +135,10 @@ fn install_role_css() {
             return;
         }
         let provider = gtk4::CssProvider::new();
-        provider.load_from_string(ROLE_CSS_RULES);
+        let radius = popover_radius();
+        provider.load_from_string(&format!(
+            "{ROLE_CSS_RULES}.alu-role-popover {{ border-radius: {radius}px; }}"
+        ));
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,

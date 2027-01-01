@@ -199,7 +199,7 @@ impl Shared {
 
     /// Whether the timer has anything to look at.
     fn hovers_need_looks(&self) -> bool {
-        !self.hovers.uncovered.borrow().is_empty() || !self.unsaid_hovers().is_empty()
+        self.hovers_may_begin() || !self.unsaid_hovers().is_empty()
     }
 
     /// Look at the hovers that AppKit may not say the end of, and at the
@@ -224,6 +224,12 @@ impl Shared {
             timer
         };
         *self.hovers.watch.borrow_mut() = Some(timer);
+    }
+
+    /// Whether a modal surface went, and what the pointer is over has not
+    /// been looked at since.
+    pub(super) fn hovers_may_begin(&self) -> bool {
+        !self.hovers.uncovered.borrow().is_empty()
     }
 
     /// The timer's turn; whether there is to be another.
