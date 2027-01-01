@@ -209,9 +209,8 @@ fn behind_a_modal_the_bar_takes_no_keys_clicks_or_automation() {
     assert!(log.borrow().is_empty());
     // Clicks.
     driver.click_toolbar_item(W, add).unwrap();
-    driver
-        .click_slot(W, slot_of(&driver, search))
-        .expect("the click is delivered");
+    let slot = slot_of(&driver, search);
+    driver.click_slot(W, slot).expect("the click is delivered");
     driver.pump(SETTLE);
     assert!(log.borrow().is_empty(), "clicks: {:?}", log.borrow());
     assert_eq!(
@@ -313,9 +312,8 @@ fn a_dialog_may_leave_the_commands_alive() {
     driver.click_toolbar_item(W, add).unwrap();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"], "a click");
-    driver
-        .click_slot(W, slot_of(&driver, search))
-        .expect("the click is delivered");
+    let slot = slot_of(&driver, search);
+    driver.click_slot(W, slot).expect("the click is delivered");
     driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
     driver.pump(SETTLE);
     assert_eq!(driver.toolbar_focus(W), None, "the keyboard stays");

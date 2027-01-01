@@ -2943,9 +2943,9 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId, keyboard: bool) {
         // apart; an item not in this menu dismisses it.
         let command = answer.map(|id| {
             let command = items.iter().position(|i| i.id == id).map_or(0, |i| i + 1);
-            vec![super::driver::MenuPick::Command(command as u32)]
+            vec![super::driver_menus::MenuPick::Command(command as u32)]
         });
-        super::driver::answer_popup(command);
+        super::driver_menus::answer_popup(command);
     }
     set_overflow_open(shared, window, true);
     // The core keeps the toolbar this menu shows until it hears it closed.
@@ -3047,7 +3047,7 @@ fn draw_overflow(
     let answer = armed.map(|id| {
         id.map(|id| {
             let n = items.iter().position(|i| i.id == id).map_or(0, |i| i + 1);
-            vec![super::driver::MenuPick::Command(n as u32)]
+            vec![super::driver_menus::MenuPick::Command(n as u32)]
         })
     });
     set_overflow_open(shared, window, true);

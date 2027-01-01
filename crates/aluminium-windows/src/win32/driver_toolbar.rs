@@ -1,12 +1,12 @@
-//! [`Win32TestDriver`] and the command bar (`command_bar.rs`): the
+//! [`ShellDriver`] and the command bar (`command_bar.rs`): the
 //! conformance hooks, which act through real input, and readbacks from
 //! the bar as it is laid out and painted.
 
-use aluminium_core::inspect::{BackendTestDriver, DriverResult};
+use aluminium_core::inspect::DriverResult;
 use aluminium_core::protocol::{Key, Modifiers, ToolbarItemId, ToolbarItemKind, WindowId};
 
 use super::command_bar::{self, CommandBar};
-use super::driver::{Win32TestDriver, HOOK_SETTLE};
+use super::driver_shell::{type_into, ShellDriver, HOOK_SETTLE};
 use crate::command_bar_logic::Slot;
 use crate::logic::to_pt;
 
@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// One toolbar item as window `window`'s command bar shows it
-/// ([`Win32TestDriver::toolbar_items`]).
+/// ([`ShellDriver::toolbar_items`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarItemReadback {
     pub id: ToolbarItemId,
@@ -39,7 +39,7 @@ pub struct ToolbarItemReadback {
 }
 
 /// What has the keyboard focus in window `window`'s command bar
-/// ([`Win32TestDriver::toolbar_focus`]).
+/// ([`ShellDriver::toolbar_focus`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarFocus {
     /// A button, or a search field collapsed to its button.
@@ -50,9 +50,9 @@ pub enum ToolbarFocus {
     SearchField(ToolbarItemId),
 }
 
-impl Win32TestDriver {
+impl ShellDriver {
     fn with_bar<R>(&self, window: WindowId, f: impl FnOnce(&CommandBar, u32) -> R) -> Option<R> {
-        let st = self.session().shared.shell_state();
+        let st = self.session.shared.state.borrow();
         let w = st.windows.get(&window.0)?;
         w.bar.as_ref().map(|bar| f(bar, w.dpi))
     }
@@ -104,7 +104,7 @@ impl Win32TestDriver {
     /// What has the keyboard focus in window `window`'s command bar, if
     /// anything there has it.
     pub fn toolbar_focus(&self, window: WindowId) -> Option<ToolbarFocus> {
-        let shared = &self.session().shared;
+        let shared = &self.session.shared;
         if let Some(item) = command_bar::focused_field(shared, window) {
             return Some(ToolbarFocus::SearchField(item));
         }
@@ -139,7 +139,7 @@ impl Win32TestDriver {
                 .with_bar(window, |bar, _| bar.layout.slot_of(bar.index_of(item)?))
                 .flatten()?,
         };
-        command_bar::tool_text(&self.session().shared, window, slot)
+        command_bar::tool_text(&self.session.shared, window, slot)
     }
 
     /// Window `window`'s command bar window.
@@ -151,7 +151,7 @@ impl Win32TestDriver {
     /// top, in points: the command bar's height under a standard title
     /// bar, else zero.
     pub fn content_top(&self, window: WindowId) -> f32 {
-        let st = self.session().shared.shell_state();
+        let st = self.session.shared.state.borrow();
         let dpi = st.windows.get(&window.0).map_or(96, |w| w.dpi);
         to_pt(command_bar::content_top_px(&st, window), dpi)
     }
@@ -161,7 +161,7 @@ impl Win32TestDriver {
     /// The row is found by the item's command, so items with the same
     /// title are told apart.
     pub fn respond_to_next_toolbar_overflow(&mut self, item: Option<ToolbarItemId>) {
-        self.session()
+        self.session
             .shared
             .bar_menu_responses
             .borrow_mut()
@@ -172,7 +172,7 @@ impl Win32TestDriver {
     /// Click the centre of slot `slot` of window `window`'s bar with the
     /// mouse: move there, press, release.
     pub(super) fn click_slot(&mut self, window: WindowId, slot: Slot) -> Result<(), String> {
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         let point = command_bar::slot_screen_centre(&shared, window, slot)
             .ok_or_else(|| format!("{slot:?} is not on the command bar of {window:?}"))?;
         let root = self
@@ -229,7 +229,7 @@ impl Win32TestDriver {
         window: WindowId,
         item: ToolbarItemId,
     ) -> Result<HWND, String> {
-        let shared = self.session().shared.clone();
+        let shared = self.session.shared.clone();
         let (edit, index, collapsed) = self
             .with_bar(window, |bar, _| {
                 let index = bar.index_of(item)?;
@@ -257,7 +257,7 @@ impl Win32TestDriver {
 
     fn submit_search(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
         self.focus_search(window, item)?;
-        self.key_press(window, Key::Enter, Modifiers::NONE)
+        self.key_press(window, Key::Enter, Modifiers::NONE, false)
     }
 
     /// The input method starts composing in search item `item`'s field
@@ -281,7 +281,7 @@ impl Win32TestDriver {
             }
             self.pump(HOOK_SETTLE);
         }
-        self.type_into(edit, text);
+        type_into(edit, text);
         self.pump(HOOK_SETTLE);
         Ok(())
     }
@@ -316,7 +316,7 @@ impl Win32TestDriver {
         }
         let text = committed.unwrap_or(before);
         if super::text::get_window_text(edit) != text {
-            self.type_into(edit, text);
+            type_into(edit, text);
         }
         // SAFETY: posting to a live control of this thread.
         unsafe {
@@ -348,7 +348,7 @@ impl Win32TestDriver {
             return Ok(()); // disabled controls ignore driver actions
         }
         let edit = self.focus_search(window, item)?;
-        self.type_into(edit, text);
+        type_into(edit, text);
         self.pump(HOOK_SETTLE);
         Ok(())
     }

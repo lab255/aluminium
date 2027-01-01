@@ -1398,7 +1398,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
 
 /// The class names of the popup menus on screen.
 pub(super) fn classes() -> Vec<String> {
-    super::driver::popup_menus()
+    super::driver_menus::popup_menus()
         .into_iter()
         .map(|hwnd| {
             let mut buf = [0u16; 32];
@@ -1465,7 +1465,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let watch = || {
             let seen = seen.clone();
-            super::driver::before_next_menu_answer(move || *seen.lock().unwrap() = classes());
+            super::driver_menus::before_next_menu_answer(move || *seen.lock().unwrap() = classes());
         };
         let take = || std::mem::take(&mut *seen.lock().unwrap());
 
@@ -1498,7 +1498,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
             watch();
             // Chosen from: one Escape would leave the bar itself waiting
             // for a key, with the menu gone.
-            super::driver::answer_context_menu(Some(vec!["New".into()]));
+            super::driver_menus::answer_context_menu(Some(vec!["New".into()]));
             post_alt(&driver, 'f');
             driver.pump(SETTLE * 2);
             assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
@@ -1585,13 +1585,13 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
     open_menu(&mut driver);
     driver.take_events();
     // Answered once it is the bar's menu that is up.
-    super::driver::before_next_menu_answer(|| {
+    super::driver_menus::before_next_menu_answer(|| {
         let deadline = Instant::now() + Duration::from_secs(10);
         while classes() != ["#32768"] && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-    super::driver::answer_context_menu(Some(vec!["New".into()]));
+    super::driver_menus::answer_context_menu(Some(vec!["New".into()]));
     post_alt(&driver, 'f');
     driver.pump(SETTLE * 2);
     assert!(shown(&driver).is_empty(), "the bar closed it");
@@ -2411,7 +2411,7 @@ fn a_helpers_request_ends_with_its_opening() {
         let replaced = || {
             // SAFETY: a plain query; a stale handle is fine.
             let gone = !unsafe { IsWindow(Some(HWND(popup as *mut _))) }.as_bool();
-            let now = super::driver::popup_menus();
+            let now = super::driver_menus::popup_menus();
             (gone && now.len() == 1).then(|| now[0].0 as isize)
         };
         let new = loop {

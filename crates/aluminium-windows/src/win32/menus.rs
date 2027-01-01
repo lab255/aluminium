@@ -63,7 +63,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
 use super::drawn_menu::{self, End};
-use super::driver::MenuPick;
+use super::driver_menus::MenuPick;
 use super::lifecycle::quit_explicitly;
 use super::line::Edit;
 use super::state::Shared;
@@ -1067,7 +1067,7 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
             Some(ArmedMenu::Answer(path)) => path,
             Some(ArmedMenu::Hold) | None => None,
         };
-        super::driver::answer_context_menu(response);
+        super::driver_menus::answer_context_menu(response);
     }
     // SAFETY: the menu loop runs on this thread; `root` owns the popup.
     // The owner must be in the foreground for the menu to close when the
@@ -1217,7 +1217,7 @@ pub(super) fn resume_held(shared: &Shared) {
         if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
             s.held = false;
         }
-        super::driver::answer_context_menu(path);
+        super::driver_menus::answer_context_menu(path);
     }
     // SAFETY: a post, which accepts any handle.
     unsafe {

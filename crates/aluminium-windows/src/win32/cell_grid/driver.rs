@@ -7,7 +7,8 @@ use std::time::Duration;
 use aluminium_core::inspect::{BackendTestDriver, CellsSnapshot, PresentedFrame};
 use aluminium_core::protocol::{Event, Modifiers, WidgetId, WidgetKind};
 
-use super::super::driver::{Win32TestDriver, HOOK_SETTLE};
+use super::super::driver::Win32TestDriver;
+use super::super::driver_shell::HOOK_SETTLE;
 use super::keys::ScriptedIme;
 use super::{read, with};
 
@@ -67,7 +68,7 @@ impl Win32TestDriver {
         // SAFETY: plain focus calls on a live window of this thread.
         unsafe {
             if GetFocus() != hwnd {
-                super::super::driver::activate_root(hwnd);
+                super::super::driver_shell::activate_root(hwnd);
                 let _ = SetFocus(Some(hwnd));
             }
         }

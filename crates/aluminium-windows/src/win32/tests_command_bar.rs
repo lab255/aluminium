@@ -458,7 +458,8 @@ fn focus_comes_back_to_the_overflow_button_after_its_menu_closes() {
     assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::Overflow));
     // Down opens the menu; choosing from it runs the item, and the
     // keyboard is back on "…".
-    driver.respond_to_next_toolbar_overflow(Some(item(&driver, "More").id));
+    let more = item(&driver, "More").id;
+    driver.respond_to_next_toolbar_overflow(Some(more));
     driver
         .key_press(W, Key::ArrowDown, Modifiers::NONE)
         .unwrap();
@@ -628,7 +629,7 @@ fn the_overflow_menu_shows_checked_and_disabled_items() {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let seen = rows.clone();
     let probe = super::tests::UiProbe::new(&driver);
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         let drawn = probe
             .ask(|s| super::drawn_menu::rows(s))
             .unwrap_or_default();
@@ -666,7 +667,7 @@ fn open_menu_rows() -> Vec<(String, bool, bool)> {
         GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, MF_BYPOSITION, MF_CHECKED,
         MF_GRAYED, MF_SEPARATOR, MN_GETHMENU,
     };
-    let Some(popup) = super::driver::popup_menus().first().copied() else {
+    let Some(popup) = super::driver_menus::popup_menus().first().copied() else {
         return Vec::new();
     };
     // SAFETY: queries on a live menu of this process (the menu loop
@@ -755,7 +756,7 @@ fn the_overflow_reports_the_item_it_showed_after_the_toolbar_is_replaced() {
         driver.core().handle().setter(&generation),
         super::tests::UiProbe::new(&driver),
     );
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         set.set(1);
         // Answered once the new toolbar is in.
         probe.ask(|_| ());
@@ -825,7 +826,7 @@ fn an_overflow_item_disabled_while_its_menu_is_open_still_runs() {
         driver.core().handle().setter(&on),
         super::tests::UiProbe::new(&driver),
     );
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         set.set(false);
         probe.ask(|_| ());
     });
@@ -869,7 +870,7 @@ fn an_overflow_item_replaced_while_its_menu_is_open_still_runs() {
         driver.core().handle().setter(&generation),
         super::tests::UiProbe::new(&driver),
     );
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         for n in 1..=40 {
             set.set(n);
             probe.ask(|_| ());
