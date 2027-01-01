@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aluminium_core::protocol::{
-    Event, Modifiers, RowId, RowQuery, RowRef, TableSelection, TableSemantics, WidgetId,
+    ColumnId, Event, Modifiers, RowId, RowQuery, RowRef, TableSelection, TableSemantics, WidgetId,
 };
 use aluminium_core::rows::TableState;
 
@@ -102,6 +102,14 @@ pub fn is_grid(table: &TableState) -> bool {
 
 pub fn columns(table: &TableState) -> u32 {
     table.model.as_ref().map_or(0, |m| m.columns.len() as u32)
+}
+
+/// The title of `column`, and whether the rows can be in its order: then it is pressed
+/// for that, as by a click.
+pub fn title(table: &TableState, column: ColumnId) -> Option<(String, bool)> {
+    let at = table.column_at(column)?;
+    let column = table.model.as_ref()?.columns.get(at)?;
+    Some((column.title.clone(), column.sortable))
 }
 
 pub fn is_multiple(table: &TableState) -> bool {
@@ -325,6 +333,7 @@ mod tests {
         assert_eq!(held.index_in(&t), Some(4));
         let pressed = Some((2, RowRef::new(4, held.id)));
         assert_eq!(pressable(&t, held), pressed);
+        assert_eq!(title(&t, ColumnId(u32::MAX)), None);
         // Nobody knows yet which row that was.
         assert_eq!(other.index_in(&t), Some(5));
         // One that was found, and another one is in its place.
