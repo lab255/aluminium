@@ -65,6 +65,7 @@ use aluminium_windows::line::{
 
 use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
+use crate::kinds::keys;
 use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
@@ -670,6 +671,7 @@ impl Content for WinUiContent {
     /// the control's, or when no step of the window took it
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
             self.by_own_key.set(false);

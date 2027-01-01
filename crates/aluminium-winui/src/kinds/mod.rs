@@ -12,6 +12,8 @@
 //! XAML: what a kind remembers is in `Cell`s.
 
 pub mod file_uri;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod keys;
 mod lines;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod log_lines;

@@ -20,7 +20,6 @@ use windows_core::Interface;
 use super::plan;
 use super::windows_only::Table;
 use crate::bindings::{FocusState, IUIElement};
-use crate::kinds::pointer::held_down;
 use crate::xaml::Result;
 
 /// A press on the row that the state has as the clicked one.
@@ -156,7 +155,7 @@ impl Table {
         if self.is_in_head(at) {
             return Ok(());
         }
-        self.press(at, held_down(), count);
+        self.press(at, self.pointer.finger_keys(), count);
         self.release(at);
         Ok(())
     }
