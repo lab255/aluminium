@@ -3,9 +3,9 @@
 //! tested on every system; `parts.rs` gives it to XAML.
 
 use aluminium_core::protocol::{
-    CellTone, ColorValue, CornerRadii, Figures, HostedPlacement, Icon, Rect, Rgba, RowSeparators,
-    SortDirection, TableCell, TableIcon, TableLook, TableModel, TableSemantics, TableStyle,
-    TextAlign, TextMeasurer, TextStyle, Truncation,
+    CellKey, CellTone, ColorValue, CornerRadii, Figures, HostedPlacement, Icon, Rect, Rgba,
+    RowRange, RowSeparators, SortDirection, TableCell, TableIcon, TableLook, TableModel,
+    TableSemantics, TableStyle, TextAlign, TextMeasurer, TextStyle, Truncation,
 };
 use aluminium_core::rows::TableState;
 use aluminium_core::theme::{FocusRingBands, TextRole, ThemeSnapshot, TypeStyle};
@@ -367,6 +367,42 @@ pub fn row_at(table: &TableState, header: f64, (x, y): (f64, f64)) -> Option<u32
     let y = y - header;
     let inside = (0.0..free).contains(&x) && (0.0..height).contains(&y);
     table.row_at(y).filter(|_| inside)
+}
+
+/// Where what is in cell `key` goes, in the table: all of the cell, or behind its text
+/// at the end, in the middle of the row. Of any row that is there, in view or not.
+pub fn cell_at(table: &TableState, dress: &Dress, key: CellKey) -> Option<(f64, f64)> {
+    let (row, column) = (table.index_of(key.row)?, table.column_at(key.column)?);
+    let hosted = table.row(row)?.cells.get(column)?.hosted?;
+    let left = table.column_x(key.column) - table.sideways();
+    let top = f64::from(dress.sizes.header) + table.top_of(row) - table.offset();
+    let (left, top) = match hosted.placement {
+        HostedPlacement::Fill => (left, top),
+        _ => {
+            let free = table.width_of(column) - dress.sizes.pad - hosted.width;
+            let above = f64::from(table.height_of(row) - hosted.height) / 2.0;
+            (left + f64::from(free.max(0.0)), dress.snap(top) + above)
+        }
+    };
+    Some((dress.snap(left), dress.snap(top)))
+}
+
+/// In which order the cells are read. The ones of rows that are gone come last.
+pub fn cell_rank(table: &TableState, key: CellKey) -> (u32, usize, u32) {
+    let row = table.index_of(key.row).unwrap_or(u32::MAX);
+    let column = table.column_at(key.column).unwrap_or(usize::MAX);
+    (row, column, key.mount)
+}
+
+/// Whether the row of cell `key` is in view, if only in part.
+pub fn is_in_view(table: &TableState, key: CellKey) -> bool {
+    let row = table.index_of(key.row);
+    row.is_some_and(|row| is_row_in_view(table, row))
+}
+
+pub fn is_row_in_view(table: &TableState, row: u32) -> bool {
+    let shows = |range: RowRange| row >= range.first && row - range.first < range.count;
+    table.visible().is_some_and(shows)
 }
 
 /// Whose menu is asked for, and where: for the row under the pointer, `at`, or by
@@ -753,8 +789,8 @@ pub fn header(table: &TableState, dress: &Dress, head: Head, measure: &dyn TextM
 pub(super) mod tests {
     use super::*;
     use aluminium_core::protocol::{
-        ColumnId, HeuristicMeasurer, HostedCell, RowEdit, RowId, RowRange, TableColumnSpec,
-        TableRow, WidgetId,
+        ColumnId, HeuristicMeasurer, HostedCell, RowEdit, RowId, TableColumnSpec, TableRow,
+        WidgetId,
     };
     use aluminium_core::rows::TablePolicy;
     use aluminium_windows::table_rules;
@@ -924,6 +960,45 @@ pub(super) mod tests {
             row.cells[1].hosted = Some(HostedCell::new(0, 30.0, 20.0, HostedPlacement::Fill));
         });
         assert_eq!(texts(&drawn(&t, &dress))[..3], ["row 0", "more", "row 1"]);
+    }
+
+    #[test]
+    fn what_is_in_a_cell_goes_with_its_row() {
+        let mut t = table(TableSemantics::Table);
+        let hosted = |t: &mut TableState, placement| {
+            change(t, |row| {
+                row.cells[1].hosted = Some(HostedCell::new(5, 30.0, 20.0, placement));
+            });
+        };
+        let key = |row, column| CellKey::new(ID, RowId(row), ColumnId(column), 5);
+        let mut dress = dress(1.0);
+        dress.sizes.header = 32.0;
+        assert_eq!(cell_at(&t, &dress, key(100, 2)), None, "nothing is in it");
+        hosted(&mut t, HostedPlacement::Fill);
+        assert_eq!(cell_at(&t, &dress, key(100, 2)), Some((100.0, 32.0)));
+        // At the end of its cell, in the middle of the row.
+        hosted(&mut t, HostedPlacement::Trailing);
+        assert_eq!(cell_at(&t, &dress, key(100, 2)), Some((158.0, 42.0)));
+        assert_eq!(cell_at(&t, &dress, key(100, 1)), None, "nor in the other");
+        // Out of view it has its place too.
+        t.scroll_to_offset(60.0);
+        assert!(!is_in_view(&t, key(100, 2)) && is_in_view(&t, key(101, 2)));
+        assert_eq!(cell_at(&t, &dress, key(100, 2)), Some((158.0, -18.0)));
+        t.set_viewport(50.0, 100.0);
+        t.scroll_sideways_to(120.0);
+        assert_eq!(cell_at(&t, &dress, key(100, 2)), Some((38.0, -18.0)));
+        // Of a row that is gone.
+        assert_eq!(cell_at(&t, &dress, key(900, 2)), None);
+        assert!(!is_in_view(&t, key(900, 2)));
+    }
+
+    #[test]
+    fn cells_are_read_row_by_row() {
+        let t = table(TableSemantics::Table);
+        let key = |row, column| CellKey::new(ID, RowId(row), ColumnId(column), 0);
+        let mut keys = [(900, 1), (101, 2), (100, 2), (101, 1), (100, 1)];
+        keys.sort_by_key(|(row, column)| cell_rank(&t, key(*row, *column)));
+        assert_eq!(keys, [(100, 1), (100, 2), (101, 1), (101, 2), (900, 1)]);
     }
 
     #[test]

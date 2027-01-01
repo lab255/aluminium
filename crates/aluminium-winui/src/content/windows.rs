@@ -25,8 +25,9 @@ use crate::bindings::{
     IContextRequestedEventArgs, IDoubleTappedRoutedEventArgs, IFrameworkElement, IPanel,
     IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs, ITappedRoutedEventArgs,
     IUIElement, IXamlRoot4, InputPointerSource, KeyRoutedEventArgs, Panel, Point,
-    PointerDeviceType, PointerRoutedEventArgs, RightTappedRoutedEventArgs, TappedRoutedEventArgs,
-    UIElement, UIElementCollection, VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
+    PointerDeviceType, PointerEventArgs, PointerRoutedEventArgs, RightTappedRoutedEventArgs,
+    TappedRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
+    XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -37,7 +38,8 @@ pub(super) struct Window {
     _take_focus: EventRevoker,
     _pointer: [EventRevoker; 7],
     _key: EventRevoker,
-    _any_press: EventRevoker,
+    /// Of the pointer, whoever takes it.
+    _any: [EventRevoker; 3],
     pub(super) id: WindowId,
     root: Panel,
     /// The widgets are on this one, which has all of the root.
@@ -112,10 +114,26 @@ impl Window {
         let island_of = ui.XamlRoot()?.cast::<IXamlRoot4>()?.ContentIsland()?;
         let source = InputPointerSource::GetForIsland(&island_of)?;
         let of = content.clone();
-        let any_press = source.PointerPressed(handler!(move || {
+        let any_press = source.PointerPressed(handler!(move |args: PointerEventArgs| {
             if let Some(of) = of.upgrade() {
                 of.menu_keys.pressed();
                 of.shell.pressed(id);
+                let at = args.CurrentPoint().and_then(|point| point.Position());
+                if let Ok(at) = at {
+                    tables::pressed(&of, id, (at.x, at.y));
+                }
+            }
+        }))?;
+        let of = content.clone();
+        let any_release = source.PointerReleased(handler!(move || {
+            if let Some(of) = of.upgrade() {
+                tables::released(&of);
+            }
+        }))?;
+        let of = content.clone();
+        let any_loss = source.PointerCaptureLost(handler!(move || {
+            if let Some(of) = of.upgrade() {
+                tables::released(&of);
             }
         }))?;
         let of = content.clone();
@@ -178,7 +196,7 @@ impl Window {
             _take_focus: take_focus,
             _pointer: [pressed, moved, exited, asked, tapped, tap, taps],
             _key: key,
-            _any_press: any_press,
+            _any: [any_press, any_release, any_loss],
             id,
             root,
             list,
@@ -236,6 +254,18 @@ impl Window {
         let moved = navigate(self.island.source(), reason).unwrap_or(false);
         self.entering.set(false);
         moved
+    }
+
+    /// What Tab comes to first in it, or in its dialog.
+    pub(super) fn first(&self) -> Option<UIElement> {
+        let scope = self.scope.borrow().clone();
+        let scope = match scope {
+            Some(scope) => scope,
+            None => self.root.cast().ok()?,
+        };
+        let object = scope.cast::<DependencyObject>().ok()?;
+        let found = FocusManager::FindFirstFocusableElement(&object).ok()?;
+        found.cast().ok()
     }
 
     /// The focus on to the next control, or `back` to the one before, as Tab

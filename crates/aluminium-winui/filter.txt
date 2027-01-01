@@ -388,3 +388,11 @@ Microsoft.UI.Xaml.Controls.ToolTipService::{GetToolTip}
 Microsoft.UI.Xaml.UIElement::{TabFocusNavigation}
 Microsoft.UI.Xaml.Input.KeyboardNavigationMode
 Microsoft.UI.Xaml.Input.FocusManager::{FindFirstFocusableElement,FindLastFocusableElement}
+
+// The controls in the cells of a table: where Tab goes, the wheel over one, and a
+// slider that is held.
+Microsoft.UI.Xaml.UIElement::{GettingFocus}
+Microsoft.UI.Xaml.Input.GettingFocusEventArgs::{Direction,NewFocusedElement,OldFocusedElement,FocusState,TrySetNewFocusedElement}
+Microsoft.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel}
+Microsoft.UI.Input.InputPointerSource::{PointerReleased,PointerCaptureLost}
+Microsoft.UI.Input.PointerEventArgs::{CurrentPoint}

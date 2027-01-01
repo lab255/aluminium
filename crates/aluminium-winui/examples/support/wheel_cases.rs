@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU8};
 
 use aluminium::prelude::{CellGrid, CellGridHandle, CellGridSender, LogHandle};
+use aluminium_core::components::content::{Cell, Table, TableColumn, TableColumnWidth};
 use windows::core::w;
 
 use super::menu_cases::{in_strip, is_open};
@@ -22,12 +23,13 @@ static GRID: Mutex<Option<CellGridSender>> = Mutex::new(None);
 
 /// What the wheel turns, by which way it can go at first, and how that shows: in a
 /// picture, or by what the app is told with the focus in it.
-const ALL: [(&str, i32, bool); 8] = [
+const ALL: [(&str, i32, bool); 9] = [
     ("scroll", 1, true),
     ("area", 1, true),
     ("log", -2, true),
     ("cells", -2, true),
     ("rows", 2, true),
+    ("filled", 2, true),
     ("days", 1, true),
     ("number", -1, false),
     ("drop", 1, false),
@@ -35,6 +37,17 @@ const ALL: [(&str, i32, bool); 8] = [
 
 fn boxed(id: &'static str, high: f32, view: impl Into<View>) -> Surface {
     Surface::new().height(high).child(view).test_id(id)
+}
+
+/// A table with a button under the pointer, wherever it is scrolled to.
+fn filled() -> impl Into<View> {
+    let cell = |n: &u32| {
+        let name = format!("Do {n}");
+        Cell::view(move || Button::new(name.clone()).control_style(ControlStyle::Native))
+    };
+    let column = TableColumn::new("act", "Act", cell);
+    Table::new(|| (0..100).collect(), |n: &u32| *n)
+        .column(column.width(TableColumnWidth::Fixed(180.0.into())))
 }
 
 fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
@@ -95,7 +108,8 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
                     chosen.set(to);
                 })
                 .test_id("drop"),
-        );
+        )
+        .child(boxed("filled", 130.0, filled()));
     let middle = Column::new()
         .gap(10.0)
         .width(260.0)
@@ -157,7 +171,7 @@ fn cases(d: &Driver) {
     d.settle();
     turns(d, "", &ALL);
     // What the controls are made of can be another thing now.
-    let some = [ALL[0], ALL[1], ALL[7]];
+    let some = [ALL[0], ALL[1], ALL[8]];
     for on in [true, false] {
         let set = desk::high_contrast(on);
         check(&format!("contrast {on}"), set.is_ok(), set);
