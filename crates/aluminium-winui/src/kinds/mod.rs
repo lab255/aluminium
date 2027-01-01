@@ -96,6 +96,7 @@ mod windows_only {
         in_front: InFront,
         on_screen: OnScreen,
         press_held: Usable,
+        pointer_free: Usable,
         let_go: LetGo,
         covered: InFront,
         drawn: Rc<dyn Drawn>,
@@ -158,6 +159,7 @@ mod windows_only {
                 in_front: Rc::new(|_| true),
                 on_screen: Rc::new(|_| None),
                 press_held: Rc::new(|| false),
+                pointer_free: Rc::new(|| true),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
@@ -238,6 +240,17 @@ mod windows_only {
 
         pub(super) fn is_press_held(&self) -> bool {
             (self.press_held)()
+        }
+
+        /// `pointer_free`: whether the pointer is not an open menu's, under which
+        /// it hovers nothing.
+        pub fn when_pointer_free(mut self, pointer_free: impl Fn() -> bool + 'static) -> Self {
+            self.pointer_free = Rc::new(pointer_free);
+            self
+        }
+
+        pub(super) fn is_pointer_free(&self) -> bool {
+            (self.pointer_free)()
         }
 
         /// `let_go`: the widget held the pointer, and does not any more.

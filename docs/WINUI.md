@@ -151,6 +151,9 @@ that names it ("not supported yet: …"), it does not run without:
   move a slider with larger steps. The arrow keys go by the real step.
 - While a finger or a button holds a surface, no other surface in the window can be
   pressed. One of WinUI's own controls still can, with a second finger.
+- While a menu of the window is open, WinUI's own controls still light up under the
+  pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
+  controls of Win32.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - After your app writes a text into a `SecureInput` that the user is in, the caret is

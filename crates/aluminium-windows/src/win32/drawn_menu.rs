@@ -1031,6 +1031,11 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
     }
 }
 
+/// A press that came by no message of this thread's, and was not on the menu.
+pub(super) fn pressed_outside(shared: &Shared) {
+    end_soon(shared, End::Dismissed);
+}
+
 /// Whether `hwnd` is a popup of an open menu.
 pub(super) fn is_popup(shared: &Shared, hwnd: HWND) -> bool {
     level_of(shared, hwnd).is_some()
