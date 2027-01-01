@@ -7,8 +7,8 @@
 //! back from AppKit.
 //!
 //! `cargo test -p aluminium-macos --test native [FILTER...]` runs the tests
-//! whose names contain any filter; `--list` lists them. On other platforms
-//! the target is empty.
+//! whose names contain any filter; `--list` lists them, and `--exact` and
+//! `--skip NAME` do as with libtest. On other platforms the target is empty.
 //!
 //! A test that is still running after five minutes is stuck: the run prints
 //! the process's stacks and ends (`ALUMINIUM_TEST_STUCK_SECS` changes the
@@ -213,14 +213,25 @@ mod macos {
             }
             return 0;
         }
-        let filters: Vec<&str> = args
-            .iter()
-            .filter(|a| !a.starts_with('-'))
-            .map(String::as_str)
-            .collect();
+        // As with libtest: `--exact` takes whole names, `--skip NAME` leaves out.
+        let exact = args.iter().any(|a| a == "--exact");
+        let (mut filters, mut skips) = (Vec::new(), Vec::new());
+        let mut words = args.iter().map(String::as_str);
+        while let Some(word) = words.next() {
+            match word {
+                "--skip" => skips.push(words.next().expect("--skip takes a name")),
+                _ if word.starts_with('-') => {}
+                _ => filters.push(word),
+            }
+        }
+        let named = |name: &str, by: &[&str]| {
+            by.iter()
+                .any(|f| if exact { name == *f } else { name.contains(f) })
+        };
         let selected: Vec<&Test> = tests
             .iter()
-            .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(f)))
+            .filter(|(name, _)| filters.is_empty() || named(name, &filters))
+            .filter(|(name, _)| !named(name, &skips))
             .collect();
 
         println!("\nrunning {} native tests", selected.len());
