@@ -18,10 +18,17 @@
 //! It is looked at as the pointer moves, enters an area or leaves one, and
 //! after each batch, which may have put something over a still pointer, hidden
 //! the surface or turned `Hoverable` off. After a batch hovers only end: one
-//! comes back with the next move. Behind a modal surface none starts. Only
-//! changes are reported, the outermost surface first.
+//! comes back with the next move. Only changes are reported, the outermost
+//! surface first.
+//!
+//! While a modal surface is up nothing behind it is hovered: the batch that
+//! shows one ends the hovers there. Once the topmost one is another, or gone,
+//! the same timer begins those that the pointer is over, in a turn of its own:
+//! an app may show a modal surface as a hover begins and end it with that, and
+//! the one would be told inside the other without end.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
@@ -36,8 +43,8 @@ use super::app::Shared;
 use super::surface::SurfaceView;
 use super::widget::NativeWidget;
 
-/// How often a hover is looked at that AppKit may not say the end of, in
-/// seconds.
+/// How often a hover is looked at that AppKit may not say the end of, and how
+/// soon after a modal surface went what the pointer is over, in seconds.
 const WATCH: f64 = 0.05;
 
 /// What a hover is looked at for.
@@ -61,8 +68,13 @@ pub(super) struct Hovers {
     /// Where a test says the pointer is, which then counts instead of the real
     /// one.
     scripted: Cell<Option<(isize, NSPoint)>>,
+    /// The topmost modal surface of each window that showed one after the last
+    /// batch, by the window's number.
+    modals: RefCell<HashMap<isize, WidgetId>>,
+    /// The windows where it is no more, and hovers may begin again.
+    uncovered: RefCell<Vec<Retained<NSWindow>>>,
     /// Runs while a surface is hovered that AppKit has not said the pointer is
-    /// in.
+    /// in, or a window is uncovered.
     watch: RefCell<Option<Retained<NSTimer>>>,
     /// Set while the hit test for a hover runs: a hoverable surface is hit.
     pub(super) hit: Cell<bool>,
@@ -185,10 +197,15 @@ impl Shared {
         surfaces.filter(|surface| !surface.is_inside()).collect()
     }
 
-    /// Look at the hovers that AppKit may not say the end of until there are
-    /// none.
+    /// Whether the timer has anything to look at.
+    fn hovers_need_looks(&self) -> bool {
+        !self.hovers.uncovered.borrow().is_empty() || !self.unsaid_hovers().is_empty()
+    }
+
+    /// Look at the hovers that AppKit may not say the end of, and at the
+    /// uncovered windows, until there are none.
     pub(super) fn watch_hovers(self: &Rc<Self>) {
-        if self.hovers.watch.borrow().is_some() || self.unsaid_hovers().is_empty() {
+        if self.hovers.watch.borrow().is_some() || !self.hovers_need_looks() {
             return;
         }
         let shared: Weak<Self> = Rc::downgrade(self);
@@ -227,23 +244,74 @@ impl Shared {
                 surface.dispatch_hover(false);
             }
         }
-        let goes_on = !self.unsaid_hovers().is_empty();
+        for window in self.hovers.uncovered.take() {
+            self.begin_hovers(&window);
+        }
+        let goes_on = self.hovers_need_looks();
         if !goes_on {
             *self.hovers.watch.borrow_mut() = None;
         }
         goes_on
     }
 
-    /// After a batch: end the hovers it left nothing of.
-    pub(super) fn check_hovers(&self) {
-        if self.hovers.hovered.borrow().is_empty() {
+    /// Begin the hovers of what the pointer is over in `window`, where it is
+    /// still.
+    fn begin_hovers(&self, window: &NSWindow) {
+        let Some(point) = self.hovers.pointer(window) else {
+            return;
+        };
+        let under = self.hoverable_under(window, point);
+        if under.iter().any(|surface| self.is_over(window, surface)) {
+            self.hovers.set_place(window, point);
+            self.start_hovers(window, point, &under, Why::Moved);
+        }
+    }
+
+    /// Note the windows that showed a modal surface after the last batch, and
+    /// have another on top now or none.
+    fn note_uncovered(&self, windows: &[Retained<NSWindow>]) {
+        let topmost = |window: &Retained<NSWindow>| {
+            let modal = self.topmost_modal(window)?;
+            Some((window.windowNumber(), self.widget_for_responder(&modal)?))
+        };
+        let now: HashMap<_, _> = match self.may_have_modal() {
+            true => windows.iter().filter_map(topmost).collect(),
+            false => HashMap::new(),
+        };
+        let mut uncovered = self.hovers.uncovered.borrow_mut();
+        uncovered.retain(|window| windows.contains(window));
+        let was = self.hovers.modals.borrow();
+        for window in windows {
+            let number = window.windowNumber();
+            let went = was
+                .get(&number)
+                .is_some_and(|was| now.get(&number) != Some(was));
+            if went && !uncovered.contains(window) {
+                uncovered.push(window.clone());
+            }
+        }
+        drop(was);
+        *self.hovers.modals.borrow_mut() = now;
+    }
+
+    /// After a batch: end the hovers it left nothing of, or showed a modal
+    /// surface over.
+    pub(super) fn check_hovers(self: &Rc<Self>) {
+        let hovers = &self.hovers;
+        let none = hovers.hovered.borrow().is_empty();
+        if none && !self.may_have_modal() && hovers.modals.borrow().is_empty() {
             return;
         }
-        let place = self.hovers.place.get();
         let windows: Vec<_> = {
             let st = self.state.borrow();
             st.windows.values().map(|w| w.window.clone()).collect()
         };
+        self.note_uncovered(&windows);
+        self.watch_hovers();
+        if none {
+            return;
+        }
+        let place = hovers.place.get();
         for window in windows {
             let here = place.filter(|(number, _)| *number == window.windowNumber());
             let under = here.map(|(_, point)| (point, self.hoverable_under(&window, point)));
@@ -267,8 +335,10 @@ impl Shared {
             let found = under.is_none_or(|(point, under)| {
                 is_among(&surface, under) && (surface.is_inside() || surface.has(point))
             });
+            let behind = self.may_have_modal() && self.is_behind(window, id);
+            let stays = found && surface.may_hover() && !behind;
             // The app's answer to the one before may have ended it.
-            if surface.is_hovered() && !(found && surface.may_hover()) {
+            if surface.is_hovered() && !stays {
                 surface.dispatch_hover(false);
             }
         }

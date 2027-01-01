@@ -3,6 +3,7 @@
 //! file. [`Pointer`] is the backend's side.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::HeadlessUi;
@@ -15,6 +16,7 @@ use aluminium_core::{Insets, Length, WidgetId};
 pub trait Pointer {
     /// Whether a hover comes back as what covered the surface goes, or the
     /// surface is hoverable and shown again. Otherwise the next move brings it.
+    /// As a modal surface goes it comes back at once everywhere.
     const COMES_BACK_STILL: bool;
     fn start(app: App) -> Self;
     /// The pointer goes to a place in widget `id`, which may be beside it.
@@ -198,8 +200,8 @@ fn covered<P: Pointer>(cover: Cover) {
     assert_eq!(on.inside(), NOTHING, "{cover:?}: a move over it");
     on.away();
     assert_eq!(on.inside(), NOTHING, "{cover:?}: over it again");
-    // Back at once or with the next move, and once.
-    let (still, moved) = match P::COMES_BACK_STILL {
+    // Back at once or with the next move, and once. A dialog is modal.
+    let (still, moved) = match P::COMES_BACK_STILL || cover == Cover::Dialog {
         true => (BOTH.to_vec(), vec![]),
         false => (vec![], BOTH.to_vec()),
     };
@@ -232,8 +234,9 @@ pub fn under_what_lets_the_pointer_through<P: Pointer>() {
     assert_eq!(on.inside(), BOTH, "onto it under that");
 }
 
-/// A modal surface that covers nothing of them lets no hover start; one that
-/// is there goes on.
+/// While a modal surface is up that covers nothing of them, they are not
+/// hovered: neither when the pointer comes there, nor any more when the modal
+/// surface does. As that goes they are at once, if the pointer is there.
 pub fn behind_a_modal_surface_elsewhere<P: Pointer>() {
     let mut on = Scene::<P>::new(Cover::Sibling);
     on.set("elsewhere", Prop::Modal(true));
@@ -242,9 +245,66 @@ pub fn behind_a_modal_surface_elsewhere<P: Pointer>() {
     on.away();
     on.set("elsewhere", Prop::Modal(false));
     assert_eq!(on.inside(), BOTH, "without it");
-    assert_eq!(on.set("elsewhere", Prop::Modal(true)), NOTHING, "it comes");
-    assert_eq!(on.inside(), NOTHING, "a move");
+    for round in 1..=2 {
+        let came = on.set("elsewhere", Prop::Modal(true));
+        assert_eq!(came, NEITHER, "{round}: it comes");
+        assert_eq!(on.inside(), NOTHING, "{round}: a move");
+        let gone = on.set("elsewhere", Prop::Modal(false));
+        assert_eq!(gone, BOTH, "{round}: it goes");
+        assert_eq!(on.inside(), NOTHING, "{round}: a move after it");
+    }
     assert_eq!(on.away(), NEITHER, "away");
+    // The pointer comes while it is up, and then is elsewhere.
+    on.set("elsewhere", Prop::Modal(true));
+    assert_eq!(on.inside(), NOTHING, "onto the button behind it");
+    let gone = on.set("elsewhere", Prop::Modal(false));
+    assert_eq!(gone, BOTH, "it goes under the pointer");
+    assert_eq!(on.set("elsewhere", Prop::Modal(true)), NEITHER, "again");
+    assert_eq!(on.away(), NOTHING, "away behind it");
+    let gone = on.set("elsewhere", Prop::Modal(false));
+    assert_eq!(gone, NOTHING, "it goes, the pointer is elsewhere");
+}
+
+/// An app that shows a dialog as a hover starts and closes it as that ends
+/// flickers, for the one brings the other. It goes on all the same: each
+/// change has its turn, and none is told inside another without end.
+pub fn a_dialog_while_hovered<P: Pointer>() {
+    fn app() -> App {
+        let content = || {
+            let close: Rc<RefCell<Option<Close>>> = Rc::default();
+            let hover = move |on| {
+                TOLD.with(|told| told.borrow_mut().push(("card", on)));
+                let before = close.take();
+                if on {
+                    let dialog = Dialog::new("Sure", || Text::new("Really?"));
+                    let dialog = dialog.action(AlertAction::cancel()).show();
+                    *close.borrow_mut() = Some(Box::new(move || dialog.close()));
+                } else if let Some(close) = before {
+                    close();
+                }
+            };
+            let card = Surface::new().width(200.0).height(100.0).on_hover(hover);
+            let card = card.test_id("card").child(Text::new("Card"));
+            Column::new().align(Align::Start).child(card).into()
+        };
+        App::new().window(Window::new("Flicker", content).size(500.0, 420.0))
+    }
+    let card = HeadlessUi::new(app()).find_by_test_id("card").unwrap();
+    let mut pointer = P::start(app());
+    pointer.go(card, 480.0, 400.0);
+    pointer.settle();
+    TOLD.with(|told| told.take());
+    pointer.go(card, 20.0, 20.0);
+    pointer.settle();
+    pointer.go(card, 480.0, 400.0);
+    pointer.settle();
+    let told = TOLD.with(|told| told.take());
+    assert!(told.len() >= 2, "{told:?}");
+    let turns = told.iter().enumerate();
+    let in_turn = turns
+        .into_iter()
+        .all(|(n, (_, on))| *on == n.is_multiple_of(2));
+    assert!(in_turn && told.len().is_multiple_of(2), "{told:?}");
 }
 
 /// A surface that hides, or is not hoverable any more, is not hovered.

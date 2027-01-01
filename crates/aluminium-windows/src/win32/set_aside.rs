@@ -92,6 +92,9 @@ fn note_came(shared: &Win32Content, st: &ContentState) {
         }
         now.insert(*id);
     }
+    if shown.iter().any(|id| !now.contains(id)) {
+        shared.modal_went.set(true);
+    }
     *shown = now;
 }
 

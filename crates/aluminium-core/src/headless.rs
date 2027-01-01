@@ -525,6 +525,11 @@ pub struct HeadlessUi {
     frame_times: Vec<crate::inspect::FrameTime>,
     /// Tables that took the focus from a destroyed host.
     table_focus: Vec<WidgetId>,
+    /// What a test says the pointer is over ([`HeadlessUi::hover`]), and
+    /// whether the app was told so.
+    pointed: Vec<(WidgetId, bool)>,
+    /// The app is being told what a batch changed of that.
+    telling_hovers: bool,
 }
 
 type ScrollOffsets = std::rc::Rc<std::cell::RefCell<HashMap<WidgetId, (f32, f32)>>>;
@@ -769,6 +774,8 @@ impl HeadlessUi {
             frame_clock: 0,
             frame_times: Vec::new(),
             table_focus: Vec::new(),
+            pointed: Vec::new(),
+            telling_hovers: false,
         }
     }
 
@@ -861,6 +868,7 @@ impl HeadlessUi {
         if self.apply_depth == 0 {
             self.run_row_step();
             self.settle_downloads();
+            self.settle_hovers();
         }
     }
 
@@ -1877,9 +1885,61 @@ impl HeadlessUi {
         }
     }
 
+    /// The pointer comes over `id`, or leaves it.
+    ///
+    /// Behind a modal surface nothing is hovered: the app hears of it as that
+    /// goes, if the pointer is still there. What was hovered as one comes ends
+    /// with `false`.
     pub fn hover(&mut self, id: WidgetId, hovered: bool) {
-        self.event(Event::HoverChanged { id, hovered });
+        let was = self.pointed.iter().position(|(other, _)| *other == id);
+        let was = was.map(|at| self.pointed.remove(at).1);
+        let tell = match hovered {
+            true => !self.widgets.contains_key(&id) || !self.is_behind_modal(id),
+            false => was != Some(false),
+        };
+        if hovered {
+            self.pointed.push((id, tell));
+        }
+        if tell {
+            self.event(Event::HoverChanged { id, hovered });
+        }
     }
+
+    /// After a batch: end the hovers behind a modal surface, the last first,
+    /// and begin again those no longer behind one. One that ended here does
+    /// not begin here: an app may show a modal surface as a hover begins and
+    /// end it with that.
+    fn settle_hovers(&mut self) {
+        if self.pointed.is_empty() || std::mem::replace(&mut self.telling_hovers, true) {
+            return;
+        }
+        let mut ended = Vec::new();
+        loop {
+            let widgets = &self.widgets;
+            self.pointed.retain(|(id, _)| widgets.contains_key(id));
+            let all = || self.pointed.iter().enumerate();
+            let ends = all().rfind(|(_, (id, told))| *told && self.is_behind_modal(*id));
+            let begins = || {
+                all().find(|(_, (id, told))| {
+                    !told
+                        && !ended.contains(id)
+                        && !self.is_hidden(*id)
+                        && !self.is_behind_modal(*id)
+                })
+            };
+            let Some((at, (id, told))) = ends.or_else(begins) else {
+                break;
+            };
+            let (id, hovered) = (*id, !told);
+            self.pointed[at].1 = hovered;
+            if !hovered {
+                ended.push(id);
+            }
+            self.event(Event::HoverChanged { id, hovered });
+        }
+        self.telling_hovers = false;
+    }
+
     pub fn set_appearance(&mut self, value: Appearance) {
         self.system_appearance = value;
         let windows = self.windows.keys().copied().collect::<Vec<_>>();
@@ -2273,9 +2333,11 @@ impl HeadlessUi {
     /// Whether the user cannot do anything to `id`: it is hidden, or behind
     /// its window's topmost modal surface.
     fn is_out_of_reach(&self, id: WidgetId) -> bool {
-        if self.is_hidden(id) {
-            return true;
-        }
+        self.is_hidden(id) || self.is_behind_modal(id)
+    }
+
+    /// Whether `id` is behind its window's topmost modal surface.
+    fn is_behind_modal(&self, id: WidgetId) -> bool {
         let window = self.window_of(id);
         let Some(modal) = self.topmost_modal(window) else {
             return false;

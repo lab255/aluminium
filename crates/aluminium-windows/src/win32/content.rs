@@ -76,6 +76,8 @@ pub(super) struct Win32Content {
     pub(super) requests: super::asked::Requests,
     /// Those that were shown as the last batch ended (`set_aside.rs`).
     pub(super) modals_shown: RefCell<std::collections::HashSet<u64>>,
+    /// One of those has gone since a batch was last through.
+    pub(super) modal_went: Cell<bool>,
     /// The widget whose press the app did not hear of, as a dialog came over
     /// it first: nor does it hear that the press is taken away.
     pub(super) unheard_press: Cell<Option<WidgetId>>,
@@ -235,6 +237,7 @@ impl Win32Content {
             transactions: Default::default(),
             set_aside: Default::default(),
             modals_shown: Default::default(),
+            modal_went: Default::default(),
             unheard_press: Default::default(),
             requests: Default::default(),
             focus_seen: Default::default(),
@@ -444,6 +447,10 @@ impl Content for Win32Content {
     fn batch_told(&self) {
         let names = std::mem::take(&mut self.batch.borrow_mut().names);
         names.raise(&self.me());
+        let went = self.modal_went.take();
+        if went || !self.modals_shown.borrow().is_empty() {
+            super::pointer::modals_changed(&self.me(), went);
+        }
     }
 
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
