@@ -1587,6 +1587,14 @@ A role item behaves like the platform's own standard item:
 * **Windows.** The bar belongs to the app, not to a window. GTK and Win32,
   which draw menus inside windows, show the same bar in every window,
   rebuilding each when it changes. Closing a window does not affect it.
+* **The focus.** A menu borrows it. Once a menu has closed, however it
+  closed, the focus is where it was as the menu opened, a text's selection
+  too, and the next key goes there, without another click. A context menu
+  does the same. What the chosen item does comes after that, so a command,
+  a role or a dialog that moves the focus has the last word. AppKit's and
+  Win32's menus never take it. GTK's do, and leave it in a menu no longer
+  on screen or give it to another widget: there the backend gives it back,
+  before the next frame.
 
 `Mutation::SetMenuItemState { item, enabled, checked }` updates one item of
 the bar, of a status item's menu, or of a context menu not yet on screen,

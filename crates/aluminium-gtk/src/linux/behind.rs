@@ -281,7 +281,9 @@ fn end_composition(shared: &Shared, view: &gtk4::Widget) {
     }
 }
 
-fn give_back(view: &gtk4::Widget) {
+/// Give the focus to `view`, which had it: nothing scrolls, and a field's
+/// selection stays.
+pub(super) fn give_back(view: &gtk4::Widget) {
     let still = focus::followed_by(view);
     for viewport in &still {
         viewport.set_scroll_to_focus(false);

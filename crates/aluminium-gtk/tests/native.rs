@@ -63,6 +63,9 @@ mod hover;
 #[path = "native/list_rows.rs"]
 mod list_rows;
 #[cfg(target_os = "linux")]
+#[path = "native/menu_focus.rs"]
+mod menu_focus;
+#[cfg(target_os = "linux")]
 #[path = "native/overrides.rs"]
 mod overrides;
 #[cfg(target_os = "linux")]
@@ -125,6 +128,7 @@ fn main() {
                 behind::CASES,
                 behind_again::CASES,
                 composition::CASES,
+                menu_focus::CASES,
                 conformance::CASES,
                 primitives::CASES,
                 review_c::CASES,

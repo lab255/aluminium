@@ -126,14 +126,22 @@ pub(crate) struct WindowMenu {
 }
 
 impl WindowMenu {
-    pub(crate) fn new(window: &gtk4::ApplicationWindow) -> Self {
+    pub(crate) fn new(shared: &Rc<Shared>, id: WindowId, window: &gtk4::ApplicationWindow) -> Self {
         let actions = gio::SimpleActionGroup::new();
         window.insert_action_group(BAR_GROUP, Some(&actions));
         let editor: Rc<glib::WeakRef<gtk4::Widget>> = Rc::default();
         let remembered = editor.clone();
+        let weak = Rc::downgrade(shared);
         window.connect_focus_widget_notify(move |window| {
             match gtk4::prelude::RootExt::focus(window) {
-                Some(focus) if in_menu(&focus) => {}
+                Some(focus) if in_menu(&focus) => {
+                    // An item under the pointer takes the focus a moment after
+                    // the pointer moved, even if its menu has closed by then.
+                    let late = !focus.is_mapped();
+                    if let Some(shared) = weak.upgrade().filter(|_| late) {
+                        give_focus_back_soon(&shared, id);
+                    }
+                }
                 focus => remembered.set(focus.as_ref()),
             }
         });
@@ -355,10 +363,19 @@ fn bar_settled(shared: &Rc<Shared>) {
 /// [`bar_settled`], from the loop: not inside a popover's own signal, but
 /// before the next click.
 pub(super) fn bar_settled_soon(shared: &Rc<Shared>) {
+    soon(shared, bar_settled);
+}
+
+/// [`give_focus_back`], from the loop, as [`bar_settled_soon`].
+fn give_focus_back_soon(shared: &Rc<Shared>, window: WindowId) {
+    soon(shared, move |shared| give_focus_back(shared, window));
+}
+
+fn soon(shared: &Rc<Shared>, run: impl Fn(&Rc<Shared>) + 'static) {
     let weak = Rc::downgrade(shared);
     glib::idle_add_local_full(glib::Priority::HIGH, move || {
         if let Some(shared) = weak.upgrade() {
-            bar_settled(&shared);
+            run(&shared);
         }
         glib::ControlFlow::Break
     });
@@ -383,6 +400,39 @@ fn bar_popovers(entry: &super::WindowEntry) -> Vec<gtk4::Popover> {
         title = widget.next_sibling();
     }
     found
+}
+
+/// Once a menu of `window` has closed, GTK leaves the focus in it or gives it
+/// to another widget. It goes back to what had it before, so that one can type
+/// on. What was chosen comes after this (see [`build_bar`]), and may move it.
+fn give_focus_back(shared: &Shared, window: WindowId) {
+    if bar_is_open(shared) {
+        // On to the next menu of the bar.
+        return;
+    }
+    let (gtk_window, editor, menus) = {
+        let state = shared.state.borrow();
+        let Some(entry) = state.windows.get(&window) else {
+            return;
+        };
+        if gtk4::prelude::RootExt::focus(&entry.window).is_none() {
+            return;
+        }
+        let menus: Option<gtk4::Widget> = match &entry.menu.bar {
+            Some(bar) => bar.first_child(),
+            None => entry.chrome.primary_menu().map(|button| button.upcast()),
+        };
+        (entry.window.clone(), entry.menu.editor.upgrade(), menus)
+    };
+    if let Some(editor) = editor {
+        return super::behind::give_back(&editor);
+    }
+    // Nothing had it. GTK would still move the focus out of the closed menu in
+    // the next frame, unless something on screen has taken it by then.
+    if let Some(menus) = menus {
+        menus.grab_focus();
+    }
+    gtk4::prelude::GtkWindowExt::set_focus(&gtk_window, None::<&gtk4::Widget>);
 }
 
 fn bar_is_open(shared: &Shared) -> bool {
@@ -417,6 +467,7 @@ pub(super) fn watch_bar(shared: &Rc<Shared>, window: WindowId) {
         let weak = Rc::downgrade(shared);
         popover.connect_closed(move |_| {
             if let Some(shared) = weak.upgrade() {
+                give_focus_back_soon(&shared, window);
                 bar_settled_soon(&shared);
             }
         });
@@ -910,6 +961,10 @@ fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
     let weak_context = Rc::downgrade(&context);
     popover.connect_closed(move |popover| {
         let popover = popover.clone();
+        if let Some(shared) = weak_shared.upgrade() {
+            // Before the next frame, in which GTK moves it.
+            give_focus_back_soon(&shared, window);
+        }
         let weak_shared = weak_shared.clone();
         let weak_context = weak_context.clone();
         // The chosen item's action runs during the same click; finish once

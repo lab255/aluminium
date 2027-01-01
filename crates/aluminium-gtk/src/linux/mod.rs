@@ -1444,7 +1444,7 @@ fn create_window(
     window.set_deletable(controls.closable);
     window_chrome.set_controls(controls);
     chrome::enforce_controls(&window, &window_chrome.header(), controls);
-    let window_menu = menu::WindowMenu::new(&window);
+    let window_menu = menu::WindowMenu::new(shared, id, &window);
     let weak = Rc::downgrade(shared);
     // The content size asked for, until the first allocation: client-side
     // decorations (always, with libadwaita) take their frame out of the
