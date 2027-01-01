@@ -5,10 +5,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assert, HOST, test } from './kit.mjs';
+import { ALU, assert, devMode, openFile as open, test } from './kit.mjs';
 
-const { devMode } = await import(`../../aluminium-${HOST}/dev.js`);
-const { open } = await import(`../../aluminium-${HOST}/index.js`);
 const packageDir = fileURLToPath(new URL('../', import.meta.url));
 
 /** Nothing tells the loader that this is React, so it is not compiled for a reload:
@@ -31,6 +29,8 @@ run({ title: 'React' }, h(Counter));
 const SIGNALS = `import { run, Text } from '@able.online/aluminium';
 run({ title: 'Signals' }, () => Text('from signals'));
 `;
+/** There `react` is the one of dev mode by whatever name it is asked for. */
+const RELOADS = '`alu` can reload it';
 const SAYS = "dev mode does not reload React apps here yet: start this one without 'dev'";
 
 /** An app in a directory of its own, which has our packages. */
@@ -49,10 +49,10 @@ async function inProject(text, use) {
   }
 }
 
-/** Run `alu-node dev` or `alu-bun dev` on the app in `dir`: `until(text)` waits for it to say that. */
+/** Run `alu-node dev`, `alu-bun dev` or `alu dev` on the app in `dir`: `until(text)` waits for it to say that. */
 async function command(dir, use) {
-  const cli = fileURLToPath(new URL(`../../aluminium-${HOST}/bin/alu-${HOST}.js`, import.meta.url));
-  const child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', join(dir, 'app.js')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const [program, ...first] = ALU;
+  const child = spawn(program, [...first, 'dev', '--headless', '--poll', '20', join(dir, 'app.js')], { stdio: ['ignore', 'pipe', 'pipe'] });
   const ended = new Promise((done) => child.on('exit', done));
   const app = {
     said: '',
@@ -97,7 +97,7 @@ test('where dev mode cannot reload a React app it does not start it, and says so
       app.save(SIGNALS);
       await app.until('what you save shows at once');
     }),
-  ));
+  ), { except: { quickjs: RELOADS } });
 
 test('an app that becomes one that dev mode cannot reload stays as it was', () =>
   inProject(SIGNALS, async (dir) => {
@@ -116,4 +116,24 @@ test('an app that becomes one that dev mode cannot reload stays as it was', () =
       client.close();
       dev.close();
     }
-  }));
+  }), { except: { quickjs: RELOADS } });
+
+test('an app that only asks for React as it runs is reloaded by `alu`', () =>
+  inProject(SIGNALS, async (dir) => {
+    const dev = devMode({});
+    const client = dev.client();
+    const session = await open(join(dir, 'app.js'), { dev });
+    try {
+      for (const words of ['from React', 'from it again']) {
+        const { digest } = await client.status();
+        const result = await client.apply({ id: words, base: digest, files: { 'app.js': REACT.replace('from React', words) } });
+        assert.deepEqual([result.outcome, result.runtimeErrors], ['applied', []]);
+        await session.settle();
+        assert.deepEqual(session.command({ cmd: 'dump' }).widgets.map((w) => w.text).filter(Boolean), [words]);
+      }
+    } finally {
+      await session.close();
+      client.close();
+      dev.close();
+    }
+  }), { except: { node: 'it cannot', bun: 'it cannot' } });

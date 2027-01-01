@@ -141,8 +141,8 @@ fn content_size(driver: &Win32TestDriver) -> (i32, i32) {
     let mut r = RECT::default();
     // SAFETY: a live window, a valid out pointer.
     unsafe { GetClientRect(hwnd, &mut r) }.unwrap();
-    let st = driver.session().shared.state.borrow();
-    let top = super::command_bar::content_top_px(&st, W);
+    let shell = driver.session().shared.shell_state();
+    let top = super::command_bar::content_top_px(&shell, W);
     (r.right - r.left, r.bottom - r.top - top)
 }
 
@@ -808,7 +808,7 @@ fn a_window_opens_with_its_content_the_size_it_asked_for() {
             strip(&driver).is_some(),
             of_bar == Some(MenuPresentation::Drawn)
         );
-        let dpi = driver.session().shared.state.borrow().shell.windows[&W.0].dpi;
+        let dpi = driver.session().shared.shell_state().windows[&W.0].dpi;
         sizes.push((of_bar, content_size(&driver), dpi));
         drop(driver);
     }

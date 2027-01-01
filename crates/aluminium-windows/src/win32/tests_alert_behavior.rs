@@ -157,13 +157,7 @@ fn hwnd(driver: &Win32TestDriver, window: WindowId) -> HWND {
 }
 
 fn of(shared: &Shared, window: WindowId) -> Option<HWND> {
-    shared
-        .state
-        .borrow()
-        .shell
-        .windows
-        .get(&window.0)
-        .map(|w| w.hwnd)
+    shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd)
 }
 
 /// Close the alert or file dialog with its Cancel.

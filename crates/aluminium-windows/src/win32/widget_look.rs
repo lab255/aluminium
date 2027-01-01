@@ -27,8 +27,7 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
     }
     let ids: Vec<_> = {
         let st = shared.state.borrow();
-        st.content
-            .widgets
+        st.widgets
             .iter()
             .filter(|(_, w)| w.window == window)
             .map(|(id, _)| *id)
@@ -37,7 +36,7 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
     {
         let mut st = shared.state.borrow_mut();
         for id in &ids {
-            if let Some(w) = st.content.widgets.get_mut(id) {
+            if let Some(w) = st.widgets.get_mut(id) {
                 w.color = w.color_value.map(|c| resolve(c, palette));
                 w.background = w.background_value.map(|c| resolve(c, palette));
                 w.border_color = w.border_value.map(|c| resolve(c, palette));
@@ -50,7 +49,7 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
         let st = shared.state.borrow();
         ids.iter()
             .filter(|id| {
-                st.content.widgets.get(id).is_some_and(|w| {
+                st.widgets.get(id).is_some_and(|w| {
                     w.kind == WidgetKind::Surface
                         && super::widgets::enclosing_surface(&st, w.parent).is_none()
                 })
@@ -67,8 +66,7 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
         let st = shared.state.borrow();
         ids.iter()
             .filter(|id| {
-                st.content
-                    .widgets
+                st.widgets
                     .get(id)
                     .is_some_and(|w| w.kind == WidgetKind::Select)
             })
@@ -82,12 +80,7 @@ pub(super) fn restyle(shared: &Rc<Win32Content>, window: WindowId, hwnd: HWND, p
     let images: Vec<_> = {
         let st = shared.state.borrow();
         ids.iter()
-            .filter(|id| {
-                st.content
-                    .widgets
-                    .get(id)
-                    .is_some_and(|w| w.image.is_some())
-            })
+            .filter(|id| st.widgets.get(id).is_some_and(|w| w.image.is_some()))
             .map(|id| aluminium_core::protocol::WidgetId(*id))
             .collect()
     };

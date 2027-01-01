@@ -14,6 +14,7 @@ import type {
   Handle,
   InsetsValue,
   LengthValue,
+  DownloadsMissed,
   LoadFailure,
   MenuEntry,
   Size,
@@ -1359,6 +1360,8 @@ export interface WebViewProps extends CommonProps, LayoutProps {
   onMessage?: (text: string) => void;
   /** The page did not load. */
   onLoadFailed?: (failure: LoadFailure) => void;
+  /** Downloads that the page asked for will not come. Without a handler they are a line on stderr. */
+  onDownloadsMissed?: (missed: DownloadsMissed) => void;
   /** For acting on it from outside its props. */
   handle?: WebViewHandle;
 }

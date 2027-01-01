@@ -191,7 +191,9 @@ impl PlatformMetrics for Metrics {
             WidgetKind::Slider => base
                 .with_default_size(base.default_width, Some(CONTROL_HEIGHT))
                 .with_min_size(18.0, CONTROL_HEIGHT),
-            WidgetKind::TextInput => fluent(base),
+            WidgetKind::TextInput | WidgetKind::SecureInput => fluent(base),
+            // The two arrows take 76, and there is a short number before them.
+            WidgetKind::NumberInput => fluent(base).with_min_size(112.0, CONTROL_HEIGHT),
             WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 3.0).with_min_size(0.0, 3.0),
             _ => base,
         }

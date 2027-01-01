@@ -1,6 +1,6 @@
 // Three apps against their `ui.*` twins, on the real core: the first frame and
 // each turn show the same widgets; a turn is one batch.
-import { assert, click, labelled, open, queued, shown, sound, test, type, widgets } from './kit.mjs';
+import { assert, click, labelled, open, queued, shown, sound, test, TWICE, type, widgets } from './kit.mjs';
 
 const pair = async (name) => [await open(`${name}.mjs`), await open(`${name}.ui.mjs`)];
 
@@ -46,7 +46,7 @@ test('1, 2, 7: editor: typing, order, replacement; what is typed is of the recor
   await both(s, (x) => queued(x, [type('Name c', 'late'), () => x.app('show', [['d'], ['x'], ['b'], ['a']])]));
   const state = [['d', 'D'], ['x', 'text x'], ['b', 'B'], ['a', 'AA']];
   for (const x of s) assert.deepEqual((await x.app('state')).map((r) => [r.id, r.text]), state);
-  assert.deepEqual((await s[0].app('log')).slice(-4), ['-c', '+x', '-x', '+x'], 'StrictMode sets up twice');
+  assert.deepEqual((await s[0].app('log')).slice(-2 * TWICE), ['-c', '+x', '-x', '+x'].slice(0, 2 * TWICE), 'StrictMode sets up twice');
   await sound(s[0]);
 });
 

@@ -9,8 +9,11 @@ rust-version.workspace = true
 
 [features]
 # Dev mode (`docs/TYPESCRIPT.md`): `load_app_dev`.
-default = ["dev"]
+default = ["dev", "react"]
 dev = ["aluminium-capi/dev"]
+# React, built in (`docs/REACT.md`): its production build, and with `dev` also
+# its development build.
+react = []
 
 [dependencies]
 aluminium-core = { workspace = true }

@@ -514,12 +514,12 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
 
 /// The web page in `owner` that has the keyboard focus.
 fn page_focus(shared: &Shared, owner: HWND) -> Option<Lent> {
-    let page = shared.content().lend()?;
-    let mut st = shared.state.try_borrow_mut().ok()?;
+    let page = shared.lend()?;
+    let mut st = shared.try_state_mut().ok()?;
     // If the window is left with the menu open, the page has the focus when
     // it is active again.
-    let window = st.shell.window_ids.get(&key(owner)).copied()?;
-    st.shell.windows.get_mut(&window.0)?.last_focus = page.hwnd;
+    let window = st.window_ids.get(&key(owner)).copied()?;
+    st.windows.get_mut(&window.0)?.last_focus = page.hwnd;
     Some(page)
 }
 
@@ -539,7 +539,7 @@ fn room(shared: &Shared, purpose: &Purpose, owner: HWND, anchor: Anchor) -> (Are
         | Purpose::Bar { window, .. } => Some(*window),
         Purpose::Status(_) => None,
     };
-    let of_window = window.and_then(|w| Some(shared.state.borrow().shell.windows.get(&w.0)?.dpi));
+    let of_window = window.and_then(|w| Some(shared.state.borrow().windows.get(&w.0)?.dpi));
     // SAFETY: plain queries; every out pointer is a local of the right
     // size.
     unsafe {
@@ -570,7 +570,7 @@ fn room(shared: &Shared, purpose: &Purpose, owner: HWND, anchor: Anchor) -> (Are
 /// gone, or the core is busy.
 fn look_of(shared: &Shared, purpose: &Purpose) -> Option<Look> {
     let palette_of = |window| {
-        let st = shared.state.try_borrow().ok()?;
+        let st = shared.try_state().ok()?;
         Some(Palette::of(&st, window))
     };
     let (menu, palette) = match purpose {
@@ -840,8 +840,8 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
 /// and its window is still the active one. (Otherwise the window does when it
 /// is active again: `last_focus`.)
 fn give_back(shared: &Shared, owner: HWND, borrowed: Lent) {
-    let state = shared.state.try_borrow();
-    let there = state.is_ok_and(|st| st.shell.window_ids.contains_key(&key(owner)))
+    let state = shared.try_state();
+    let there = state.is_ok_and(|st| st.window_ids.contains_key(&key(owner)))
         && shared.content().still_lent(&borrowed);
     // SAFETY: plain queries, and a focus change on a live window of this
     // thread, which hands the focus on to its page (`web_view.rs`).
@@ -1026,7 +1026,7 @@ pub(super) fn page_focused(shared: &Rc<Shared>) {
         return;
     }
     // Not a report that comes late, of the focus the menu borrowed.
-    if shared.content().lend().is_some() {
+    if shared.lend().is_some() {
         dismiss(shared);
     }
 }

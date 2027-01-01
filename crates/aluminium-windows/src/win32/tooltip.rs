@@ -44,11 +44,11 @@ fn tool_info(owner: HWND, tool: HWND, text: &mut [u16]) -> TTTOOLINFOW {
 fn tooltip_window(shared: &Rc<Win32Content>, id: WidgetId) -> Option<HWND> {
     let (window, top) = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0)?;
-        if let Some(&made) = st.content.tooltips.get(&w.window.0) {
+        let w = st.widgets.get(&id.0)?;
+        if let Some(&made) = st.tooltips.get(&w.window.0) {
             return Some(made);
         }
-        (w.window, st.shell.windows.get(&w.window.0)?.hwnd)
+        (w.window, st.shell.root(w.window)?)
     };
     // SAFETY: stock comctl32 class (registered by InitCommonControlsEx);
     // owned by the top-level window, so it is destroyed with it.
@@ -69,13 +69,7 @@ fn tooltip_window(shared: &Rc<Win32Content>, id: WidgetId) -> Option<HWND> {
         )
     }
     .ok()?;
-    let dpi = shared
-        .state
-        .borrow()
-        .shell
-        .windows
-        .get(&window.0)
-        .map_or(96, |d| d.dpi);
+    let dpi = shared.shell.dpi(window);
     // SAFETY: created is a live tooltip control.
     unsafe {
         SendMessageW(
@@ -86,7 +80,7 @@ fn tooltip_window(shared: &Rc<Win32Content>, id: WidgetId) -> Option<HWND> {
         );
     }
     let mut st = shared.state.borrow_mut();
-    st.content.tooltips.insert(window.0, created);
+    st.tooltips.insert(window.0, created);
     Some(created)
 }
 
@@ -95,7 +89,7 @@ fn tooltip_window(shared: &Rc<Win32Content>, id: WidgetId) -> Option<HWND> {
 pub(super) fn set_tooltip(shared: &Rc<Win32Content>, id: WidgetId, text: String) {
     let (tool, had) = {
         let mut st = shared.state.borrow_mut();
-        let Some(w) = st.content.widgets.get_mut(&id.0) else {
+        let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let had = !w.tooltip.is_empty();
@@ -146,7 +140,6 @@ pub(super) fn remove_tooltip(shared: &Rc<Win32Content>, id: WidgetId) {
     if shared
         .state
         .borrow()
-        .content
         .widgets
         .get(&id.0)
         .is_some_and(|w| !w.tooltip.is_empty())
@@ -160,8 +153,8 @@ pub(super) fn remove_tooltip(shared: &Rc<Win32Content>, id: WidgetId) {
 pub(super) fn tooltip_text(shared: &Rc<Win32Content>, id: WidgetId) -> Option<String> {
     let (tip, tool) = {
         let st = shared.state.borrow();
-        let w = st.content.widgets.get(&id.0)?;
-        let tip = *st.content.tooltips.get(&w.window.0)?;
+        let w = st.widgets.get(&id.0)?;
+        let tip = *st.tooltips.get(&w.window.0)?;
         (tip, w.hwnd)
     };
     // SAFETY: plain window-manager query.

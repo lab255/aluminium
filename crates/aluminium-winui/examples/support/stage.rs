@@ -247,6 +247,9 @@ impl Stage {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
         }
+        // A press is lost whose pointer was on the title bar before, if this
+        // thread, which also sends it, had no turn in between.
+        super::desk::move_to(super::desk::to_screen(self.hwnd, 4, 4));
         pump_for(400);
     }
 }

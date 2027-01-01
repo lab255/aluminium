@@ -24,7 +24,7 @@ use aluminium_core::protocol::{NativeParent, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::procs::{guarded, panicked};
-use super::state::State;
+use super::state::ContentState;
 use super::util::key;
 use super::Win32Content;
 
@@ -64,7 +64,7 @@ pub(super) fn cut_editors(shared: &Win32Content) {
     let changed: Vec<(WidgetId, HWND)> = {
         let st = shared.state.borrow();
         let mut curves = shared.curves.borrow_mut();
-        let editors = st.content.widgets.iter().filter(|(_, w)| is_editor(w.kind));
+        let editors = st.widgets.iter().filter(|(_, w)| is_editor(w.kind));
         let windows = editors.flat_map(|(id, w)| {
             let arrows = w.number.as_ref().map(|n| n.updown);
             let all = [Some(w.hwnd), arrows].into_iter().flatten();
@@ -189,7 +189,7 @@ unsafe extern "system" fn clip_proc(
             };
         }
         let behind = (!panicked(&shared))
-            .then(|| shared.state.try_borrow().ok())
+            .then(|| shared.try_state().ok())
             .flatten()
             .and_then(|st| super::behind::behind_cut(&st, id, hwnd));
         if msg == WM_PAINT {
@@ -312,7 +312,7 @@ fn repaint(hwnd: HWND, part: Option<&RECT>) {
 pub(super) fn scrolled(shared: &Win32Content, id: WidgetId, dy: i32) {
     let (hwnd, bands) = {
         let st = shared.state.borrow();
-        let Some(w) = st.content.widgets.get(&id.0) else {
+        let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         if !super::behind::is_cut(&st, id) {
@@ -338,14 +338,14 @@ pub(super) fn moved(shared: &Win32Content, id: WidgetId, resized: bool) {
         let cut = shared.cut.borrow();
         let changed =
             |id: WidgetId| cut.iter().any(|c| c.0 == id.0) || super::behind::is_cut(&st, id);
-        match st.content.widgets.get(&id.0) {
+        match st.widgets.get(&id.0) {
             Some(w) if changed(id) => vec![w.hwnd],
             Some(w) if resized && super::behind::has_outline(w) => {
                 let mut stale = Vec::new();
                 let mut at = vec![id];
                 while let Some(inside) = at.pop() {
                     for child in children(&st, inside) {
-                        match st.content.widgets.get(&child.0) {
+                        match st.widgets.get(&child.0) {
                             Some(w) if changed(child) => stale.push(w.hwnd),
                             Some(_) => at.push(child),
                             None => {}
@@ -363,13 +363,13 @@ pub(super) fn moved(shared: &Win32Content, id: WidgetId, resized: bool) {
 }
 
 /// The widgets directly in surface or scroll view `id`.
-fn children(st: &State, id: WidgetId) -> impl Iterator<Item = WidgetId> + '_ {
+fn children(st: &ContentState, id: WidgetId) -> impl Iterator<Item = WidgetId> + '_ {
     [
         NativeParent::SurfaceContent(id),
         NativeParent::ScrollContent(id),
     ]
     .into_iter()
-    .filter_map(|parent| st.content.top_order.get(&parent))
+    .filter_map(|parent| st.top_order.get(&parent))
     .flatten()
     .copied()
 }
