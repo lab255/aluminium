@@ -258,12 +258,14 @@ pub fn hidden_or_not_hoverable<P: Pointer>() {
         assert_eq!(on.inside(), BOTH, "{off:?}: onto the button");
         assert_eq!(on.set("outer", off.clone()), ends, "{off:?}");
         assert_eq!(on.inside(), NOTHING, "{off:?}: a move");
-        let (still, moved) = match P::COMES_BACK_STILL {
-            true => (starts, vec![]),
-            false => (vec![], starts),
-        };
-        assert_eq!(on.set("outer", back.clone()), still, "{back:?}");
-        assert_eq!(on.inside(), moved, "{back:?}: a move");
+        // At once, or with the next move where the system says nothing of a
+        // pointer that is still.
+        let mut told = on.set("outer", back.clone());
+        if P::COMES_BACK_STILL {
+            assert_eq!(told, starts, "{back:?}");
+        }
+        told.extend(on.inside());
+        assert_eq!(told, starts, "{back:?}: and a move");
         assert_eq!(on.away(), NEITHER, "{back:?}: away");
     }
 }
