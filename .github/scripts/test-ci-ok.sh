@@ -22,6 +22,7 @@ needs() {
       native: { result: $native, outputs: {} },
       "macos-oldest": { result: $native, outputs: {} },
       bench: { result: $bench, outputs: {} },
+      "bench-selftest": { result: "skipped", outputs: {} },
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
       typescript: { result: $ts, outputs: {} },
@@ -63,6 +64,14 @@ ok "msrv failed"                          1 "$(needs success "$ALL" true true su
 ok "deny cancelled"                       1 "$(needs success "$ALL" true true success success success success cancelled)"
 ok "typescript skipped"                   1 "$(needs success "$ALL" true true success success success success success skipped)"
 ok "rebaseline rule failed"               1 "$(needs success "$ALL" true true success success success success success success failure)"
+selftest() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.selftest = $planned | ."bench-selftest".result = $result' \
+  <<<"$(needs success "$ALL" true true success success)"; }
+ok "bench self-test planned, succeeds"    0 "$(selftest true success)"
+ok "bench self-test planned, failed"      1 "$(selftest true failure)"
+ok "bench self-test planned, skipped"     1 "$(selftest true skipped)"
+ok "bench self-test not planned"          0 "$(selftest false skipped)"
+ok "bench self-test not planned, failed"  1 "$(selftest false failure)"
+ok "bench self-test missing"              1 "$(selftest false skipped | jq 'del(."bench-selftest")')"
 winui() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.winui = $planned | .winui.result = $result' \
   <<<"$(needs success "$ALL" true true success success)"; }
 ok "WinUI planned, succeeds"              0 "$(winui true success)"
@@ -227,7 +236,7 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, msrv, deny, typescript, rebaseline, winui, winui-content]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, bench-selftest, msrv, deny, typescript, rebaseline, winui, winui-content]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 # Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
 # each.
