@@ -51,6 +51,9 @@ mod conformance;
 #[path = "native/dates.rs"]
 mod dates;
 #[cfg(target_os = "linux")]
+#[path = "native/edit_menu.rs"]
+mod edit_menu;
+#[cfg(target_os = "linux")]
 #[path = "native/fonts.rs"]
 mod fonts;
 #[cfg(target_os = "linux")]
@@ -125,6 +128,7 @@ fn main() {
                 behind::CASES,
                 behind_again::CASES,
                 composition::CASES,
+                edit_menu::CASES,
                 conformance::CASES,
                 primitives::CASES,
                 review_c::CASES,

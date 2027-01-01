@@ -33,7 +33,9 @@
 //!
 //! * **Roles.** Editing roles activate GTK's own actions on the focused
 //!   widget (`clipboard.copy`, `text.undo`, ...), so they do exactly what
-//!   the widget's built-in menu does; window roles act on the key window
+//!   the widget's built-in menu does. A cell grid and a web page have no
+//!   such actions: a grid gets the keys that do the same in it, and a page
+//!   WebKit's editing command. Window roles act on the key window
 //!   (`CloseWindow` through `close-request`, so the core decides); `Quit`
 //!   without a handler runs [termination](super::terminate); `About`
 //!   without a handler shows GTK's about dialog.
@@ -653,7 +655,12 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
         let behind = |focus: &gtk4::Widget| {
             window.is_some_and(|window| super::keys::is_behind_modal(shared, window, focus))
         };
-        if let Some(focus) = focus.filter(|focus| !behind(focus)) {
+        let Some(focus) = focus.filter(|focus| !behind(focus)) else {
+            return;
+        };
+        if let Some(view) = focus.downcast_ref() {
+            super::cell_grid::edit(shared, view, role);
+        } else if !edit_page(shared, &focus, role) {
             // Looks the action up on the focus widget and its ancestors:
             // `GtkText` and `GtkTextView` (and selectable labels, for copy
             // and select-all) install these.
@@ -703,6 +710,23 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
         // without a handler); the macOS-only roles are never installed.
         _ => {}
     }
+}
+
+/// `role` in the page that `focus` is in, if it is in one.
+#[cfg(feature = "webkit")]
+fn edit_page(shared: &Shared, focus: &gtk4::Widget, role: MenuRole) -> bool {
+    let state = shared.state.borrow();
+    let entry = super::focus::widget_for(&state, focus).and_then(|id| state.widgets.get(&id));
+    let Some(super::native::Native::Web(web)) = entry.map(|entry| &entry.native) else {
+        return false;
+    };
+    web.edit(role);
+    true
+}
+
+#[cfg(not(feature = "webkit"))]
+fn edit_page(_: &Shared, _: &gtk4::Widget, _: MenuRole) -> bool {
+    false
 }
 
 // ---------------------------------------------------------------------------

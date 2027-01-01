@@ -212,8 +212,8 @@ mod imp {
     use super::super::{dispatch, Shared};
     use super::{encode_non_ascii, Loads};
     use aluminium_core::protocol::{
-        Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
-        DEFAULT_WEB_VIEW_RESTARTS,
+        Event, MenuRole, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason,
+        WidgetId, DEFAULT_WEB_VIEW_RESTARTS,
     };
     use aluminium_web_bridge::{Bridge, Incoming, Load, Post};
     use gtk4::gio;
@@ -647,6 +647,29 @@ mod imp {
             }
             if !allow {
                 self.state.borrow_mut().navigations_refused += 1;
+            }
+        }
+
+        /// An editing `role` of a menu, in the element of the page that has its
+        /// focus, a frame's too. The page hears its own `copy`, `cut` or `paste`
+        /// and may refuse it. Nothing where no page stands: while one loads, or
+        /// where WebKit says why there is none.
+        pub(crate) fn edit(&self, role: MenuRole) {
+            let command = match role {
+                MenuRole::Undo => "Undo",
+                MenuRole::Cut => "Cut",
+                MenuRole::Copy => "Copy",
+                MenuRole::Paste => "Paste",
+                MenuRole::Delete => "Delete",
+                MenuRole::SelectAll => "SelectAll",
+                _ => return,
+            };
+            let stands = {
+                let state = self.state.borrow();
+                state.loads.ready() && state.failed.is_none()
+            };
+            if stands {
+                self.view.execute_editing_command(command);
             }
         }
 
