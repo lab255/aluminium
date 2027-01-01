@@ -32,6 +32,7 @@ mod probe {
     mod ends_cases;
     mod field_cases;
     mod font_cases;
+    mod going_cases;
     mod hover_cases;
     mod kept_cases;
     mod kinds_cases;
@@ -260,6 +261,10 @@ mod probe {
             "table-header-looks" => table_header_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "going-buttons" => going_cases::of_buttons(),
+            "going-page" => going_cases::of_page(),
+            "going-hidden" => going_cases::of_hidden(),
+            "going-scrolled" => going_cases::of_scrolled(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),
             "tree-ends" => tree_cases::ends(),
