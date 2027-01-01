@@ -45,6 +45,8 @@ pub(super) struct Widget {
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
     pub(super) a11y_selected: Cell<bool>,
     pub(super) fill: Cell<Rgba>,
+    /// A surface that is the box of the field in it.
+    chrome: Cell<bool>,
     named: RefCell<Named>,
     role: Cell<ButtonRole>,
     equivalent: Cell<Option<Shortcut>>,
@@ -289,6 +291,7 @@ fn create(
         a11y_role: Cell::new(None),
         a11y_selected: Cell::new(false),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
+        chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
         equivalent: Cell::new(None),
@@ -306,6 +309,13 @@ fn create(
     // it has been told by then.
     for prop in props {
         set_prop(content, &widget, prop)?;
+    }
+    if takes_text(kind)
+        && around(content, &widget)
+            .next()
+            .is_some_and(|w| w.chrome.get())
+    {
+        widget.control.in_chrome()?;
     }
     let (at, last) = {
         let mut order = content.order.borrow_mut();
@@ -436,6 +446,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 Prop::AccessibilityRole(role) => widget.a11y_role.set(Some(role)),
                 Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
+                Prop::FieldChrome(on) => widget.chrome.set(on),
                 _ => {}
             }
             let other = widget.control.set(prop)?;

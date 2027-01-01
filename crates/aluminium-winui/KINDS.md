@@ -330,8 +330,9 @@ input: `kinds_probe first`, `second` and `third`.
   XAML would thicken a lighter face. An address with no such font draws in the system's.
   A face whose file cannot be written (a full disk, say) is drawn in the system's font
   until the program starts again: that is not tried twice.
-- `Image`: a file that cannot be opened shows nothing. XAML by itself would
-  show it as it remembers it.
+- `Image` has the role the app gives it for UI Automation, by its annotations; it does
+  nothing when it is a button. A file that cannot be opened shows nothing. XAML by
+  itself would show it as it remembers it.
 - `ProgressBar`: 3 high, in the middle of a higher frame (45 to 47 in a frame of 12
   from 40).
 - Only `Checkbox` and `RadioGroup` have a text size in the API.
@@ -448,6 +449,10 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   moved.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
+- **In a box that the core draws** (`FieldChrome`) a field has no box either, and no
+  room beside its text: the box has that. Above and under the text it has as much as
+  ever. WinUI's button for clearing the text is left out there, so a search field has
+  one, its own. That of a password, for looking at it, stays.
 - `ScrollViewer` puts content that is smaller than the view in its middle; ours is
   at the top left.
 

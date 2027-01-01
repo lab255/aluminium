@@ -47,7 +47,7 @@ Microsoft.UI.Xaml.Media.GeneralTransform::{TransformPoint}
 Microsoft.UI.Xaml.FrameworkElement::{Width,Height,MinWidth,MinHeight,HorizontalAlignment,VerticalAlignment,Margin,Loaded,RequestedTheme,ActualTheme,ActualThemeChanged,FindName,ActualWidth,ActualHeight,Name,SizeChanged,Language,MaxWidth,MaxHeight,Resources,Style,FocusVisualMargin,FocusVisualPrimaryThickness,FocusVisualSecondaryThickness,FocusVisualPrimaryBrush,FocusVisualSecondaryBrush,Tag}
 Microsoft.UI.Xaml::{Visibility,FocusState,ElementTheme,Thickness,HorizontalAlignment,VerticalAlignment,TextWrapping,TextTrimming,TextAlignment}
 Microsoft.UI.Xaml.XamlRoot::{RasterizationScale,Size}
-Microsoft.UI.Xaml.Automation.AutomationProperties::{SetName,SetAutomationId,SetHelpText,SetAccessibilityView,SetIsRequiredForForm,SetPositionInSet,SetSizeOfSet,GetPositionInSet,GetSizeOfSet,SetLabeledBy}
+Microsoft.UI.Xaml.Automation.AutomationProperties::{SetName,SetAutomationId,SetHelpText,SetAccessibilityView,SetIsRequiredForForm,SetPositionInSet,SetSizeOfSet,GetPositionInSet,GetSizeOfSet,SetLabeledBy,SetAutomationControlType,SetLocalizedControlType}
 
 // Controls.
 Microsoft.UI.Xaml.Controls.UIElementCollection

@@ -23,6 +23,7 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod chrome_cases;
     mod composed_cases;
     mod ends_cases;
     mod field_cases;
@@ -126,6 +127,9 @@ mod probe {
             "number-drafts" => field_cases::number_drafts(),
             "number-steps" => field_cases::steps(),
             "composed" => composed_cases::composed(),
+            "chrome" => chrome_cases::chrome(),
+            "backdrop" => chrome_cases::backdrop(),
+            "image-role" => chrome_cases::image_role(),
             "fonts" => font_cases::fonts(),
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),

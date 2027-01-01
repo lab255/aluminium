@@ -185,6 +185,10 @@ impl Control for Surface {
                 self.show_keys()?;
                 self.show_face()?;
             }
+            // What comes later lies over it anyway.
+            Prop::Backdrop(_) => {}
+            // The content tells the field in it.
+            Prop::FieldChrome(_) => {}
             // The content knows which button a key clicks.
             Prop::ButtonRole(_) => {}
             Prop::Hoverable(on) => {

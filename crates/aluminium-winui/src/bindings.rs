@@ -760,6 +760,35 @@ impl AutomationProperties {
             .ok()
         })
     }
+    pub fn SetLocalizedControlType<P0>(element: P0, value: &str) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IAutomationPropertiesStatics(|this| unsafe {
+            (windows_core::Interface::vtable(this).SetLocalizedControlType)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        })
+    }
+    pub fn SetAutomationControlType<P0>(
+        element: P0,
+        value: AutomationControlType,
+    ) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<UIElement>,
+    {
+        Self::IAutomationPropertiesStatics2(|this| unsafe {
+            (windows_core::Interface::vtable(this).SetAutomationControlType)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                value,
+            )
+            .ok()
+        })
+    }
     fn IAutomationPropertiesStatics<
         R,
         F: FnOnce(&IAutomationPropertiesStatics) -> windows_core::Result<R>,
@@ -769,6 +798,18 @@ impl AutomationProperties {
         static SHARED: windows_core::imp::FactoryCache<
             AutomationProperties,
             IAutomationPropertiesStatics,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+    fn IAutomationPropertiesStatics2<
+        R,
+        F: FnOnce(&IAutomationPropertiesStatics2) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            AutomationProperties,
+            IAutomationPropertiesStatics2,
         > = windows_core::imp::FactoryCache::new();
         SHARED.call(callback)
     }
@@ -6846,6 +6887,49 @@ pub struct IAutomationPropertiesStatics_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
         i32,
+    ) -> windows_core::HRESULT,
+    LevelProperty: usize,
+    GetLevel: usize,
+    SetLevel: usize,
+    AnnotationsProperty: usize,
+    GetAnnotations: usize,
+    LandmarkTypeProperty: usize,
+    GetLandmarkType: usize,
+    SetLandmarkType: usize,
+    LocalizedLandmarkTypeProperty: usize,
+    GetLocalizedLandmarkType: usize,
+    SetLocalizedLandmarkType: usize,
+    IsPeripheralProperty: usize,
+    GetIsPeripheral: usize,
+    SetIsPeripheral: usize,
+    IsDataValidForFormProperty: usize,
+    GetIsDataValidForForm: usize,
+    SetIsDataValidForForm: usize,
+    FullDescriptionProperty: usize,
+    GetFullDescription: usize,
+    SetFullDescription: usize,
+    LocalizedControlTypeProperty: usize,
+    GetLocalizedControlType: usize,
+    pub SetLocalizedControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IAutomationPropertiesStatics2,
+    IAutomationPropertiesStatics2_Vtbl,
+    0xd933a3ed_e90a_5df0_853d_cad17a0b9ec8
+);
+#[repr(C)]
+pub struct IAutomationPropertiesStatics2_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    AutomationControlTypeProperty: usize,
+    GetAutomationControlType: usize,
+    pub SetAutomationControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        AutomationControlType,
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(

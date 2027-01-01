@@ -279,7 +279,9 @@ fn text_inside(of: &DependencyObject, texts: &mut Vec<String>) -> Result<()> {
 
 /// UI Automation's type for a role, and its name where the type has another
 /// one: UI Automation knows no switch, heading, log or status.
-fn control_type(role: AccessibilityRole) -> (AutomationControlType, Option<&'static str>) {
+pub(crate) fn control_type(
+    role: AccessibilityRole,
+) -> (AutomationControlType, Option<&'static str>) {
     use AccessibilityRole as R;
     use AutomationControlType as T;
     match role {

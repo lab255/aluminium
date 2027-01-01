@@ -348,6 +348,11 @@ mod windows_only {
     /// What the host holds of a kind.
     pub trait Control {
         fn element(&self) -> Result<UIElement>;
+        /// It is in a surface that is a field's chrome, which draws the box and has
+        /// the room around the text.
+        fn in_chrome(&self) -> Result<()> {
+            Ok(())
+        }
         /// The part of it that has the focus when it has: its element, but for
         /// a control made of others.
         fn focus_part(&self) -> Result<UIElement> {
