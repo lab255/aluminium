@@ -38,6 +38,8 @@ pub(super) struct Hovers {
     telling: Cell<bool>,
     /// A batch of its answer is still to be looked at.
     again: Cell<bool>,
+    /// The pointer crossed an edge, which the app is still to be told.
+    crossed: Cell<bool>,
 }
 
 struct Hover {
@@ -97,7 +99,7 @@ fn watch(shared: &Rc<Shared>, id: WidgetId, canvas: &gtk4::Widget) -> gtk4::Even
                 return;
             };
             if hover.inside.replace(inside) != inside && !shared.suppress.get() {
-                report(&shared, id);
+                crossed(&shared);
             }
         }
     };
@@ -111,6 +113,22 @@ fn watch(shared: &Rc<Shared>, id: WidgetId, canvas: &gtk4::Widget) -> gtk4::Even
     canvas.add_controller(controller.clone());
     shared.hovers.all.borrow_mut().insert(id, hover);
     controller
+}
+
+/// The pointer crossed the edge of a surface. GTK says so in the middle of its
+/// way through the widgets it left and came to, and the app's answer may
+/// destroy some of them: it is told once GTK is through, before anything else.
+fn crossed(shared: &Rc<Shared>) {
+    if !shared.hovers.crossed.replace(true) {
+        let shared = Rc::downgrade(shared);
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.hovers.crossed.set(false);
+                sync(&shared);
+            }
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 fn report(shared: &Rc<Shared>, id: WidgetId) {
