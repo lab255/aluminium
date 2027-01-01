@@ -1,7 +1,7 @@
 // The scenes of the traces and lifetimes: `lab.mjs?scene=<name>`.
 import * as React from 'react';
 import * as ui from '@able.online/aluminium-react';
-import { collected, log, offer, params } from './tools.mjs';
+import { collected, log, offer, params, turn } from './tools.mjs';
 
 const { createElement: h, Component, StrictMode, Suspense, startTransition, use, useEffect, useRef, useState } = React;
 const { flushSync, run, showAlert } = ui;
@@ -186,7 +186,7 @@ const scenes = {
     return h(ui.Page, null, order.map((name) => name === 'Field'
       ? h(Editor, { key: name, ref, a11yLabel: name, text, onInput(t) {
         log.push(t);
-        if (blocks) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, blocks);
+        for (const end = Date.now() + blocks; Date.now() < end; );
         if (way === 'transition') startTransition(() => setText(t));
         else setText(change(t));
       } })
@@ -246,7 +246,7 @@ const scenes = {
     api.renders = async (count) => {
       for (let i = 0; i < count; i++) {
         step(setN);
-        if (i % 50 === 49) await new Promise((done) => setImmediate(done));
+        if (i % 50 === 49) await turn();
       }
     };
     api.next = () => step(setN);

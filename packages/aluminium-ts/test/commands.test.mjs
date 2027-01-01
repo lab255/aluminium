@@ -1431,6 +1431,19 @@ test('downloads take an explicit answer and follow their number across a change 
   await sent(() => shown.set(() => Text('after')));
 });
 
+test('downloads that never start reach onDownloadsMissed', async () => {
+  const heard = [];
+  const created = await sent(() => shown.set(() => ui.WebView({
+    url: 'https://example.org/', onDownloadsMissed: (missed) => heard.push(missed),
+  })));
+  const [id] = made(created);
+  assert.ok(created.some((op) => op.Listen?.id === id && op.Listen.events === 131072));
+  const missed = { count: 49, url: 'https://example.org/a', origin: 'https://example.org', trusted: true };
+  runtime.dispatch([{ Node: { id, seq: 0, subject: 0, kind: { DownloadsMissed: { reason: 'Dropped', ...missed } } } }]);
+  assert.deepEqual(heard, [{ reason: 'dropped', ...missed }]);
+  await sent(() => shown.set(() => Text('after')));
+});
+
 test('announce() sends one op for the window it concerns, and none that is not read', async () => {
   runtime.capabilities(JSON.stringify({ announcements: true }));
   const said = [];

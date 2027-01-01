@@ -229,6 +229,24 @@ impl UntoldValues {
         self.controls.swap_remove(at)
     }
 
+    /// What the core takes control `id` to show, if the control shows
+    /// something else as the write was held back.
+    pub fn owed(&self, id: WidgetId) -> Option<&Prop> {
+        let control = self.controls.iter().find(|c| c.id == id)?;
+        control.owed.as_ref()
+    }
+
+    /// The core hears `event`, which was never queued as a value: a step that
+    /// is one only now, made from what the core has ([`owed`](Self::owed)).
+    pub fn stepped(&mut self, event: &Event) {
+        let Some((id, value)) = event.user_value() else {
+            return;
+        };
+        if let Some(owed) = self.control(id).and_then(|c| c.owed.as_mut()) {
+            *owed = value;
+        }
+    }
+
     fn control(&mut self, id: WidgetId) -> Option<&mut Untold> {
         self.controls.iter_mut().find(|c| c.id == id)
     }
@@ -338,6 +356,21 @@ mod tests {
         // Nothing was held back: nothing is owed.
         let mut untold = queue(&[12.0]);
         assert_eq!(untold.dropped(&value(12.0)), None);
+    }
+
+    #[test]
+    fn a_step_goes_on_from_what_was_held_back() {
+        let mut untold = queue(&[40.0, 7.0]);
+        assert_eq!(untold.owed(ID), None);
+        assert_eq!(untold.told(&mut value(40.0)), None);
+        untold.stepped(&value(41.0));
+        assert_eq!(untold.owed(ID), None);
+        assert!(untold.holds_back(&write(20.0)));
+        assert_eq!(untold.owed(ID), Some(&Prop::Value(20.0)));
+        untold.stepped(&value(21.0));
+        assert_eq!(untold.owed(ID), Some(&Prop::Value(21.0)));
+        assert_eq!(untold.dropped(&value(7.0)), Some(write(21.0)));
+        assert_eq!(untold.owed(ID), None);
     }
 
     #[test]

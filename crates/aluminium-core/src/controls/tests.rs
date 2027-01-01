@@ -366,6 +366,7 @@ pub(super) fn win32() -> Capabilities {
         web_downloads: false,
         web_navigation_downloads: false,
         web_download_export: false,
+        native_controls_preferred: false,
         standard_menu_bar: true,
         slider_step: true,
         toolbars: true,
@@ -438,6 +439,81 @@ pub(super) fn appkit_like() -> Capabilities {
 
 pub(super) fn minimal() -> Capabilities {
     Capabilities::default()
+}
+
+/// Every kind with, by the backend, what `Auto` draws it as: the table of
+/// before `native_controls_preferred`, which changes WinUI alone.
+#[test]
+fn only_winui_prefers_its_native_controls() {
+    use ControlKind::*;
+    const KINDS: [ControlKind; 15] = [
+        Button,
+        Checkbox,
+        Switch,
+        RadioGroup,
+        Slider,
+        ProgressBar,
+        Select,
+        TextInput,
+        SecureInput,
+        NumberInput,
+        Divider,
+        Segmented,
+        SearchField,
+        DatePicker,
+        ColorPicker,
+    ];
+    let (auto, themed) = (ControlStyle::Auto, ControlStyle::Themed);
+    let drawn = |theme, caps: &Capabilities| -> Vec<ControlKind> {
+        let tier = |kind: &ControlKind| resolve_tier(*kind, None, theme, caps);
+        KINDS
+            .into_iter()
+            .filter(|kind| tier(kind) == Tier::Themed)
+            .collect()
+    };
+    let always = vec![Segmented, SearchField];
+    let all_but_dividers: Vec<_> = KINDS.into_iter().filter(|k| *k != Divider).collect();
+    for caps in [
+        mac_like(),
+        appkit_like(),
+        minimal(),
+        headless_capabilities(),
+    ] {
+        assert!(!caps.native_controls_preferred);
+        assert_eq!(drawn(auto, &caps), always);
+    }
+    for caps in [win32(), windows_like()] {
+        assert!(!caps.native_controls_preferred);
+        assert_eq!(drawn(auto, &caps), all_but_dividers);
+    }
+    // WinUI: its own controls, and the drawn ones for who asks.
+    let winui = Capabilities {
+        native_controls_preferred: true,
+        ..win32()
+    };
+    assert_eq!(drawn(auto, &winui), always);
+    assert_eq!(drawn(themed, &winui), KINDS);
+    for kind in KINDS {
+        let tier = resolve_tier(kind, Some(themed), auto, &winui);
+        assert_eq!(tier, Tier::Themed, "{kind:?}");
+    }
+}
+
+/// No other backend says so: read from the sources next door, where there are
+/// any (not in a published crate).
+#[test]
+fn no_other_backend_prefers_its_native_controls() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for path in [
+        "aluminium-windows/src/capabilities.rs",
+        "aluminium-macos/src/appkit/app.rs",
+        "aluminium-gtk/src/linux/mod.rs",
+    ] {
+        if let Ok(source) = std::fs::read_to_string(crates.join(path)) {
+            assert!(source.contains("accessibility_range = true"), "{path}");
+            assert!(!source.contains("native_controls_preferred"), "{path}");
+        }
+    }
 }
 
 #[test]

@@ -1988,8 +1988,10 @@ click_count })` reports them:
   press's count; the core does not read it.
 
 **Hit testing.** A press goes to the topmost visible widget under the
-pointer that takes pointer input. Native controls take it. A `Surface` or
-`Shape` takes it when it has a non-empty mask or `Clickable(true)`.
+pointer that takes pointer input, and to that one alone: a surface around it
+that reports presses, or is clickable too, hears nothing of it. Native controls
+take it. A `Surface` or `Shape` takes it when it has a non-empty mask or
+`Clickable(true)`.
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
@@ -2854,6 +2856,18 @@ WebView::new(url).on_download(move |request| {
   app load but WebKit has yet to convert it to a download, the transfer
   can still start afterward if a slot is available. Configure limits and
   prompts with `DownloadLimits` and `DownloadStrings`.
+* Report every download that a page asked for and that never starts with
+  `WebDownloadsMissed`: reason `Limit` for what the backend refuses because
+  `can_begin_download` says no, also when WebKit converts it, and `Dropped` for
+  what it allowed and the engine has not started within the grace period above
+  (2 s, and one more turn). A page change ends the reservation, not this wait,
+  since the transfer can still start. One that starts later than the grace
+  period is a download like any other, although it was reported. Collect them: one report for each reason
+  at most every 100 ms, with the count and the last one's URL, origin and
+  trust. Send nothing more once the view is destroyed or the app quits: the
+  app has ended these downloads itself, and nobody is left to hear of it.
+  If the app does not listen, the core writes a line with the count, reason
+  and origin, and not the URL, which may hold a token.
 * For `Save`, stage in a private replacement directory on the destination
   volume. On macOS verify quarantine before installing, adding it if
   necessary and failing if that fails. Move only the completed file.
@@ -3248,6 +3262,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 | `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). Without it, a default or cancel button stays native, even under an explicit `Themed`. |
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
+| `native_controls_preferred` | `ControlStyle::Auto` means the platform's own controls, also where they do not follow the theme's variants or sizes (`button_styles`, `control_sizes`). `Themed` is still drawn. WinUI. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). AppKit, Win32 and GTK have it. |
 | `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
 | `window_placement` | `CreateWindow`'s `placement`. |
@@ -3269,7 +3284,7 @@ Aluminium sends; what is spoken, and when, is up to the screen reader.
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 28: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 31: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -3322,6 +3337,8 @@ and ends `Mutation::Announce` with an `AnnouncementPriority`. Version 25
 say more; backends see none of it. Version 27 (KB-4) adds
 `Prop::ModalToolbar`, and `toolbar` at the end of a dialog's spec. Version 28
 (WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
+Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
+Version 32 adds the capability `native_controls_preferred`.
 A message with any other version is refused
 with a version error.
 

@@ -74,3 +74,10 @@ fn plain_javascript_passes_through() {
     let js_out = transpile_source(js_in, Path::new("plain.js")).expect("js passes");
     assert!(js_out.contains("export function add(a, b)"));
 }
+
+#[test]
+fn a_name_declared_twice_is_wrong_at_its_second_place() {
+    let source = "const a = 1;\nconst b = 2;\nconst a = 3;\n";
+    let error = transpile_source(source, Path::new("app.ts")).unwrap_err();
+    assert!(error.to_string().contains("app.ts:3:7: "), "{error}");
+}
