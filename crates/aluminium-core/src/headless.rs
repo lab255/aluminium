@@ -1482,7 +1482,7 @@ impl HeadlessUi {
         self.apply(batch);
     }
 
-    fn event(&mut self, event: Event) {
+    pub(crate) fn event(&mut self, event: Event) {
         let choice = match &event {
             Event::FileDialogCompleted { id, path } => path.as_ref().map(|p| (*id, p)),
             Event::FileDialogFinished(result) => result.paths.first().map(|p| (result.id, p)),

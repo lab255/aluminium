@@ -597,7 +597,8 @@ text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sidewa
   faster. While the button is down the view of a log that follows stands still.
 - **What is copied** is the lines as they came, with CRLF, however many rows each has.
   With Ctrl+C, Ctrl+Insert, the Edit menu, or the log's own menu, which has Select All
-  too.
+  too. That menu stays away where the app has one for the log
+  (`Prop::ContextMenu`), and while the log is disabled.
 - **A dialog** over the window ends a press that is held. A disabled log does nothing for
   the user, has no menu, and ends a press too; no app can disable one yet.
 - **The selected part of a row** is a block of its own, as it has another colour. What

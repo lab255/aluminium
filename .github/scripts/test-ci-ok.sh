@@ -177,7 +177,9 @@ done
 plan "draft, ci.yml" "winui=true winui_content=true $LINUX false false false" pull_request true "" .github/workflows/ci.yml
 for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
-  .github/scripts/{{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
+  crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,winui-stage,runner}.js,test/winui/app.mjs} \
+  packages/aluminium-node/main-native.js packages/aluminium-bun/{main-native,ffi}.js \
+  .github/scripts/{run-winui-hosts.sh,{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
 plan "draft, WinUI setup"            "winui=true winui_content=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/src/stage.rs
@@ -247,9 +249,9 @@ done
 # Linux's three other configurations are tested, each in one part, and a test
 # that fails is never waved through.
 test_job=$(awk '/^  test:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
-for run in 'cargo test -p aluminium-gtk --no-default-features --locked' \
-  'cargo test -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
-  'cargo test "${packages[@]}" --locked'; do
+for run in 'cargo test --config "$OPTIMISED" -p aluminium-gtk --no-default-features --locked' \
+  'cargo test --config "$OPTIMISED" -p aluminium-core --features wire --locked' '.github/scripts/without-dev.sh' \
+  'cargo test --config "$OPTIMISED" "${packages[@]}" --locked'; do
   grep -qF -- "$run" <<<"$test_job" || fail "the test job does not run: $run"
 done
 [[ $(grep -oE "cancelled\(\) && matrix.part == '[a-z]+'" <<<"$test_job" | cut -d"'" -f2 | xargs) == "gtk core core" ]] \
@@ -258,6 +260,15 @@ done
 check_job=$(awk '/^  check:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45 }}" <<<"$check_job" \
   || fail "check has no more time on main than on a pull request"
+# `test` optimises our crates and nothing else, and leaves the stack's depth to
+# `check`, which optimises nothing.
+if grep -vE '^(#.*|\[profile\.dev\.package\.[a-z-]+\]|opt-level = 1)?$' "$here/../optimised-tests.toml"; then
+  fail "optimised-tests.toml sets more than opt-level"
+fi
+grep -qxF '      ALUMINIUM_STACK_DEPTH: skip' <<<"$test_job" || fail "the test job measures the stack of optimised code"
+grep -qxF '        run: cargo test -p aluminium-testkit --test stack_depth --locked' <<<"$check_job" \
+  || fail "the check job does not measure the stack"
+if grep -nE 'optimised|OPT_LEVEL|ALUMINIUM_STACK_DEPTH' <<<"$check_job"; then fail "the check job optimises"; fi
 if grep -nE '^[^#]*continue-on-error:' "$workflow"; then fail "a job or step may fail unseen"; fi
 # A push plans for everything since main's last green run, and for all of it
 # when that is not known. That needs the history.

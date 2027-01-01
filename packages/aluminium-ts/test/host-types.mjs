@@ -35,6 +35,10 @@ import type { MainNative } from '@able.online/aluminium/host/runner.js';
 
 const options: RunOptions = { headless: true };
 const code: Promise<number> = run('app.ts', options);
+void run('app.ts', { windows: { winui: true } });
+void bun.run('app.ts', { windows: { winui: { runtime: { href: 'file:///c:/app/winui' } } } });
+// @ts-expect-error the folder is named
+void run('app.ts', { windows: { winui: {} } });
 const version: number = protocolVersion();
 async function session(): Promise<boolean> {
   const s: Session = await open({ href: 'file:///app.ts' });

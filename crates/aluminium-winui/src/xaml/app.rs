@@ -128,9 +128,14 @@ fn capabilities() -> Capabilities {
 ///
 /// What stays behind when it fails: the process's scaling, one reference to
 /// the thread's apartment, and the loaded files.
-pub(crate) fn prepare() -> std::result::Result<Rc<Runtime>, AluError> {
+///
+/// `resources` is the file with XAML's styles and texts, for a program that
+/// is not in the runtime's folder.
+pub(crate) fn prepare(
+    resources: Option<&std::path::Path>,
+) -> std::result::Result<Rc<Runtime>, AluError> {
     let started = Runtime::started();
-    start(started).inspect_err(|_| {
+    start(started, resources).inspect_err(|_| {
         if !started {
             // A program that takes another backend now must not end with our
             // queue on its thread.
@@ -139,7 +144,10 @@ pub(crate) fn prepare() -> std::result::Result<Rc<Runtime>, AluError> {
     })
 }
 
-fn start(started: bool) -> std::result::Result<Rc<Runtime>, AluError> {
+fn start(
+    started: bool,
+    resources: Option<&std::path::Path>,
+) -> std::result::Result<Rc<Runtime>, AluError> {
     // SAFETY: the start-up of the thread that has the windows. The apartment
     // is not given back: WinUI stays on the thread until the program ends it.
     unsafe {
@@ -148,7 +156,7 @@ fn start(started: bool) -> std::result::Result<Rc<Runtime>, AluError> {
             .ok()
             .map_err(win32)?;
     }
-    let runtime = Runtime::of_thread(None).map_err(native)?;
+    let runtime = Runtime::of_thread(resources).map_err(native)?;
     if !started {
         // Much of XAML starts with its first content only.
         let parent = create_hwnd(w!("AluminiumWinUiWindow"), "", false).map_err(win32)?;
@@ -163,7 +171,7 @@ fn start(started: bool) -> std::result::Result<Rc<Runtime>, AluError> {
 }
 
 pub(crate) fn run(core: UiCore) -> std::result::Result<(), AluError> {
-    let runtime = prepare()?;
+    let runtime = prepare(None)?;
     let measurer = Measurer::new().map_err(native)?;
     let messages = create_hwnd(w!("AluminiumWinUiMessages"), "", true).map_err(win32)?;
     let session = Rc::new(Session {

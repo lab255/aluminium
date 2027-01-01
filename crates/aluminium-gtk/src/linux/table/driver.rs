@@ -5,13 +5,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{PresentedFrame, TableRowSnapshot, TableSelectionSnapshot};
-use aluminium_core::protocol::{Modifiers, WidgetId};
+use aluminium_core::protocol::{Event, Modifiers, WidgetId};
 use gtk4::glib;
 use gtk4::prelude::*;
 
 use super::super::driver::{deliver, move_pointer_to_point, real_pointer, GtkTestDriver};
 use super::super::xtest;
-use super::{get, view_widget, Inner, Table};
+use super::{get, view_widget, Inner, Table, View};
 
 /// How long the driver lets a click or a scroll settle at most.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -126,6 +126,45 @@ impl GtkTestDriver {
         keep: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<super::super::a11y::atspi::NodeInfo>, String> {
         super::super::a11y::atspi::subtree(&self.shared, id, depth, keep)
+    }
+
+    /// Perform `action` on the row or cell of table `id` with AT-SPI role
+    /// `role` and name `name`, as a screen reader does; whether AT-SPI says
+    /// it was performed.
+    pub fn table_atspi_perform(
+        &mut self,
+        id: WidgetId,
+        (role, name): (&str, &str),
+        action: &str,
+    ) -> Result<bool, String> {
+        super::super::a11y::atspi::perform_below(&self.shared, id, 4, (role, name), action)
+    }
+
+    /// Row `index`'s action over AT-SPI, as a screen reader performs it.
+    /// Refused is what is not among the row's actions, or sent no event.
+    pub(in super::super) fn press_table_row_of(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+    ) -> Result<(), String> {
+        let table = table_of(self, id)?;
+        let name = read(&table, |t| t.state.row(index).map(super::accessible_name))?;
+        let name = name.ok_or_else(|| format!("table {id} holds no row {index}"))?;
+        let list = table.view.borrow().as_ref().and_then(View::list).is_some();
+        drop(table);
+        let role = if list { "list item" } else { "row" };
+        let pressed = |driver: &Self| {
+            let of_it = |e: &&Event| matches!(e, Event::RowPressed { id: on, .. } if *on == id);
+            let log = driver.shared.event_log.borrow();
+            log.iter().flatten().filter(of_it).count()
+        };
+        let before = pressed(self);
+        self.table_atspi_perform(id, (role, &name), super::press::NAME)?;
+        if pressed(self) > before {
+            Ok(())
+        } else {
+            Err(format!("table {id} refused the press of row {index}"))
+        }
     }
 
     /// Table `id`'s view (a `GtkListView` or `GtkColumnView`), for tests.

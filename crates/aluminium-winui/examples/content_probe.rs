@@ -187,6 +187,10 @@ mod probe {
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
             "menu-outside" => menu_cases::outside(),
+            "menu-asked" => menu_cases::asked_in_content(),
+            "menu-asked-plain" => menu_cases::asked_plain(),
+            "menu-keys" => menu_cases::keys(),
+            "menu-keys-plain" => menu_cases::keys_plain(),
             "menu-outside-plain" => menu_cases::outside_plain(),
             _ => {
                 panic!("no such case: {case:?}")

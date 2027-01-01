@@ -105,6 +105,7 @@ table-splice-while-scrolled: step 0 missing-hook scroll_table — no native tabl
 table-anchor: step 0 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
 table-return: step 0 missing-hook pointer_down — no native table, and surfaces send no pointer events (owner unplanned)
 table-dialog-buttons: step 5 missing-hook scroll_table — no native table, and surfaces send no pointer events (owner unplanned)
+table-assistive-press: step 1 missing-hook perform_accessibility — no native table, and surfaces are no accessibility elements (owner unplanned)
 calc-rs: step 0 mismatch #3.text — surfaces take no clicks (owner unplanned)
 colors-rs: step 0 mismatch #13.value,#19.value,#29.text,#30.text,#7.value — UISlider keeps a 32-bit value; surfaces take no clicks (owner unplanned)
 counter-rs: step 0 mismatch #2.widget — not drawn: Shape (owner unplanned)

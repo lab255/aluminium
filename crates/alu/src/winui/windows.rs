@@ -24,7 +24,7 @@ fn stage(args: StageArgs) -> Result<(), AluError> {
     let name = args.arch.as_deref().unwrap_or(std::env::consts::ARCH);
     let arch = Arch::named(name)
         .ok_or_else(|| failed(format!("no WinUI runtime for {name}: x64 or arm64")))?;
-    let mut setup = Setup::new();
+    let mut setup = Setup::new().show_progress();
     if args.accept_microsoft_licence {
         setup = setup.accept_microsoft_licence();
     }

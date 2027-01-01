@@ -17,9 +17,9 @@ use super::list::{RowIcon, Selection, SelectionMode};
 use super::slot::{self, Slot};
 use crate::controls::Model;
 use crate::protocol::{
-    ColumnId, Event, Mutation, Prop, RowAlign, RowEdit, RowRange, SortDirection, TableCell,
-    TableColumnSpec, TableIcon, TableModel, TableSemantics, TableSort, TextAlign, Truncation,
-    WidgetId,
+    AccessibilityActions, ColumnId, Event, Mutation, Prop, RowAlign, RowEdit, RowRange,
+    SortDirection, TableCell, TableColumnSpec, TableIcon, TableModel, TableSemantics, TableSort,
+    TextAlign, Truncation, WidgetId,
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::rows::{Info, Out, Overscan, RowContent, RowSource, RowStore, RowsCore};
@@ -701,6 +701,8 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// Run after each batch of rows is sent, with nothing borrowed: a
     /// table's `Fit` columns grow to what its built cells measured.
     pub after_rows: Option<Rc<dyn Fn()>>,
+    /// Whether `on_activate` does anything now ([`Table::activates_while`]).
+    pub activates: Option<Rc<dyn Fn() -> bool>>,
     /// A context click on a row outside the selection selects it (not in
     /// a sidebar's source list).
     pub menu_selects: bool,
@@ -1930,16 +1932,18 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         look,
         menu_selects,
         after_rows,
+        activates,
         inset,
         shown_width,
     } = parts;
+    let can_activate = on_activate.is_some();
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
         SelectionMode::Single => crate::protocol::TableSelection::Single,
         _ => crate::protocol::TableSelection::Multiple,
     };
     let mut core = RowsCore::new(mode, overscan, build_all);
-    core.set_can_activate(on_activate.is_some());
+    core.set_can_activate(can_activate);
     core.set_menu_selects(menu_selects);
     let store = match &items {
         Items::Store(s) => Some(s.clone()),
@@ -2151,6 +2155,17 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     let first_look = look();
     if let Some(l) = first_look {
         el.push_static_prop(Prop::TableLook(Some(Box::new(l))));
+    }
+    // Assistive technology may press a row where that does something.
+    match activates.filter(|_| can_activate) {
+        Some(now) => el.push_dynamic(Prop::AccessibilityActions, move || match now() {
+            true => AccessibilityActions::PRESS,
+            false => AccessibilityActions::NONE,
+        }),
+        None if can_activate => {
+            el.push_static_prop(Prop::AccessibilityActions(AccessibilityActions::PRESS))
+        }
+        None => {}
     }
     {
         // A theme or appearance change sends the new look (or none).
@@ -2962,8 +2977,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         sort_mode,
         selection,
         on_activate,
-        // (A native row offers no press yet.)
-        activates: _,
+        activates,
         context_menu,
         empty,
         build_rows,
@@ -3410,6 +3424,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         max_height: None,
         test_id: None,
         after_rows: Some(after_rows),
+        activates,
         menu_selects: style != super::list::ListStyle::Sidebar,
         inset: None,
         look,

@@ -835,14 +835,15 @@ impl Shared {
     /// After an alert that blocked: the hover changes it kept from the
     /// surfaces. Another may be up already; then they wait for that one.
     pub(super) fn report_hovers(&self) {
-        let surfaces: Vec<_> = {
-            let st = self.state.borrow();
-            let surfaces = st.widgets.values().filter_map(|entry| match &entry.widget {
-                NativeWidget::Surface(view) => Some(view.clone()),
-                _ => None,
-            });
-            surfaces.collect()
-        };
+        let mut surfaces = self.surfaces();
+        // The outermost first, as a pointer that comes in.
+        surfaces.sort_by_cached_key(|surface| {
+            // SAFETY: `superview` is a plain property read on the main thread.
+            std::iter::successors(unsafe { surface.superview() }, |view| unsafe {
+                view.superview()
+            })
+            .count()
+        });
         for surface in surfaces {
             surface.report_hover();
         }

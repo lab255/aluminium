@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, WidgetId};
+use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
 
 use super::state::ContentState;
 use super::util::{signed_x, signed_y};
@@ -47,6 +47,15 @@ fn context_target(st: &ContentState, mut id: Option<WidgetId>) -> Option<WidgetI
         id = focus_owner(st, parent);
     }
     None
+}
+
+/// Whether `id` is a number field the app gave a menu: its EDIT, which has
+/// the message first, would show its own.
+pub(super) fn in_number(shared: &Win32Content, id: WidgetId) -> bool {
+    shared.try_state().is_ok_and(|st| {
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| w.kind == WidgetKind::NumberInput && w.context_menu)
+    })
 }
 
 /// `WM_CONTEXTMENU` reaching a container (`wparam` is the window the user

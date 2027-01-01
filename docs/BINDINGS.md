@@ -807,6 +807,9 @@ Version 32 adds the capability `native_controls_preferred`: the automatic contro
 style gives the platform's own controls. The published backends all say no.
 Version 33 (ROW-1) adds the prop `AccessibilityActions` of a `Surface`: what assistive
 technology may do with it. The rows of a list have it by themselves.
+Version 34 (ROW-2) lets a `Table` take it too, and adds the event `RowPressed`:
+assistive technology pressed a row of a native table. The core handles it; an app
+hears its `on_activate`.
 
 ## Dev mode
 

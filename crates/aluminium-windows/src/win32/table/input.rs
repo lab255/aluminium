@@ -167,6 +167,11 @@ pub(super) fn table_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // First: it may come while the state is borrowed.
+    if msg == super::super::window::asked_message() {
+        super::super::asked::arrived(shared, hwnd, wparam.0);
+        return Some(LRESULT(0));
+    }
     let id = table_of(shared, hwnd)?;
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),

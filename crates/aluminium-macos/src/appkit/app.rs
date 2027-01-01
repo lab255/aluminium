@@ -449,6 +449,8 @@ pub(super) struct Shared {
     /// not take the pointer are not transparent then, so a press on one
     /// still finds the nearest widget with a menu (`context_menu.rs`).
     pub(super) hit_all: Cell<bool>,
+    /// What the pointer hovers (`hover.rs`).
+    pub(super) hovers: super::hover::Hovers,
     /// The transaction whose group is open, while a change inside one is
     /// applied (`animation.rs`).
     pub(super) animating: Cell<Option<super::animation::Transaction>>,
@@ -606,6 +608,7 @@ impl Shared {
             materials_held: Cell::new(false),
             ended_compositions: RefCell::default(),
             hit_all: Cell::new(false),
+            hovers: Default::default(),
             animating: Cell::new(None),
             metrics,
             text_measurers,
@@ -717,6 +720,7 @@ impl Shared {
         // dispatcher (WAVE6.md §2.4).
         self.cell_grid_requests();
         self.check_pointer();
+        self.check_hovers();
         self.present_context_menus();
         // A removed or blurred composing child releases its parent's
         // held material.

@@ -100,8 +100,65 @@ fills `dist` with the runtime and a copy of `alu.exe` that has WinUI's
 classes in its manifest. `--languages de-DE,fr-FR` limits the texts,
 `--arch` names the processor, and `--program app.exe` stages another program
 in place of `alu.exe`. The copy is a changed file: sign it after staging.
-`dist\alu.exe winui check` says whether all is there. Node and Bun are not
-supported as hosts: their program files are not ours to change.
+`dist\alu.exe winui check` says whether all is there.
+
+**A TypeScript app under Node or Bun** (a preview, as [the backend](#the-backend-a-preview)
+is): with `windows.winui`, or `--winui` for the command.
+
+```js
+import { run } from '@able.online/aluminium-node';
+
+process.exitCode = await run('app.ts', { windows: { winui: true } });
+```
+
+```sh
+npx --no-install alu-node winui stage --accept-microsoft-licence   # once; read "What you owe" first
+npx --no-install alu-node run app.ts --winui
+```
+
+(`bunx --no-install alu-bun` in the same way.) The first command puts the runtime into
+`winui/win32-x64` beside your `package.json`. **Ship that folder whole with your
+app.** It fetches what this computer has not got, 182 MB once for each version,
+says so before it starts, and shows how far it is. No package of ours runs it for
+you when it is installed.
+
+`winui stage <folder>` fills another folder, `--arch arm64` is for another
+processor, and `--languages de-DE,fr-FR` limits WinUI's own texts. If there is no
+folder `winui` yet, the command makes it with a `.gitignore`, so that the runtime
+does not get into your repository; a folder that is there stays as you have it.
+npm goes by that file too: if your app is itself an npm package, `npm pack` leaves
+the runtime out, even with `winui` under `files`. Put an empty `.npmignore` beside
+the `.gitignore` and it is in; `npm pack --dry-run` lists what is.
+The command runs on Windows only: for a release that is made elsewhere, run it in
+a Windows job of your CI and copy the folder.
+
+Nothing changes in `node.exe` or `bun.exe`, in Windows or in the process's
+environment, and nothing is installed. The setting has no effect on macOS and
+Linux, and none on a run without windows (`headless`).
+
+| | |
+|---|---|
+| Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
+| Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
+| Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Node | as for the normal look |
+
+If a file is missing, or Bun is too old, the app does not start: nothing of
+WinUI is loaded, the message names the file, or the places that were looked in,
+and the exit code is 1. There is no silent change to the other look.
+
+WinUI starts with the first such run, stays up between the runs of a process,
+and is ended in the process's `exit` event, on the thread that has the windows.
+Until then your app's exit code is not touched. What that means for the end:
+
+- `process.exit()` in the app's code closes its windows, an open dialog too, and
+  the event comes after that. In your program's own code, after a run, it does too.
+- The end of WinUI takes milliseconds. If it takes more than five seconds, the
+  process ends all the same with its exit code, and says so on stderr.
+- A process that is killed, or ended by Ctrl+C with no handler of yours, has no
+  `exit` event. Then nothing is ended in order, as without WinUI.
+- Do not remove the process's `exit` listeners: the exit code is yours only when
+  ours has run.
 
 ## Before WinUI starts
 
@@ -124,8 +181,9 @@ against its SHA-256 in Aluminium.
 
 `crates/aluminium-winui` puts WinUI's controls into Aluminium's own windows.
 The windows, their menus, toolbars and dialogs stay the ones of the Win32
-backend. It is not published and no other crate uses it, so no app gets it
-without asking for it by name in a checkout of the repository:
+backend. It is not published. The libraries for Node and Bun have it, and use it only for
+an app that [asks for it](#turn-it-on). A Rust app asks for it by name, in a
+checkout of the repository:
 
 ```rust
 App::new().window(window).run_with(WinUiBackend::new().in_shell())
@@ -144,10 +202,9 @@ waits for its turn when the app asks for the dialog is not told either.
 are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
-**What it has not got yet.** An app that uses context menus on widgets ends with an
-error that names them ("not supported yet: …"), it does not run without. Tables and
-cell grids have no widget of their own: the core makes them of others, as on every
-backend without one. Such a cell grid shows its text in one colour and takes no input.
+**What it has not got yet.** Tables and cell grids have no widget of their own: the
+core makes them of others, as on every backend without one. Such a cell grid shows its
+text in one colour and takes no input.
 
 A web view is left out, and a line on stderr says so.
 
@@ -187,6 +244,8 @@ A web view is left out, and a line on stderr says so.
   be cut at the edge.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
+- A press in the first fifth of a second after a window opens may not be heard, as a
+  program can send it. A person who waits to see the window does not meet this.
 - A key that comes in the same instant as the click into a text field, as a
   program can send it, may be lost. A person's keys come later.
 - An image file that is written again shows when its source is set again, if
@@ -312,8 +371,8 @@ For Aluminium's own maintainers. `winui-pin.yml` compares the pin with
 nuget.org every week and only reports.
 
 1. `crates/aluminium-winui-setup/pin/packages.txt`: the new versions, with
-   WebView2 at the version WinUI's package names, and the SHA-512 of each
-   package. nuget.org has it in base64 as `packageHash` in the catalogue;
+   WebView2 at the version WinUI's package names, and the bytes
+   and the SHA-512 of each package. nuget.org has it in base64 as `packageHash` in the catalogue;
    compute it from the download too, and compare.
 2. In `crates/aluminium-winui-launch/pin`, a tool outside the workspace, on any
    system: `cargo run -- lists` writes the sizes and SHA-256 of every file into

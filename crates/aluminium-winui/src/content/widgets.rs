@@ -41,6 +41,8 @@ pub(super) struct Widget {
     pub(super) frame: Cell<Rect>,
     pub(super) hidden: Cell<bool>,
     pub(super) enabled: Cell<bool>,
+    /// The app gave it a context menu.
+    pub(super) has_menu: Cell<bool>,
     /// What a surface says of itself, and paints.
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
     pub(super) a11y_selected: Cell<bool>,
@@ -288,6 +290,7 @@ fn create(
         frame: Cell::new(Rect::default()),
         hidden: Cell::new(false),
         enabled: Cell::new(true),
+        has_menu: Cell::new(false),
         a11y_role: Cell::new(None),
         a11y_selected: Cell::new(false),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
@@ -438,6 +441,17 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::Cursor(kind) => {
             cursor::set(&widget.element, kind)?;
             widget.control.set(Prop::Cursor(kind))?;
+        }
+        // A text field keeps its own, as the contract says.
+        Prop::ContextMenu(_)
+            if matches!(
+                widget.kind,
+                WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
+            ) => {}
+        Prop::ContextMenu(on) => {
+            widget.has_menu.set(on);
+            // What has one of its own, a label or a number field, leaves it.
+            widget.control.set(Prop::ContextMenu(on))?;
         }
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
