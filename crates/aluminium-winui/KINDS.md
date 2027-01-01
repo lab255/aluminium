@@ -457,7 +457,9 @@ modal`, `content/modals.rs`):
   looks for the peer under a point among the children of the one above it. So a peer
   of ours names as its children the peers of ours that stand in for a control's, and
   not the control's own: a client gets the same element from a point, from a search,
-  with the focus and by its neighbours. `tree-ends`: they end with their controls.
+  with the focus and by its neighbours. `tree-ends`: they end with their controls. `going-buttons`,
+  `going-page`, `going-hidden` and `going-scrolled`: controls that come and go while
+  another program listens.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
 - **What the app offers of a surface** (`AccessibilityActions`, `content_probe

@@ -249,7 +249,7 @@ Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer::{CreateInstanceWi
 Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ToggleSwitchAutomationPeer::{CreateInstanceWithOwner}
-Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate}
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate,SetParent}
 Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement,Owner}
 Microsoft.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Microsoft.UI.Xaml.DependencyPropertyChangedCallback
