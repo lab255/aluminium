@@ -3754,6 +3754,9 @@ pointer away. A program that takes the mouse (`CellMouse::Report`) hears no
 The core reports each press it was told of as released, once: where the
 pointer was let go, or at the last cell the program heard of if the press was
 cancelled. A press it did not hear of (a drag that selects) has no release.
+Nor has one whose grid is removed from the view before it ends, as the press
+belongs to the widget: an app that puts another grid under the same handle
+ends the program's drag itself.
 
 **The fallback.** Without `cell_grid` the core mounts a `Scroll` of one
 monospaced `Label` per row, in one colour, carrying the grid's label,
