@@ -557,7 +557,7 @@ fn a_row_is_activated_at_the_release_on_it() {
     };
     let send = |d: &mut Win32TestDriver, at: (POINT, HWND), msg: u32| {
         let (point, root) = at;
-        d.held_buttons = usize::from(msg != WM_LBUTTONUP); // `MK_LBUTTON`
+        d.shell.held_buttons = usize::from(msg != WM_LBUTTONUP); // `MK_LBUTTON`
         d.mouse_at(root, point, msg, Modifiers::NONE).unwrap();
         d.pump(SETTLE);
     };

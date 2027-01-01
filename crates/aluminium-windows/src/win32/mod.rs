@@ -86,6 +86,7 @@ mod driver_alerts;
 mod driver_fiber;
 mod driver_front;
 mod driver_kinds;
+mod driver_lent;
 mod driver_menus;
 pub(crate) mod driver_session;
 pub(crate) mod driver_shell;

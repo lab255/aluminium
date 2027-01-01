@@ -9,7 +9,6 @@
 //! so the events they raise take the same path a user's would.
 
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -76,20 +75,6 @@ pub struct Win32TestDriver {
     pub(super) composition_base: HashMap<WidgetId, String>,
     /// The shell's half, and the session, which ends with it.
     pub(super) shell: ShellDriver,
-}
-
-/// The driver of the shell, whose methods are this driver's too.
-impl Deref for Win32TestDriver {
-    type Target = ShellDriver;
-    fn deref(&self) -> &ShellDriver {
-        &self.shell
-    }
-}
-
-impl DerefMut for Win32TestDriver {
-    fn deref_mut(&mut self) -> &mut ShellDriver {
-        &mut self.shell
-    }
 }
 
 impl Win32TestDriver {
@@ -219,67 +204,8 @@ impl Win32TestDriver {
         st.widgets.get(&id.0).map(|w| w.window)
     }
 
-    pub(super) fn session(&self) -> &Driven {
-        &self.session
-    }
-}
-
-/// Methods of the shell's that [`BackendTestDriver`] has by the same name, with
-/// other arguments: what a caller gets who uses that trait too.
-impl Win32TestDriver {
-    /// See [`ShellDriver::choose_menu_item`].
-    pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
-        self.shell.choose_menu_item(window, path)
-    }
-
-    /// See [`ShellDriver::respond_to_next_context_menu`].
-    pub fn respond_to_next_context_menu(&mut self, path: Option<&[&str]>) {
-        self.shell.respond_to_next_context_menu(path);
-    }
-
-    /// See [`ShellDriver::respond_to_next_alert`].
-    pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
-        self.shell.respond_to_next_alert(button);
-    }
-
-    /// See [`ShellDriver::simulate_environment`].
-    pub fn simulate_environment(&mut self, environment: Option<Environment>) {
-        self.shell.simulate_environment(environment);
-    }
-
-    /// See [`ShellDriver::pointer_down`].
-    pub fn pointer_down(
-        &mut self,
-        window: WindowId,
-        at: (f32, f32),
-        button: PointerButton,
-        modifiers: Modifiers,
-    ) -> Result<(), String> {
-        self.shell.pointer_down(window, at, button, modifiers)
-    }
-
-    /// See [`ShellDriver::pointer_up`].
-    pub fn pointer_up(
-        &mut self,
-        window: WindowId,
-        at: (f32, f32),
-        button: PointerButton,
-        modifiers: Modifiers,
-    ) -> Result<(), String> {
-        self.shell.pointer_up(window, at, button, modifiers)
-    }
-
-    /// See [`ShellDriver::pointer_move`].
-    pub fn pointer_move(
-        &mut self,
-        window: WindowId,
-        at: (f32, f32),
-        modifiers: Modifiers,
-    ) -> Result<(), String> {
-        self.shell.pointer_move(window, at, modifiers)
-    }
-
-    /// See [`ShellDriver::key_press`].
+    /// Press `key` as [`ShellDriver::key_press`] does, which an input of this
+    /// content may compose with.
     pub fn key_press(
         &mut self,
         window: WindowId,
@@ -290,9 +216,8 @@ impl Win32TestDriver {
         self.shell.key_press(window, key, modifiers, composing)
     }
 
-    /// See [`ShellDriver::url_handler`].
-    pub fn url_handler(url: &str) -> Option<String> {
-        ShellDriver::url_handler(url)
+    pub(super) fn session(&self) -> &Driven {
+        &self.session
     }
 }
 
@@ -413,11 +338,11 @@ impl BackendTestDriver for Win32TestDriver {
     /// key flags and the keyboard state, as the mouse delivers them.
     fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
         let (screen, root) = super::table::driver::row_point(&self.session.shared, id, index)?;
-        self.held_buttons |= 0x0001;
-        let down = self.mouse_at(root, screen, WM_LBUTTONDOWN, modifiers);
-        self.held_buttons &= !0x0001;
+        self.shell.held_buttons |= 0x0001;
+        let down = self.shell.mouse_at(root, screen, WM_LBUTTONDOWN, modifiers);
+        self.shell.held_buttons &= !0x0001;
         down?;
-        self.mouse_at(root, screen, WM_LBUTTONUP, modifiers)?;
+        self.shell.mouse_at(root, screen, WM_LBUTTONUP, modifiers)?;
         self.pump(HOOK_SETTLE);
         Ok(())
     }
@@ -567,7 +492,7 @@ impl BackendTestDriver for Win32TestDriver {
                 ))
             }
         };
-        self.arm_alert(armed);
+        self.shell.arm_alert(armed);
         Ok(())
     }
 
@@ -594,7 +519,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
-        self.click_toolbar(window, item)
+        self.shell.click_toolbar(window, item)
     }
 
     fn simulate_quit_request(&mut self) -> DriverResult<bool> {
@@ -839,7 +764,7 @@ impl BackendTestDriver for Win32TestDriver {
                 } else {
                     (root.left - 40, root.top - 40)
                 };
-                self.driving_pointer = true;
+                self.shell.driving_pointer = true;
                 // SAFETY: plain cursor call; posting to a live window.
                 unsafe {
                     let _ = SetCursorPos(x, y);
@@ -912,7 +837,7 @@ impl Win32TestDriver {
     /// `window`): the widget `WindowFromPoint` finds there, or its nearest
     /// ancestor, that set one; `None` leaves the window's own.
     pub fn cursor_at(&mut self, window: WindowId, at: (f32, f32)) -> Option<CursorKind> {
-        let (screen, _) = self.screen_point(window, at).ok()?;
+        let (screen, _) = self.shell.screen_point(window, at).ok()?;
         // SAFETY: plain hit-test query.
         let under = unsafe {
             let _ = SetWindowPos(

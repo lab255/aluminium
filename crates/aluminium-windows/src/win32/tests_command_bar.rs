@@ -458,8 +458,7 @@ fn focus_comes_back_to_the_overflow_button_after_its_menu_closes() {
     assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::Overflow));
     // Down opens the menu; choosing from it runs the item, and the
     // keyboard is back on "…".
-    let more = item(&driver, "More").id;
-    driver.respond_to_next_toolbar_overflow(Some(more));
+    driver.respond_to_next_toolbar_overflow(Some(item(&driver, "More").id));
     driver
         .key_press(W, Key::ArrowDown, Modifiers::NONE)
         .unwrap();

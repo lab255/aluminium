@@ -346,9 +346,9 @@ impl Win32TestDriver {
         let (_, b) = self.cells_screen_point(id, Some(at(to.unwrap_or(from))))?;
         // SAFETY: plain query.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        self.mouse_at(root, a, WM_MOUSEMOVE, modifiers)?;
-        self.held_buttons |= 0x0001;
-        self.mouse_at(root, a, WM_LBUTTONDOWN, modifiers)?;
+        self.shell.mouse_at(root, a, WM_MOUSEMOVE, modifiers)?;
+        self.shell.held_buttons |= 0x0001;
+        self.shell.mouse_at(root, a, WM_LBUTTONDOWN, modifiers)?;
         if to.is_some() {
             let steps = 4;
             for i in 1..=steps {
@@ -356,11 +356,11 @@ impl Win32TestDriver {
                     x: a.x + (b.x - a.x) * i / steps,
                     y: a.y + (b.y - a.y) * i / steps,
                 };
-                self.mouse_at(root, p, WM_MOUSEMOVE, modifiers)?;
+                self.shell.mouse_at(root, p, WM_MOUSEMOVE, modifiers)?;
             }
         }
-        self.held_buttons &= !0x0001;
-        self.mouse_at(root, b, WM_LBUTTONUP, modifiers)?;
+        self.shell.held_buttons &= !0x0001;
+        self.shell.mouse_at(root, b, WM_LBUTTONUP, modifiers)?;
         self.pump(HOOK_SETTLE);
         Ok(())
     }
@@ -439,19 +439,23 @@ impl Win32TestDriver {
         let (_, to) = self.cells_screen_point(id, Some((x, y + dy)))?;
         // SAFETY: plain query.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        self.mouse_at(root, from, WM_MOUSEMOVE, Modifiers::NONE)?;
-        self.held_buttons |= 0x0001;
-        self.mouse_at(root, from, WM_LBUTTONDOWN, Modifiers::NONE)?;
+        self.shell
+            .mouse_at(root, from, WM_MOUSEMOVE, Modifiers::NONE)?;
+        self.shell.held_buttons |= 0x0001;
+        self.shell
+            .mouse_at(root, from, WM_LBUTTONDOWN, Modifiers::NONE)?;
         let steps = 4;
         for i in 1..=steps {
             let p = POINT {
                 x: to.x,
                 y: from.y + (to.y - from.y) * i / steps,
             };
-            self.mouse_at(root, p, WM_MOUSEMOVE, Modifiers::NONE)?;
+            self.shell
+                .mouse_at(root, p, WM_MOUSEMOVE, Modifiers::NONE)?;
         }
-        self.held_buttons &= !0x0001;
-        self.mouse_at(root, to, WM_LBUTTONUP, Modifiers::NONE)?;
+        self.shell.held_buttons &= !0x0001;
+        self.shell
+            .mouse_at(root, to, WM_LBUTTONUP, Modifiers::NONE)?;
         self.pump(HOOK_SETTLE);
         Ok(())
     }
