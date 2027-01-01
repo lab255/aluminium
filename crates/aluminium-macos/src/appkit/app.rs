@@ -477,6 +477,8 @@ pub(super) struct Shared {
     pub(super) modal_changes: aluminium_core::modals::ModalChanges,
     pub(super) held_key: RefCell<Option<super::keyboard::HeldKey>>,
     pub(super) set_aside: RefCell<Vec<super::behind::SetAside>>,
+    /// The fields whose focus is in something shown over them (`behind.rs`).
+    pub(super) lent: RefCell<Vec<super::behind::Lent>>,
     /// What had the focus is losing it to a modal surface now: what was typed
     /// or composed in it before is taken still.
     pub(super) setting_aside: Cell<bool>,
@@ -621,6 +623,7 @@ impl Shared {
             modal_changes: Default::default(),
             held_key: RefCell::default(),
             set_aside: RefCell::default(),
+            lent: RefCell::default(),
             setting_aside: Cell::new(false),
             presses: RefCell::default(),
             handling: Cell::new(None),
@@ -735,6 +738,7 @@ impl Shared {
         // is disabled once it is set aside.
         self.sync_toolbars_behind(false);
         self.finish_focus();
+        self.forget_lent();
         self.sync_toolbars_behind(true);
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);

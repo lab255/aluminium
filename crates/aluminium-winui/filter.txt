@@ -249,7 +249,7 @@ Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer::{CreateInstanceWi
 Microsoft.UI.Xaml.Automation.Peers.SliderAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.TextBoxAutomationPeer::{CreateInstanceWithOwner}
 Microsoft.UI.Xaml.Automation.Peers.ToggleSwitchAutomationPeer::{CreateInstanceWithOwner}
-Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate}
+Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{EventsSource,Navigate,SetParent}
 Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer::{CreatePeerForElement,Owner}
 Microsoft.UI.Xaml.DependencyObject::{RegisterPropertyChangedCallback}
 Microsoft.UI.Xaml.DependencyPropertyChangedCallback
@@ -388,3 +388,11 @@ Microsoft.UI.Xaml.Controls.ToolTipService::{GetToolTip}
 Microsoft.UI.Xaml.UIElement::{TabFocusNavigation}
 Microsoft.UI.Xaml.Input.KeyboardNavigationMode
 Microsoft.UI.Xaml.Input.FocusManager::{FindFirstFocusableElement,FindLastFocusableElement}
+
+// The controls in the cells of a table: where Tab goes, the wheel over one, and a
+// slider that is held.
+Microsoft.UI.Xaml.UIElement::{GettingFocus}
+Microsoft.UI.Xaml.Input.GettingFocusEventArgs::{Direction,NewFocusedElement,OldFocusedElement,FocusState,TrySetNewFocusedElement}
+Microsoft.UI.Input.PointerPointProperties::{IsHorizontalMouseWheel}
+Microsoft.UI.Input.InputPointerSource::{PointerReleased,PointerCaptureLost}
+Microsoft.UI.Input.PointerEventArgs::{CurrentPoint}

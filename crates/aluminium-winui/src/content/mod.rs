@@ -70,6 +70,7 @@ use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
+use crate::xaml::usable;
 use aluminium_windows::web_view::{self, WebViews};
 use widgets::{Widget, Wish};
 use windows::{Inside, Window};
@@ -190,8 +191,9 @@ struct Batch {
     unsettled: Vec<WidgetId>,
     /// The widgets to be scrolled into view.
     show: Vec<WidgetId>,
-    /// The widget that had the focus as it began, and its window.
-    focused: Option<(WidgetId, WindowId)>,
+    /// The widget that had the focus as it began, its window, and the table that it is
+    /// in a cell of.
+    focused: Option<(WidgetId, WindowId, Option<WidgetId>)>,
 }
 
 /// Where a scroll view shows its content, for what the core places by it.
@@ -200,6 +202,9 @@ struct Geometry(Weak<WinUiContent>);
 impl NativeGeometry for Geometry {
     fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
         let widget = self.0.upgrade()?.widget(scroll)?;
+        if let Some(table) = widget.control.as_table() {
+            return table.scrolled_to();
+        }
         let offset = widget.control.as_scroll()?.offset().ok()?;
         Some((0.0, offset))
     }
@@ -395,17 +400,24 @@ impl WinUiContent {
 
     /// The batch may have taken the control with the focus away. XAML has no
     /// focus on nothing: it gives it to a neighbour, which nobody asked for.
-    /// So the window has it then, where Tab starts over.
-    fn park_focus(&self, window: WindowId) {
+    /// So the window has it then, where Tab starts over, or `next`.
+    fn park_focus(&self, window: WindowId, next: Option<WidgetId>) -> Result<(), AluError> {
         let Some(window) = self.window(window) else {
-            return;
+            return Ok(());
         };
         if window.has_keyboard(&self.shell) {
+            let next = next.filter(|next| widgets::can_focus(self, *next));
+            if let Some(next) = next.and_then(|next| self.widget(next)) {
+                next.focus(&self.shell, FocusState::Programmatic)
+                    .map_err(error)?;
+                return Ok(());
+            }
             // SAFETY: a live window of this thread.
             unsafe {
                 let _ = SetFocus(Some(window.hwnd));
             }
         }
+        Ok(())
     }
 }
 
@@ -489,6 +501,7 @@ impl Content for WinUiContent {
         if let Some(me) = self.me.upgrade() {
             web_view::release_all(&me);
         }
+        usable::settle_parents();
         let widgets = self.widgets.take();
         self.elements.take();
         self.order.take();
@@ -502,13 +515,18 @@ impl Content for WinUiContent {
     fn end(&self) {}
 
     fn begin_batch(&self) {
+        usable::settle_parents();
         let focused = self.windows.borrow().keys().copied().collect::<Vec<_>>();
         let focused =
             focused
                 .into_iter()
                 .map(WindowId)
                 .find_map(|window| match self.focus_in(window) {
-                    Inside::Widget(id) | Inside::Open(id) => Some((id, window)),
+                    Inside::Widget(id) | Inside::Open(id) => {
+                        let widget = self.widget(id)?;
+                        let cell = widgets::cell_around(self, &widget);
+                        Some((id, window, cell.map(|cell| cell.table)))
+                    }
                     _ => None,
                 });
         *self.batch.borrow_mut() = Batch {
@@ -537,9 +555,11 @@ impl Content for WinUiContent {
                 missing.join("; ")
             )));
         }
-        if let Some((id, window)) = focused {
+        if let Some((id, window, table)) = focused {
             if !widgets::can_hold_focus(self, id) {
-                self.park_focus(window);
+                // Of a control that went with its row, the table has it next.
+                let table = table.filter(|_| self.widget(id).is_none());
+                self.park_focus(window, table)?;
             }
         }
         for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {

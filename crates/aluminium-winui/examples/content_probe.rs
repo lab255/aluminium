@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "windows")]
 #[path = "support"]
 mod probe {
+    mod after_cases;
     mod area_cases;
     mod assist_cases;
     mod calendar_cases;
@@ -32,6 +33,7 @@ mod probe {
     mod ends_cases;
     mod field_cases;
     mod font_cases;
+    mod going_cases;
     mod hover_cases;
     mod kept_cases;
     mod kinds_cases;
@@ -47,6 +49,7 @@ mod probe {
     mod state_cases;
     mod surface_cases;
     mod table_cases;
+    mod table_cell_cases;
     mod table_header_cases;
     mod table_input_cases;
     mod text_cases;
@@ -65,6 +68,7 @@ mod probe {
     use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
     use aluminium_core::{AluError, UiCore};
     use aluminium_winui::xaml::host::Runtime;
+    use aluminium_winui::xaml::refused_parents;
     use aluminium_winui::WinUiBackend;
     use windows::core::{Interface, BOOL};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -151,6 +155,7 @@ mod probe {
             "calendar-dialog" => calendar_cases::dialog(),
             "calendar-writes" => calendar_cases::writes(),
             "calendar-told" => calendar_cases::told(),
+            "calendar-point" => calendar_cases::point(),
             "calendar-ends" => calendar_cases::ends(),
             "calendar-more" => calendar_cases::others(),
             "calendar-looks" => calendar_cases::looks(),
@@ -258,8 +263,21 @@ mod probe {
             "table-header-keys" => table_header_cases::keys(),
             "table-sideways" => table_header_cases::sideways(),
             "table-header-looks" => table_header_cases::looks(),
+            "table-cells" => table_cell_cases::cells(),
+            "table-cells-plain" => table_cell_cases::cells_plain(),
+            "table-cells-touch" => table_cell_cases::touch(),
+            "table-cells-tab" => table_cell_cases::tab(),
+            "table-cells-kept" => table_cell_cases::kept(),
+            "table-cells-kept-plain" => table_cell_cases::kept_plain(),
+            "table-cells-slider" => table_cell_cases::slider(),
+            "table-cells-looks" => table_cell_cases::looks(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
+            "after-dialog" => after_cases::after_dialog(),
+            "going-buttons" => going_cases::of_buttons(),
+            "going-page" => going_cases::of_page(),
+            "going-hidden" => going_cases::of_hidden(),
+            "going-scrolled" => going_cases::of_scrolled(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),
             "tree-ends" => tree_cases::ends(),
@@ -312,6 +330,8 @@ mod probe {
         let done = app.run_with(backend);
         let drove = driver.join().is_ok();
         check("the driver came to its end", drove, ());
+        let refused = refused_parents();
+        check("every peer got its parent", refused == 0, refused);
         done.map_err(|error| error.to_string())
     }
 

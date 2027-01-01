@@ -457,7 +457,9 @@ modal`, `content/modals.rs`):
   looks for the peer under a point among the children of the one above it. So a peer
   of ours names as its children the peers of ours that stand in for a control's, and
   not the control's own: a client gets the same element from a point, from a search,
-  with the focus and by its neighbours. `tree-ends`: they end with their controls.
+  with the focus and by its neighbours. `tree-ends`: they end with their controls. `going-buttons`,
+  `going-page`, `going-hidden` and `going-scrolled`: controls that come and go while
+  another program listens.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
 - **What the app offers of a surface** (`AccessibilityActions`, `content_probe
@@ -789,11 +791,13 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
 Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
 again, `kinds/table/input.rs` what the user does with the rows, `kinds/table/head.rs` what
-they do with the header (its sums are in `kinds/table/columns.rs`), and `content/tables.rs` asks
+they do with the header (its sums are in `kinds/table/columns.rs`), `kinds/table/hosts.rs` the controls in cells,
+and `content/tables.rs` asks
 the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
 `table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
 `table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
-`table-sideways` and `table-header-looks`. Five of them are there with `-plain` too: the same with
+`table-sideways`, `table-header-looks`, `table-cells`, `table-cells-touch`, `table-cells-tab`,
+`table-cells-kept`, `table-cells-slider` and `table-cells-looks`. Seven of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
@@ -826,6 +830,16 @@ keyboard do with all that. Controls in cells and UI Automation are still to come
   at the root of the window, as one of them goes to whatever XAML finds there).
 - **Keys** go by the core's table of them (`TableState::key`), before XAML has them. One that
   is used ends what the wheel began, or that would take the row out of view again.
+- **Controls in cells** are widgets in a `Canvas` for each cell, in one layer over what
+  scrolls the rows, cut under the header. Between them nothing is there, so a press finds the
+  row. They move with the rows, and one whose row is out of view stays loaded and shown, in
+  its place: it keeps the focus and what is typed. The wheel over one goes to the rows. A
+  finger that begins on one does not scroll them, as in the drawn table of Windows.
+- **Tab** goes from the rows to the controls of the row that the arrow keys move from, and then
+  out of the table. If that row is not in view it is the first row in view that has some. If no
+  row has the arrow keys, all controls in view get their turn. Tab to one brings its row into view.
+- **A slider that is held** in a cell holds its row (`Event::RowHeld`), however far the table
+  scrolls. When the app takes a row away whose control has the focus, the table gets it.
 - **The focus ring** is round the row that the keyboard moves from (`table_rules::ring_row`), or
   round the table if not all of that row is in view. It moves with the rows between two turns.
   In WinUI's look it is round the row's fill, and clear of the mark of a selected row.

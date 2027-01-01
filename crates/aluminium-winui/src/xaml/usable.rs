@@ -26,11 +26,17 @@
 //!   `ComboBox` derives from XAML's and makes a peer of ours itself. All
 //!   controls would do as well, but nothing can derive from `ToggleSwitch`.
 //!
+//! An element tells its own peer alone that it is gone. Ours may be there a little
+//! longer, and XAML would ask it where it was. So what is in a control has the
+//! control's own peer as its parent ([`settle_parents`]), and for other programs that
+//! is ours.
+//!
 //! **A calendar and its days** have peers that no class of ours can derive from.
 //! Ours ask those for what they are and what is in them
 //! ([`OurPeer::through`]), and answer for the value and the choice themselves.
 #![allow(non_snake_case)]
 
+use std::cell::RefCell;
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -38,7 +44,7 @@ use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, HSTRING};
 
 use super::compose::{composed, Base, WithBase};
-use super::local::{on_thread, OneThread};
+use super::local::{later, on_thread, OneThread};
 use super::panel::{known_peer, tell_selected, INVALID_OPERATION};
 use super::Result;
 use crate::bindings::*;
@@ -71,6 +77,8 @@ struct Asked {
     part_of: Option<Weak<UIElement>>,
     /// Of a calendar, and with `part_of` of a day in it.
     month: Option<rc::Weak<dyn Month>>,
+    /// The control's own peer says what is in it.
+    own_inside: bool,
 }
 
 /// What the peers of a calendar and its days ask of it. A day is its element.
@@ -93,6 +101,7 @@ impl From<Usable> for Asked {
             step: Rc::new(|| 0.0),
             part_of: None,
             month: None,
+            own_inside: false,
         }
     }
 }
@@ -256,19 +265,34 @@ pub(crate) fn stand_in_parts(
 /// The same for the buttons in the template of `control`, a text field's for
 /// clearing it say: they work behind a dialog else.
 pub(crate) fn stand_in_buttons(control: &UIElement, usable: Usable) -> Result<()> {
-    let mut buttons = Vec::new();
-    buttons_in(&control.cast()?, &mut buttons)?;
+    stand_in_all::<Button>(control, usable.into())
+}
+
+/// The same for what scrolls in the template of `view`, a calendar. The days are
+/// found at their places only if the peer above them names ours. Which of them
+/// show, the control's own peer knows.
+pub(crate) fn stand_in_scrolls(view: &UIElement, usable: Usable) -> Result<()> {
     let asked = Asked {
-        part_of: Some(control.downgrade()?),
+        own_inside: true,
         ..usable.into()
     };
-    for button in &buttons {
+    stand_in_all::<ScrollViewer>(view, asked)
+}
+
+fn stand_in_all<C: Own>(control: &UIElement, asked: Asked) -> Result<()> {
+    let mut parts = Vec::new();
+    parts_in::<C>(&control.cast()?, &mut parts)?;
+    let asked = Asked {
+        part_of: Some(control.downgrade()?),
+        ..asked
+    };
+    for part in &parts {
         let asked = asked.clone();
         // They come and go by themselves too.
-        each_time(button, move |button| stand_in_shown(button, &asked))?;
+        each_time(part, move |part| stand_in_shown::<C>(part, &asked))?;
     }
     each_time(control, move |_| {
-        (buttons.iter()).try_for_each(|button| stand_in_shown(button, &asked))
+        (parts.iter()).try_for_each(|part| stand_in_shown::<C>(part, &asked))
     })
 }
 
@@ -311,7 +335,7 @@ fn plain_peer(of: &UIElement, ours: WithBase<OurPeer>) -> Result<AutomationPeer>
 /// width.
 pub(crate) fn leave_out_clear_button(control: &UIElement) -> Result<()> {
     let mut buttons = Vec::new();
-    buttons_in(&control.cast()?, &mut buttons)?;
+    parts_in::<Button>(&control.cast()?, &mut buttons)?;
     for button in &buttons {
         let button = button.cast::<IFrameworkElement>()?;
         if button.Name()? == "DeleteButton" {
@@ -323,19 +347,20 @@ pub(crate) fn leave_out_clear_button(control: &UIElement) -> Result<()> {
 }
 
 /// What does not show has no peer.
-fn stand_in_shown(button: &UIElement, asked: &Asked) -> Result<()> {
-    match button.cast::<IUIElement>()?.Visibility()? {
-        Visibility::Visible => stand_in::<Button>(button, asked),
+fn stand_in_shown<C: Own>(part: &UIElement, asked: &Asked) -> Result<()> {
+    match part.cast::<IUIElement>()?.Visibility()? {
+        Visibility::Visible => stand_in::<C>(part, asked),
         _ => Ok(()),
     }
 }
 
-fn buttons_in(element: &DependencyObject, buttons: &mut Vec<UIElement>) -> Result<()> {
+/// The outermost parts of a class in `element`.
+fn parts_in<C: Interface>(element: &DependencyObject, parts: &mut Vec<UIElement>) -> Result<()> {
     for i in 0..VisualTreeHelper::GetChildrenCount(element)? {
         let child = VisualTreeHelper::GetChild(element, i)?;
-        match child.cast::<Button>() {
-            Ok(button) => buttons.push(button.cast()?),
-            Err(_) => buttons_in(&child, buttons)?,
+        match child.cast::<C>() {
+            Ok(part) => parts.push(part.cast()?),
+            Err(_) => parts_in::<C>(&child, parts)?,
         }
     }
     Ok(())
@@ -387,13 +412,56 @@ fn stand_in_by(
 /// `children` of a peer of ours, with ours in the place of those they stand in
 /// for.
 pub(super) fn stood_for(children: IVector<AutomationPeer>) -> Result<IVector<AutomationPeer>> {
-    let mut peers = Vec::new();
+    Ok(both_of(children)?.0)
+}
+
+/// The same, and those that none stands in for.
+fn both_of(
+    children: IVector<AutomationPeer>,
+) -> Result<(IVector<AutomationPeer>, Vec<AutomationPeer>)> {
+    let (mut peers, mut alone) = (Vec::new(), Vec::new());
     for n in 0..children.Size()? {
         let own = children.GetAt(n)?;
         let ours = own.cast::<IAutomationPeer>()?.EventsSource();
+        if ours.is_err() {
+            alone.push(own.clone());
+        }
         peers.push(Some(ours.unwrap_or(own)));
     }
-    Ok(peers.into())
+    Ok((peers.into(), alone))
+}
+
+/// What a peer of ours has said is in it, with the peer that it stands in for.
+type Said = (AutomationPeer, Vec<AutomationPeer>);
+
+thread_local! {
+    static SAID: RefCell<Vec<Said>> = const { RefCell::new(Vec::new()) };
+}
+
+/// XAML makes a peer of ours the parent of all that it says is in it. Those that none
+/// stands in for get the control's own one instead: now, if anything may go next.
+///
+/// One that XAML refuses keeps the parent it has, and the app goes on. Tests fail by
+/// [`refused_parents`].
+pub(crate) fn settle_parents() {
+    for (own, inside) in SAID.take() {
+        for peer in inside {
+            let peer = peer.cast::<IAutomationPeer>();
+            if let Err(why) = peer.and_then(|peer| peer.SetParent(&own)) {
+                if REFUSED.fetch_add(1, Ordering::SeqCst) == 0 {
+                    eprintln!("aluminium-winui: the parent of a peer is not set: {why}");
+                }
+            }
+        }
+    }
+}
+
+/// How many parents [`settle_parents`] could not set.
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn refused_parents() -> usize {
+    REFUSED.load(Ordering::SeqCst)
 }
 
 /// A peer of ours, derived from the one that `make` makes.
@@ -585,10 +653,11 @@ impl OurPeer {
         passing.cast()
     }
 
-    /// XAML's own peer, which knows what a calendar or a day is. `None`: ours is
-    /// derived from a peer of that kind.
+    /// XAML's own peer, which knows what a calendar or a day is, and what is in
+    /// one. `None`: ours is derived from a peer of that kind.
     fn through(&self) -> Result<Option<IAutomationPeer>> {
-        if self.asked.get().month.is_none() {
+        let asked = self.asked.get();
+        if asked.month.is_none() && !asked.own_inside {
             return Ok(None);
         }
         let own = self.own.get().upgrade().ok_or(GONE)?;
@@ -928,8 +997,11 @@ impl IValueProvider_Impl for Asking_Impl {
 
 impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn GetPatternCore(&self, patternInterface: PatternInterface) -> Result<IInspectable> {
-        if let Some(own) = self.through()? {
-            return self.pattern_through(&own, patternInterface);
+        // What scrolls a calendar is ours to do: it asks us if it may.
+        if self.asked.get().month.is_some() {
+            if let Some(own) = self.through()? {
+                return self.pattern_through(&own, patternInterface);
+            }
         }
         // SAFETY: called from the object's own methods only.
         let (text, password, number) = unsafe {
@@ -987,10 +1059,21 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     fn GetChildrenCore(&self) -> Result<IVector<AutomationPeer>> {
-        match self.through()? {
-            Some(own) => stood_for(own.GetChildren()?),
-            None => stood_for(self.base()?.GetChildrenCore()?),
+        let (peers, alone) = both_of(match self.through()? {
+            Some(own) => own.GetChildren()?,
+            None => self.base()?.GetChildrenCore()?,
+        })?;
+        if let Some(own) = self.own.get().upgrade().filter(|_| !alone.is_empty()) {
+            let is_first = SAID.with_borrow_mut(|said| {
+                said.push((own, alone));
+                said.len() == 1
+            });
+            // XAML makes this one their parent after this call.
+            if is_first {
+                later(settle_parents);
+            }
         }
+        Ok(peers)
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {

@@ -213,18 +213,20 @@ pub(super) fn topmost(
         if widget.hidden.get() || !inside || pointer.is_some_and(|p| !p.is_on(at, size)) {
             return None;
         }
-        let (within, at) = match widget.kind {
-            WidgetKind::Scroll => {
-                let at = (at.0, at.1 + widget.scrolled());
-                (NativeParent::ScrollContent(id), at)
+        let within = match widget.control.as_table() {
+            Some(table) => {
+                let cells = table.cells_in_view().into_iter().rev();
+                cells.map(NativeParent::TableCell).collect()
             }
-            _ => (NativeParent::SurfaceContent(id), at),
+            None if widget.kind == WidgetKind::Scroll => vec![NativeParent::ScrollContent(id)],
+            None => vec![NativeParent::SurfaceContent(id)],
         };
         // What the border covers is not there for the pointer either.
-        let inside = widget.control.shows_inside(at, size);
-        let inside = inside
-            .then(|| topmost(content, within, at, takes))
-            .flatten();
+        let shows = widget.control.shows_inside(at, size);
+        let inside = within.into_iter().filter(|_| shows).find_map(|within| {
+            let from = widgets::inside_at(&widget, within);
+            topmost(content, within, (at.0 - from.0, at.1 - from.1), takes)
+        });
         inside.or_else(|| takes(&widget).then_some(id))
     })
 }

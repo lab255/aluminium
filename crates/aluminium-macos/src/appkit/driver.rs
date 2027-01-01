@@ -770,6 +770,12 @@ impl MacosTestDriver {
         Ok(())
     }
 
+    /// Whether a modal surface went, and the hovers that may begin with that
+    /// are still to come: a timer looks for them, later on a busy machine.
+    pub fn hovers_may_begin(&self) -> bool {
+        self.shared.hovers_may_begin()
+    }
+
     /// Release `button` at `(x, y)` in `window`.
     pub fn pointer_up(
         &mut self,

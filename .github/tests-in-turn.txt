@@ -1,0 +1,44 @@
+# What does not run beside the AppKit tests in CI's macOS `test` job, but after
+# them, in turn (.github/scripts/appkit-beside.sh). Each judges time, or uses the
+# screen, the pasteboard or the focus. The AppKit tests are one program, which
+# always runs its own tests in turn.
+#
+# package   program   test (`*`: the whole program)   why
+
+aluminium-macos native cell_grid::a11y_sequence_answers_quickly_while_a_writer_holds_the_lock an answer within 20 ms
+aluminium-macos native cell_grid::a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock a median answer within 20 ms
+aluminium-macos native cell_grid::every_presented_row_shows_its_line_while_the_window_moves_and_scrolls more than 20 frames in 4 s
+aluminium-macos native cell_grid::frame_times_of_a_full_redraw_are_reported frames in 10 s, and the log reports their times
+aluminium-macos native cell_grid::a_fast_writer_shows_its_frame_number_often changes in 5 s, and the log reports the rate
+aluminium-macos native dialogs::closing_a_window_ends_its_modal_alert an alert gone within 0.8 s
+aluminium-macos native dialogs::escape_without_a_cancel_button_closes_the_alert_with_no_button an alert gone within 4 s
+aluminium-macos native log_view::ten_thousand_lines_cost_only_what_is_appended the cost of a batch, early against late
+aluminium-macos native table::a_table_mounts_and_scrolls_at_every_size the log reports its times
+aluminium-macos native table::a_fling_through_100_000_rows_draws_no_placeholder_and_no_wrong_row more than 10 frames in a fling
+aluminium-macos native timer::a_timer_ticks_while_the_loop_runs_in_event_tracking_mode a 20 ms timer ticks within 0.4 s
+aluminium-macos native timer::a_timer_ticks_while_the_loop_runs_in_modal_panel_mode a 20 ms timer ticks within 0.4 s
+aluminium-macos native web_view::web_emoji_layout_is_bounded a prompt laid out within 15 s
+aluminium-macos native hover::a_dialog_while_hovered a dialog that flickers by a timer, there and gone within 0.15 s
+aluminium-macos native lifecycle::quitting_with_an_open_status_menu_ends_the_run_loop a menu gone within 3 s
+
+aluminium-macos aluminium_macos * uses AppKit, and measures a long paragraph within 10 s
+aluminium-apple-web web_kit * WebKit's views in windows, with the focus
+gallery-rs native_run * opens the gallery's window
+
+aluminium-core aluminium_core cells::grid::tests::a_writer_lets_a_waiting_ui_go_first who is first within 30 ms
+aluminium-core aluminium_core cells::grid::tests::a_writer_does_not_wait_for_a_ui_that_never_comes a bounded wait
+aluminium-core aluminium_core rows::table::tests::appkit::a_million_rows_keep_whole_points_past_sixteen_million a table within 1 s
+aluminium-core aluminium_core rows::table::tests::gtk::a_million_rows_keep_whole_points_past_sixteen_million a table within 1 s
+aluminium-core aluminium_core rows::table::tests::win32::a_million_rows_keep_whole_points_past_sixteen_million a table within 1 s
+aluminium-core wave6_grid the_published_text_never_waits_for_a_writer an answer within 20 ms
+aluminium-core wave6_grid_threads * patches per frame with threads that write, and a grid mounted within 1 s
+aluminium-testkit aluminium_testkit until::tests::run_until_times_out_with_the_screen ends at its time limit
+aluminium-testkit aluminium_testkit until::tests::intervals_tick_in_wall_time ticks by the clock
+aluminium-testkit aluminium_testkit until::tests::a_surface_that_keeps_repainting_is_not_idle ends at its time limit
+aluminium-testkit aluminium_testkit until::tests::idle_returns_by_its_deadline returns within 50 ms of its time limit
+aluminium-testkit aluminium_testkit until::tests::a_live_interval_is_not_idle ends at its time limit
+aluminium-testkit aluminium_testkit until::tests::a_background_interval_is_idle idle within 2 s
+aluminium-testkit aluminium_testkit until::tests::a_stopping_timer_runs_exactly idle within 5 s
+aluminium-testkit aluminium_testkit until::tests::work_posted_without_a_visible_change_is_not_idle idle within 5 s
+aluminium-testkit conformance * its self-test has scenarios that hang, with short time limits
+alu dev * saves within a time that the watcher must take as one

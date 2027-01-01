@@ -29,6 +29,9 @@ const CLEAR: Color = Color {
 /// The places of the `ScrollViewer` are no more exact than this, in points.
 const NEAR: f64 = 1.0;
 
+/// How much of the view one notch of the wheel scrolls in a `ScrollViewer`.
+const NOTCH: f64 = 0.15;
+
 /// What one turn of the wheel began is done after this.
 const REST: Duration = Duration::from_millis(500);
 
@@ -49,6 +52,9 @@ pub(super) struct Roller {
     end: Cell<f64>,
     /// The user is scrolling.
     is_moving: Cell<bool>,
+    /// Where the wheel over something that lies over it sends it, until it is there:
+    /// sideways or not ([`turn`](Self::turn)).
+    aim: Cell<Option<(bool, f64)>>,
     /// Since when the way it goes counts for nothing.
     over: Cell<Option<Instant>>,
     /// It is being put somewhere now: what XAML says of it is nothing the user did.
@@ -91,6 +97,7 @@ impl Roller {
             sent_x: Cell::default(),
             end: Cell::default(),
             is_moving: Cell::default(),
+            aim: Cell::default(),
             over: Cell::default(),
             is_busy: Cell::default(),
         })
@@ -105,6 +112,9 @@ impl Roller {
     /// It says that its view changed.
     pub fn saw(&self, args: &ScrollViewerViewChangedEventArgs) {
         self.is_moving.set(args.IsIntermediate().unwrap_or(false));
+        if !self.is_moving.get() {
+            self.aim.set(None);
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -125,6 +135,7 @@ impl Roller {
     /// `ScrollViewer` goes its way to the end and is put to the view's place then. Ask
     /// [`hear`](Self::hear) first.
     pub fn stop(&self) {
+        self.aim.set(None);
         if self.is_moving.get() {
             self.over.set(Some(Instant::now()));
         }
@@ -133,6 +144,42 @@ impl Roller {
     /// The user turns the wheel: that counts.
     pub fn wheel(&self) {
         self.over.set(None);
+    }
+
+    /// The wheel turned by `delta` over something that lies over it: it scrolls as far as
+    /// WinUI has it go by itself. `false`: it is at that end already.
+    pub fn turn(&self, delta: i32, across: bool) -> Result<bool> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
+        let (now, page, end) = match across {
+            true => (
+                scroll.HorizontalOffset()?,
+                scroll.ViewportWidth()?,
+                scroll.ScrollableWidth()?,
+            ),
+            false => (
+                scroll.VerticalOffset()?,
+                scroll.ViewportHeight()?,
+                scroll.ScrollableHeight()?,
+            ),
+        };
+        let way = f64::from(delta) / 120.0 * NOTCH * page;
+        // On from where the last turn sent it, which it may not have come to yet.
+        let aim = self.aim.get().filter(|(aside, _)| *aside == across);
+        let from = aim.map_or(now, |(_, to)| to);
+        // To the right the wheel counts up, and down it counts down.
+        let to = (if across { from + way } else { from - way }).clamp(0.0, end.max(0.0));
+        if (to - now).abs() < 0.01 && aim.is_none() {
+            return Ok(false);
+        }
+        self.wheel();
+        self.aim.set(Some((across, to)));
+        let (x, y) = if across {
+            (Some(to), None)
+        } else {
+            (None, Some(to))
+        };
+        scroll.ChangeViewWithOptionalAnimation(x, y, None, false)?;
+        Ok(true)
     }
 
     /// Whether it still goes the way that is over.
@@ -232,6 +279,7 @@ impl Roller {
         let to_x = left.filter(|left| !is_near(*left, x));
         let to_y = top.filter(|top| !is_near(*top, y));
         if to_x.is_some() || to_y.is_some() {
+            self.aim.set(None);
             scroll.ChangeViewWithOptionalAnimation(to_x, to_y, None, true)?;
             ui.UpdateLayout()?;
         }

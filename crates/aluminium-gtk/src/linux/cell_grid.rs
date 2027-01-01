@@ -98,9 +98,9 @@ use aluminium_core::cells::patch::{Cell as GridCell, CellGridState, PatchError, 
 use aluminium_core::cells::{box_glyph, BoxCell, BoxPart, CellText, Quarter};
 use aluminium_core::inspect::{CellsSnapshot, FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
-    CellMetrics, CellPaint, CellPatch, CursorShape, Event, FontFamily, Key, Modifiers, Mutation,
-    PointerButton, PointerEvent, PointerPhase, Prop, Rgba, TextPoint, Underline, WidgetId,
-    WindowId, PAINT_CURSOR, PAINT_DEFAULT, PAINT_SELECTION, PAINT_SELECTION_UNFOCUSED,
+    CellMetrics, CellPaint, CellPatch, CursorShape, Event, FontFamily, Key, MenuRole, Modifiers,
+    Mutation, PointerButton, PointerEvent, PointerPhase, Prop, Rgba, TextPoint, Underline,
+    WidgetId, WindowId, PAINT_CURSOR, PAINT_DEFAULT, PAINT_SELECTION, PAINT_SELECTION_UNFOCUSED,
 };
 
 use gtk4::gdk;
@@ -2673,6 +2673,24 @@ pub(super) fn key_pressed(
     }
     // The window's steps: key equivalents, menus, default and cancel.
     super::keys::on_key(shared, window, key, modifiers)
+}
+
+/// An editing `role` of a menu in `view`: as the press that does the same in a
+/// grid, so the core says what is copied and whether it takes a paste. Ctrl+C
+/// could be the program's. What has no such key does nothing.
+pub(super) fn edit(shared: &Rc<Shared>, view: &CellView, role: MenuRole) {
+    let letter = match role {
+        MenuRole::Copy => 'c',
+        MenuRole::Paste => 'v',
+        MenuRole::SelectAll => 'a',
+        _ => return,
+    };
+    let press = Event::KeyDown {
+        id: view.id(),
+        key: Key::Character(letter),
+        modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+    };
+    dispatch(shared, press);
 }
 
 /// A key release while cell grid `view` has the focus: the input method

@@ -8,9 +8,10 @@
 //!   round corners;
 //! - in it, the rows and over them the header (`parts.rs`), placed from the top of
 //!   the **view** as `plan.rs` works it out: nothing in them scrolls by itself;
-//! - the focus ring;
 //! - WinUI's `ScrollViewer` under the header (`kinds/roller.rs`), for the wheel, a
-//!   finger, and the bars, which scrolls nothing.
+//!   finger, and the bars, which scrolls nothing;
+//! - the controls that the app has in cells (`hosts.rs`);
+//! - the focus ring, which stays whole over them.
 //!
 //! `input.rs` has what the user does with the rows, and `head.rs` with the header.
 //!
@@ -27,6 +28,8 @@ pub(crate) mod plan;
 
 #[cfg(target_os = "windows")]
 mod head;
+#[cfg(target_os = "windows")]
+mod hosts;
 #[cfg(target_os = "windows")]
 mod input;
 #[cfg(target_os = "windows")]
@@ -50,6 +53,7 @@ mod windows_only {
     use windows_core::Interface;
 
     use super::head::Grab;
+    use super::hosts::Hosts;
     use super::input::Press;
     use super::parts::{layers, Layer};
     use super::plan::{self, Dress, Face};
@@ -137,6 +141,7 @@ mod windows_only {
         ring_shown: Cell<Option<Ring>>,
         /// What the ring is drawn on.
         over_rows: Panel,
+        pub(super) hosts: Hosts,
         strokes: Strokes,
         /// Something of it is another than what it shows.
         pub(super) is_stale: Cell<bool>,
@@ -149,6 +154,11 @@ mod windows_only {
         pub measure: Measurer,
         /// Asks for a turn in which the content shows the tables.
         pub later: Box<dyn Fn()>,
+        /// Whether a press at this place of the table is for the rows, and for no
+        /// control in a cell.
+        pub is_own: Box<dyn Fn((f32, f32)) -> bool>,
+        /// What Tab comes to after the table.
+        pub after: Box<dyn Fn() -> Option<UIElement>>,
     }
 
     /// The face, and what is in it. Another look gets another one: see `parts.rs`.
@@ -179,8 +189,10 @@ mod windows_only {
         let over_rows: Panel = Canvas::new()?.cast()?;
         over_rows.cast::<IUIElement>()?.SetIsHitTestVisible(false)?;
         let parts = panel.cast::<IPanel>()?.Children()?;
-        parts.Append(&over_rows.cast::<UIElement>()?)?;
+        let hosts = Hosts::new()?;
         parts.Append(&scroll.view.cast::<UIElement>()?)?;
+        parts.Append(&hosts.layer.cast::<UIElement>()?)?;
+        parts.Append(&over_rows.cast::<UIElement>()?)?;
         panel.cast::<IUIElement>()?.SetIsTabStop(true)?;
         let me: Rc<OnceCell<Weak<Table>>> = Rc::default();
         let of = me.clone();
@@ -226,6 +238,7 @@ mod windows_only {
             ring: Cell::default(),
             ring_shown: Cell::default(),
             over_rows,
+            hosts,
             strokes: Strokes::default(),
             is_stale: Cell::new(true),
             host: OnceCell::new(),
@@ -252,8 +265,21 @@ mod windows_only {
         let me = Rc::downgrade(&kind);
         let frame = kind.scroll.view.cast::<IFrameworkElement>()?;
         let sized = frame.SizeChanged(handler!(move || on(&me, Table::follow)))?;
+        let layer = kind.hosts.layer.cast::<IUIElement>()?;
+        let me = Rc::downgrade(&kind);
+        let over = layer.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
+            if let Some(me) = me.upgrade() {
+                let _ = me.wheel_over_cell(args);
+            }
+        }))?;
+        let me = Rc::downgrade(&kind);
+        let going = layer.GettingFocus(handler!(move |args: GettingFocusEventArgs| {
+            if let Some(me) = me.upgrade() {
+                let _ = me.going(args);
+            }
+        }))?;
         Ok(Made {
-            events: vec![scrolled, wheel, sized],
+            events: vec![scrolled, wheel, sized, over, going],
             kind,
         })
     }
@@ -324,6 +350,11 @@ mod windows_only {
         fn ring(&self, ring: Option<Ring>) -> Result<()> {
             self.ring.set(ring);
             self.draw_ring()
+        }
+
+        /// The header and the edges cut what is in the cells.
+        fn shows_inside(&self, (_, y): (f32, f32), _size: (f32, f32)) -> bool {
+            f64::from(y) >= self.header()
         }
 
         fn as_table(&self) -> Option<&Table> {
@@ -510,6 +541,7 @@ mod windows_only {
                 })?;
             shown.header.show(header)?;
             shown.rows.show(rows)?;
+            self.place_cells(&dress, (width, height))?;
             self.draw_ring()
         }
 

@@ -10,8 +10,9 @@
 //!   there. Its limits stay as wide as they go, and a day that is ruled out is
 //!   blacked out. Never the chosen one: it would not be chosen any more.
 //! - **What another program does by UI Automation** goes past dialogs, and a
-//!   day is called by its number alone. The calendar and its days have peers of
-//!   ours (`xaml/usable.rs`), and each day its whole date for a name.
+//!   day is called by its number alone. The calendar, its days and what scrolls
+//!   between the two have peers of ours (`xaml/usable.rs`), and each day its
+//!   whole date for a name.
 //!
 //! WinRT has moments, the protocol days: `moment` and `day_of` go between
 //! them by the zone that the control shows them in.
@@ -296,7 +297,10 @@ impl InPage {
         let loaded = (self.view.cast::<IFrameworkElement>()?).Loaded(handler!(move || {
             if let Some(me) = me.upgrade().filter(|_| !are_in.replace(true)) {
                 (me.element())
-                    .and_then(|view| usable::stand_in_buttons(&view, me.tell.usable()))
+                    .and_then(|view| {
+                        usable::stand_in_buttons(&view, me.tell.usable())?;
+                        usable::stand_in_scrolls(&view, me.tell.usable())
+                    })
                     .and_then(|()| unwrap_names(&me.view.cast()?))
                     .expect("the parts of a calendar");
             }

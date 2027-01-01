@@ -441,7 +441,9 @@ impl Shared {
         {
             window.makeKeyWindow();
         }
-        window.makeFirstResponder(Some(&target));
+        if !self.repay(&window, &target) {
+            window.makeFirstResponder(Some(&target));
+        }
         self.state.borrow_mut().focus_requests_applied += 1;
     }
 

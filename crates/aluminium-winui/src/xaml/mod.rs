@@ -21,7 +21,7 @@ pub(crate) mod usable;
 mod widgets;
 
 #[doc(hidden)]
-pub use usable::peers;
+pub use usable::{peers, refused_parents};
 
 /// A WinRT result, of the `windows-core` the bindings are made for.
 pub type Result<T> = windows_core::Result<T>;

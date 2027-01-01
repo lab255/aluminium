@@ -57,7 +57,7 @@ impl WinUiTestDriver {
                 }
                 false => depth,
             };
-            if let Some(inside) = self.content_of(id) {
+            for inside in self.content_of(id) {
                 self.lines(inside, depth, out)?;
             }
         }

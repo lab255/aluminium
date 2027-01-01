@@ -4846,6 +4846,35 @@ unsafe impl Send for Geometry {}
 unsafe impl Sync for Geometry {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GettingFocusEventArgs(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    GettingFocusEventArgs,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(GettingFocusEventArgs, RoutedEventArgs);
+impl windows_core::RuntimeType for GettingFocusEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IGettingFocusEventArgs>();
+}
+unsafe impl windows_core::Interface for GettingFocusEventArgs {
+    type Vtable = <IGettingFocusEventArgs as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IGettingFocusEventArgs as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for GettingFocusEventArgs {
+    type Target = IGettingFocusEventArgs;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for GettingFocusEventArgs {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Input.GettingFocusEventArgs";
+}
+unsafe impl Send for GettingFocusEventArgs {}
+unsafe impl Sync for GettingFocusEventArgs {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GradientBrush(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     GradientBrush,
@@ -5476,6 +5505,18 @@ impl IAutomationPeer {
             })
         }
     }
+    pub fn SetParent<P0>(&self, peer: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<AutomationPeer>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetParent)(
+                windows_core::Interface::as_raw(self),
+                peer.param().abi(),
+            )
+            .ok()
+        }
+    }
     pub fn RaiseStructureChangedEvent<P1>(
         &self,
         structurechangetype: AutomationStructureChangeType,
@@ -5570,7 +5611,10 @@ pub struct IAutomationPeer_Vtbl {
     ShowContextMenu: usize,
     GetControlledPeers: usize,
     GetAnnotations: usize,
-    SetParent: usize,
+    pub SetParent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     RaiseTextEditTextChangedEvent: usize,
     GetPositionInSet: usize,
     GetSizeOfSet: usize,
@@ -14265,6 +14309,113 @@ pub struct IGeometry_Vtbl {
     ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IGettingFocusEventArgs,
+    IGettingFocusEventArgs_Vtbl,
+    0x37fd3af0_bd3c_5bf5_a9cd_71a1e87af950
+);
+impl IGettingFocusEventArgs {
+    pub fn OldFocusedElement(&self) -> windows_core::Result<DependencyObject> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).OldFocusedElement)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn NewFocusedElement(&self) -> windows_core::Result<DependencyObject> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).NewFocusedElement)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SetNewFocusedElement<P0>(&self, value: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetNewFocusedElement)(
+                windows_core::Interface::as_raw(self),
+                value.param().abi(),
+            )
+            .ok()
+        }
+    }
+    pub fn FocusState(&self) -> windows_core::Result<FocusState> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FocusState)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Direction(&self) -> windows_core::Result<FocusNavigationDirection> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Direction)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn TrySetNewFocusedElement<P0>(&self, element: P0) -> windows_core::Result<bool>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).TrySetNewFocusedElement)(
+                windows_core::Interface::as_raw(self),
+                element.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+#[repr(C)]
+pub struct IGettingFocusEventArgs_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub OldFocusedElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub NewFocusedElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetNewFocusedElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FocusState:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut FocusState) -> windows_core::HRESULT,
+    pub Direction: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut FocusNavigationDirection,
+    ) -> windows_core::HRESULT,
+    Handled: usize,
+    SetHandled: usize,
+    InputDevice: usize,
+    Cancel: usize,
+    SetCancel: usize,
+    CorrelationId: usize,
+    TryCancel: usize,
+    pub TrySetNewFocusedElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut bool,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     IGradientBrush,
     IGradientBrush_Vtbl,
     0x77c347fa_c4c4_5174_a945_65cab3aa1c75
@@ -14662,6 +14813,41 @@ windows_core::imp::define_winrt_interface!(
     0x6a6c2764_c3f4_5be5_8447_c9a98766c240
 );
 impl IInputPointerSource {
+    pub fn PointerCaptureLost<F>(
+        &self,
+        handler: F,
+    ) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<InputPointerSource>, windows_core::Ref<PointerEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<InputPointerSource, PointerEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<InputPointerSource, PointerEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<InputPointerSource, PointerEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).PointerCaptureLost)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemovePointerCaptureLost,
+            ))
+        }
+    }
     pub fn PointerPressed<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
     where
         F: Fn(windows_core::Ref<InputPointerSource>, windows_core::Ref<PointerEventArgs>)
@@ -14694,6 +14880,38 @@ impl IInputPointerSource {
             ))
         }
     }
+    pub fn PointerReleased<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<InputPointerSource>, windows_core::Ref<PointerEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<InputPointerSource, PointerEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<InputPointerSource, PointerEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<InputPointerSource, PointerEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).PointerReleased)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemovePointerReleased,
+            ))
+        }
+    }
 }
 #[repr(C)]
 pub struct IInputPointerSource_Vtbl {
@@ -14701,8 +14919,13 @@ pub struct IInputPointerSource_Vtbl {
     Cursor: usize,
     SetCursor: usize,
     DeviceKinds: usize,
-    PointerCaptureLost: usize,
-    RemovePointerCaptureLost: usize,
+    pub PointerCaptureLost: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemovePointerCaptureLost:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     PointerEntered: usize,
     RemovePointerEntered: usize,
     PointerExited: usize,
@@ -14715,6 +14938,13 @@ pub struct IInputPointerSource_Vtbl {
         *mut i64,
     ) -> windows_core::HRESULT,
     pub RemovePointerPressed:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    pub PointerReleased: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemovePointerReleased:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
@@ -17185,9 +17415,25 @@ windows_core::imp::define_winrt_interface!(
     IPointerEventArgs_Vtbl,
     0x865b188c_2ed5_5df8_829f_ac0701d5c51a
 );
+impl IPointerEventArgs {
+    pub fn CurrentPoint(&self) -> windows_core::Result<PointerPoint> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CurrentPoint)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
 #[repr(C)]
 pub struct IPointerEventArgs_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
+    pub CurrentPoint: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IPointerPoint,
@@ -17272,6 +17518,16 @@ windows_core::imp::define_winrt_interface!(
     0xd760ed77_4b10_57a5_b3cc_d9bf3413e996
 );
 impl IPointerPointProperties {
+    pub fn IsHorizontalMouseWheel(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsHorizontalMouseWheel)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
     pub fn IsLeftButtonPressed(&self) -> windows_core::Result<bool> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -17350,7 +17606,8 @@ pub struct IPointerPointProperties_Vtbl {
     IsBarrelButtonPressed: usize,
     IsCanceled: usize,
     IsEraser: usize,
-    IsHorizontalMouseWheel: usize,
+    pub IsHorizontalMouseWheel:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
     IsInRange: usize,
     IsInverted: usize,
     pub IsLeftButtonPressed:
@@ -25486,6 +25743,38 @@ impl IUIElement {
             ))
         }
     }
+    pub fn GettingFocus<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(windows_core::Ref<UIElement>, windows_core::Ref<GettingFocusEventArgs>)
+            + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<UIElement, GettingFocusEventArgs> = {
+            let com = windows_core::imp::DelegateBox::<
+                TypedEventHandler<UIElement, GettingFocusEventArgs>,
+                F,
+            >::new(
+                &TypedEventHandlerBox::<UIElement, GettingFocusEventArgs, F>::VTABLE,
+                handler,
+            );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).GettingFocus)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemoveGettingFocus,
+            ))
+        }
+    }
     pub fn PreviewKeyDown<F>(&self, handler: F) -> windows_core::Result<windows_core::EventRevoker>
     where
         F: Fn(windows_core::Ref<windows_core::IInspectable>, windows_core::Ref<KeyRoutedEventArgs>)
@@ -25984,8 +26273,13 @@ pub struct IUIElement_Vtbl {
     RemoveAccessKeyInvoked: usize,
     ProcessKeyboardAccelerators: usize,
     RemoveProcessKeyboardAccelerators: usize,
-    GettingFocus: usize,
-    RemoveGettingFocus: usize,
+    pub GettingFocus: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemoveGettingFocus:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
     LosingFocus: usize,
     RemoveLosingFocus: usize,
     NoFocusCandidateFound: usize,

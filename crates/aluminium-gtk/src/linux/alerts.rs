@@ -529,6 +529,7 @@ fn present_adw(
         Modality::InWindowAppModal(parent.clone())
     };
     let cancellable = gio::Cancellable::new();
+    keep_selection(parent, &dialog);
     choose_adw(
         shared,
         id,
@@ -610,6 +611,22 @@ fn present_adw_window(
         modality,
         held: false,
     });
+}
+
+/// A text of `window` that has the focus has it back after `dialog` with what it
+/// had selected. libadwaita would give it back with all of it selected, so it
+/// does not hear of it.
+#[cfg(feature = "libadwaita")]
+fn keep_selection(window: &gtk4::Window, dialog: &libadwaita::AlertDialog) {
+    use libadwaita::prelude::*;
+    let focus = gtk4::prelude::RootExt::focus(window);
+    let Some(text) = focus.filter(|focus| focus.is::<gtk4::Text>()) else {
+        return;
+    };
+    let kept = super::behind::Kept::of(&text);
+    gtk4::prelude::GtkWindowExt::set_focus(window, None::<&gtk4::Widget>);
+    // Before the answer: what the app focuses for that wins.
+    dialog.connect_closed(move |_| kept.give_back());
 }
 
 /// An `AdwAlertDialog` for the alert: its buttons in screen `order`, with

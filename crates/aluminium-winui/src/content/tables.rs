@@ -3,7 +3,8 @@
 
 use std::cell::{Cell, RefCell};
 
-use aluminium_core::protocol::{ColorValue, Event, WidgetId, WindowId};
+use aluminium_core::backend::SliderDrags;
+use aluminium_core::protocol::{ColorValue, Event, NativeParent, WidgetId, WidgetKind, WindowId};
 use aluminium_core::rows::TableState;
 use aluminium_core::theme::ThemePlace;
 use aluminium_windows::line::{Turn, View};
@@ -12,6 +13,7 @@ use aluminium_windows::table_rules::{row_step, Measures, Steps};
 use super::widgets::{self, Widget};
 use super::windows::Inside;
 use super::{pointer, WinUiContent};
+use crate::bindings::UIElement;
 use crate::kinds::table::plan::Dress;
 use crate::kinds::table::{Host, Table};
 use crate::xaml::Result;
@@ -21,6 +23,8 @@ pub(super) struct Tables {
     /// The core may have them from here.
     pub(super) are_on: bool,
     ids: RefCell<Vec<WidgetId>>,
+    /// The sliders in cells that the user has in hand.
+    drags: RefCell<SliderDrags>,
     /// The row step runs: what is asked for meanwhile waits for the next one.
     is_stepping: Cell<bool>,
 }
@@ -42,10 +46,133 @@ impl Tables {
 pub(super) fn add(content: &WinUiContent, id: WidgetId, table: &Table) {
     content.tables.ids.borrow_mut().push(id);
     let shell = content.shell.clone();
+    let (of, me) = (content.me.clone(), content.me.clone());
     table.in_content(Host {
         measure: content.measurer.clone(),
         later: Box::new(move || shell.later()),
+        is_own: Box::new(move |at| {
+            let Some((content, table)) =
+                of.upgrade().and_then(|c| Some((c.clone(), c.widget(id)?)))
+            else {
+                return false;
+            };
+            let frame = widgets::in_window(&content, &table);
+            let at = (at.0 + frame.x, at.1 + frame.y);
+            pointer::at(&content, table.window, at).is_some_and(|on| on.id == id)
+        }),
+        after: Box::new(move || after(&*me.upgrade()?, id)),
     });
+}
+
+/// What Tab comes to after table `id` and all that is in it: the next widget, or the
+/// first one in the window or in its dialog.
+fn after(content: &WinUiContent, id: WidgetId) -> Option<UIElement> {
+    let mut at = content.widget(id)?;
+    loop {
+        // A dialog keeps the keyboard.
+        if content.modals.borrow().contains(&at.id) {
+            break;
+        }
+        let parent = at.parent;
+        let later = {
+            let order = content.order.borrow();
+            let all = order.get(&parent).map_or(&[][..], |all| &all[..]);
+            let here = all.iter().position(|one| *one == at.id)?;
+            all[here + 1..].to_vec()
+        };
+        if let Some(found) = later.into_iter().find_map(|id| first_in(content, id)) {
+            return Some(found);
+        }
+        match parent.container().and_then(|id| content.widget(id)) {
+            Some(around) => at = around,
+            None => break,
+        }
+    }
+    content.window(at.window)?.first()
+}
+
+/// The first place in widget `id` that Tab comes to.
+fn first_in(content: &WinUiContent, id: WidgetId) -> Option<UIElement> {
+    let widget = content.widget(id)?;
+    if widget.hidden.get() {
+        return None;
+    }
+    if widgets::can_focus(content, id) {
+        return widget.control.focus_part().ok();
+    }
+    let inside = [
+        NativeParent::SurfaceContent(id),
+        NativeParent::ScrollContent(id),
+    ];
+    inside.into_iter().find_map(|parent| {
+        let ids = content.order.borrow().get(&parent).cloned();
+        let mut ids = ids.into_iter().flatten();
+        ids.find_map(|id| first_in(content, id))
+    })
+}
+
+/// The button or a finger went down at `at` in `window`, on whatever it is: a slider in
+/// a cell holds its row until it is let go, so that the row stays as the table scrolls.
+pub(super) fn pressed(content: &WinUiContent, window: WindowId, at: (f32, f32)) {
+    if content.tables.ids.borrow().is_empty() {
+        return;
+    }
+    let Some(widget) = pointer::at(content, window, at) else {
+        return;
+    };
+    let is_held = widget.kind == WidgetKind::Slider && widgets::is_usable(content, &widget);
+    let cell = widgets::cell_around(content, &widget).filter(|_| is_held);
+    let began = cell.and_then(|cell| {
+        let mut drags = content.tables.drags.borrow_mut();
+        drags.begin(widget.id, cell.table, cell.row)
+    });
+    if let Some(event) = began {
+        content.shell.emit(event);
+    }
+}
+
+/// The pointer let go of all that it had.
+pub(super) fn released(content: &WinUiContent) {
+    let ids = content.tables.ids.borrow().clone();
+    for id in ids {
+        let ended = content.tables.drags.borrow_mut().end_in(id);
+        for event in ended {
+            content.shell.emit(event);
+        }
+    }
+}
+
+/// Widget `id` goes.
+pub(super) fn let_go_of(content: &WinUiContent, id: WidgetId) {
+    let ended = content.tables.drags.borrow_mut().end(id);
+    if let Some(event) = ended {
+        content.shell.emit(event);
+    }
+}
+
+/// A widget went from `parent`: if that is a cell, and it was the last one there, the
+/// table forgets the cell.
+pub(super) fn left_cell(content: &WinUiContent, parent: NativeParent) -> Result<()> {
+    let NativeParent::TableCell(key) = parent else {
+        return Ok(());
+    };
+    let is_empty = content
+        .order
+        .borrow()
+        .get(&parent)
+        .is_none_or(|all| all.is_empty());
+    if !is_empty {
+        return Ok(());
+    }
+    content.order.borrow_mut().remove(&parent);
+    match content
+        .widget(key.table)
+        .as_ref()
+        .and_then(|w| w.control.as_table())
+    {
+        Some(table) => table.forget_cell(key),
+        None => Ok(()),
+    }
 }
 
 struct Step<'c>(&'c WinUiContent, &'c Turn);
