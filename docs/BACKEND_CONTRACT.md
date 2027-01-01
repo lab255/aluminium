@@ -833,6 +833,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
      it when the dialog opened, in the dialog beneath too; if that is gone
      or cannot take it, to the nearest widget that can, the next in Tab
      order first. What the app focuses in the same batch wins.
+     A field has the focus back **with its selection and caret**, or the
+     next letter replaces all the user wrote. Some platforms select all of
+     a field that gets the focus: so answer a `Focus` for what a dialog
+     took the focus from as if it had never left. An alert too.
      What the app asks for behind an open dialog, or as it opens it, does
      not take the focus from the dialog, but has it when that closes; so
      too a toolbar's search field. The last request counts, whether or not
