@@ -273,7 +273,9 @@ others, as on every backend without one.
 - A press in the first fifth of a second after a window opens may not be heard, as a
   program can send it. A person who waits to see the window does not meet this.
 - A key that comes in the same instant as the click into a text field, as a
-  program can send it, may be lost. A person's keys come later.
+  program can send it, may go to the field that had the focus before, or be
+  lost. So let a program that types wait until the field has the focus, above
+  all before a password. A person's keys come later.
 - An image file that is written again shows when its source is set again, if
   its date or its size is another.
 - A label that is cut in the middle has its whole text as its name for screen
