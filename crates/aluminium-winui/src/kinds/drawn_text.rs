@@ -112,21 +112,32 @@ impl Blocks {
             .map(|piece| kept[*places.get(&piece.key)?].take())
             .collect();
         let mut rest = kept.into_iter().flatten();
+        // Refused or not, every block that is in the canvas is kept: the next change
+        // finds what this one did not clear.
+        let mut all = Vec::new();
+        let mut done = Ok(());
         for (piece, used) in pieces.into_iter().zip(&mut used) {
-            let mut block = match used.take().or_else(|| rest.next()) {
-                Some(block) => block,
-                None => self.add(font)?,
-            };
-            block.put(piece)?;
-            *used = Some(block);
+            if done.is_err() {
+                break;
+            }
+            match used
+                .take()
+                .or_else(|| rest.next())
+                .map_or_else(|| self.add(font), Ok)
+            {
+                Ok(mut block) => {
+                    done = block.put(piece);
+                    all.push(block);
+                }
+                Err(refused) => done = Err(refused),
+            }
         }
-        let mut all: Vec<_> = used.into_iter().flatten().collect();
-        for mut block in rest {
-            block.clear()?;
+        for mut block in used.into_iter().flatten().chain(rest) {
+            done = done.and(block.clear());
             all.push(block);
         }
         *self.all.borrow_mut() = all;
-        Ok(())
+        done
     }
 
     /// The font is another one.
@@ -190,8 +201,14 @@ impl Marks {
 
     /// Show `marks`, and nothing else.
     pub fn show(&self, marks: Vec<Mark>) -> Result<()> {
-        // Nothing is borrowed while XAML is called.
+        // Nothing is borrowed while XAML is called. Refused or not, all are kept.
         let mut all = self.all.take();
+        let done = self.put(&mut all, marks);
+        *self.all.borrow_mut() = all;
+        done
+    }
+
+    fn put(&self, all: &mut Vec<(UIElement, Option<Mark>)>, marks: Vec<Mark>) -> Result<()> {
         let list = self.canvas.cast::<IPanel>()?.Children()?;
         while all.len() < marks.len() {
             let mark = themed("Border", "Background", self.brush)?;
@@ -205,13 +222,14 @@ impl Marks {
             }
             let frame = mark.cast::<IFrameworkElement>()?;
             let (left, top, width, height) = want.unwrap_or_default();
+            // Refused half-way, it is equal to nothing.
+            *is = Some((f64::NAN, f64::NAN, f64::NAN, f64::NAN));
             frame.SetWidth(width)?;
             frame.SetHeight(height)?;
             Canvas::SetLeft(&*mark, left)?;
             Canvas::SetTop(&*mark, top)?;
             *is = want;
         }
-        *self.all.borrow_mut() = all;
         Ok(())
     }
 }
@@ -232,11 +250,13 @@ impl Block {
         let element = self.block.cast::<UIElement>()?;
         if self.at.0 != piece.at.0 {
             Canvas::SetLeft(&element, piece.at.0)?;
+            self.at.0 = piece.at.0;
         }
         if self.at.1 != piece.at.1 {
             Canvas::SetTop(&element, piece.at.1)?;
+            self.at.1 = piece.at.1;
         }
-        (self.at, self.key) = (piece.at, Some(piece.key));
+        self.key = Some(piece.key);
         Ok(())
     }
 

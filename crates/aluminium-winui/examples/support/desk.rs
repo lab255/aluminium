@@ -402,6 +402,16 @@ pub fn read_screen(at: POINT, w: i32, h: i32) -> windows::core::Result<Vec<u8>> 
     }
 }
 
+/// Tell every window that a setting has changed.
+pub fn settings_changed() {
+    // SAFETY: a message with no pointer of ours in it.
+    unsafe {
+        let (w, l) = (WPARAM(0), LPARAM(0));
+        let (how, time) = (SMTO_ABORTIFHUNG, 1000);
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, w, l, how, time, None);
+    }
+}
+
 /// Turn the system's high contrast on or off, and say what it is then.
 pub fn high_contrast(on: bool) -> windows::core::Result<String> {
     let mut scheme = [0u16; 260];

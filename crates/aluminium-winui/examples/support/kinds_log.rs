@@ -1,4 +1,6 @@
 //! `log <lines>`: what a line more costs in a log of so many, on the UI thread.
+//! `log-long`: lines of a megabyte, and one that grows by pieces.
+//! `text-size`: whether text follows Windows' text size setting.
 //! `log-change`: what the reader sees when the log's settings change.
 
 use std::time::Instant;
@@ -108,6 +110,186 @@ pub fn log(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// What is less than a frame, in milliseconds.
+const FRAME: f64 = 16.0;
+
+/// Lines that are long, and one that grows.
+pub fn long(_: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (stage, root): (Stage, _) = tree_stage("<Canvas @ x:Name='root'/>")?;
+    let root: Canvas = named(&root, "root")?;
+    stage.show();
+    let kind = log_view::make(Tell::new(|_| {}))?;
+    let log = kind.kind.clone();
+    let sized: IFrameworkElement = log.element()?.cast()?;
+    sized.SetWidth(600.0)?;
+    sized.SetHeight(400.0)?;
+    root.cast::<IPanel>()?.Children()?.Append(&log.element()?)?;
+    log.framed()?;
+    wait(300);
+    let scroll = {
+        let panel: DependencyObject = log.element()?.cast()?;
+        VisualTreeHelper::GetChild(&panel, 2)?.cast::<IScrollViewer>()?
+    };
+    let mut wrong = 0;
+    let mut say = |what: &str, all: Vec<f64>| {
+        let (median, most) = middle(all);
+        let word = if median < FRAME { "ok" } else { "WRONG" };
+        wrong += usize::from(median >= FRAME);
+        result(what, format!("{word} {median}, most {most}"));
+    };
+    let json = r#"{"id":12345,"name":"a name","tags":["one","two"],"ok":true},"#;
+    for (name, piece, wrap) in [
+        ("JSON, wrapped", json.to_string(), true),
+        ("JSON, not wrapped", json.to_string(), false),
+        ("with tabs, not wrapped", json.replace(',', ",\t"), false),
+        ("with tabs, wrapped", json.replace(',', ",\t"), true),
+        ("CJK, wrapped", "\u{65e5}\u{672c}\u{8a9e}, ".repeat(6), true),
+        (
+            "CJK, not wrapped",
+            "\u{65e5}\u{672c}\u{8a9e}, ".repeat(6),
+            false,
+        ),
+    ] {
+        let text = lines(0, 100) + &piece.repeat((1 << 20) / piece.len()) + "\n" + &lines(100, 3);
+        log.set(Prop::Wrap(wrap))?;
+        let fill = cost(|| {
+            log.set(Prop::Text(text))?;
+            log.settle()
+        })?;
+        result(&format!("1 MB {name}: fill, ms"), format!("{fill:.1}"));
+        let mut all = Vec::new();
+        for n in 0..12 {
+            all.push(cost(|| {
+                log.append(&lines(200 + n, 1));
+                log.settle()
+            })?);
+        }
+        say(&format!("1 MB {name}: a line after it, ms"), all);
+        let mut all = Vec::new();
+        // Into it: down in its rows, or along its only one.
+        let middle = scroll.ScrollableHeight()? / 2.0;
+        if !wrap {
+            // It is line 100.
+            scroll.ScrollToVerticalOffset(95.0 * 17.0)?;
+            wait(300);
+            let there = rows(&log)?.iter().any(|row| row.2.contains(&piece[..9]));
+            result("it is in view", if there { "ok" } else { "WRONG" });
+        }
+        for n in 0..12 {
+            let on = f64::from(n) * 51.0;
+            all.push(cost(|| match wrap {
+                true => scroll.ScrollToVerticalOffset(middle + on),
+                false => {
+                    let to = scroll.ScrollableWidth()? / 2.0 + on;
+                    scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
+                    Ok(())
+                }
+            })?);
+        }
+        say(&format!("1 MB {name}: a step inside it, ms"), all);
+        let all = (0..12).map(|n| {
+            cost(|| {
+                log.append(&lines(300 + n, 1));
+                log.settle()
+            })
+        });
+        say(
+            &format!("1 MB {name}: a line while it is in view, ms"),
+            all.collect::<windows_core::Result<_>>()?,
+        );
+    }
+    for wrap in [true, false] {
+        log.set(Prop::Wrap(wrap))?;
+        log.set(Prop::Text(String::new()))?;
+        log.settle()?;
+        beat("pieces");
+        // A change for each hundred pieces: shown 1000 times.
+        let (mut first, mut last) = (Vec::new(), Vec::new());
+        let start = Instant::now();
+        for n in 0..1000 {
+            let one = Instant::now();
+            for _ in 0..100 {
+                log.append("0123 56.8 ");
+            }
+            log.settle()?;
+            match n {
+                0..30 => first.push(ms(one)),
+                970.. => last.push(ms(one)),
+                _ => {}
+            }
+            beat("pieces");
+        }
+        let all = ms(start);
+        result(
+            &format!("100,000 pieces of 10 bytes, wrap {wrap}: all, ms"),
+            format!("{all:.0}"),
+        );
+        say(&format!("the first hundreds, wrap {wrap}, ms"), first);
+        say(&format!("the last hundreds, wrap {wrap}, ms"), last);
+        pump();
+    }
+    // A large text, of which little is kept.
+    log.set(Prop::MaxLines(100))?;
+    let text = lines(0, 200_000);
+    let fill = cost(|| {
+        log.set(Prop::Text(text))?;
+        log.settle()
+    })?;
+    result("200,000 lines, 100 kept: fill, ms", format!("{fill:.1}"));
+    root.cast::<IPanel>()?.Children()?.Clear()?;
+    match wrong {
+        0 => Ok(()),
+        _ => Err("too slow".into()),
+    }
+}
+
+/// What a text measures, and after Windows' text size was set to `<percent>`, which
+/// is done on a runner only.
+pub fn text_size(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (stage, root): (Stage, _) = tree_stage("<Canvas @ x:Name='root'/>")?;
+    let root: Canvas = named(&root, "root")?;
+    stage.show();
+    let make = || -> windows_core::Result<TextBlock> {
+        let block = TextBlock::new()?;
+        block.SetFontSize(14.0)?;
+        block.SetText("0123456789012345")?;
+        Ok(block)
+    };
+    let of = |block: &TextBlock| -> windows_core::Result<Size> {
+        let ui = block.cast::<IUIElement>()?;
+        ui.Measure(Size {
+            width: f32::INFINITY,
+            height: f32::INFINITY,
+        })?;
+        ui.DesiredSize()
+    };
+    let (shown, ruler) = (make()?, make()?);
+    (root.cast::<IPanel>()?.Children()?).Append(&shown.cast::<UIElement>()?)?;
+    wait(300);
+    result(
+        "at the start",
+        format!("{:?} {:?}", of(&shown)?, of(&ruler)?),
+    );
+    if let Some(percent) = rest.first() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return Err("only on a runner".into());
+        }
+        let key = r"HKCU\Software\Microsoft\Accessibility";
+        let args = ["add", key, "/v", "TextScaleFactor", "/t", "REG_DWORD", "/d"];
+        let done = std::process::Command::new("reg")
+            .args(args)
+            .args([percent, "/f"])
+            .status()?;
+        result("set", done);
+        desk::settings_changed();
+        wait(2000);
+        let now = (of(&shown)?, of(&ruler)?, of(&make()?)?);
+        result("shown, a ruler, a new one", format!("{now:?}"));
+    }
+    root.cast::<IPanel>()?.Children()?.Clear()?;
+    Ok(())
+}
+
 /// Top, left, text.
 type Row = (f64, f64, String);
 
@@ -115,10 +297,10 @@ type Row = (f64, f64, String);
 fn rows(log: &log_view::LogView) -> windows_core::Result<Vec<Row>> {
     let mut all: Vec<Row> = Vec::new();
     let panel: DependencyObject = log.element()?.cast()?;
-    for part in 0..VisualTreeHelper::GetChildrenCount(&panel)? {
-        let Ok(canvas) = VisualTreeHelper::GetChild(&panel, part)?.cast::<Canvas>() else {
-            continue;
-        };
+    // What marks the selection, the text, and the part of it that is selected.
+    let layers = VisualTreeHelper::GetChild(&panel, 1)?;
+    for part in 1..VisualTreeHelper::GetChildrenCount(&layers)? {
+        let canvas = VisualTreeHelper::GetChild(&layers, part)?.cast::<Canvas>()?;
         for block in &*canvas.cast::<IPanel>()?.Children()? {
             let text = block.cast::<ITextBlock>()?.Text()?;
             if !text.is_empty() {

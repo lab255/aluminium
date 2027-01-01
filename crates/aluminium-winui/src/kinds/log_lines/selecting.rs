@@ -162,7 +162,7 @@ impl Lines {
 
     fn hit_row(&self, row: &Row, column: f32) -> Hit {
         let text = self.line(row.line).unwrap_or_default();
-        let (mut at, mut x) = (row.bytes.start, 0f32);
+        let (mut at, mut x) = self.known(row, |(_, x)| *x <= column);
         let (mut near, mut on) = (row.bytes.end, None);
         while at < row.bytes.end {
             let Some(cluster) = cluster_at(text, at) else {
@@ -183,7 +183,7 @@ impl Lines {
         // Beside the text of a row that the line goes on after, it is on its last
         // character.
         let last = || match row.bytes.end < text.len() {
-            true => before(text, row.bytes.end),
+            true => self.before_byte(row.line, row.bytes.end),
             false => row.bytes.end,
         };
         Hit {
@@ -306,7 +306,7 @@ impl Lines {
                 true => point(line + 1, 0),
                 false => head,
             },
-            Step::Left => point(line, before(text, at)),
+            Step::Left => point(line, self.before_byte(line, at)),
             Step::Right => {
                 let next = cluster_at(text, at).map_or(at, |c| at + c.len());
                 point(line, next)
@@ -363,13 +363,26 @@ impl Lines {
                 bytes: 0..0,
             };
         };
-        let starts = self.laid(line).starts;
         let inside = (row + self.gone - self.before(at)) as usize;
-        let end = starts.get(inside + 1).copied().unwrap_or(line.text.len());
         Row {
             line: self.first + at as u64,
-            bytes: starts[inside]..end,
+            bytes: line.laid.row(inside, &line.text),
         }
+    }
+
+    /// Where what is one character to the eye begins that ends at byte `at`.
+    fn before_byte(&self, line: u64, at: usize) -> usize {
+        let Some(line) = self.lines.get(self.index(line)) else {
+            return 0;
+        };
+        let row = line.laid.row_of(at.saturating_sub(1));
+        let (mut next, _) = line.laid.known(row, |(mark, _)| *mark < at);
+        let mut last = next;
+        while let Some(cluster) = cluster_at(&line.text, next).filter(|_| next < at) {
+            last = next;
+            next += cluster.len();
+        }
+        last
     }
 
     fn row_of_end(&self, end: End) -> u64 {
@@ -388,7 +401,7 @@ impl Lines {
 
     /// The columns of a row before byte `to` of its line.
     fn columns_to(&self, text: &str, row: &Row, to: usize) -> f32 {
-        let (mut at, mut x) = (row.bytes.start, 0f32);
+        let (mut at, mut x) = self.known(row, |(at, _)| *at <= to);
         while at < to.min(row.bytes.end) {
             let Some(cluster) = cluster_at(text, at) else {
                 break;
@@ -463,18 +476,11 @@ fn letters(text: &str) -> u32 {
 
 /// Where the character `character` of `text` begins.
 fn byte_of(text: &str, character: u32) -> usize {
+    if text.is_ascii() {
+        return text.len().min(character as usize);
+    }
     let mut all = text.char_indices();
     all.nth(character as usize).map_or(text.len(), |(at, _)| at)
-}
-
-/// Where what is one character to the eye begins that ends at byte `at`.
-fn before(text: &str, at: usize) -> usize {
-    let (mut next, mut last) = (0, 0);
-    while let Some(cluster) = cluster_at(text, next).filter(|_| next < at) {
-        last = next;
-        next += cluster.len();
-    }
-    last
 }
 
 /// The word with byte `at`, blanks that are together, or a single other character:
@@ -511,11 +517,9 @@ fn word_after(text: &str, at: usize) -> usize {
 
 /// The start of this word, or of the one before it.
 fn word_before(text: &str, at: usize) -> usize {
-    let end = text[..at].trim_end_matches(|c| kind(c) == 0).len();
-    match end {
-        0 => 0,
-        _ => word_at(text, before(text, end)).start,
-    }
+    let text = text[..at].trim_end_matches(|c| kind(c) == 0);
+    let last = text.char_indices().next_back();
+    last.map_or(0, |(at, _)| word_at(text, at).start)
 }
 
 #[cfg(test)]

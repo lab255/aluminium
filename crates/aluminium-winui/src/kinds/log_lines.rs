@@ -36,10 +36,7 @@ struct Line {
     text: String,
     /// The rows of the log from its first line ever to this one.
     end: u64,
-    /// The widest row, in columns.
-    columns: f32,
-    /// Its rows are counted with widths that are known.
-    settled: bool,
+    laid: Laid,
 }
 
 /// Where the view begins: the row with this text, whichever it is by now.
@@ -114,68 +111,224 @@ impl Widths {
 }
 
 /// How a line lies in rows.
+#[derive(Default)]
 struct Laid {
-    /// Where each row begins.
-    starts: Vec<usize>,
+    /// The widest row, in columns.
     columns: f32,
+    /// Its rows are counted with widths that are known.
     settled: bool,
+    /// None for a short line of one row, as most are.
+    more: Option<Box<More>>,
+}
+
+/// What is kept of a line that is long, so that nothing has to go through all of it
+/// again.
+#[derive(Default)]
+struct More {
+    /// Where each row begins but the first.
+    starts: Vec<usize>,
+    /// Places in a long row, by byte and by column. None if it is wrapped.
+    marks: Vec<(usize, f32)>,
+    /// Where to go on if the line gets longer.
+    tail: Tail,
+}
+
+/// A place in a line that more text at its end does not change.
+#[derive(Clone, Copy, Default)]
+struct Tail {
+    next: usize,
+    /// The column there.
+    x: f32,
+    /// Where its row begins.
+    start: usize,
+    /// Where the row may end, the last one seen.
+    may: usize,
+    columns: f32,
+}
+
+/// A line with more bytes than this is long.
+const LONG: usize = 256;
+/// The bytes from one of a long row's marks to the next.
+const APART: usize = 512;
+
+impl Laid {
+    fn rows(&self) -> u64 {
+        1 + self.more.as_ref().map_or(0, |more| more.starts.len()) as u64
+    }
+
+    /// Where row `n` begins.
+    fn start(&self, n: usize) -> usize {
+        let start = || Some(self.more.as_ref()?.starts[n.checked_sub(1)?]);
+        start().unwrap_or(0)
+    }
+
+    /// Its bytes, in the line `text`.
+    fn row(&self, n: usize, text: &str) -> Range<usize> {
+        let next = (self.more.as_ref()).and_then(|more| more.starts.get(n));
+        self.start(n)..next.copied().unwrap_or(text.len())
+    }
+
+    /// Which row has byte `at`.
+    fn row_of(&self, at: usize) -> usize {
+        let more = self.more.as_ref();
+        more.map_or(0, |more| more.starts.partition_point(|start| *start <= at))
+    }
+
+    /// The last place that is known in row `n` of those that `is_before` holds for:
+    /// its byte and its column.
+    fn known(&self, n: usize, is_before: impl Fn(&(usize, f32)) -> bool) -> (usize, f32) {
+        let mark = || {
+            let marks = &self.more.as_ref()?.marks;
+            marks.get(marks.partition_point(is_before).checked_sub(1)?)
+        };
+        // A line with marks has one row.
+        mark().copied().unwrap_or((self.start(n), 0.0))
+    }
+}
+
+/// Whether `c` is a character of its own beside another one of these, whatever comes
+/// before and after the two: no mark, no part of a flag, a syllable or a picture.
+fn stands(c: char) -> bool {
+    matches!(c,
+        '\t' | ' '..='~'
+        | '\u{c0}'..='\u{24f}' | '\u{400}'..='\u{481}' | '\u{48a}'..='\u{52f}'
+        | '\u{2500}'..='\u{259f}'
+        | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{ff01}'..='\u{ff5e}')
 }
 
 /// `text` in rows of `wrap` columns. A row ends after a blank, or beside a wide
 /// character, or, where a word is longer than a row, anywhere. Blanks that have no
-/// room stay at the end of their row.
-fn lay(text: &str, wrap: Option<u32>, widths: &Widths) -> Laid {
-    let mut laid = Laid {
-        starts: vec![0],
-        columns: 0.0,
-        settled: true,
-    };
-    // A line with no character that needs a second look, and room for all.
+/// room stay at the end of their row. `was`: how the line lay when it had only the
+/// first part of `text`.
+fn lay(text: &str, wrap: Option<u32>, widths: &Widths, was: Option<Laid>) -> Laid {
     let room = wrap.map_or(f32::INFINITY, |w| w.max(1) as f32);
-    if text.len() as f32 <= room && text.bytes().all(|b| matches!(b, b' '..=b'~')) {
-        laid.columns = text.len() as f32;
-        return laid;
-    }
-    let (mut x, mut start, mut next, mut may) = (0f32, 0, 0, 0);
+    let (mut settled, mut more) = match was {
+        Some(Laid {
+            settled,
+            more: Some(more),
+            ..
+        }) => (settled, *more),
+        _ => {
+            // A line with no character that needs a second look, and room for all.
+            if text.len() as f32 <= room && text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+                return plain(text, wrap);
+            }
+            (true, More::default())
+        }
+    };
+    let Tail {
+        mut next,
+        mut x,
+        mut start,
+        mut may,
+        mut columns,
+    } = more.tail;
+    (more.starts).truncate(more.starts.partition_point(|at| *at <= start));
+    (more.marks).truncate(more.marks.partition_point(|(at, _)| *at <= next));
+    // The character before is one that stands.
+    let mut stood = false;
+    // The last character that had no room. A mark after it may make it another one.
+    let mut over = None;
     while let Some(cluster) = cluster_at(text, next) {
+        let first = cluster.chars().next().unwrap_or_default();
+        let stand = stands(first) && cluster.len() == first.len_utf8();
+        // Nothing later brings a row's end before this place.
+        let is_final = over.is_none_or(|over| next > over);
+        if stood && stand && is_final && (wrap.is_none() || may == next || may <= start) {
+            more.tail = Tail {
+                next,
+                x,
+                start,
+                may,
+                columns,
+            };
+            let last = more.marks.last().map_or(0, |(at, _)| *at);
+            if wrap.is_none() && next - last >= APART {
+                more.marks.push((next, x));
+            }
+        }
         let (width, known) = widths.of(cluster, x);
-        laid.settled &= known;
+        settled &= known;
         let blank = matches!(cluster, " " | "\t");
         let wide = !blank && width > 1.5;
         if wide {
             may = next;
         }
         if !blank && next > start && f64::from(x + width - room) > NOTHING {
+            over = Some(next);
             start = if may > start { may } else { next };
-            laid.starts.push(start);
+            more.starts.push(start);
             (x, next, may) = (0.0, start, start);
+            stood = false;
             continue;
         }
         x += width;
-        laid.columns = laid.columns.max(x.min(room));
+        columns = columns.max(x.min(room));
         next += cluster.len();
+        stood = stand;
         if blank || wide {
             may = next;
         }
     }
-    laid
+    let long = text.len() > LONG || !more.starts.is_empty();
+    Laid {
+        columns,
+        settled,
+        more: long.then(|| more.into()),
+    }
+}
+
+/// The same for a line in which each byte has a column, and all have room in one row.
+fn plain(text: &str, wrap: Option<u32>) -> Laid {
+    let (columns, last) = (text.len() as f32, text.len().saturating_sub(1));
+    let more = || {
+        let next = match wrap {
+            Some(_) => text[..last].rfind(' ').map_or(0, |at| at + 1),
+            None => last,
+        };
+        let marks = match wrap {
+            Some(_) => 0,
+            None => last / APART,
+        };
+        More {
+            starts: Vec::new(),
+            marks: (1..=marks)
+                .map(|n| (n * APART, (n * APART) as f32))
+                .collect(),
+            tail: Tail {
+                next,
+                x: next as f32,
+                start: 0,
+                may: next,
+                columns: next as f32,
+            },
+        }
+    };
+    Laid {
+        columns,
+        settled: true,
+        more: (text.len() > LONG).then(|| more().into()),
+    }
 }
 
 /// The same for a line that waits to be settled: as long as one width in it is a
 /// guess, all are. So its rows stay what they were counted as, also when another
 /// line has one of its characters measured.
-fn lay_once(text: &str, wrap: Option<u32>, widths: &Widths) -> Laid {
-    let laid = lay(text, wrap, widths);
-    match laid.settled {
-        true => laid,
-        false => lay_guessed(text, wrap),
-    }
-}
-
-fn lay_guessed(text: &str, wrap: Option<u32>) -> Laid {
-    Laid {
-        settled: false,
-        ..lay(text, wrap, &Widths::default())
+fn lay_once(text: &str, wrap: Option<u32>, widths: &Widths, was: Option<Laid>) -> Laid {
+    let guesses = Widths::default();
+    match was.filter(|was| was.more.is_some()) {
+        Some(was) if !was.settled => lay(text, wrap, &guesses, Some(was)),
+        was => {
+            let laid = lay(text, wrap, widths, was);
+            match laid.settled {
+                true => laid,
+                false => Laid {
+                    settled: false,
+                    ..lay(text, wrap, &guesses, None)
+                },
+            }
+        }
     }
 }
 
@@ -220,22 +373,40 @@ impl Lines {
 
     /// `text` after all that is there, and the oldest lines go that are too many.
     pub fn append(&mut self, text: &str) {
+        let mut text = text;
+        let lines = text.split_inclusive('\n').count();
+        if self.max > 0 && lines > self.max {
+            // Lines that would go at once: they are only counted.
+            let before = (text.split_inclusive('\n').take(lines - self.max))
+                .map(str::len)
+                .sum();
+            let partial = u64::from(self.partial);
+            self.first += (self.lines.len() + lines - self.max) as u64 - partial;
+            self.gone = self.end();
+            self.lines.clear();
+            self.partial = false;
+            self.went();
+            text = &text[before..];
+        }
         for piece in text.split_inclusive('\n') {
             let (piece, ends) = match piece.strip_suffix('\n') {
                 Some(piece) => (piece, true),
                 None => (piece, false),
             };
-            let mut line = match self.partial {
-                true => self.lines.pop_back().map(|line| line.text),
+            let was = match self.partial {
+                true => self.lines.pop_back().map(|line| (line.text, line.laid)),
                 false => None,
-            }
-            .unwrap_or_default();
+            };
+            let (mut line, laid) = match was {
+                Some((line, laid)) => (line, Some(laid)),
+                None => (String::new(), None),
+            };
             line.push_str(piece);
             // One end of a line, as Windows writes it.
             if ends && line.ends_with('\r') {
                 line.pop();
             }
-            self.push(line);
+            self.push(line, laid);
             self.partial = !ends;
         }
         self.cut();
@@ -264,13 +435,13 @@ impl Lines {
         self.follow_tail = on;
     }
 
-    fn push(&mut self, text: String) {
-        let laid = lay_once(&text, self.wrap, &self.widths);
+    /// `was`: how the first part of it lay.
+    fn push(&mut self, text: String, was: Option<Laid>) {
+        let laid = lay_once(&text, self.wrap, &self.widths, was);
         self.lines.push_back(Line {
             text,
-            end: self.end() + laid.starts.len() as u64,
-            columns: laid.columns,
-            settled: laid.settled,
+            end: self.end() + laid.rows(),
+            laid,
         });
     }
 
@@ -282,6 +453,12 @@ impl Lines {
         self.gone = self.lines[more - 1].end;
         self.lines.drain(..more);
         self.first += more as u64;
+        self.went();
+        self.hold();
+    }
+
+    /// The lines before the first one are gone.
+    fn went(&mut self) {
         let start = self.start();
         if self.top.line < self.first {
             self.top = start;
@@ -292,7 +469,6 @@ impl Lines {
             .map(|(from, to)| (from.max(first), to.max(first)))
             .filter(|(from, to)| from != to);
         self.selecting.cut(first);
-        self.hold();
     }
 
     // --- what comes from the view --------------------------------------------
@@ -317,9 +493,9 @@ impl Lines {
     fn lay_all(&mut self) {
         let mut end = self.gone;
         for line in &mut self.lines {
-            let laid = lay_once(&line.text, self.wrap, &self.widths);
-            end += laid.starts.len() as u64;
-            (line.end, line.columns, line.settled) = (end, laid.columns, laid.settled);
+            line.laid = lay_once(&line.text, self.wrap, &self.widths, None);
+            end += line.laid.rows();
+            line.end = end;
         }
     }
 
@@ -334,7 +510,7 @@ impl Lines {
     /// The first line in view with a guess in it; false: there is none. Another may
     /// come into view then, so this is asked until it says so.
     fn settle_next(&mut self, measure: &mut impl FnMut(&str) -> f32) -> bool {
-        let Some(at) = self.in_view().find(|at| !self.lines[*at].settled) else {
+        let Some(at) = self.in_view().find(|at| !self.lines[*at].laid.settled) else {
             return false;
         };
         let text = std::mem::take(&mut self.lines[at].text);
@@ -343,16 +519,13 @@ impl Lines {
                 self.widths.0.insert(cluster.into(), measure(cluster));
             }
         }
-        let laid = lay(&text, self.wrap, &self.widths);
-        let (was, now) = (
-            self.lines[at].end,
-            self.before(at) + laid.starts.len() as u64,
-        );
+        let mut laid = lay(&text, self.wrap, &self.widths, None);
+        laid.settled = true;
+        let (was, now) = (self.lines[at].end, self.before(at) + laid.rows());
         self.lines[at] = Line {
             text,
             end: now,
-            columns: laid.columns,
-            settled: true,
+            laid,
         };
         if was != now {
             for line in self.lines.range_mut(at + 1..) {
@@ -397,7 +570,10 @@ impl Lines {
 
     /// The columns of the widest row.
     pub fn columns(&self) -> f32 {
-        self.lines.iter().map(|l| l.columns).fold(0.0, f32::max)
+        self.lines
+            .iter()
+            .map(|line| line.laid.columns)
+            .fold(0.0, f32::max)
     }
 
     /// The rows above the view.
@@ -416,17 +592,12 @@ impl Lines {
         let mut rows = Vec::new();
         for at in self.in_view() {
             let line = &self.lines[at];
-            let starts = self.laid(line).starts;
             let first = self.before(at) - self.gone;
-            let ends = starts.iter().skip(1).copied().chain([line.text.len()]);
-            for ((n, start), end) in (first..).zip(&starts).zip(ends) {
-                if (from..to).contains(&n) {
-                    rows.push(Row {
-                        line: self.first + at as u64,
-                        bytes: *start..end,
-                    });
-                }
-            }
+            let seen = from.max(first)..to.min(first + line.laid.rows());
+            rows.extend(seen.map(|n| Row {
+                line: self.first + at as u64,
+                bytes: line.laid.row((n - first) as usize, &line.text),
+            }));
         }
         (from, rows)
     }
@@ -469,14 +640,6 @@ impl Lines {
         }
     }
 
-    /// Its rows, as they were counted.
-    fn laid(&self, line: &Line) -> Laid {
-        match line.settled {
-            true => lay(&line.text, self.wrap, &self.widths),
-            false => lay_guessed(&line.text, self.wrap),
-        }
-    }
-
     fn index(&self, line: u64) -> usize {
         line.saturating_sub(self.first) as usize
     }
@@ -499,10 +662,7 @@ impl Lines {
         let inside = (row + self.gone - self.before(at)) as usize;
         Place {
             line: self.first + at as u64,
-            at: match inside {
-                0 => 0,
-                _ => self.laid(line).starts[inside],
-            },
+            at: line.laid.start(inside),
             above: top.fract(),
         }
     }
@@ -515,13 +675,8 @@ impl Lines {
 
     /// Which row of its line has byte `byte`.
     fn row_of(&self, at: usize, byte: usize) -> usize {
-        match self.lines.get(at) {
-            Some(line) if byte > 0 => {
-                let starts = self.laid(line).starts;
-                starts.partition_point(|start| *start <= byte) - 1
-            }
-            _ => 0,
-        }
+        let line = self.lines.get(at);
+        line.map_or(0, |line| line.laid.row_of(byte))
     }
 }
 
@@ -545,19 +700,29 @@ impl Lines {
         all
     }
 
+    /// The last place in `row` that is known without going through it, of those that
+    /// `is_before` holds for: its byte in the line, and its column.
+    fn known(&self, row: &Row, is_before: impl Fn(&(usize, f32)) -> bool) -> (usize, f32) {
+        match self.lines.get(self.index(row.line)) {
+            Some(line) => (line.laid).known(line.laid.row_of(row.bytes.start), is_before),
+            None => (row.bytes.start, 0.0),
+        }
+    }
+
     /// What there is to draw of a row in these columns: each piece with the column it
     /// begins in. A tab is the blanks up to its stop, and where that is between two
     /// columns another piece begins, and another where the selection begins or ends.
     /// Characters that have no picture are left out.
     pub fn drawn(&self, row: &Row, columns: Range<f32>) -> Vec<Part> {
         let marked = self.marked_bytes(row).unwrap_or_default();
-        let text = self.line(row.line).and_then(|t| t.get(row.bytes.clone()));
-        let (mut pieces, mut x, mut next) = (Vec::<Part>::new(), 0f32, 0);
+        let text = self.line(row.line).and_then(|t| t.get(..row.bytes.end));
+        let (mut next, mut x) = self.known(row, |(_, x)| *x <= columns.start);
+        let mut pieces = Vec::<Part>::new();
         let mut goes_on = false;
         while let Some(cluster) = text.and_then(|text| cluster_at(text, next)) {
             let (width, _) = self.widths.of(cluster, x);
             let (from, to) = (x, x + width);
-            let chosen = marked.contains(&(row.bytes.start + next));
+            let chosen = marked.contains(&next);
             (x, next) = (to, next + cluster.len());
             if to <= columns.start || width == 0.0 {
                 continue;
@@ -859,7 +1024,7 @@ mod tests {
         log.settle(|_| 4.0);
         assert_eq!(log.top(), log.rows() as f64 - 2.0);
         assert_eq!(seen(&log), ["漢漢", "漢漢"]);
-        let all: Vec<bool> = log.lines.iter().map(|line| line.settled).collect();
+        let all: Vec<bool> = log.lines.iter().map(|line| line.laid.settled).collect();
         assert_eq!(all.iter().filter(|settled| **settled).count(), 2);
     }
 
@@ -915,6 +1080,150 @@ mod tests {
         assert_eq!(log.top(), 0.0);
     }
 
+    /// Every place that is kept of `line` is where going through it from its start
+    /// comes to.
+    fn is_as_laid_at_once(log: &Lines, line: &Line, what: &str) {
+        // As long as it waits, all its widths are guesses.
+        let guesses = Widths::default();
+        let widths = match line.laid.settled {
+            true => &log.widths,
+            false => &guesses,
+        };
+        let anew = lay(&line.text, log.wrap, widths, None);
+        assert_eq!(line.laid.columns, anew.columns, "{what}");
+        assert_eq!(line.laid.rows(), anew.rows(), "{what}");
+        for n in 0..anew.rows() as usize {
+            assert_eq!(line.laid.start(n), anew.start(n), "{what}");
+        }
+        let marks = line.laid.more.iter().flat_map(|more| &more.marks);
+        let (mut at, mut x) = (0, 0f32);
+        for mark in marks {
+            while at < mark.0 {
+                let cluster = cluster_at(&line.text, at).unwrap();
+                x += widths.of(cluster, x).0;
+                at += cluster.len();
+            }
+            assert_eq!(*mark, (at, x), "{what}");
+        }
+    }
+
+    /// A line that comes in pieces, cut at any place: inside a word, between a letter
+    /// and its mark, in the middle of a flag or of a picture made of several.
+    #[test]
+    fn a_line_that_grows_lies_as_one_that_came_whole() {
+        let mut seed = 3u64;
+        let mut below = move |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let parts = [
+            "a",
+            "word",
+            " ",
+            "  ",
+            "\t",
+            "e",
+            "\u{301}",
+            "\u{fe0f}",
+            "\u{200d}",
+            "\u{1f468}",
+            "\u{1f680}",
+            "\u{1f1e9}",
+            "\u{1f1ea}",
+            "\u{6f22}",
+            "\u{304b}",
+            "\u{3099}",
+            "\u{1100}",
+            "\u{1161}",
+            "\u{ac00}",
+            "\u{11a8}",
+            "\u{2588}",
+            "{\"key\":1},",
+            "\u{1b}[0m",
+            "\r",
+            "longer-than-a-row-of-the-log",
+        ];
+        let width = |cluster: &str| 1.0 + cluster.len() as f32 / 4.0;
+        for wrap in [None, Some(7), Some(20)] {
+            for learn in [false, true] {
+                let mut log = log(wrap, 3.0, "");
+                for turn in 0..3000 {
+                    log.append(parts[below(parts.len() as u64) as usize]);
+                    let what = format!("{wrap:?} {learn} {turn}");
+                    if learn && below(40) == 0 {
+                        log.settle(width);
+                    }
+                    if turn % 50 < 3 {
+                        is_as_laid_at_once(&log, &log.lines[0], &what);
+                    }
+                }
+                assert!(log.lines[0].text.len() > 5000);
+                log.append("\n");
+                is_as_laid_at_once(&log, &log.lines[0], "its end");
+            }
+        }
+    }
+
+    /// From any place the same is drawn, and found, as when all of the row is gone
+    /// through.
+    #[test]
+    fn a_long_row_is_the_same_from_its_marks() {
+        let text = "12345 \u{6f22}\tword{\"k\":[\u{1f680}]}, ".repeat(400);
+        let mut log = log(None, 2.0, &text);
+        log.settle(|_| 1.7);
+        let row = log.view().1[0].clone();
+        assert!(log.lines[0].laid.more.as_ref().unwrap().marks.len() > 20);
+        let all = log.drawn(&row, 0.0..f32::INFINITY);
+        // As if it had none.
+        let bare = |log: &mut Lines| {
+            let more = log.lines[0].laid.more.as_mut().unwrap();
+            std::mem::take(&mut more.marks)
+        };
+        let places: Vec<f32> = (0..90).map(|n| n as f32 * 131.3).collect();
+        let look = |log: &Lines| -> Vec<_> {
+            (places.iter())
+                .map(|at| (log.drawn(&row, *at..at + 40.0), log.hit(0.0, *at)))
+                .collect()
+        };
+        let with = look(&log);
+        bare(&mut log);
+        assert_eq!(with, look(&log));
+        assert_eq!(all, log.drawn(&row, 0.0..f32::INFINITY));
+    }
+
+    /// Lines that would go at once are not laid, and all is as if they had been.
+    #[test]
+    fn more_lines_than_there_is_room_for() {
+        for (before, text) in [
+            ("", numbered(0..50)),
+            ("one\ntwo", numbered(0..50)),
+            ("one\ntwo\n", numbered(0..50) + "rest"),
+            ("one", numbered(0..3) + "rest"),
+            ("one", "\n\n\n\n".into()),
+        ] {
+            let mut whole = Lines::default();
+            whole.resize(Some(4), 2.0);
+            whole.set_max(3);
+            whole.append(before);
+            whole.select_all();
+            whole.append(&text);
+            // One at a time.
+            let mut slow = Lines::default();
+            slow.resize(Some(4), 2.0);
+            slow.set_max(3);
+            slow.append(before);
+            slow.select_all();
+            for piece in text.split_inclusive('\n') {
+                slow.append(piece);
+            }
+            assert_eq!(whole.text(), slow.text(), "{before:?}");
+            assert_eq!(whole.numbers(), slow.numbers(), "{before:?}");
+            assert_eq!(whole.selection(), slow.selection(), "{before:?}");
+            assert_eq!(whole.view(), slow.view(), "{before:?}");
+            assert_eq!(whole.rows(), slow.rows(), "{before:?}");
+        }
+    }
+
     #[test]
     fn many_changes_agree_with_a_log_made_anew() {
         let mut seed = 7u64;
@@ -950,9 +1259,9 @@ mod tests {
             }
             let mut end = log.gone;
             for line in &log.lines {
-                let laid = log.laid(line);
-                end += laid.starts.len() as u64;
+                end += line.laid.rows();
                 assert_eq!(line.end, end, "turn {turn}");
+                is_as_laid_at_once(&log, line, &format!("turn {turn}"));
             }
             assert!(log.top() <= log.most() + NOTHING, "turn {turn}");
             // At the end of the log the reader's text may not be the first.

@@ -553,8 +553,8 @@ the tests' own.
 Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
 take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
 text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
-`log-wide`, `log-select`, `log-select-keys` and `log-million`, and by `kinds_probe log-change` and `log`, which
-measures.
+`log-wide`, `log-select`, `log-select-keys` and `log-million`, and by `kinds_probe log-change`, `log` and
+`log-long`, which measure.
 
 - **Why not a text control.** A log has many lines, and one line in and one out should
   take less than 5 ms of the UI thread with 10,000 of them. That is another task than a
@@ -570,6 +570,12 @@ measures.
 - **Heights** are counted in columns. Only a character outside ASCII is measured, once,
   when its line comes into view. As long as one width in a line is a guess, all its rows
   are counted with guesses.
+- **A long line** keeps where its rows begin, and places in between if it is one row.
+  With one of 1 MB, wrapped or not, a step inside it or a line after it takes 1 to 6 ms.
+  The first look at characters that have to be measured goes through the whole line
+  once. Text that is added to a line goes on from the last place that it cannot change:
+  a hundred pieces of 10 bytes take 0.6 ms in a line of 1 MB, as in a short one.
+- **Lines that the cap would take at once** are counted and not laid out.
 - **A change shows at the end of its batch** (`Control::settle`), however many lines and
   settings came in it.
 - **The selection** (`kinds/log_lines/selecting.rs`) is kept as places in the text, so it

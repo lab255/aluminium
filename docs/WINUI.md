@@ -178,6 +178,8 @@ A web view is left out, and a line on stderr says so.
   with `ScrollBars::Classic`: `Capabilities::honours_scroll_bars` says so. A
   `TextArea` follows a change of its `scroll_bars`, which shows the same bar.
 - A disabled `TextArea` cannot be scrolled, as on the rest of Windows.
+- Text has the size that Windows' text size setting has when the app starts. A change
+  shows after the next start.
 - A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Its text can be
   selected with the mouse, a pen or the keyboard, not with a finger, which scrolls it.
   Screen readers find a log without its text yet.

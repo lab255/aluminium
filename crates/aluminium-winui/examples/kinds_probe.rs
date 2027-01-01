@@ -63,6 +63,8 @@ mod probe {
                 "text" => kinds_text::text(),
                 "number" => kinds_text::number(),
                 "log" => kinds_log::log(rest),
+                "log-long" => kinds_log::long(rest),
+                "text-size" => kinds_log::text_size(rest),
                 "log-change" => kinds_log::change(rest),
                 "sizes" => kinds_sizes::sizes(rest),
                 "colours" => kinds_sizes::colours(rest),
