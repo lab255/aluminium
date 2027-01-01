@@ -48,6 +48,8 @@ pub mod ring;
 #[cfg(target_os = "windows")]
 pub mod scroll;
 #[cfg(target_os = "windows")]
+mod scroller;
+#[cfg(target_os = "windows")]
 pub mod secure_input;
 #[cfg(target_os = "windows")]
 pub mod select;
