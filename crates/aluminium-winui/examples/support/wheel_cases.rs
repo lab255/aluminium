@@ -2,7 +2,7 @@
 //! nothing then, and the same as before once the menu is closed.
 //! No page is in the window: the wheel turns one under a menu too.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU8};
 
 use aluminium::prelude::{CellGrid, CellGridHandle, CellGridSender, LogHandle};
 use windows::core::w;
@@ -14,6 +14,9 @@ use super::*;
 
 /// Whether the app has its controls disabled.
 static OFF: AtomicBool = AtomicBool::new(false);
+
+/// The app's theme: the system's, its own with controls of WinUI's, or with drawn ones.
+static LOOK: AtomicU8 = AtomicU8::new(0);
 
 static GRID: Mutex<Option<CellGridSender>> = Mutex::new(None);
 
@@ -46,6 +49,20 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
         }
     })
     .detach();
+    let look = signal(0);
+    interval(10, move || {
+        let now = LOOK.load(Ordering::SeqCst);
+        if look.get() != now {
+            look.set(now);
+            say(format!("look {now}"));
+        }
+    })
+    .detach();
+    let theme = ThemeSource::computed(move || match look.get() {
+        0 => Theme::system(),
+        1 => Theme::macos().with_control_style(ControlStyle::Native),
+        _ => Theme::macos().with_control_style(ControlStyle::Themed),
+    });
     let text = (0..60).map(|n| format!("line {n}\n")).collect::<String>();
     let text = signal(text);
     let band = |n: u8| {
@@ -71,7 +88,6 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
         )
         .child(
             Select::new(["One", "Two", "Three", "Four"])
-                .control_style(native)
                 .selected(move || chosen.get())
                 .enabled(move || on.get())
                 .on_select(move |to| {
@@ -96,13 +112,13 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
     let calendar = DatePicker::new(day)
         .control_style(native)
         .style(DatePickerStyle::Calendar);
-    Row::new()
+    let all = Row::new()
         .padding(20.0)
         .gap(20.0)
         .child(left)
         .child(middle)
-        .child(boxed("days", 352.0, calendar).width(300.0))
-        .into()
+        .child(boxed("days", 352.0, calendar).width(300.0));
+    ThemeScope::new(theme, all).into()
 }
 
 /// A picture of the left part of `id`, without its bar, once it stands.
@@ -157,6 +173,18 @@ fn cases(d: &Driver) {
         d.settle();
     }
     turns(d, "enabled again, ", &some);
+    let look = |now: u8| {
+        LOOK.store(now, Ordering::SeqCst);
+        let line = format!("look {now}");
+        let done = wait(|| d.since(0).last() == Some(&line));
+        check(&line, done, ());
+        d.settle();
+    };
+    look(1);
+    turns(d, "another theme, ", &some);
+    look(2);
+    look(0);
+    turns(d, "drawn and native again, ", &some);
 }
 
 fn turns(d: &Driver, when: &str, all: &[(&str, i32, bool)]) {

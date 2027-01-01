@@ -33,12 +33,6 @@ fn turns(kind: WidgetKind) -> bool {
     )
 }
 
-/// A part that takes the turn.
-struct Held {
-    part: IUIElement,
-    _turn: EventRevoker,
-}
-
 /// Keep the wheel from `element`, a widget of `kind`, while a menu is open.
 pub(super) fn keep_still(
     kind: WidgetKind,
@@ -48,37 +42,24 @@ pub(super) fn keep_still(
     if !turns(kind) {
         return Ok(None);
     }
-    let held = RefCell::new(Vec::<Held>::new());
+    let held = RefCell::new(Vec::<EventRevoker>::new());
     let warned = Cell::new(false);
     let widget = element.downgrade()?;
-    // Its template is there by then, also where it was hidden at first. It can be
-    // another one each time.
+    // Its template is there by then, also where it was hidden at first. What is
+    // outermost in it stays as the contrast, the theme or `Enabled` changes.
     let entered = element
         .cast::<IUIElement>()?
         .PointerEntered(handler!(move || {
-            let Some(widget) = widget.upgrade() else {
+            let Some(widget) = widget.upgrade().filter(|_| held.borrow().is_empty()) else {
                 return;
             };
-            let now = || -> Result<Option<Vec<Held>>> {
-                let parts = parts_of(&widget)?;
-                let same = {
-                    let held = held.borrow();
-                    let mut both = held.iter().zip(&parts);
-                    held.len() == parts.len() && both.all(|(held, part)| held.part == *part)
-                };
-                match same {
-                    true => Ok(None),
-                    false => (parts.into_iter().map(|part| hold(part, &tell)))
-                        .collect::<Result<_>>()
-                        .map(Some),
-                }
-            };
-            match now() {
-                Ok(None) => {}
-                Ok(Some(now)) => _ = held.replace(now),
+            let now = parts_of(&widget).and_then(|parts| {
+                (parts.into_iter().map(|part| hold(part, &tell))).collect::<Result<_>>()
+            });
+            match now {
+                Ok(now) => _ = held.replace(now),
                 // The next time it is tried again.
                 Err(why) => {
-                    held.take();
                     if !warned.replace(true) {
                         eprintln!("aluminium-winui: the wheel under a menu, {kind:?}: {why}");
                     }
@@ -88,14 +69,13 @@ pub(super) fn keep_still(
     Ok(Some(entered))
 }
 
-fn hold(part: IUIElement, tell: &Tell) -> Result<Held> {
+fn hold(part: IUIElement, tell: &Tell) -> Result<EventRevoker> {
     let tell = tell.clone();
-    let turn = part.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
+    part.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
         if !tell.is_pointer_free() {
             let _ = args.SetHandled(true);
         }
-    }))?;
-    Ok(Held { part, _turn: turn })
+    }))
 }
 
 /// The outermost part inside `widget`, if it is a control, and inside each
