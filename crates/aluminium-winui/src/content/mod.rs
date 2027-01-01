@@ -8,6 +8,7 @@
 //!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
 //! * `tables`: what the tables show, and the rows they ask for.
+//! * `wheel`: the wheel while a menu is open.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
@@ -36,6 +37,7 @@ mod pointer;
 mod ring;
 mod tables;
 mod web;
+mod wheel;
 mod widgets;
 pub(crate) mod windows;
 
@@ -63,6 +65,7 @@ use aluminium_windows::line::{
 
 use self::menu_keys::MenuKeys;
 use crate::bindings::FocusState;
+use crate::kinds::keys;
 use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
@@ -676,6 +679,7 @@ impl Content for WinUiContent {
     /// the control's, or when no step of the window took it
     /// ([`walk`](Content::walk)).
     fn offer(&self, window: Option<WindowId>, msg: &MSG, key: Option<(Key, Modifiers)>) -> Offered {
+        keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
             self.by_own_key.set(false);
@@ -961,6 +965,12 @@ impl Content for WinUiContent {
             if let Inside::Widget(id) = self.focus_in(window) {
                 let widget = self.widget(id);
                 if let Some(widget) = widget.filter(|widget| !modals::is_behind(self, widget)) {
+                    if widget.kind == WidgetKind::WebView {
+                        if let Some(me) = self.me.upgrade() {
+                            web_view::edit(&me, id, command);
+                        }
+                        continue;
+                    }
                     // Nothing to paste, or nothing to undo.
                     let _ = widget.control.edit(command);
                 }

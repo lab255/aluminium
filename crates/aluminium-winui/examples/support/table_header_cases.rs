@@ -77,9 +77,9 @@ fn view(wide: [f32; 3]) -> View {
     around(table)
 }
 
-static ASK: AtomicBool = AtomicBool::new(false);
+pub(super) static ASK: AtomicBool = AtomicBool::new(false);
 
-fn ask_when_told(ask: impl Fn() + 'static) {
+pub(super) fn ask_when_told(ask: impl Fn() + 'static) {
     interval(5, move || {
         if ASK.swap(false, Ordering::SeqCst) {
             ask();

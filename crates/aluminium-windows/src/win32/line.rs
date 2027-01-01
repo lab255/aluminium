@@ -384,6 +384,19 @@ pub enum Edit {
 }
 
 impl Edit {
+    /// The press with which a cell grid does the same: the core knows what a
+    /// grid copies and whether it takes a paste. Ctrl+C could be the program's.
+    pub fn in_cells(self) -> Option<(Key, Modifiers)> {
+        let letter = match self {
+            Edit::Copy => 'c',
+            Edit::Paste => 'v',
+            Edit::SelectAll => 'a',
+            Edit::Undo | Edit::Cut | Edit::Delete => return None,
+        };
+        let with = Modifiers::CONTROL | Modifiers::SHIFT;
+        Some((Key::Character(letter), with))
+    }
+
     /// Send it to the control `to`, a window of this thread.
     pub(super) fn send(self, to: HWND) {
         let (msg, wparam, lparam) = match self {

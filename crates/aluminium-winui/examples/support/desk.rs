@@ -489,10 +489,23 @@ pub fn pixel(at: POINT) -> String {
 
 // --- the clipboard ----------------------------------------------------------
 
+/// Another program may have it for a moment, one that looks at each text that is
+/// copied say.
+fn open_clipboard() -> windows::core::Result<()> {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: a plain call; who opened it closes it.
+        match unsafe { OpenClipboard(None) } {
+            Err(_) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            done => return done,
+        }
+    }
+}
+
 pub fn clipboard() -> String {
     // SAFETY: the clipboard's memory is read while it is open.
     unsafe {
-        if OpenClipboard(None).is_err() {
+        if open_clipboard().is_err() {
             return "(busy)".into();
         }
         let text = GetClipboardData(13)
@@ -532,15 +545,7 @@ pub fn set_clipboard(text: &str) -> Outcome {
     // SAFETY: the memory is as long as the text with its end, and is the
     // clipboard's after the call.
     unsafe {
-        // Another program may have it for a moment, one that looks at each text
-        // that is copied say.
-        let end = Instant::now() + Duration::from_secs(2);
-        while let Err(why) = OpenClipboard(None) {
-            if Instant::now() > end {
-                return Err(why.into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        open_clipboard()?;
         EmptyClipboard()?;
         let global = GlobalAlloc(GMEM_MOVEABLE, (wide.len() + 1) * 2)?;
         let to = GlobalLock(global).cast::<u16>();

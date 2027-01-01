@@ -16,6 +16,7 @@ use windows::Win32::UI::Accessibility::*;
 use super::state_cases::{heard, listener, once};
 use super::table_cases::{around, list, table, State};
 use super::table_cell_cases::{act, column, note, said_of};
+use super::table_header_cases::{ask_when_told, ASK};
 use super::*;
 
 type Element = IUIAutomationElement;
@@ -458,8 +459,13 @@ fn with_controls() -> View {
         .column(name.sort_by(u32::cmp))
         .column(column("act", 140.0, act))
         .column(column("note", 300.0, note))
+        .row_test_id(|n: &u32| format!("row {n}"))
         .sort(sort)
         .multi_selection(chosen);
+    ask_when_told(|| {
+        let no = AlertButton::new("No").role(ButtonRole::Default);
+        show_alert(AlertOptions::new("Sure?").button(no), |_| say("answered"));
+    });
     around(table)
 }
 
@@ -510,7 +516,7 @@ fn reads_cells(d: &Driver) {
     let at = d.mark();
     let done = sorts(&titles[0]).map(|title| unsafe { title.Invoke() });
     check("one can", matches!(done, Some(Ok(()))), done);
-    d.told("and does", at, &["by name Ascending"]);
+    d.ends("and does", at, &["by name Ascending"]);
     let done = unsafe { titles[0].SetFocus() };
     check("the focus on it", done.is_ok(), done);
     d.until("it has the keyboard", || d.with_keyboard() == "Name");
@@ -551,6 +557,12 @@ fn reads_cells(d: &Driver) {
     let done = unsafe { press.Invoke() };
     check("press it", done.is_ok(), done);
     d.ends("the app hears", at, &["clicked 1"]);
+    ASK.store(true, Ordering::SeqCst);
+    d.until("it asks", || window("Sure?").is_some());
+    let done = unsafe { press.Invoke() };
+    let refused = refusal(&done) == 0x8004_0200;
+    check("not behind a dialog", refused, refusal(&done));
+    d.answer_in("Sure?", "No");
     let inside = d.parts(&cells[2]);
     let Some(note) = inside.first() else {
         return check("the field", false, ());
@@ -588,13 +600,19 @@ fn reads_cells(d: &Driver) {
     d.ends("the app hears that", at, &["chosen [2]"]);
     let one = format!("Row 2 event {}", UIA_SelectionItem_ElementSelectedEventId.0);
     once("another process too", &one);
-    let keyboard = wait(|| heard("Row 2 focus") > 0);
-    check("and of the keyboard", keyboard, heard("Row 2 focus"));
+    let keyboard = wait(|| heard("focus row 2 in the window") > 0);
+    check("and of the keyboard", keyboard, ());
     d.key(VIRTUAL_KEY(0x28));
     let one = format!("Row 3 event {}", UIA_SelectionItem_ElementSelectedEventId.0);
     once("the next one by key", &one);
-    let keyboard = wait(|| heard("Row 3 focus") > 0);
-    check("with the keyboard", keyboard, heard("Row 3 focus"));
+    let keyboard = wait(|| heard("focus row 3 in the window") > 0);
+    check("with the keyboard", keyboard, ());
+    let field = d
+        .parts(&d.parts(&d.line("Row 1").unwrap())[2])
+        .swap_remove(0);
+    let done = unsafe { field.SetFocus() };
+    let told = wait(|| heard("focus note 1 in row 1 in the window") > 0);
+    check("a field in a cell", done.is_ok() && told, done);
     let many = format!("Rows event {}", UIA_Selection_InvalidatedEventId.0);
     let was = heard(&many);
     let done = unsafe { pick("Row 5").AddToSelection() };

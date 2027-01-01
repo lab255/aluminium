@@ -206,6 +206,18 @@ impl Control for NumberInput {
         self.composing.get()
     }
 
+    /// As in a text field. What was typed before it stays, and counts when the
+    /// focus goes; if nothing was, what the core wrote meanwhile shows.
+    fn abandon(&self) -> Result<()> {
+        let (true, Some(field)) = (self.composing.replace(false), self.field.get()) else {
+            return Ok(());
+        };
+        let [before, ..] = self.before.borrow().clone();
+        self.writes(|| field.cast::<ITextBox>()?.SetText(&before))?;
+        self.settle();
+        Ok(())
+    }
+
     fn edit(&self, command: Edit) -> Result<()> {
         match self.field.get() {
             Some(field) => edit(&field.cast()?, command),
@@ -312,8 +324,10 @@ impl NumberInput {
                     args.SetHandled(delta != 0)?;
                     Ok(delta)
                 };
-                // As the control does: only with the focus in it.
-                let Some(me) = me.upgrade().filter(|me| me.has_focus()) else {
+                // As the control does: only with the focus in it. And never under a
+                // menu.
+                let counts = |me: &Rc<Self>| me.has_focus() && me.tell.is_pointer_free();
+                let Some(me) = me.upgrade().filter(counts) else {
                     return;
                 };
                 if let Ok(delta @ (..=-1 | 1..)) = turned() {

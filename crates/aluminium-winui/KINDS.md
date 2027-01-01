@@ -369,7 +369,9 @@ modal`, `content/modals.rs`):
   the peers say that it is disabled, and it does not turn grey. Tab goes round in
   the dialog.
 - **As it comes,** a press and a drag end, an open list closes, and a draft in a
-  `TextInput` or a `TextArea` is cancelled. One in a `NumberInput` is not yet.
+  `TextInput`, a `TextArea` or a `NumberInput` is cancelled. What was typed into a
+  `NumberInput` before that draft is taken, as the contract says
+  (`content_probe number-dialog`).
 
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
@@ -416,11 +418,19 @@ modal`, `content/modals.rs`):
   mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
   at once then. It comes back with the next move.
 - XAML repeats the last event of the pointer as what it shows changes, also while the
-  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
-  content itself. A finger is not where the cursor is, and is not looked for.
+  window is blocked or covered, and the one that the pointer came from may be late
+  with its last. So an event of the mouse only says that it is time to look: what is
+  hovered is what the cursor is on, in whichever of our windows (`hover-window`), and
+  nothing under another program's. A finger is not where the cursor is, and is not
+  looked for.
 - Nothing behind the topmost dialog that the core draws is hovered, wherever the
   pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
   back as it goes, with no move.
+- **Under an open menu the wheel turns nothing** (`content/wheel.rs`, `menu-wheel`).
+  XAML's controls get the pointer there too, and a `ScrollViewer`, a number box or a
+  closed list acts once the turn has reached it. So the outermost part inside each of
+  them takes the turn while a menu is open. They still light up, and a page still scrolls:
+  it has no such part.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows
@@ -443,6 +453,11 @@ modal`, `content/modals.rs`):
   kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
   To select a button is to press it; of another control it is refused. What has no
   peer of ours does not say so: a label, an image, a group of radio buttons.
+- **What is at a place** (`content_probe at-point`, `at-point-plain` for Win32). WinUI
+  looks for the peer under a point among the children of the one above it. So a peer
+  of ours names as its children the peers of ours that stand in for a control's, and
+  not the control's own: a client gets the same element from a point, from a search,
+  with the focus and by its neighbours. `tree-ends`: they end with their controls.
 - **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
   while the bar has no value. Without a name from the app that word is the name.
 - **What the app offers of a surface** (`AccessibilityActions`, `content_probe
@@ -727,12 +742,15 @@ shown, `content/web.rs` goes between it and the rules, which are
   the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
   letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
 - **Tab** goes through the page and out at its end, in both directions.
-- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
-  XAML's window before the page's, each time a document begins and ends its loading.
-  The case `web` lets another program walk through the whole window, which has to come
-  to an end. It finds the page's field twice.
+- **Screen readers.** The role is `WebArea`, on the panel. The browser's window is
+  beside XAML's in the tree, so the panel says that there is nothing in it
+  (`Parts::is_elsewhere`): in both places, a search would not go on after the page,
+  and a walk backwards would have no end. `Window::input_first` keeps XAML's window
+  before the page's, each time a document begins and ends its loading. `web-tree`
+  searches and walks a window with two pages, and `web-tree-plain` Win32's.
 - **Hidden** pages rest: the control is told, and not only the panel.
-- **Not there yet:** the Edit menu's commands for a page, as on Win32.
+- **The Edit menu's commands** go to the page that has the keyboard as they are
+  picked, as on Win32 (`web_view::edit`, `content_probe web-edit`).
 
 ## 13. `CellGrid`
 
@@ -763,7 +781,8 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
   scrolls. The right button brings the focus, and the menu if there is one.
 - **Screen readers** get a `Document` with the patterns of a `LogView`
   (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
-- **Not there yet:** the Edit menu's commands for a grid, as on Win32.
+- **The Edit menu's** copy, paste and select all are the grid's keys for them, as on
+  Win32 (`Edit::in_cells`, `content_probe cells-edit`).
 
 ## 14. `Table` and `List`
 

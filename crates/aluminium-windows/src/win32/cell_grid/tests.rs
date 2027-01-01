@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use aluminium_core::cells::CellWidth;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PresentedFrame};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{CursorShape, Event, Underline, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    CursorShape, Event, MenuRole, Underline, WidgetId, WidgetKind, WindowId,
+};
 
 use super::super::driver::Win32TestDriver;
 use super::super::tests::{nth, serial, start, SETTLE};
@@ -767,6 +769,74 @@ fn keys_ctrl_shift_keys_are_the_grids_and_ctrl_letters_the_programs() {
         heard.program(),
         [format!("{:?}+Character('d')", Modifiers::CONTROL)]
     );
+}
+
+/// The Edit menu in a grid: copy, paste and select all do what their keys do,
+/// and the rest does nothing, also not for the program. One that takes no text
+/// copies and selects, and pastes nothing.
+#[test]
+fn the_edit_menu_works_in_a_grid() {
+    let _serial = serial();
+    for takes_text in [true, false] {
+        let pasted: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = pasted.clone();
+        let ui = move || {
+            let handle = CellGridHandle::new();
+            handle.update(|f| {
+                f.put(0, 0, "$ ", CellStyle::new());
+            });
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 3,
+            };
+            let grid = CellGrid::new(&handle).label("console").size(size);
+            let heard = heard.clone();
+            let grid = match takes_text {
+                true => grid.on_input(move |input| {
+                    if !matches!(input, CellInput::Focus(_)) {
+                        heard.borrow_mut().push(format!("{input:?}"));
+                    }
+                }),
+                false => grid,
+            };
+            Column::new().padding(8.0).child(grid).into()
+        };
+        let window = Window::new("Console", ui).size(300.0, 200.0);
+        let app = App::new().window(window).menu_bar(|| {
+            let roles = [
+                MenuRole::Undo,
+                MenuRole::Cut,
+                MenuRole::Copy,
+                MenuRole::Paste,
+                MenuRole::Delete,
+                MenuRole::SelectAll,
+            ];
+            let edit = Menu::new("Edit");
+            MenuBar::new().menu(roles.into_iter().map(MenuItem::role).fold(edit, Menu::item))
+        });
+        let mut driver = start(app);
+        let id = only_grid(&driver);
+        driver.focus_cells(id).expect("the grid takes the focus");
+        driver.pump(SHORT);
+        let choose = |driver: &mut Win32TestDriver, item: &str| {
+            driver.choose_menu_item(W, &["Edit", item]).unwrap();
+            driver.pump(SHORT);
+        };
+        let selected = |driver: &Win32TestDriver| !driver.cells(id).unwrap().selection.is_empty();
+        for item in ["Undo", "Cut", "Delete"] {
+            choose(&mut driver, item);
+        }
+        assert!(!selected(&driver), "nothing is selected");
+        choose(&mut driver, "Select All");
+        assert!(selected(&driver), "takes text: {takes_text}");
+        assert_eq!(*pasted.borrow(), [""; 0], "nothing for the program");
+        choose(&mut driver, "Copy");
+        let copied = driver.clipboard_text().unwrap();
+        assert_eq!(copied.as_deref(), Some("$"));
+        choose(&mut driver, "Paste");
+        let want: &[&str] = if takes_text { &["Paste(\"$\")"] } else { &[] };
+        assert_eq!(*pasted.borrow(), want);
+    }
 }
 
 /// A read-only grid has no IME (no input context) and takes no text: a

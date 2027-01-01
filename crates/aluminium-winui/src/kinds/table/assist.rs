@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{ColumnId, Modifiers, RowAlign, TableSelection};
+use aluminium_core::protocol::{CellKey, ColumnId, Modifiers, RowAlign, RowId, TableSelection};
 use aluminium_core::rows::TableState;
 use aluminium_windows::table_reading::{self, Amount, RowKey, RowRead, Sought};
 use windows_collections::{IIterable, IVector, IVectorView};
@@ -105,7 +105,11 @@ fn peers_in(of: &DependencyObject, peers: &mut Vec<AutomationPeer>) -> Result<()
             continue;
         }
         match FrameworkElementAutomationPeer::CreatePeerForElement(&element) {
-            Ok(peer) => peers.push(peer),
+            // XAML's controls have one of ours in the place of their own.
+            Ok(peer) => {
+                let ours = peer.cast::<IAutomationPeer>()?.EventsSource();
+                peers.push(ours.unwrap_or(peer));
+            }
             Err(_) => peers_in(&child, peers)?,
         }
     }
@@ -190,6 +194,13 @@ impl Table {
         };
         put_in(&peer, &self.own_peer()?)?;
         Ok(peer)
+    }
+
+    /// Which row `peer` is, that was just given out.
+    fn line_of(&self, peer: &AutomationPeer) -> Result<Rc<Line>> {
+        let rows = self.peers.rows.borrow();
+        let of = rows.iter().find(|of| of.row == *peer);
+        of.map(|of| of.line.clone()).ok_or_else(gone)
     }
 
     /// Of a great many rows, those that nobody sees have no peer any more: the next who
@@ -585,25 +596,23 @@ impl Table {
         row.map(|row| self.row_peer(row)).transpose()
     }
 
-    /// The controls in row `row` are to be found from it, by who comes to them first.
-    pub(super) fn cell_has_controls(&self, row: aluminium_core::protocol::RowId) -> Result<()> {
-        if known_peer(&self.panel.cast()?).is_none() {
-            return Ok(());
+    /// What the widgets of cell `key` are in: the cell, or its row in a list.
+    pub(super) fn peer_around(&self, key: CellKey) -> Result<AutomationPeer> {
+        let row = self.reading(|state| RowKey::at(state, state.index_of(key.row)?))?;
+        let row = self.row_peer(row.ok_or_else(gone)?)?;
+        if !self.reading(table_reading::is_grid)? {
+            return Ok(row);
         }
-        let key = self.reading(|state| RowKey::at(state, state.index_of(row)?))?;
-        let Some(key) = key else {
-            return Ok(());
-        };
-        let row = self.row_peer(key)?;
-        let line = {
-            let rows = self.peers.rows.borrow();
-            let of = rows.iter().find(|of| of.row == row);
-            of.map(|of| of.line.clone()).ok_or_else(gone)?
-        };
-        self.children(&Part::Row(line.clone()))?;
-        for column in self.column_ids()? {
-            if !self.controls_in(&line, Some(column))?.is_empty() {
-                self.children(&Part::Cell(line.clone(), column))?;
+        self.cell_peer(&self.line_of(&row)?, key.column)
+    }
+
+    /// The controls in row `row` are to be found from it, by who comes to them first:
+    /// it may have got another peer since.
+    pub(super) fn cell_has_controls(&self, row: RowId) -> Result<()> {
+        for (key, panel) in self.panels_in(row) {
+            if let Some(own) = known_peer(&panel) {
+                let around = self.peer_around(key)?;
+                own.cast::<IAutomationPeer>()?.SetEventsSource(&around)?;
             }
         }
         Ok(())
@@ -637,15 +646,14 @@ impl Table {
             }
             Part::Title(_) => Ok(Vec::new()),
             Part::Row(line) | Part::Cell(line, _) => {
-                let (column, parent) = match of {
-                    Part::Cell(_, column) => (Some(*column), self.cell_peer(line, *column)?),
-                    _ => (None, self.row_peer(line.key.get())?),
+                let column = match of {
+                    Part::Cell(_, column) => Some(*column),
+                    _ => None,
                 };
-                let controls = self.controls_in(line, column)?;
-                for control in &controls {
-                    put_in(control, &parent)?;
+                if let Some(row) = line.key.get().id {
+                    self.cell_has_controls(row)?;
                 }
-                Ok(controls)
+                self.controls_in(line, column)
             }
         }
     }
@@ -1096,11 +1104,7 @@ impl IGridProvider_Impl for Peer_Impl {
         table.realize(row);
         let key = table.row_key(row)?.ok_or_else(invalid)?;
         let peer = table.row_peer(key)?;
-        let line = {
-            let rows = table.peers.rows.borrow();
-            let of = rows.iter().find(|of| of.row == peer);
-            of.map(|of| of.line.clone()).ok_or_else(gone)?
-        };
+        let line = table.line_of(&peer)?;
         self.provider(&table.cell_peer(&line, column)?)
     }
 }
@@ -1112,6 +1116,11 @@ impl ITableProvider_Impl for Peer_Impl {
 
     fn GetColumnHeaders(&self) -> Result<Array<IRawElementProviderSimple>> {
         let table = self.table()?;
+        eprintln!(
+            "DEBUG headers {} {:?}",
+            table.header(),
+            table.children(&Part::Header).map(|all| all.len())
+        );
         match table.header() > 0.0 {
             true => self.providers(&table.children(&Part::Header)?),
             false => Ok(Array::new()),

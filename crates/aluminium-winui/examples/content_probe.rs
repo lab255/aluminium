@@ -52,7 +52,9 @@ mod probe {
     mod table_header_cases;
     mod table_input_cases;
     mod text_cases;
+    mod tree_cases;
     mod web_cases;
+    mod wheel_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -147,6 +149,7 @@ mod probe {
             "secure-refused" => field_cases::refused(),
             "number" => field_cases::number(),
             "number-drafts" => field_cases::number_drafts(),
+            "number-dialog" => field_cases::number_dialog(),
             "number-steps" => field_cases::steps(),
             "composed" => composed_cases::composed(),
             "calendar" => calendar_cases::choose(),
@@ -196,12 +199,14 @@ mod probe {
             "cells-compose" => cell_cases::compose(),
             "cells-read" => cell_cases::read(),
             "cells-dialog" => cell_cases::dialog(),
+            "cells-edit" => cell_cases::edits(),
             "cells-flood" => cell_cases::flood(),
             "web" => web_cases::web_view(),
             "web-ask" => web_cases::asks(),
             "web-fails" => web_cases::fails(),
             "web-place" => web_cases::place(),
             "web-keys" => web_cases::keys(),
+            "web-edit" => web_cases::edits(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -275,6 +280,12 @@ mod probe {
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "rows-asked" => assist_cases::asked(),
+            "at-point" => tree_cases::kinds_tree(),
+            "tree-ends" => tree_cases::ends(),
+            "at-point-plain" => tree_cases::kinds_tree_plain(),
+            "web-tree" => tree_cases::tree(),
+            "web-tree-plain" => tree_cases::tree_plain(),
+            "menu-wheel" => wheel_cases::wheel(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

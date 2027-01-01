@@ -6,8 +6,9 @@
 // checks its result: of an object, the fields that `is` names.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
 const sessions = fileURLToPath(new URL('./sessions/', import.meta.url));
@@ -64,18 +65,30 @@ async function step(session, s) {
 
 /** Play test/sessions/<name>.json against <app>.ts, opened with `open`: it reports `errors`. */
 export async function playSession(open, name, app = name, errors = 0) {
-  const session = await open(join(sessions, `${app}.ts`));
+  const folder = mkdtempSync(join(tmpdir(), 'aluminium-session-'));
+  // While this file is there, a busy app stays busy (sessions/held.ts): from the
+  // first `queued` command to the next that is not.
+  const hold = join(folder, 'hold');
+  const entry = pathToFileURL(join(sessions, `${app}.ts`));
+  entry.searchParams.set('hold', hold);
+  let session;
   try {
+    session = await open(entry);
     for (const part of JSON.parse(readFileSync(join(sessions, `${name}.json`), 'utf8'))) {
       try {
-        for (const s of part.do) await step(session, s);
+        for (const s of part.do) {
+          if (s.queued) writeFileSync(hold, '');
+          else rmSync(hold, { force: true });
+          await step(session, s);
+        }
       } catch (e) {
         throw new Error(`${name}, ${part.name}: ${e.message}`);
       }
     }
     assert.equal(session.errors, errors, 'the errors that the app reported (see above)');
   } finally {
-    await session.close();
+    rmSync(folder, { recursive: true, force: true });
+    await session?.close();
   }
 }
 

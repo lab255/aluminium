@@ -90,7 +90,7 @@ use aluminium_core::protocol::{
 pub use aluminium_web_bridge::js_string;
 use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 
-use super::line::Shell;
+use super::line::{Edit, Shell};
 use super::util::wide;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -1730,8 +1730,32 @@ pub(super) fn crash_page<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> bool {
     devtools(shared, id, "Page.crash", "{}")
 }
 
+/// A command of the Edit menu, for the page of view `id`, which has the focus:
+/// the caller looks, as this works in any page. In the element that has the
+/// focus there, a frame's too, and with the page's own events, so that it may
+/// refuse a paste. It hears one `keydown` before, which names no key.
+/// Nothing happens where no page stands.
+pub fn edit<H: PageHost>(shared: &Rc<H>, id: WidgetId, command: Edit) {
+    let command = match command {
+        Edit::Undo => "Undo",
+        Edit::Cut => "Cut",
+        Edit::Copy => "Copy",
+        Edit::Paste => "Paste",
+        Edit::Delete => "Delete",
+        Edit::SelectAll => "SelectAll",
+    };
+    let stands = {
+        let web = shared.web().borrow();
+        let view = web.views.get(&id.0);
+        view.is_some_and(|v| !v.page.loading() && v.page.has_page() && !v.blanked)
+    };
+    if stands {
+        let what = format!(r#"{{"type":"rawKeyDown","commands":["{command}"]}}"#);
+        devtools(shared, id, "Input.dispatchKeyEvent", &what);
+    }
+}
+
 /// Call a method of the DevTools protocol, not waiting for its answer.
-#[cfg(test)]
 pub(super) fn devtools<H: PageHost>(
     shared: &Rc<H>,
     id: WidgetId,

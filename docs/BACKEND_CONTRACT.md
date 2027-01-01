@@ -1287,12 +1287,24 @@ inside it that is part of its window, however the pointer got there: straight
 onto a control inside, enabled or not, counts as much as over the edge. Report
 `HoverChanged` only when that changes, so moving between the surface and what is
 inside it reports nothing. Of hoverable surfaces inside one another each is
-hovered by itself. A hover does not start for a surface that is hidden, is not
-`Hoverable` at the moment, or lies behind a modal surface, also when the pointer
-gets to a control inside it. On Win32 the moves over a web page go to the
-browser's process: a pointer straight onto a page inside a surface starts no
-hover before it touches the surface or another control in it. `HeadlessUi` has
-no pointer to follow: it reports the hover that a test says.
+hovered by itself. A hover does not start for a surface that is hidden or is not
+`Hoverable` at the moment, also when the pointer gets to a control inside it.
+
+While a modal surface is up, nothing behind the topmost one is hovered, wherever
+the pointer is and whether or not the modal surface covers that place. What was
+hovered as it came ends with one `false`. As it goes, the hover is there again
+with no move of the pointer, if that is still over the surface. Behind is what
+comes before it in document order, as for the keyboard; the modal surface, what
+is in it and what comes after it are hovered as ever. Never tell the return
+inside the app's answer to a hover: it may show a modal surface as a hover
+starts and end it with the hover, and the two would be told inside one another
+without end. A short pause before the return also leaves the time to draw.
+
+On Win32 the moves over a web page go to the browser's process: a pointer
+straight onto a page inside a surface starts no hover before it touches the
+surface or another control in it. `HeadlessUi` has no pointer to follow: it
+reports the hover that a test says, and remembers it while a modal surface is
+up.
 
 `CreateWindow`'s appended fields control transparent/full-size titlebars,
 background, background dragging, and initial appearance. Applications use the
@@ -1499,7 +1511,12 @@ A role item behaves like the platform's own standard item:
   always `false`. AppKit sends the standard selector (`undo:`, `copy:`,
   `performClose:`, `hide:`, ...) to a nil target, so the responder chain
   validates and performs it. GTK and Win32 perform the equivalent on the
-  focused widget or key window. `CloseWindow` must go through the normal
+  focused widget or key window. On Windows `Copy`, `Paste` and `SelectAll`
+  reach a cell grid as Ctrl-Shift-C, -V and -A. A web page with the focus
+  has the commands in its own focused element, a frame's too. The page sees
+  one `keydown` with an empty `key` and `code` first, and no command if it
+  cancels that; then its own `copy`, `cut` or `paste`, which it may refuse.
+  One that is loading, or is not there, has none. `CloseWindow` must go through the normal
   close path, so the core sees `WindowCloseRequested` and decides.
 * **About, Settings, Quit** report `MenuAction` when the app gave them a
   handler (`action: true`). Without one:

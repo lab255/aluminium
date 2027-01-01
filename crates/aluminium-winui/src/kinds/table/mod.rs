@@ -66,7 +66,7 @@ mod windows_only {
     use crate::kinds::outline::drawn_radii;
     use crate::kinds::pointer::Pointer;
     use crate::kinds::ring::{Ring, Strokes};
-    use crate::kinds::roller::{Rolled, Roller};
+    use crate::kinds::roller::{Rolled, Roller, CLEAR};
     use crate::kinds::surface::{all_round, brush, corners};
     use crate::kinds::{Control, Made, Read, Tell};
     use crate::xaml::panel::{self, Parts};
@@ -254,6 +254,12 @@ mod windows_only {
         parts.Append(&hosts.layer.cast::<UIElement>()?)?;
         parts.Append(&over_rows.cast::<UIElement>()?)?;
         panel.cast::<IUIElement>()?.SetIsTabStop(true)?;
+        // Found at every place of it, by the pointer and by assistive technology: what
+        // draws it takes no part in that, and nothing else is over the header.
+        let clear = SolidColorBrush::CreateInstanceWithColor(CLEAR)?;
+        panel
+            .cast::<IPanel>()?
+            .SetBackground(&clear.cast::<Brush>()?)?;
         let me: Rc<OnceCell<Weak<Table>>> = Rc::default();
         let of = me.clone();
         let told = tell.clone().through(move |event| {

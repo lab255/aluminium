@@ -15,8 +15,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, CornerRadii, CursorKind, FontFamily as Family, PointerButton, Prop,
-    TextPoint,
+    AccessibilityRole, CornerRadii, CursorKind, FontFamily as Family, Modifiers, PointerButton,
+    Prop, TextPoint,
 };
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -27,10 +27,10 @@ use super::label::{give, item};
 use super::log_lines::selecting::{Hit, Step, Unit};
 use super::log_lines::Lines;
 use super::outline::Clicks;
-use super::pointer::limits;
+use super::pointer::{limits, modifiers};
 use super::ring::{Ring, Strokes};
 use super::roller::{Rolled, Roller};
-use super::{Control, Made, Read, Tell};
+use super::{keys, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::cursor;
@@ -547,7 +547,7 @@ impl LogView {
             2 => Unit::Word,
             _ => Unit::Line,
         };
-        let shift = events.KeyModifiers()?.0 & VirtualKeyModifiers::Shift.0 != 0;
+        let shift = keys::at(&point, modifiers(&events)?)?.contains(Modifiers::SHIFT);
         self.hear()?;
         let hit = self.hit(at)?;
         (self.lines.borrow_mut()).press(hit, unit, shift && count == 1);

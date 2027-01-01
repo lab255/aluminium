@@ -144,6 +144,11 @@ fn show_texts() {
     }
 }
 
+/// A thousand rows, for the other cases.
+pub(super) fn rows() -> Table<u32, u32> {
+    table(&State::new(1000), false)
+}
+
 pub(super) fn around(table: impl Into<View>) -> View {
     interval(5, show_texts).detach();
     Column::new()

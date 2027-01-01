@@ -19,7 +19,9 @@
 //!   gives it. A surface that becomes hidden
 //!   or loses `Hoverable` while hovered reports `false`, so a hover never
 //!   outlives what the app can see (the contract does not specify this
-//!   case).
+//!   case). While a modal surface is up nothing behind it is hovered: the
+//!   batch that shows it ends the hovers there, and after the one that takes
+//!   it away the window under the pointer gets a move ([`modals_changed`]).
 //! * **Pointer events** (`Prop::PointerEvents`, surfaces and shapes). With
 //!   `PRESS`, any button going down reports `Down`, takes the capture
 //!   (`SetCapture`) and counts clicks (`logic::ClickCounter`, by the
@@ -61,19 +63,22 @@ use super::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetDoubleClickTime, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture,
-    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LWIN, VK_MENU, VK_RWIN,
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_LBUTTON, VK_LWIN,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics, GetWindow,
-    GetWindowRect, IsChild, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer,
-    GA_PARENT, GA_ROOT, GW_OWNER, HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
-    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+    GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindowVisible, KillTimer, LoadCursorW,
+    PostMessageW, SetCursor, SetTimer, WindowFromPoint, GA_PARENT, GA_ROOT, GW_OWNER,
+    HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENS,
+    IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_TIMER,
 };
 
 /// Timer id (per surface window) of the hover-leave poll.
@@ -274,6 +279,65 @@ pub(super) fn hover_prop_changed(shared: &Rc<Win32Content>, id: WidgetId) {
     end_hover(shared, id, hwnd);
 }
 
+/// A batch is through: end the hovers behind the modal surfaces shown, the
+/// innermost first. Where one `went`, the window under the pointer gets a move
+/// a little later, as when Windows takes another window away there, which
+/// starts what hovers are there again ([`moved_over`]). Not at once: an app may
+/// show a modal surface as a hover starts and end it with that, and the two
+/// would leave no time to draw.
+pub(super) fn modals_changed(shared: &Rc<Win32Content>, went: bool) {
+    let mut behind: Vec<(usize, WidgetId, HWND)> = {
+        let st = shared.state.borrow();
+        let hovered = st.widgets.iter().filter(|(_, w)| w.hovered);
+        let hovered = hovered.map(|(id, w)| (WidgetId(*id), w.hwnd));
+        hovered
+            .filter(|(id, _)| super::widget_keys::behind_modal(&st, *id))
+            .map(|(id, hwnd)| (depth(hwnd), id, hwnd))
+            .collect()
+    };
+    behind.sort_by_key(|(depth, id, _)| std::cmp::Reverse((*depth, id.0)));
+    for (_, id, hwnd) in behind {
+        end_hover(shared, id, hwnd);
+    }
+    if went {
+        // SAFETY: a timer of this thread, which its procedure ends.
+        unsafe { SetTimer(None, 0, HOVER_POLL_MS, Some(move_again)) };
+    }
+}
+
+/// How many windows are around `hwnd`.
+fn depth(hwnd: HWND) -> usize {
+    let up = |hwnd: &HWND| {
+        // SAFETY: a plain query; of a top-level window it is the desktop.
+        let parent = unsafe { GetAncestor(*hwnd, GA_PARENT) };
+        (!parent.0.is_null()).then_some(parent)
+    };
+    std::iter::successors(Some(hwnd), up).count()
+}
+
+/// The window of this thread under the pointer gets a move to where that is,
+/// unless a button is down: that is a drag's.
+unsafe extern "system" fn move_again(_: HWND, _: u32, timer: usize, _: u32) {
+    let mut at = [POINT::default()];
+    // SAFETY: plain queries with valid out-pointers; the timer is the one that
+    // called; posting to a window of this thread.
+    unsafe {
+        let _ = KillTimer(None, timer);
+        let down = |key: VIRTUAL_KEY| GetKeyState(i32::from(key.0)) < 0;
+        let dragging = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(down);
+        if dragging || GetCursorPos(&mut at[0]).is_err() {
+            return;
+        }
+        let under = WindowFromPoint(at[0]);
+        if under.0.is_null() || GetWindowThreadProcessId(under, None) != GetCurrentThreadId() {
+            return;
+        }
+        MapWindowPoints(None, Some(under), &mut at);
+        let at = LPARAM(((at[0].y as u16 as isize) << 16) | at[0].x as u16 as isize);
+        let _ = PostMessageW(Some(under), WM_MOUSEMOVE, WPARAM(0), at);
+    }
+}
+
 fn take_pressed(shared: &Win32Content, id: WidgetId) -> bool {
     shared
         .state
@@ -364,7 +428,7 @@ fn cursor_within(hwnd: HWND) -> bool {
         if GetCursorPos(&mut point).is_err() {
             return true;
         }
-        let under = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point);
+        let under = WindowFromPoint(point);
         let root = GetAncestor(hwnd, GA_ROOT);
         let theirs = GetAncestor(under, GA_ROOT);
         let own_popup =
@@ -377,10 +441,7 @@ fn cursor_within(hwnd: HWND) -> bool {
 fn cursor_on_self(hwnd: HWND) -> bool {
     let mut point = POINT::default();
     // SAFETY: plain queries.
-    unsafe {
-        GetCursorPos(&mut point).is_ok()
-            && windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point) == hwnd
-    }
+    unsafe { GetCursorPos(&mut point).is_ok() && WindowFromPoint(point) == hwnd }
 }
 
 /// The button of a button message.

@@ -351,11 +351,12 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
+    let Some(Own(mut events, control)) = kinds::make(kind, id, tell.clone())? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
     let element = control.element()?;
+    events.extend(super::wheel::keep_still(kind, &element, tell)?);
     let widget = Rc::new(Widget {
         _events: events,
         loaded: RefCell::new(None),

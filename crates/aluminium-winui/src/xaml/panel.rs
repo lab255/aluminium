@@ -16,6 +16,7 @@ use windows_core::{implement_decl, IInspectable, Interface, Ref, HRESULT, HSTRIN
 
 use super::compose::{composed, Base};
 use super::local::OneThread;
+use super::usable::stood_for;
 use super::Result;
 use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
@@ -80,6 +81,17 @@ pub(crate) trait Parts {
     /// Its own peer, in place of the one that says all of the above.
     fn peer(&self, _owner: &FrameworkElement) -> Option<Result<AutomationPeer>> {
         None
+    }
+
+    /// What it is a part of, which has no element itself: what is in the panel is in
+    /// that, and of the panel nobody hears.
+    fn stands_for(&self) -> Option<AutomationPeer> {
+        None
+    }
+
+    /// What is in it is somewhere else in the tree, and not here too.
+    fn is_elsewhere(&self) -> bool {
+        false
     }
 
     fn is_radio(&self) -> bool {
@@ -149,10 +161,14 @@ impl IUIElementOverrides_Impl for OurPanel_Impl {
             base: base.clone(),
             parts: OneThread::new(self.parts.get().clone()),
         };
-        composed(peer, &base, |peer| {
+        let peer: AutomationPeer = composed(peer, &base, |peer| {
             FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&owner, peer)
         })?
-        .cast()
+        .cast()?;
+        if let Some(other) = self.parts.get().stands_for() {
+            peer.cast::<IAutomationPeer>()?.SetEventsSource(&other)?;
+        }
+        Ok(peer)
     }
 
     fn OnDisconnectVisualChildren(&self) -> Result<()> {
@@ -384,6 +400,9 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
         if AutomationProperties::GetAccessibilityView(&self.owner()?)? == AccessibilityView::Raw {
             return Ok(Vec::new().into());
         }
+        if self.parts.get().is_elsewhere() {
+            return Ok(Vec::new().into());
+        }
         let options = self.parts.get().options();
         if !options.is_empty() {
             let peers: Result<Vec<_>> = (options.iter())
@@ -392,7 +411,7 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
                 .collect();
             return Ok(peers?.into());
         }
-        self.base()?.GetChildrenCore()
+        stood_for(self.base()?.GetChildrenCore()?)
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {

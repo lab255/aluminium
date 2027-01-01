@@ -28,18 +28,18 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 
 ## Install
 
-> **Not published yet.** These commands do not work before the first release.
-> Until then use [this repository](#node-and-bun).
+> **A pre-release:** `@next` takes the newest one. In [this repository](#node-and-bun)
+> an app runs without an install.
 
 On Node 22.18 or later, or on Bun 1.3.4 or later:
 
 ```sh
-npm install @able.online/aluminium @able.online/aluminium-node
+npm install @able.online/aluminium@next @able.online/aluminium-node@next
 npx --no-install alu-node run app.ts
 ```
 
 ```sh
-bun add @able.online/aluminium @able.online/aluminium-bun
+bun add @able.online/aluminium@next @able.online/aluminium-bun@next
 bunx --no-install alu-bun run app.ts
 ```
 
@@ -1361,7 +1361,7 @@ or from code, `import { run } from '@able.online/aluminium-node'` (or
 `'@able.online/aluminium-bun'`) and `process.exitCode = await run('app.ts')`. Exit
 codes are those of `alu run`. Node strips the types itself (Node 22.18 or
 later; CI runs the current LTS); Bun runs TypeScript natively (1.3.4 or
-later, and 1.4 or later with WinUI; an older one is refused, with what it needs). Under these hosts the app has the runtime's whole standard library
+later, and 1.4 or later with WinUI or on Windows for arm64; an older one is refused, with what it needs). Under these hosts the app has the runtime's whole standard library
 (`fetch`, `fs`, npm packages), unlike under `alu run`.
 
 On Windows, `{ windows: { winui: true } }` or `--winui` asks for Microsoft's
@@ -1457,7 +1457,7 @@ A host finds its library in this order: the environment variable
 package, then, in a checkout of this repository, the newest of a staged
 copy in `npm/<key>/` and Cargo's `target/{debug,release}` build. CI builds
 and stages the libraries on macOS, Linux and Windows and uploads them as
-`prebuilt-<os>`; the packages are not published yet.
+`prebuilt-<os>`.
 
 `node packages/scripts/stage.mjs pack <dir>` writes the tarballs, and
 `packages/scripts/test/install.test.mjs` installs them with npm and Bun into an

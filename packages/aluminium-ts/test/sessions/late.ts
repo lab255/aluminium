@@ -1,6 +1,7 @@
 // What the user did before the core heard that the app went on to another
 // record: it is for the one they saw, or for nothing. For late.json.
 import { Dyn, RowStore, run, signal, Text, ui } from 'aluminium';
+import { busy } from './held.ts';
 
 /** Two accounts whose records have the same keys. */
 const accounts = [0, 1].map(() => ({
@@ -25,12 +26,6 @@ const foot = signal(true);
 const destinations = signal<{ key?: string; title: string }[]>([{ title: 'All' }, { key: '42', title: 'Own 42' }]);
 const again = signal(0);
 
-/** The app is busy, and what the user does meanwhile waits for it. */
-const busy = (change: () => void) => () => {
-  const until = Date.now() + 100;
-  while (Date.now() < until);
-  change();
-};
 const other = () => at.set(1 - at.peek());
 const erase = { title: 'Erase', onInvoke: (keys: string[]) => did(`erase ${at.peek()}/${keys.join(' ')}`) };
 /** One of its own, and one that is in the menu bar too. */
