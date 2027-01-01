@@ -5,10 +5,12 @@
 // a node of its own, rendered by `CellViews` beside the list. It renders when the
 // rows have changed, not with the list's parent: until then there may be cells of
 // items that the new functions do not know.
-import { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { React } from './version.js';
 import { createScope, effect, signal, untrack, __renderer as seam } from '@able.online/aluminium';
 import { host, ThemeContext } from './host.js';
 import { CellContainer, CELLS, Container, containerView, handled, portalInto, rowsTried } from './renderer.js';
+
+const { createElement, Fragment, memo, Suspense, useLayoutEffect, useRef, useState, useSyncExternalStore } = React;
 
 /** The cells with a view of one list or table that are on screen.
  *
@@ -317,12 +319,12 @@ function useRows(kind, props, given, views) {
   const [selection] = useState(() => new Selection());
   const [choices] = useState(() => CHOICES[kind].map(([name, on, nothing]) => [new Choice(name, nothing), on]));
   const latest = useRef(props);
-  if (given.rowKey === undefined) throw new TypeError(`<${kind}> needs 'rowKey': what names a row, as (item) => item.id`);
+  if (given.rowKey === undefined) throw new seam.Refusal(`<${kind}> needs 'rowKey': what names a row, as (item) => item.id`);
   if (SELECTIONS.every((name) => given[name] !== undefined || given[defaultOf(name)] !== undefined)) {
-    throw new TypeError(`<${kind}>: give a 'selection' or a 'multiSelection', not both`);
+    throw new seam.Refusal(`<${kind}>: give a 'selection' or a 'multiSelection', not both`);
   }
   for (const on of ['onSelect', ...choices.map(([, on]) => on)]) {
-    if (props[on] !== undefined && typeof props[on] !== 'function') throw new TypeError(`<${kind}> ${on} must be a function`);
+    if (props[on] !== undefined && typeof props[on] !== 'function') throw new seam.Refusal(`<${kind}> ${on} must be a function`);
   }
   const selected = selection.of(given, given.selectionMode);
   const now = choices.map(([choice]) => choice.of(given));
@@ -359,7 +361,7 @@ function useRows(kind, props, given, views) {
 export function List(props) {
   const { accessory, ...given } = props;
   if (accessory !== undefined && accessory !== null && typeof accessory !== 'function') {
-    throw new TypeError('<List> accessory must be a function of the item: (item) => <Button … />');
+    throw new seam.Refusal('<List> accessory must be a function of the item: (item) => <Button … />');
   }
   return useRows('List', props, given, new Map(accessory ? [[0, accessory]] : []));
 }
@@ -374,18 +376,18 @@ export function Table(props) {
     const value = props[name];
     if (value === undefined || value === null || (name === 'sort' && isSignal(value))) continue;
     if (typeof value.column !== 'string' || !['ascending', 'descending'].includes(value.direction)) {
-      throw new TypeError(`<Table> ${name} must be null, or { column, direction: 'ascending' or 'descending' }`);
+      throw new seam.Refusal(`<Table> ${name} must be null, or { column, direction: 'ascending' or 'descending' }`);
     }
   }
   for (const name of ['layout', 'defaultLayout']) {
     const value = props[name];
-    if (value !== undefined && !Array.isArray(value) && !(name === 'layout' && isSignal(value))) throw new TypeError(`<Table> ${name} must be an array of { id, width }`);
+    if (value !== undefined && !Array.isArray(value) && !(name === 'layout' && isSignal(value))) throw new seam.Refusal(`<Table> ${name} must be an array of { id, width }`);
   }
   if (Array.isArray(props.columns)) {
     given.columns = props.columns.map((column) => {
       const { view, ...rest } = column;
       if (view !== undefined && view !== null) {
-        if (typeof view !== 'function') throw new TypeError(`<Table>: the 'view' of the column '${column.id}' must be a function of the item: (item) => <Button … />`);
+        if (typeof view !== 'function') throw new seam.Refusal(`<Table>: the 'view' of the column '${column.id}' must be a function of the item: (item) => <Button … />`);
         views.set(column.id, view);
         rest.cell ??= NO_TEXT;
       }

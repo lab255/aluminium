@@ -193,10 +193,27 @@ test('a version that throws as it renders is refused with its place, and nothing
     assert.deepEqual([app.ids(), app.texts()], before);
     // What the binding does not take is found as well.
     const props = await app.save({ 'app.tsx': COUNTER.replace('label="More"', 'lable="More"') }, { outcome: 'failed' });
-    assert.match(props.errors[0].message, /has no prop 'lable'/);
+    assert.equal(props.errors[0].message, "<Button> has no prop 'lable': did you mean 'label'?");
+    // Where the element is written: the place of a refused prop is not in the stack of its error.
+    const { path, line } = props.errors[0].at;
+    assert.deepEqual([path, line], ['app.tsx', 9]);
     await app.do(click('More'));
     assert.ok(app.texts().includes('Count: 7'), app.texts().join());
     assert.deepEqual(app.log.filter((l) => l.includes('effect')), []);
+  }));
+
+test('a file is imported by its whole name in dev mode too: what it takes, `run` takes', () =>
+  inDevMode({ 'app.tsx': COUNTER, 'Row.tsx': 'export const row = 1;\n' }, async (app) => {
+    const written = (name) => COUNTER.replace('\n\n', `\nimport { row } from '${name}';\n\n`).replace('Count:', 'Row {row}:');
+    // Bun finds it by itself.
+    if (HOST === 'bun') await app.save({ 'app.tsx': written('./Row.js') });
+    else {
+      const { errors } = await app.save({ 'app.tsx': written('./Row.js') }, { outcome: 'failed' });
+      assert.deepEqual([errors[0].kind, errors[0].message, errors[0].at.line], ['resolve', "cannot find './Row.js', but './Row.tsx' is there: import it by that name", 3]);
+      assert.ok(app.texts().includes('Count: 5'), app.texts().join());
+      await app.save({ 'app.tsx': written('./Row.tsx') });
+    }
+    assert.ok(app.texts().includes('Row 1: 5'), app.texts().join());
   }));
 
 test('what throws only with the state there is: the error is told, and the next good save shows the window again', () =>
@@ -814,7 +831,7 @@ test('where dev mode is to keep no state, React keeps none', () =>
 test('without the compiler dev mode says what is missing, and an app of signals needs none', async () => {
   await assert.rejects(
     inDevMode({ 'app.js': "import { run, Text } from '@able.online/aluminium-react';\n" }, () => {}, { entry: 'app.js', without: ['oxc-transform'] }),
-    /app\.js:1:1: dev mode needs the package 'oxc-transform' for React: npm install --save-dev oxc-transform@~0\.165\.1/,
+    /app\.js:1:1: dev mode needs the package 'oxc-transform' for React: (npm install --save-dev|bun add --dev) oxc-transform@~0\.165\.1, and start dev mode again/,
   );
   const signals = "import { run, Text } from '@able.online/aluminium';\nconst useThing = () => 'plain';\nrun({ title: 'S' }, () => Text(useThing()));\n";
   await inDevMode({ 'app.js': signals }, async (app) => {

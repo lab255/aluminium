@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::pin::Package;
+use crate::pin::{files, Arch, Package, CLASSES};
 use crate::work::Folder;
 use crate::{Error, Result};
 
@@ -64,7 +64,7 @@ impl Source {
         }
         let by_hand = self.cache.join(format!("{name}.nupkg"));
         let work = Folder::new(&self.cache, &name)?;
-        let done = self.bring(package, &by_hand, &work).and_then(|()| {
+        let done = self.bring(package, &by_hand, &work, false).and_then(|()| {
             if there {
                 // Another build may have done the same already.
                 let _ = fs::rename(&folder, work.join("old"));
@@ -80,16 +80,16 @@ impl Source {
         take(&folder)
     }
 
-    /// The package, fetched and checked now, unpacked into `folder`.
+    /// All of the package, fetched and checked now, unpacked into `folder`.
     pub fn unpack(&self, package: &Package, folder: &Path) -> Result<()> {
         make_folder(folder)?;
         let by_hand = folder.join("package.nupkg");
-        let done = self.bring(package, &by_hand, folder);
+        let done = self.bring(package, &by_hand, folder, true);
         let _ = fs::remove_file(folder.join("package.zip"));
         done
     }
 
-    fn bring(&self, package: &Package, by_hand: &Path, work: &Path) -> Result<()> {
+    fn bring(&self, package: &Package, by_hand: &Path, work: &Path, all: bool) -> Result<()> {
         let id = package.name.to_ascii_lowercase();
         let version = package.version;
         let url = format!("{}/{id}/{version}/{id}.{version}.nupkg", self.base);
@@ -108,8 +108,48 @@ impl Source {
                 expected: package.sha512.into(),
             });
         }
-        unpack(&file, &work.join("package"))
+        unpack_package(package, &file, &work.join("package"), all)
     }
+}
+
+/// The folder in an unpacked package that what it has for `arch` is put into,
+/// if that is in a package of its own there.
+pub(crate) fn inner_folder(arch: Arch) -> String {
+    format!("win-{}", arch.name())
+}
+
+/// Unpack `file`, and the packages in it. Not `all`: without what neither
+/// processor's pin has, which is three quarters of it.
+fn unpack_package(package: &Package, file: &Path, folder: &Path, all: bool) -> Result<()> {
+    let inner = [Arch::X64, Arch::Arm64].map(|arch| (arch, package.inner(arch)));
+    let inner: Vec<_> = inner
+        .into_iter()
+        .filter_map(|(a, p)| Some((a, p?)))
+        .collect();
+    if inner.is_empty() {
+        return unpack(file, folder, &[]);
+    }
+    let of = |arch| files(arch).filter(|f| f.package == package.name);
+    let mut outer = Vec::new();
+    if !all {
+        outer.extend(["license.txt", "NOTICE.txt"].map(String::from));
+        outer.extend(inner.iter().map(|(_, path)| path.clone()));
+    }
+    unpack(file, folder, &outer)?;
+    for (arch, path) in inner {
+        let mut wanted = Vec::new();
+        if !all {
+            wanted.push(CLASSES.to_string());
+            wanted.extend(of(arch).filter(|f| !f.is_notice()).map(|f| f.path.into()));
+        }
+        unpack(
+            &folder.join(path),
+            &folder.join(inner_folder(arch)),
+            &wanted,
+        )?;
+    }
+    let packed = folder.join("tools");
+    fs::remove_dir_all(&packed).map_err(|error| Error::File(packed, error))
 }
 
 fn default_cache() -> Option<PathBuf> {
@@ -173,16 +213,17 @@ fn download(url: &str, file: &Path, by_hand: &Path) -> Result<()> {
     })
 }
 
-fn unpack(file: &Path, folder: &Path) -> Result<()> {
+/// `names` of the archive's files, or all when there are none.
+fn unpack(file: &Path, folder: &Path, names: &[String]) -> Result<()> {
     make_folder(folder)?;
     // GNU's tar, on Linux, does not read zip files.
     let (name, mut command) = if cfg!(target_os = "linux") {
         let mut unzip = tool("unzip");
-        unzip.arg("-qo").arg(file).arg("-d").arg(folder);
+        unzip.arg("-qo").arg(file).args(names).arg("-d").arg(folder);
         ("unzip", unzip)
     } else {
         let mut tar = tool("tar");
-        tar.arg("-xf").arg(file).arg("-C").arg(folder);
+        tar.arg("-xf").arg(file).arg("-C").arg(folder).args(names);
         ("tar", tar)
     };
     let output = run(name, &mut command)?;
@@ -394,6 +435,80 @@ mod tests {
         assert!(by_hand.is_file());
         fs::write(by_hand, ZIP).unwrap();
         source.package(&package(&hash_of(ZIP)), hello).unwrap();
+    }
+
+    /// A zip file without compression.
+    fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+        fn crc(bytes: &[u8]) -> u32 {
+            !bytes.iter().fold(!0, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+                })
+            })
+        }
+        let (mut out, mut index) = (Vec::new(), Vec::new());
+        for (name, content) in files {
+            let size = (content.len() as u32).to_le_bytes();
+            // Version, flags, method, time, date; CRC and sizes; lengths.
+            let mut head = [10u16, 0, 0, 0, 0x21].map(u16::to_le_bytes).concat();
+            head.extend(crc(content).to_le_bytes());
+            head.extend([size, size].concat());
+            head.extend([name.len() as u16, 0].map(u16::to_le_bytes).concat());
+            index.extend(b"PK\x01\x02\x0a\0");
+            index.extend(&head);
+            index.extend([0; 10]);
+            index.extend((out.len() as u32).to_le_bytes());
+            index.extend(name.as_bytes());
+            out.extend(b"PK\x03\x04");
+            out.extend(head);
+            out.extend(name.as_bytes());
+            out.extend(content);
+        }
+        let (at, count) = (out.len() as u32, files.len() as u16);
+        out.extend(&index);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([count, count].map(u16::to_le_bytes).concat());
+        out.extend((index.len() as u32).to_le_bytes());
+        out.extend(at.to_le_bytes());
+        out.extend([0; 2]);
+        out
+    }
+
+    /// The runtime is in packages inside its package. Of those only the
+    /// files of the pin are kept, for both processors.
+    #[test]
+    fn the_runtimes_inner_packages_are_unpacked_without_the_rest() {
+        let root = Scratch::new();
+        let package = crate::packages().find(|p| p.name == crate::pin::RUNTIME);
+        let package = package.unwrap();
+        let text = |name: &str| (name.to_string(), name.as_bytes().to_vec());
+        let mut outer = vec![text("license.txt"), text("NOTICE.txt"), text("other.txt")];
+        let names = |arch| {
+            let files = files(arch).filter(|f| f.package == package.name && !f.is_notice());
+            let names = files.map(|f| f.path).chain([CLASSES]);
+            names.collect::<Vec<_>>()
+        };
+        for arch in [Arch::X64, Arch::Arm64] {
+            let inside = names(arch).into_iter().chain(["other.dll"]);
+            let inside: Vec<_> = inside.map(text).collect();
+            outer.push((package.inner(arch).unwrap(), zip(&inside)));
+        }
+        let file = root.join("package.zip");
+        fs::write(&file, zip(&outer)).unwrap();
+        for all in [false, true] {
+            let to = root.join(format!("all-{all}"));
+            unpack_package(&package, &file, &to, all).unwrap();
+            for arch in [Arch::X64, Arch::Arm64] {
+                let inner = to.join(inner_folder(arch));
+                for name in names(arch) {
+                    assert_eq!(fs::read(inner.join(name)).unwrap(), name.as_bytes());
+                }
+                assert_eq!(inner.join("other.dll").exists(), all);
+            }
+            assert!(to.join("license.txt").exists() && to.join("NOTICE.txt").exists());
+            assert_eq!(to.join("other.txt").exists(), all);
+            assert!(!to.join("tools").exists());
+        }
     }
 
     #[test]

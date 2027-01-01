@@ -629,13 +629,14 @@ impl Shell {
     }
 
     /// Something was hidden, or a modal surface came: a menu whose widget the
-    /// user does not reach any more ends ([`Content::bounds`]).
+    /// user does not reach any more ends ([`Content::bounds`]), and the app
+    /// hears of it in a later turn.
     pub fn hidden(&self) {
         super::menus::close_out_of_reach(self.shared());
     }
 
     /// A web page got the focus. If the user pressed it, that was outside of
-    /// an open menu.
+    /// an open menu, which ends: the app hears of it in a later turn.
     pub fn page_focused(&self) {
         super::drawn_menu::page_focused(self.shared());
     }

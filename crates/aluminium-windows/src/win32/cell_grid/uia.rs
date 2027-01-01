@@ -478,11 +478,6 @@ impl Range_Impl {
     }
 }
 
-fn ordered(t: &A11yText, (a, b): (TextPoint, TextPoint)) -> (usize, usize) {
-    let (a, b) = (t.offset_of(a), t.offset_of(b));
-    (a.min(b), a.max(b))
-}
-
 fn other_ends(range: &Ref<ITextRangeProvider>) -> Result<(TextPoint, TextPoint)> {
     let range = range.as_ref().ok_or(E_INVALIDARG)?;
     let other = range.cast_object_ref::<Range>().map_err(|_| E_INVALIDARG)?;
@@ -491,33 +486,6 @@ fn other_ends(range: &Ref<ITextRangeProvider>) -> Result<(TextPoint, TextPoint)>
 
 fn is_start(endpoint: TextPatternRangeEndpoint) -> bool {
     endpoint == TextPatternRangeEndpoint_Start
-}
-
-/// Move offset `at` by `count` units: the units it moved by.
-fn move_by(t: &A11yText, mut at: usize, unit: Unit, count: i32) -> (usize, i32) {
-    let mut moved = 0;
-    if unit == Unit::Character {
-        let to = (at as i64 + i64::from(count)).clamp(0, t.len() as i64) as usize;
-        return (to, (to as i64 - at as i64) as i32);
-    }
-    if count > 0 {
-        for _ in 0..count {
-            if at >= t.len() {
-                break;
-            }
-            at = t.next_unit(at, unit);
-            moved += 1;
-        }
-    } else {
-        for _ in 0..count.unsigned_abs() {
-            if at == 0 {
-                break;
-            }
-            at = t.previous_unit(at, unit);
-            moved -= 1;
-        }
-    }
-    (at, moved)
 }
 
 impl ITextRangeProvider_Impl for Range_Impl {
@@ -530,7 +498,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let other = other_ends(&range)?;
         let mine = self.ends.get();
         self.grid
-            .text(move |_, _, t| Ok((ordered(t, mine) == ordered(t, other)).into()))
+            .text(move |_, _, t| Ok((t.ordered(mine) == t.ordered(other)).into()))
     }
 
     fn CompareEndpoints(
@@ -542,8 +510,8 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let other = other_ends(&target)?;
         let (mine_start, theirs_start) = (is_start(endpoint), is_start(target_endpoint));
         self.with_text(move |_, _, t, mine| {
-            let (a0, a1) = ordered(t, mine);
-            let (b0, b1) = ordered(t, other);
+            let (a0, a1) = t.ordered(mine);
+            let (b0, b1) = t.ordered(other);
             let a = if mine_start { a0 } else { a1 };
             let b = if theirs_start { b0 } else { b1 };
             Ok((a as i64 - b as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
@@ -553,7 +521,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
     fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> Result<()> {
         let unit = unit_of(unit);
         let (start, end) = self.with_text(move |_, _, t, ends| {
-            let (a, _) = ordered(t, ends);
+            let (a, _) = t.ordered(ends);
             let (s, e) = t.unit_at(a, unit);
             Ok((t.point_at(s), t.point_at(e)))
         })?;
@@ -579,26 +547,9 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let needle = text.to_string();
         let (backward, ignore_case) = (backward.as_bool(), ignore_case.as_bool());
         let found = self.with_text(move |_, _, t, ends| {
-            let (a, b) = ordered(t, ends);
-            let hay = t.string(a, b);
-            let (hay, needle) = if ignore_case {
-                (hay.to_lowercase(), needle.to_lowercase())
-            } else {
-                (hay, needle)
-            };
-            if needle.is_empty() {
-                return Ok(None);
-            }
-            let at = if backward {
-                hay.rfind(&needle)
-            } else {
-                hay.find(&needle)
-            };
-            Ok(at.map(|byte| {
-                let start = a + hay[..byte].chars().count();
-                let end = start + needle.chars().count();
-                (t.point_at(start), t.point_at(end))
-            }))
+            let (a, b) = t.ordered(ends);
+            let found = t.find((a, b), &needle, backward, ignore_case);
+            Ok(found.map(|(s, e)| (t.point_at(s), t.point_at(e))))
         })?;
         match found {
             Some((s, e)) => Ok(self.grid.range(s, e)),
@@ -630,7 +581,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
 
     fn GetText(&self, max: i32) -> Result<BSTR> {
         let text = self.with_text(move |_, _, t, ends| {
-            let (a, b) = ordered(t, ends);
+            let (a, b) = t.ordered(ends);
             let b = if max >= 0 { b.min(a + max as usize) } else { b };
             Ok(t.string(a, b))
         })?;
@@ -640,15 +591,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
     fn Move(&self, unit: TextUnit, count: i32) -> Result<i32> {
         let unit = unit_of(unit);
         let (start, end, moved) = self.with_text(move |_, _, t, ends| {
-            let (a, b) = ordered(t, ends);
-            if a == b {
-                let (to, moved) = move_by(t, a, unit, count);
-                return Ok((t.point_at(to), t.point_at(to), moved));
-            }
-            // The range becomes the unit `count` units from its start's.
-            let (from, _) = t.unit_at(a, unit);
-            let (to, moved) = move_by(t, from, unit, count);
-            let (s, e) = t.unit_at(to, unit);
+            let ((s, e), moved) = t.move_range(t.ordered(ends), unit, count);
             Ok((t.point_at(s), t.point_at(e), moved))
         })?;
         self.ends.set((start, end));
@@ -664,19 +607,9 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let unit = unit_of(unit);
         let start_end = is_start(endpoint);
         let (start, end, moved) = self.with_text(move |_, _, t, ends| {
-            let (mut a, mut b) = ordered(t, ends);
-            let moved;
-            if start_end {
-                let (to, m) = move_by(t, a, unit, count);
-                a = to;
-                b = b.max(a);
-                moved = m;
-            } else {
-                let (to, m) = move_by(t, b, unit, count);
-                b = to;
-                a = a.min(b);
-                moved = m;
-            }
+            let (a, b) = t.ordered(ends);
+            let (to, moved) = t.move_by(if start_end { a } else { b }, unit, count);
+            let (a, b) = A11yText::with_end((a, b), start_end, to);
             Ok((t.point_at(a), t.point_at(b), moved))
         })?;
         self.ends.set((start, end));
@@ -692,16 +625,9 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let other = other_ends(&target)?;
         let (start_end, theirs_start) = (is_start(endpoint), is_start(target_endpoint));
         let (start, end) = self.with_text(move |_, _, t, ends| {
-            let (mut a, mut b) = ordered(t, ends);
-            let (b0, b1) = ordered(t, other);
+            let (b0, b1) = t.ordered(other);
             let to = if theirs_start { b0 } else { b1 };
-            if start_end {
-                a = to;
-                b = b.max(a);
-            } else {
-                b = to;
-                a = a.min(b);
-            }
+            let (a, b) = A11yText::with_end(t.ordered(ends), start_end, to);
             Ok((t.point_at(a), t.point_at(b)))
         })?;
         self.ends.set((start, end));
@@ -714,7 +640,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
             if !hwnd.is_some_and(|hwnd| super::super::set_aside::may_change(shared, hwnd)) {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
-            let (a, b) = ordered(t, ends);
+            let (a, b) = t.ordered(ends);
             let (start, end) = (t.point_at(a), t.point_at(b));
             super::send(shared, id, Event::CellSelectRequested { id, start, end });
             Ok(())
@@ -733,7 +659,7 @@ impl ITextRangeProvider_Impl for Range_Impl {
         let top = align_to_top.as_bool();
         self.with_text(move |shared, id, t, ends| {
             reachable(shared, id)?;
-            let (a, b) = ordered(t, ends);
+            let (a, b) = t.ordered(ends);
             let line = t.point_at(if top { a } else { b }).line;
             let dpi = super::dpi(shared, id);
             let to = read(shared, id, |g| {
@@ -764,7 +690,7 @@ fn bounding_rects(
     t: &A11yText,
     ends: (TextPoint, TextPoint),
 ) -> Vec<f64> {
-    let (a, b) = ordered(t, ends);
+    let (a, b) = t.ordered(ends);
     let dpi = super::dpi(shared, id);
     read(shared, id, |g| {
         let Some((cw, ch, _)) = g.cell_px(dpi) else {

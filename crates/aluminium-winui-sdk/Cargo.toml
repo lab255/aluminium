@@ -13,5 +13,5 @@ name = "winui-sdk"
 path = "src/main.rs"
 
 [dependencies]
-sha2 = "0.10"
+aluminium-winui-setup = { path = "../aluminium-winui-setup" }
 windows-bindgen = "0.104"

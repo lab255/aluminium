@@ -107,6 +107,10 @@ mod skipped;
 #[cfg(any(target_os = "windows", test))]
 #[path = "win32/table/indicator.rs"]
 mod scroll_indicator;
+/// For a backend that puts its own content in this one's windows; not for
+/// apps.
+#[doc(hidden)]
+pub mod text_ranges;
 #[cfg(target_os = "windows")]
 mod win32;
 

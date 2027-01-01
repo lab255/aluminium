@@ -15,6 +15,18 @@ Nothing of Microsoft's is in Aluminium's repository, crates or npm
 packages. An app that does not ask for WinUI downloads nothing and gets no
 file.
 
+## Where the files come from
+
+From two packages on nuget.org, each at one version and checked by its
+SHA-512, and every file by its SHA-256:
+
+| Package | Bytes | What of it |
+|---|---|---|
+| `Microsoft.WindowsAppSDK.Runtime` 2.7.2 | 172,694,115 | the runtime that Microsoft installs on a computer that shares it, for your processor; without its machine learning and widgets |
+| `Microsoft.Web.WebView2` 1.0.3719.77 | 8,971,244 | `Microsoft.Web.WebView2.Core.dll`, which WinUI names |
+
+They are fetched once for each version and kept unpacked, about 160 MB.
+
 ## Turn it on
 
 **A Rust app**, in `build.rs`:
@@ -75,7 +87,6 @@ On targets other than Windows, `run()` does nothing.
 | WinUI's own texts in all 86 languages | in a folder of the app's own, `.languages(Languages::Only(vec!["de-DE".into()]))`; English is always there |
 | a manifest with WinUI's classes, Windows 10, common controls 6 and scaling for each monitor | `.manifest(file)`: your settings stay, and only what you do not mention is added. What cannot go together with WinUI is an error, [below](#when-it-does-not-work) |
 | packages kept in `%LOCALAPPDATA%\aluminium\winui` | `.cache(folder)` or `ALUMINIUM_WINUI_CACHE` |
-| `resources.pri` made by the Windows SDK's `makepri.exe` | `.resources(file)`, [below](#building-on-another-system) |
 | the files go where cargo puts your programs, `target/<profile>/` | `.programs(folder)`, needed where cargo's `build.build-dir` is elsewhere |
 | an error ends the build | `.try_run()` returns it |
 
@@ -181,9 +192,9 @@ Windows App SDK 2.7.2, as staged on CI's Windows runners:
 
 | | Files | Bytes |
 |---|---|---|
-| x64, all languages | 209 | 57,774,137 |
-| arm64, all languages | 209 | 65,538,131 |
-| x64, English only | 39 | 54,277,751 |
+| x64, all languages | 209 | 58,113,041 |
+| arm64, all languages | 209 | 65,877,075 |
+| x64, English only | 39 | 54,616,655 |
 
 Your program is not counted, but a program that `alu winui stage` copies is a line on
 the list, as in the last row. 27 of the files are DLLs, and nearly all of the
@@ -196,15 +207,16 @@ gives the reason for each file by its name. CI compares the two: files by
 SHA-256, and what the manifests and `resources.pri` say, value by value.
 
 `resources.pri` holds XAML's styles, texts and pictures in one index.
-Without it WinUI does not start. The three other `.pri` files are its parts:
-Microsoft's build ships them too, and so does the stage.
+Without it WinUI does not start. It is the one of Microsoft's shared runtime,
+unchanged. Microsoft's build for a single app makes one of its own, from the
+three other `.pri` files; it ships those too, and so does the stage.
 
 ## What you owe under Microsoft's licence
 
 The files are Microsoft's, and **your app** distributes them. These are the
 clauses that say what that means, from the
-[licence](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.WinUI/2.7.2/License)
-that comes with the three Windows App SDK packages and is staged as
+[licence](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.Runtime/2.7.2/License)
+that comes with the Windows App SDK's runtime package and is staged as
 `WindowsAppSDK-license.txt`. WebView2's package has its own, see below.
 This is our reading and no legal advice. `accept_microsoft_licence()` is a
 stop sign, no more: calling it does not fulfil any of this for you.
@@ -233,16 +245,10 @@ we move it within two weeks of a patch. Microsoft services 2.x until
 
 ## Building on another system
 
-Everything but one file can be made on a Mac or on Linux. `resources.pri`
-comes from `makepri.exe`, a part of the Windows SDK that runs on Windows
-only. Windows also has functions that write such files
-(`MrmCreateResourceIndexer` and its family), and they too run on Windows
-only. We know of no other writer for the format, and we do not write one.
-
-So **make the file once on Windows**, take it from there, and give it to every other build with
-`.resources("resources.pri")`. For one version of the runtime it is always the
-same file, for every app and both processors, and the stage takes no other.
-`makepri.exe` of four Windows SDKs, 10.0.17763 to 10.0.26100, made it alike.
+The runtime's files can be staged on a Mac or on Linux: `run()` and `.stage()`
+need `curl` and `tar` (`unzip` on Linux) there, and no Windows SDK. Adding
+WinUI's classes to a finished program, `.program(file)` and `alu winui stage`,
+runs on Windows only.
 
 Cross-building also needs a linker that embeds manifests for an `-msvc`
 target. We test builds on Windows only.
@@ -253,9 +259,6 @@ target. We test builds on Windows only.
 |---|---|
 | cannot download the WinUI runtime from … | Connect to the network, or put the package at the place the message names: a file put there by hand is checked in the same way |
 | … is not the package this version of Aluminium was tested with | The bytes are not those of the pin. Nothing was unpacked. A proxy that changes downloads does this |
-| resources.pri needs makepri.exe of the Windows SDK | Install the Windows 11 SDK with Visual Studio's installer |
-| resources.pri … is made by a tool that runs on Windows only | Build on Windows, or see above |
-| the resources.pri of … is not the one this version of Aluminium was tested with | It is from another version, or it was changed. Take it from a stage of the version you ship. If `makepri.exe` made it, its Windows SDK is one we have not met: please report it |
 | … is not the file this version of Aluminium was tested with, though its package was just fetched | Something on the computer changes or deletes files as they are unpacked; a virus scanner may |
 | WinUI's classes cannot be added to … | The message says why: the manifest is not UTF-8 or not well-formed, asks for other common controls, names versions of Windows without Windows 10, or gives one of WinUI's classes to another DLL. Change the manifest |
 | … cannot be staged | The message says why: the program is for another processor, or it has a manifest already and `.manifest()` names another |
@@ -301,13 +304,14 @@ nuget.org every week and only reports.
    WebView2 at the version WinUI's package names, and the SHA-512 of each
    package. nuget.org has it in base64 as `packageHash` in the catalogue;
    compute it from the download too, and compare.
-2. On Windows, in `crates/aluminium-winui-launch/pin`, a tool outside the
-   workspace: `cargo run -- lists` writes the sizes and SHA-256 of every file
-   into `pin/files.txt` and `pin/sha256.txt`, `resources.pri` included, which
-   it makes anew, and the languages the packages have. Which other files
-   there are is a decision: add or delete their lines by hand first. So is
-   that a package has no list of classes (`-` in `packages.txt`). `cargo run
-   -- bindings` writes the launch program's bindings, on any system.
+2. In `crates/aluminium-winui-launch/pin`, a tool outside the workspace, on any
+   system: `cargo run -- lists` writes the sizes and SHA-256 of every file into
+   `pin/files.txt` and `pin/sha256.txt`, and the languages the packages have.
+   Which other files there are is a decision: add or delete their lines by
+   hand first. So is that a package has no list of classes (`-` in
+   `packages.txt`). `cargo run -- bindings` writes the launch program's
+   bindings. `cargo run -p aluminium-winui-sdk -- bindings`, and `manifest`,
+   write the preview's.
 3. CI's "WinUI packaging" job compares the stage with MSBuild's output and
    fails for every difference that
    `crates/aluminium-winui-setup/tests/reference/differences.txt` does not

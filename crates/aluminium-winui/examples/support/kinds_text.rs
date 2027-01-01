@@ -1,10 +1,11 @@
 //! `text`: an edit is told in the call that makes it, and a write of the app's
-//! that comes before its turn is held. From outside nobody can hit that moment.
+//! that comes before its turn is held back, by the shell's account of it. From
+//! outside nobody can hit that moment.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
+use aluminium_core::protocol::{Event, Mutation, Prop, TextEdit, UntoldValues, WidgetId};
 use aluminium_winui::bindings::*;
 use aluminium_winui::handler;
 use aluminium_winui::kinds::{number_input, text_input, Control, Tell};
@@ -141,9 +142,14 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
     stage.show();
     let id = WidgetId(1);
     let told = Rc::new(RefCell::new(Vec::new()));
+    // As the shell has it.
+    let untold = Rc::new(RefCell::new(UntoldValues::default()));
     let tell = {
-        let told = told.clone();
-        Tell::new(move |event| told.borrow_mut().push(event))
+        let (told, untold) = (told.clone(), untold.clone());
+        Tell::new(move |event| {
+            untold.borrow_mut().queued(&event);
+            told.borrow_mut().push(event);
+        })
     };
     let made = text_input::make(id, tell)?;
     let control = made.kind.clone();
@@ -152,7 +158,15 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
     sized.SetWidth(200.0)?;
     root.cast::<IPanel>()?.Children()?.Append(&element)?;
     let field: ITextBox = element.cast()?;
-    let write = |text: &str| control.set(Prop::Text(text.into())).map(|_| ());
+    let write = |text: &str| {
+        let prop = Prop::Text(text.into());
+        let write = Mutation::SetProp { id, prop };
+        let held = untold.borrow_mut().holds_back(&write);
+        match write {
+            Mutation::SetProp { prop, .. } if !held => control.set(prop).map(|_| ()),
+            _ => Ok(()),
+        }
+    };
     let mut good = true;
 
     write("ab")?;
@@ -175,7 +189,11 @@ pub fn text() -> Result<(), Box<dyn std::error::Error>> {
         let said = told.take();
         good &= check("XAML's own word for it is dropped", said.is_empty(), said);
         let turn = control.telling(edit, false).expect("it is told");
-        good &= check("its turn says so", turn.discarded_text, turn);
+        let mut turn = Event::TextEdited(turn);
+        let shows = untold.borrow_mut().told(&mut turn);
+        good &= check("nothing is to be applied", shows.is_none(), shows);
+        let says = matches!(&turn, Event::TextEdited(edit) if edit.discarded_text);
+        good &= check("its turn says so", says, turn);
     }
     write("next")?;
     good &= check(

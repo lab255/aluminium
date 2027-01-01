@@ -153,6 +153,7 @@ impl Shared {
     fn answer(&self, question: Question) -> Value {
         let mut inner = self.inner();
         let root = inner.root.clone();
+        let on_bun = inner.link.as_ref().is_some_and(|link| link.host == "bun");
         let number = match &question {
             Question::Source { version, .. }
             | Question::Resolve { version, .. }
@@ -170,17 +171,18 @@ impl Shared {
             },
             Question::Resolve {
                 from, specifier, ..
-            } => match root.resolve(version, &from, &specifier) {
+            } => match root.resolve(version, &from, &specifier, on_bun) {
                 Found::Module(path) => json!({ "path": path }),
                 Found::File(file) => json!({ "file": file }),
                 Found::Nothing(tried) => {
-                    json!({ "error": versions::not_found(number, version, &from, &specifier, tried) })
+                    let near = root.nearby(version, &from, &specifier);
+                    json!({ "error": versions::not_found(number, version, &from, &specifier, tried, near.as_deref()) })
                 }
             },
             Question::NotFound {
                 from, specifier, ..
             } => {
-                json!({ "error": versions::not_found(number, version, &from, &specifier, Vec::new()) })
+                json!({ "error": versions::not_found(number, version, &from, &specifier, Vec::new(), None) })
             }
             Question::ImportOf { name, .. } => match versions::import_of(version, &name) {
                 Some(at) => json!({ "at": at }),

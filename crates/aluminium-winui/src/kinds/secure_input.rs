@@ -1,7 +1,7 @@
 //! `SecureInput`: WinUI's `PasswordBox`. It has no input method
 //! (`xaml::keep_out`), so nothing is ever composed in it. Whose
-//! text counts is as in `text_input`: a write of the core's that crosses an
-//! edit waits for it.
+//! text counts is as in `text_input`: here a write of the core's waits only
+//! while the field has half a character.
 //!
 //! WinUI has no place for the caret here: after a write it is at the start.
 
@@ -34,7 +34,7 @@ pub struct SecureInput {
     told: RefCell<String>,
     /// The edits in the queue.
     queued: Cell<u32>,
-    /// The core wrote in the meantime.
+    /// The core wrote with half a character typed.
     held: Cell<bool>,
     /// Another program is setting the text.
     by_program: Rc<Cell<bool>>,
@@ -50,11 +50,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
     // XAML gives it the focus then, and it is not typed all the same.
     let by_program = Rc::new(Cell::new(false));
     let (on, off) = (by_program.clone(), by_program.clone());
-    let field = password_box(
-        tell.changeable(),
-        move || on.set(true),
-        move || off.set(false),
-    )?;
+    let field = password_box(tell.usable(), move || on.set(true), move || off.set(false))?;
     let kind = Rc::new(SecureInput {
         id,
         field,
@@ -283,7 +279,7 @@ impl SecureInput {
     /// The core writes `text`.
     fn write(&self, text: &str) -> Result<()> {
         self.told.replace(text.into());
-        if self.queued.get() > 0 || self.text().is_none() {
+        if self.text().is_none() {
             self.held.set(true);
             return Ok(());
         }

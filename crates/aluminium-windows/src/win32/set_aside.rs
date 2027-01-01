@@ -23,14 +23,16 @@
 //! is being composed is cancelled before anything else gets the focus, and
 //! what holds the pointer lets go of it. One input can also come to two events,
 //! and the app's answer to the first be a dialog: the second is not told
-//! ([`too_late`]). That holds when the dialog is gone again by then: what the
+//! ([`too_late`]), and if it is the release of a press the app has heard of,
+//! the press is told to be taken away ([`taken_away`]). That holds when the
+//! dialog is gone again by then: what the
 //! user did before it is not done after it. So an input that goes on after the
 //! app was told of it asks whether one came since it [`Began`] (`modals.rs`).
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, PointerPhase, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, PointerEvent, PointerPhase, WidgetId, WidgetKind, WindowId};
 
 use super::modals::Began;
 use super::state::ContentState;
@@ -140,10 +142,12 @@ pub(super) fn in_reach(shared: &Win32Content, hwnd: HWND) -> bool {
 
 /// Whether the user may change control `hwnd` now, directly or through
 /// assistive technology: it is enabled, as is its window
-/// ([`usable`](super::window::usable)), and it is [`in_reach`]. Asked where the
-/// change is made; the app's own do not ask.
+/// ([`usable`](super::window::usable)), it shows as far as its window does, and
+/// it is [`in_reach`]. Asked where the change is made; the app's own do not ask.
 pub(super) fn may_change(shared: &Win32Content, hwnd: HWND) -> bool {
-    super::window::usable(hwnd) && in_reach(shared, hwnd)
+    // SAFETY: a plain query.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    super::window::usable(hwnd) && super::window::is_shown_in(root, hwnd) && in_reach(shared, hwnd)
 }
 
 /// A batch is applied, and what it asks the focus for has not got it yet. What
@@ -188,6 +192,25 @@ fn forget_unusable(shared: &Win32Content) {
     }
 }
 
+/// `event`, whose turn it is, as `Cancel`, if it is the release of a press that
+/// the app has heard of and a modal surface came since it was queued: every
+/// `Down` ends once, and with an `Up` the app would do what was let go for. The
+/// capture is gone by then, so nothing else ends it.
+pub(super) fn taken_away(shared: &Win32Content, began: Began, event: &Event) -> Option<Event> {
+    let Event::Pointer(up) = event else {
+        return None;
+    };
+    let st = shared.state.borrow();
+    let heard = shared.unheard_press.get() != Some(up.id);
+    if up.phase != PointerPhase::Up || !heard || !began.is_late(shared, &st, up.id) {
+        return None;
+    }
+    // Where it was before the release, as any other `Cancel`.
+    let (x, y) = st.widgets.get(&up.id.0)?.last_pointer;
+    let cancel = PointerEvent::new(up.id, PointerPhase::Cancel, x, y);
+    Some(Event::Pointer(cancel.button(up.button)))
+}
+
 /// Whether `event`, whose turn it is, says what the user did to something that
 /// a modal surface came over since it was queued (`began`): the app's answer to
 /// an event before it opened one. Only what changed nothing here, so that the
@@ -217,6 +240,7 @@ pub(super) fn too_late(shared: &Win32Content, began: Began, event: &Event) -> bo
         | Event::ColumnResized { id, .. }
         | Event::SortRequested { id, .. }
         | Event::AccessibilityAdjusted { id, .. }
+        | Event::AccessibilityAction { id, .. }
         | Event::CellText { id, .. }
         | Event::CellSelectRequested { id, .. } => late(*id),
         Event::Pointer(event) if event.phase != PointerPhase::Cancel => late(event.id),

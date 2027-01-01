@@ -1,10 +1,23 @@
 //! Which runtime, and which of its files: the lists in `pin/`.
 
 const FILES: &str = include_str!("../pin/files.txt");
+const PACKAGES: &str = include_str!("../pin/packages.txt");
 
-/// XAML's styles, texts and pictures in one file, made while staging.
-/// Without it XAML does not start.
+/// The package with the runtime: what Microsoft installs on a computer that
+/// shares it, for each processor in a package of Windows' own form.
+pub(crate) const RUNTIME: &str = "Microsoft.WindowsAppSDK.Runtime";
+
+/// XAML's styles, texts and pictures in one file. Without it XAML does not
+/// start.
+#[cfg(test)]
 pub(crate) const RESOURCES: &str = "resources.pri";
+
+/// The list of classes, beside the runtime's files in a package.
+#[cfg(feature = "stage")]
+pub(crate) const CLASSES: &str = "AppxManifest.xml";
+
+/// WinUI's classes, for a program whose own manifest is not ours to change.
+pub(crate) const MANIFEST: &str = "runtime.manifest";
 
 /// What was staged into a folder, one path a line: what an app ships beside
 /// its program. Written last, so a folder with it is whole.
@@ -62,7 +75,7 @@ impl Arch {
 /// A file of the runtime beside a program.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct File {
-    /// The package it is from; `-` for the one that is made.
+    /// The package it is from.
     #[cfg_attr(not(feature = "stage"), allow(dead_code))]
     pub package: &'static str,
     pub size: u64,
@@ -99,14 +112,20 @@ pub(crate) fn files(arch: Arch) -> impl Iterator<Item = File> {
     })
 }
 
+/// The version of the Windows App SDK.
+pub fn version() -> &'static str {
+    let runtime = lines(PACKAGES).find_map(|l| l.strip_prefix(RUNTIME));
+    let version = runtime.and_then(|rest| rest.split(' ').nth(1));
+    version.expect("pin/packages.txt has the runtime")
+}
+
 #[cfg(feature = "stage")]
 pub use of_packages::*;
 
 #[cfg(feature = "stage")]
 mod of_packages {
-    use super::{files, lines, Arch, File};
+    use super::{files, lines, version, Arch, File, PACKAGES, RUNTIME};
 
-    const PACKAGES: &str = include_str!("../pin/packages.txt");
     const HASHES: &str = include_str!("../pin/sha256.txt");
 
     /// A package on nuget.org.
@@ -118,28 +137,40 @@ mod of_packages {
         pub version: &'static str,
         /// The SHA-512 of the `.nupkg`, in hex.
         pub sha512: &'static str,
-        /// The SHA-256 of its list of classes, if it has one.
-        pub(crate) classes: Option<&'static str>,
+        /// The SHA-256 of its lists of classes, if it has them: for x64 and
+        /// for arm64.
+        pub(crate) classes: Option<[&'static str; 2]>,
+    }
+
+    impl Package {
+        /// Where the package has one of Windows' own form with the files for
+        /// `arch`, if it does.
+        pub(crate) fn inner(&self, arch: Arch) -> Option<String> {
+            let line = self.version.split('.').next()?;
+            (self.name == RUNTIME).then(|| {
+                let arch = arch.name();
+                format!("tools/MSIX/win10-{arch}/Microsoft.WindowsAppRuntime.{line}.msix")
+            })
+        }
+
+        /// The SHA-256 of its list of classes for `arch`.
+        pub(crate) fn classes(&self, arch: Arch) -> Option<&'static str> {
+            self.classes.map(|[x64, arm64]| arch.of(x64, arm64))
+        }
     }
 
     /// The packages of the pin.
     pub fn packages() -> impl Iterator<Item = Package> {
         lines(PACKAGES).map(|line| {
             let mut words = line.split(' ');
-            let mut word = || words.next().expect("pin/packages.txt: four words a line");
+            let mut word = || words.next().expect("pin/packages.txt: five words a line");
             Package {
                 name: word(),
                 version: word(),
                 sha512: word(),
-                classes: Some(word()).filter(|w| *w != "-"),
+                classes: Some([word(), word()]).filter(|w| *w != ["-"; 2]),
             }
         })
-    }
-
-    /// The version of the Windows App SDK.
-    pub fn version() -> &'static str {
-        let winui = packages().find(|p| p.name == "Microsoft.WindowsAppSDK.WinUI");
-        winui.expect("pin/packages.txt has WinUI").version
     }
 
     /// All that staging goes by, for one processor.
@@ -208,6 +239,7 @@ mod tests {
         for arch in [Arch::X64, Arch::Arm64] {
             let pin = Pin::of(arch);
             assert_eq!(pin.files.len(), files(arch).count());
+            assert!(pin.files.iter().any(|(f, _)| f.path == RESOURCES));
             let mut names: Vec<_> = pin
                 .files
                 .iter()
@@ -218,9 +250,8 @@ mod tests {
             assert_eq!(names.len(), pin.files.len());
             for (file, hash) in &pin.files {
                 assert!(hash.len() == 64 && file.size > 0, "{file:?}");
-                let made = file.path == RESOURCES;
                 let known = pin.packages.iter().any(|p| p.name == file.package);
-                assert!(made != known, "{file:?}");
+                assert!(known, "{file:?}");
             }
             assert!(pin.languages().len() > 80 && pin.languages().contains(&ENGLISH));
         }

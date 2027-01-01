@@ -176,7 +176,7 @@ through its own loader in dev mode.
 | Host | How a reloadable module gets a new identity | How it gets its text |
 |---|---|---|
 | QuickJS | the resolver returns `path#g<n>` for a reloadable path; the source map is registered under the same name | the loader takes it from the version **[A]** (the same context loads a second file as a module after the first frame **[P]**; the versioned name is not tested) |
-| Node ≥ 22.15 | `module.registerHooks`: `resolve` returns `file:///path?alu-gen=<n>`, and resolves `./x`, `./x.ts`, `./x.js` itself, as QuickJS does | `load` returns `{ format: 'module-typescript', source }` **[P]** on Node 26.14; Appliance's Node 24 **[A]** |
+| Node ≥ 22.15 | `module.registerHooks`: `resolve` returns `file:///path?alu-gen=<n>`, and resolves `./x`, `./x.ts` itself, as QuickJS does; for `./x.js` beside an `x.ts` both say that `./x.ts` is there, as without dev mode (Bun finds the file) | `load` returns `{ format: 'module-typescript', source }` **[P]** on Node 26.14; Appliance's Node 24 **[A]** |
 | Bun ≥ 1.2 | `delete require.cache[path]` for every reloadable path, then `import(path)` **[P]** | `Bun.plugin` `onLoad` returns `{ contents, loader: 'ts' }` **[P]** on Bun 1.3.14 |
 
 As built in D1, Bun gets each version's modules as virtual ones under names of

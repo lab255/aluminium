@@ -73,7 +73,7 @@ changes() { [[ ${CHANGED_UNKNOWN:-} == true ]] || grep -qE "$1" <<<"${CHANGED:-}
 code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
 bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
 winui_changed() { changes '^(crates/(alu|aluminium-winui-(setup|launch))/|\.github/scripts/winui-|\.github/workflows/ci\.yml$)'; }
-content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-sdk/src/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|\.github/scripts/((test-)?run-winui-content\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
+content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|crates/aluminium-winui-(sdk/src|setup/(src|pin))/|crates/aluminium-winui(-sdk)?/Cargo\.toml$|crates/aluminium-windows/src/win32/(line|content)\.rs$|\.github/scripts/((test-)?run-winui-content\.sh|let-programs-come-to-front\.ps1)$|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
