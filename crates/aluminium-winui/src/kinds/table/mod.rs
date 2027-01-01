@@ -207,6 +207,9 @@ mod windows_only {
                     self.look.is_enabled.set(on);
                     self.scroller.view.cast::<IControl>()?.SetIsEnabled(on)?;
                 }
+                // For the rows' peers, which are still to come: nothing is offered
+                // until then.
+                Prop::AccessibilityActions(_) => return Ok(None),
                 other => return Ok(Some(other)),
             }
             self.is_stale.set(true);
