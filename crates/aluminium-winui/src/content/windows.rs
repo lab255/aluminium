@@ -13,12 +13,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
 use windows_core::{EventRevoker, Interface};
 
-use super::{pointer, ring, WinUiContent};
+use super::{asks, pointer, ring, WinUiContent};
 use crate::bindings::{
-    Canvas, DependencyObject, DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme,
-    FindNextElementOptions, FocusManager, FocusNavigationDirection, FocusState, IFrameworkElement,
-    IPanel, IPointerPoint, IPointerRoutedEventArgs, IUIElement, IXamlRoot4, InputPointerSource,
-    Panel, PointerRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
+    Canvas, ContextRequestedEventArgs, DependencyObject,
+    DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme, FindNextElementOptions,
+    FocusManager, FocusNavigationDirection, FocusState, IContextRequestedEventArgs,
+    IFrameworkElement, IPanel, IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs,
+    IUIElement, IXamlRoot4, InputPointerSource, Panel, Point, PointerRoutedEventArgs,
+    RightTappedRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
     XamlSourceFocusNavigationReason,
 };
 use crate::handler;
@@ -28,7 +30,7 @@ use crate::xaml::{usable, Result};
 pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
-    _pointer: [EventRevoker; 3],
+    _pointer: [EventRevoker; 5],
     _any_press: EventRevoker,
     pub(super) id: WindowId,
     root: Panel,
@@ -107,6 +109,18 @@ impl Window {
                 of.shell.pressed(id);
             }
         }))?;
+        let of = content.clone();
+        let asked = ui.ContextRequested(handler!(move |args: ContextRequestedEventArgs| {
+            if let Some(of) = of.upgrade() {
+                let _ = asks::asked(&of, id, args);
+            }
+        }))?;
+        let of = content.clone();
+        let tapped = ui.RightTapped(handler!(move |args: RightTappedRoutedEventArgs| {
+            if let Some(of) = of.upgrade() {
+                let _ = asks::tapped(&of, id, args);
+            }
+        }))?;
         // Tab left the last control, or the first one backwards: on at the
         // other end, as in a window of Windows' own.
         let content = content.clone();
@@ -121,7 +135,7 @@ impl Window {
         ))?;
         Ok(Window {
             _take_focus: take_focus,
-            _pointer: [pressed, moved, exited],
+            _pointer: [pressed, moved, exited, asked, tapped],
             _any_press: any_press,
             id,
             root,
@@ -198,6 +212,20 @@ impl Window {
             .cast::<IPointerRoutedEventArgs>()?
             .GetCurrentPoint(&self.list.cast::<UIElement>()?)?;
         let at = point.cast::<IPointerPoint>()?.Position()?;
+        Ok((at.x, at.y))
+    }
+
+    /// Where the pointer asks for a menu with `args`, in the same units. `None`:
+    /// the keyboard does.
+    pub(super) fn asked_at(&self, args: &IContextRequestedEventArgs) -> Result<Option<(f32, f32)>> {
+        let mut at = Point::default();
+        let by_pointer = args.TryGetPosition(&self.list.cast::<UIElement>()?, &mut at)?;
+        Ok(by_pointer.then_some((at.x, at.y)))
+    }
+
+    /// Where the right button or a long press ended, in the same units.
+    pub(super) fn tapped_at(&self, args: &IRightTappedRoutedEventArgs) -> Result<(f32, f32)> {
+        let at = args.GetPosition(&self.list.cast::<UIElement>()?)?;
         Ok((at.x, at.y))
     }
 

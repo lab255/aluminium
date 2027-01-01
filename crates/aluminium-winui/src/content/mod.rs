@@ -20,6 +20,7 @@
 //!
 //! [`start`]: WinUiContent::start
 
+mod asks;
 mod colors;
 mod drawn;
 mod pointer;
@@ -313,6 +314,7 @@ impl Content for WinUiContent {
         c.native_controls_preferred = true;
         c.accessibility_range = true;
         c.pointer_events = true;
+        c.context_menus = true;
         c.cursors = true;
         c.surface_corner_radii = true;
         c.surface_shadow = true;
@@ -466,7 +468,11 @@ impl Content for WinUiContent {
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
-            Event::KeyDown { id, .. } | Event::AccessibilityAdjusted { id, .. } if late(*id) => {
+            Event::KeyDown { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::ContextMenuRequested { id, .. }
+                if late(*id) =>
+            {
                 return None;
             }
             Event::KeyDown { id, .. } => {

@@ -1,12 +1,13 @@
 //! The menus the shell draws over the content, for `content_probe`:
 //! `menu-outside` (what ends one: a press beside it, by the mouse and by a
 //! finger, and another window; and a press while the keyboard is in the bar)
-//! and `menu-outside-plain` (the same with the controls of Windows, whose
-//! answers count).
+//! and `menu-asked` (whose context menu opens, by the mouse, the keyboard and a
+//! finger, and where). `menu-outside-plain` and `menu-asked-plain` are the
+//! same with the controls of Windows, whose answers count.
 
 use aluminium_windows::WindowsBackend;
 use windows::core::{w, PCWSTR};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_F10};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_DOWN, VK_F10, VK_SHIFT};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
     POINTER_FLAG_UP, POINTER_FLAG_UPDATE, TOUCH_FEEDBACK_NONE,
@@ -224,5 +225,255 @@ pub fn outside() {
 
 pub fn outside_plain() {
     let done = run_by(menus(), WindowsBackend::new(), cases);
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// What each of them opens says whose it is.
+fn menu_of(name: &'static str) -> impl Fn() -> Menu {
+    move || {
+        say(format!("asked {name}"));
+        Menu::new("")
+            .item(MenuItem::new("Do", move || say(format!("did {name}"))))
+            .item(MenuItem::new("Else", || {}))
+    }
+}
+
+/// The app is to open an alert by itself.
+static ALERT: AtomicU32 = AtomicU32::new(0);
+
+fn with_menus() -> View {
+    interval(20, || {
+        if ALERT.swap(0, Ordering::SeqCst) != 0 {
+            show_alert(AlertOptions::new("Sure?"), |_| say("answered"));
+        }
+    })
+    .detach();
+    let native = ControlStyle::Native;
+    let pad = Surface::new()
+        .background(RED)
+        .padding(10.0)
+        .height(90.0)
+        .on_click(|| say("clicked pad"))
+        .context_menu(menu_of("pad"))
+        .child(
+            Column::new()
+                .gap(6.0)
+                .child(Text::new("inside").test_id("inside"))
+                .child(plain("deep")),
+        );
+    Column::new()
+        .padding(20.0)
+        .gap(8.0)
+        .child(plain("one").context_menu(menu_of("one")))
+        .child(plain("none"))
+        .child(plain("off").enabled(false).context_menu(menu_of("off")))
+        .child(pad.test_id("pad"))
+        .child(
+            Checkbox::new("check")
+                .control_style(native)
+                .on_toggle(|on| say(format!("check {on}")))
+                .context_menu(menu_of("check"))
+                .test_id("check"),
+        )
+        .child(
+            Switch::new()
+                .control_style(native)
+                .on_toggle(|on| say(format!("switch {on}")))
+                .context_menu(menu_of("switch"))
+                .test_id("switch"),
+        )
+        .child(
+            Text::new("words to select")
+                .selectable(true)
+                .context_menu(menu_of("words"))
+                .test_id("words"),
+        )
+        .child(
+            NumberInput::new(0.0, 10.0)
+                .control_style(native)
+                .context_menu(menu_of("number"))
+                .test_id("number"),
+        )
+        .child(
+            TextInput::new()
+                .control_style(native)
+                .context_menu(menu_of("field"))
+                .test_id("field"),
+        )
+        .into()
+}
+
+/// The left top of the menu that is open.
+fn menu_at() -> (i32, i32) {
+    let mut r = RECT::default();
+    if let Some(menu) = shown(None, w!("AluminiumMenu")) {
+        // SAFETY: a plain query.
+        let _ = unsafe { GetWindowRect(menu, &mut r) };
+    }
+    (r.left, r.top)
+}
+
+fn asked(d: &Driver) {
+    // SAFETY: input on a test machine.
+    let ready = unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) };
+    check("a finger to press with", ready.is_ok(), ready);
+    let _ = desk::capture_screen("asked.bmp");
+    let heard = |at: usize| {
+        let mut said = d.since(at);
+        said.retain(|line| !line.starts_with("focus"));
+        said
+    };
+    let right = |at: POINT| {
+        desk::move_to(at);
+        beat();
+        desk::right(true);
+        beat();
+        desk::right(false);
+    };
+    // Open by now, near `from`, and its first item is that of `whose`.
+    let opened = |what: &str, at: usize, whose: &str, from: POINT, by_key: bool| {
+        check(&format!("{what}: a menu"), wait(is_open), ());
+        d.settle();
+        let (x, y) = menu_at();
+        let near = (x - from.x).abs() < 40 && (y - from.y).abs() < 40;
+        check(&format!("{what}: where"), near, (x - from.x, y - from.y));
+        if !by_key {
+            d.key(VK_DOWN);
+        }
+        d.key(VK_RETURN);
+        check(&format!("{what}: it goes"), wait(|| !is_open()), ());
+        d.settle();
+        let (said, want) = (
+            heard(at),
+            [format!("asked {whose}"), format!("did {whose}")],
+        );
+        check(&format!("{what}: told"), said == want, said);
+    };
+
+    for (on, whose) in [
+        ("one", "one"),
+        ("off", "off"),
+        ("inside", "pad"),
+        ("deep", "pad"),
+        ("pad", "pad"),
+        ("words", "words"),
+        ("number", "number"),
+    ] {
+        let at = d.mark();
+        let from = d.at(on, 12.0, 8.0);
+        right(from);
+        opened(&format!("a right click on {on}"), at, whose, from, false);
+    }
+    for (on, what) in [
+        ("none", "without a menu"),
+        ("field", "a field, which has its own"),
+    ] {
+        let at = d.mark();
+        right(d.at(on, 12.0, 8.0));
+        beat();
+        d.settle();
+        let said = heard(at);
+        check(what, said.is_empty() && !is_open(), said);
+        d.key(VK_ESCAPE);
+        d.settle();
+    }
+
+    for (on, whose) in [("one", "one"), ("deep", "pad"), ("number", "number")] {
+        for (key, with, name) in [
+            (VK_F10, Some(VK_SHIFT), "Shift+F10"),
+            (VK_APPS, None, "the key"),
+        ] {
+            d.focus(on);
+            d.settle();
+            let at = d.mark();
+            let id = if whose == "pad" { "pad" } else { on };
+            let r = d.rect(id);
+            desk::key_with(key, with);
+            let middle = POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            };
+            opened(&format!("{name} on {on}"), at, whose, middle, true);
+        }
+    }
+
+    // A long press, and the finger goes up with the menu open.
+    for (on, whose) in [
+        ("one", "one"),
+        ("deep", "pad"),
+        ("pad", "pad"),
+        ("check", "check"),
+        ("switch", "switch"),
+    ] {
+        let (at, from) = (d.mark(), d.at(on, 12.0, 8.0));
+        let held = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        let mut done = fingers(&[(0, from, POINTER_FLAG_DOWN | held)]);
+        let from_now = std::time::Instant::now();
+        while done.is_ok() && from_now.elapsed() < Duration::from_millis(1500) {
+            done = fingers(&[(0, from, POINTER_FLAG_UPDATE | held)]);
+        }
+        println!("HELD {done:?}: open {}", is_open());
+        let up = fingers(&[(0, from, POINTER_FLAG_UP)]);
+        check("a finger", up.is_ok(), up);
+        opened(&format!("a long press on {on}"), at, whose, from, false);
+    }
+
+    // What ends it.
+    let open = || {
+        right(d.at("one", 12.0, 8.0));
+        check("open", wait(is_open), ());
+        d.settle();
+    };
+    open();
+    let at = d.mark();
+    d.click("none");
+    check("a press beside it", wait(|| !is_open()), ());
+    d.ends("the press does its work", at, &["clicked none"]);
+    open();
+    let at = d.mark();
+    right(d.at("words", 12.0, 8.0));
+    d.until("another is asked for", || heard(at) == ["asked words"]);
+    check("it is open", wait(is_open), ());
+    d.key(VK_ESCAPE);
+    check("Escape", wait(|| !is_open()), ());
+    open();
+    d.leave();
+    check("another window", wait(|| !is_open()), ());
+    d.come_back();
+
+    // A dialog comes over it, and it can be asked for again after that.
+    open();
+    ALERT.store(1, Ordering::SeqCst);
+    d.until("the alert", || window("Sure?").is_some());
+    check("the alert ends it", wait(|| !is_open()), ());
+    let at = d.mark();
+    right(d.at("one", 12.0, 8.0));
+    beat();
+    d.settle();
+    check(
+        "none behind the alert",
+        heard(at).is_empty() && !is_open(),
+        heard(at),
+    );
+    d.key(VK_ESCAPE);
+    d.until("the answer", || heard(at) == ["answered"]);
+    d.settle();
+    let at = d.mark();
+    let from = d.at("one", 12.0, 8.0);
+    right(from);
+    opened("after the alert", at, "one", from, false);
+}
+
+fn asks() -> App {
+    App::new().window(Window::new("Content", with_menus).size(420.0, 600.0))
+}
+
+pub fn asked_in_content() {
+    let done = run(asks(), WinUiBackend::new(), asked);
+    check("the app ends well", done.is_ok(), done);
+}
+
+pub fn asked_plain() {
+    let done = run_by(asks(), WindowsBackend::new(), asked);
     check("the app ends well", done.is_ok(), done);
 }
