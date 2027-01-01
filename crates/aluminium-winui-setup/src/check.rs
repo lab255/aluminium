@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::pin::{self, Arch, ENGLISH, LIST};
+use crate::pin::{self, Arch, ENGLISH, LIST, MANIFEST};
 
 /// Why this program cannot use WinUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,15 @@ pub enum Unusable {
         size: u64,
         /// The size of the pin's file.
         expected: u64,
+    },
+    /// The folder has the runtime of another version of the Windows App SDK.
+    Version {
+        /// The folder.
+        folder: PathBuf,
+        /// Its version, by the list the stage wrote.
+        found: String,
+        /// The pin's.
+        expected: &'static str,
     },
     /// The files are there, and the program's manifest does not name their
     /// classes: Windows would not find them.
@@ -57,6 +66,16 @@ impl fmt::Display for Unusable {
                 "the WinUI runtime is not the one this program was built for: {} has {size} \
                  bytes, not {expected}. {STEP}",
                 file.display()
+            ),
+            Self::Version {
+                folder,
+                found,
+                expected,
+            } => write!(
+                f,
+                "{} has the WinUI runtime {found}, and this program was built for {expected}. \
+                 {STEP}",
+                folder.display()
             ),
             Self::NoManifest(program) => write!(
                 f,
@@ -101,6 +120,30 @@ pub fn check() -> Result<(), Unusable> {
     Ok(())
 }
 
+/// Whether the runtime of the pin is in `folder`, staged for a host
+/// (`Setup::for_host`): for a library that is loaded into a program of
+/// someone else's, whose own folder and manifest say nothing. What it looks
+/// at and what not is as for [`check`]; of the manifest it sees only that it
+/// is there.
+///
+/// # Errors
+///
+/// The first thing that is wrong, with the file's name.
+pub fn check_folder(folder: &Path, arch: Arch) -> Result<(), Unusable> {
+    check_files(folder, arch)?;
+    let manifest = folder.join(MANIFEST);
+    match manifest.is_file() {
+        true => Ok(()),
+        false => Err(Unusable::Missing(manifest)),
+    }
+}
+
+/// The version in the first line of a list, `… Windows App SDK 2.7.2 for …`.
+fn version_in(list: &str) -> Option<&str> {
+    let first = list.lines().next()?.strip_prefix('#')?;
+    first.split_once("Windows App SDK ")?.1.split(' ').next()
+}
+
 fn check_files(folder: &Path, arch: Arch) -> Result<(), Unusable> {
     let size = |file: &Path| match std::fs::metadata(file) {
         Ok(found) if found.is_file() => Ok(found.len()),
@@ -108,6 +151,13 @@ fn check_files(folder: &Path, arch: Arch) -> Result<(), Unusable> {
     };
     let list = folder.join(LIST);
     let staged = std::fs::read_to_string(&list).map_err(|_| Unusable::Missing(list))?;
+    if let Some(found) = version_in(&staged).filter(|v| *v != pin::version()) {
+        return Err(Unusable::Version {
+            folder: folder.to_path_buf(),
+            found: found.into(),
+            expected: pin::version(),
+        });
+    }
     let is_staged = |path: &str| staged.lines().any(|line| line == path);
     for expected in pin::files(arch).filter(|f| !f.is_notice()) {
         let needed = expected.language().is_none_or(|l| l == ENGLISH);
@@ -242,6 +292,33 @@ mod tests {
         assert!(error
             .to_string()
             .contains("not the one this program was built for"));
+    }
+
+    #[test]
+    fn another_version_is_named_by_its_list_and_this_one_passes() {
+        let folder = runtime(Arch::X64);
+        let list = std::fs::read_to_string(folder.join(LIST)).unwrap();
+        let head = |version: &str| {
+            let name = format!("Windows App SDK {version} for x64 (pin 0123abcd)");
+            let list = format!("# Put here by aluminium-winui-setup: {name}\n{list}");
+            std::fs::write(folder.join(LIST), list).unwrap();
+            check_files(&folder, Arch::X64)
+        };
+        assert_eq!(head(pin::version()), Ok(()));
+        let error = head("2.7.1").unwrap_err().to_string();
+        assert!(error.contains("runtime 2.7.1") && error.contains(pin::version()));
+    }
+
+    #[test]
+    fn a_folder_for_a_host_needs_its_manifest_too() {
+        let folder = runtime(Arch::X64);
+        let manifest = folder.join(MANIFEST);
+        assert_eq!(
+            check_folder(&folder, Arch::X64),
+            Err(Unusable::Missing(manifest.clone()))
+        );
+        std::fs::write(manifest, "").unwrap();
+        assert_eq!(check_folder(&folder, Arch::X64), Ok(()));
     }
 
     #[test]

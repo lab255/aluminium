@@ -67,7 +67,7 @@ impl IXamlMetadataProvider_Impl for Provider_Impl {
 
 thread_local! {
     static APPLICATION: RefCell<Option<Application>> = const { RefCell::new(None) };
-    static SHOWN: RefCell<Option<(Window, TextBox)>> = const { RefCell::new(None) };
+    static SHOWN: RefCell<Option<(Window, UIElement, TextBox)>> = const { RefCell::new(None) };
     static TYPED: Cell<bool> = const { Cell::new(false) };
     /// How it went, once it is over.
     static OUTCOME: RefCell<Option<Outcome<()>>> = const { RefCell::new(None) };
@@ -75,10 +75,15 @@ thread_local! {
 
 const TITLE: &str = "Aluminium WinUI launch";
 
-/// Until the window has shown, typed and closed itself.
+/// Until the window has shown, typed and closed itself. With arguments, a
+/// language and texts: WinUI runs in that language, and its controls have to
+/// show those texts of its own.
 pub fn run() -> Outcome<()> {
     // SAFETY: the start of the thread that has the window.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    if let Some(language) = std::env::args().nth(1) {
+        ApplicationLanguages::SetPrimaryLanguageOverride(&language)?;
+    }
     Application::Start(&ApplicationInitializationCallback::new(|_| {
         let started = Application::compose(Provider::default()).and_then(|application| {
             APPLICATION.set(Some(application));
@@ -120,14 +125,14 @@ fn step() {
     }
     OUTCOME.set(Some(outcome));
     // The last window's end is the loop's.
-    if let Some((window, _)) = SHOWN.take() {
+    if let Some((window, ..)) = SHOWN.take() {
         let _ = window.Close();
     }
 }
 
 /// The next step; `true` when all is done.
 fn next() -> Outcome<bool> {
-    let Some((_, field)) = SHOWN.with_borrow(Clone::clone) else {
+    let Some((_, content, field)) = SHOWN.with_borrow(Clone::clone) else {
         SHOWN.set(Some(open()?));
         return Ok(false);
     };
@@ -154,26 +159,56 @@ fn next() -> Outcome<bool> {
         return Err(format!("typed \"a\", and the field has {text:?}").into());
     }
     println!("the character that was typed is in the field");
+    texts(&content)?;
     modules()?;
     Ok(true)
 }
 
-fn open() -> Outcome<(Window, TextBox)> {
+fn open() -> Outcome<(Window, UIElement, TextBox)> {
     let styles: ResourceDictionary = XamlControlsResources::new()?.cast()?;
     let application = Application::Current()?;
     application
         .Resources()?
         .MergedDictionaries()?
         .Append(&styles)?;
-    let field = XamlReader::Load(
-        "<TextBox xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' \
-         VerticalAlignment='Center' Margin='24'/>",
+    // The last two have texts of WinUI's own: from `resources.pri`, and from
+    // the file of the language.
+    let content = XamlReader::Load(
+        "<StackPanel xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' \
+         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'><TextBox x:Name='field'/>\
+         <NumberBox SpinButtonPlacementMode='Inline'/><ToggleSwitch/></StackPanel>",
     )?;
+    let field = content.cast::<FrameworkElement>()?.FindName("field")?;
+    let content: UIElement = content.cast()?;
     let window = Window::new()?;
     window.SetTitle(TITLE)?;
-    window.SetContent(&field.cast::<UIElement>()?)?;
+    window.SetContent(&content)?;
     window.Activate()?;
-    Ok((window, field.cast()?))
+    Ok((window, content, field.cast()?))
+}
+
+/// The texts of the program's arguments are among those of the controls: what
+/// they show, and what they are called for a screen reader.
+fn texts(content: &UIElement) -> Outcome<()> {
+    let mut shown = Vec::new();
+    let mut left = vec![content.cast::<DependencyObject>()?];
+    while let Some(element) = left.pop() {
+        if let Ok(block) = element.cast::<TextBlock>() {
+            shown.push(block.Text()?);
+        }
+        shown.push(AutomationProperties::GetName(&element)?);
+        for at in 0..VisualTreeHelper::GetChildrenCount(&element)? {
+            left.push(VisualTreeHelper::GetChild(&element, at)?);
+        }
+    }
+    shown.retain(|text| !text.is_empty());
+    println!("texts: {}", shown.join(", "));
+    for text in std::env::args().skip(2) {
+        if !shown.contains(&text) {
+            return Err(format!("{text:?} is not among WinUI's texts").into());
+        }
+    }
+    Ok(())
 }
 
 fn press_a() -> Outcome<()> {

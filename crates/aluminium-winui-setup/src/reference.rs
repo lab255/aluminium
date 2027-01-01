@@ -13,7 +13,7 @@ use roxmltree::{Document, Node};
 use crate::fetch::{sha256_of, Source};
 use crate::pe::Pe;
 use crate::pin::{Pin, RESOURCES};
-use crate::{resources, Arch, Setup};
+use crate::{Arch, Setup};
 
 /// Something one side has and the other has not: which side, what kind of
 /// thing, its name.
@@ -246,6 +246,21 @@ fn manifest_of(program: &Path) -> String {
     manifest.expect("a program with a manifest").text
 }
 
+/// The newest `makepri.exe` of the Windows SDKs in their usual place, which
+/// reads `.pri` files.
+fn makepri() -> PathBuf {
+    let kits = std::env::var_os("ProgramFiles(x86)").expect("a Windows computer");
+    let tools = Path::new(&kits).join("Windows Kits/10/bin");
+    let versions = fs::read_dir(&tools).expect("a Windows SDK").flatten();
+    let found = versions.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let version: Vec<u32> = name.split('.').map_while(|n| n.parse().ok()).collect();
+        let tool = entry.path().join("x64/makepri.exe");
+        tool.is_file().then_some((version, tool))
+    });
+    found.max().expect("makepri.exe of a Windows SDK").1
+}
+
 /// WINUI_REFERENCE: the folder MSBuild made. WINUI_ARCH: x64 or arm64.
 /// WINUI_PROGRAMS: programs whose manifests `build.rs` or `alu winui stage`
 /// merged, separated by `;`, each `program=its own manifest`, from the
@@ -309,7 +324,7 @@ fn the_stage_is_what_msbuild_makes() {
 
     let dump = |file: &Path| {
         let to = folder.join("dump.xml");
-        let made = std::process::Command::new(resources::makepri().unwrap())
+        let made = std::process::Command::new(makepri())
             .args(["dump", "/dt", "Detailed", "/o", "/if"])
             .arg(file)
             .arg("/of")
