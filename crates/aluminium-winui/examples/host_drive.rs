@@ -35,7 +35,8 @@ mod drive {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F4, VK_MENU};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, WindowFromPoint,
     };
 
     type Outcome<T = ()> = Result<T, String>;
@@ -301,8 +302,24 @@ mod drive {
         }
 
         fn use_it(&mut self) -> Outcome {
-            self.click("Press")?;
-            self.hear("pressed")?;
+            let at = self.place("Press")?;
+            // SAFETY: plain queries.
+            let around = || unsafe {
+                let (front, under) = (GetForegroundWindow(), WindowFromPoint(at));
+                [desk::describe(front), desk::describe(under)]
+            };
+            let before = around();
+            desk::click(at);
+            if let Err(why) = self.hear("pressed") {
+                // Whether it is this click or every one.
+                println!(
+                    "  in front, and under the pointer: {before:?}, now {:?}",
+                    around()
+                );
+                desk::click(at);
+                println!("  a second click: {:?}", self.hear("pressed"));
+                return Err(why);
+            }
             self.click("Type here")?;
             self.focused("Type here")?;
             for (key, all) in [("h", "h"), ("é", "hé"), ("y", "héy")] {
