@@ -48,6 +48,15 @@ pub(super) struct Host {
     ready: RefCell<Option<EventRevoker>>,
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        // A clock goes on by itself, also with nobody to hear it.
+        for (clock, _) in self.alarms.get_mut().values() {
+            let _ = clock.Stop();
+        }
+    }
+}
+
 /// A control that has its page.
 #[derive(Clone)]
 pub(super) struct Page {
