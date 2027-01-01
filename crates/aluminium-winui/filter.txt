@@ -357,3 +357,7 @@ Microsoft.UI.Xaml.FontNumeralAlignment
 Microsoft.Windows.ApplicationModel.Resources.ResourceNotFoundEventArgs
 Microsoft.Windows.ApplicationModel.Resources.ResourceCandidate
 Microsoft.Windows.ApplicationModel.Resources.ResourceCandidateKind
+
+// What the test driver reads back.
+Microsoft.UI.Xaml.Automation.AutomationProperties::{GetName,GetAutomationControlType}
+Microsoft.UI.Xaml.Controls.ToolTipService::{GetToolTip}

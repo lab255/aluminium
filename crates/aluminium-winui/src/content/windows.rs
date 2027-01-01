@@ -177,6 +177,11 @@ impl Window {
             .SetRequestedTheme(theme)
     }
 
+    /// The panel the widgets are on, whose units are the core's.
+    pub(super) fn list(&self) -> Result<UIElement> {
+        self.list.cast()
+    }
+
     pub(super) fn children(&self) -> Result<UIElementCollection> {
         self.list.cast::<IPanel>()?.Children()
     }

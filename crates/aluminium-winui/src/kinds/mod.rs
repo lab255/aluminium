@@ -74,7 +74,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        Event, Key, Modifiers, Prop, TextEdit, TextTabPress, WidgetId, WidgetKind,
+        ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress, Truncation, WidgetId,
+        WidgetKind,
     };
     use aluminium_windows::line::Edit;
     use windows::Win32::Foundation::HWND;
@@ -501,6 +502,11 @@ mod windows_only {
         pub value: Option<f64>,
         pub selected: Option<usize>,
         pub indeterminate: Option<bool>,
+        /// Where a label cuts a text that is too long for it.
+        pub truncation: Option<Truncation>,
+        pub style: Option<ButtonStyle>,
+        /// How much there is of a surface or a shape, from 0 to 1.
+        pub opacity: Option<f32>,
     }
 }
 

@@ -1,0 +1,184 @@
+//! The actions on a widget.
+
+use aluminium_core::inspect::NativeAction;
+use aluminium_core::protocol::{Key, Modifiers, PointerButton, WidgetId, WidgetKind};
+use aluminium_windows::line::{Content, Focused};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+use windows_core::Interface;
+
+use super::{said, WinUiTestDriver};
+use crate::bindings::{
+    FrameworkElementAutomationPeer, IAutomationPeer, IAutomationPeerOverrides, IInvokeProvider,
+    IItemsControl, IRadioButtons, IRangeValueProvider, ISelectionItemProvider, ISelector, ITextBox,
+    IToggleProvider, IValueProvider, PatternInterface, UIElement,
+};
+use crate::content::widgets::{self, Widget};
+use crate::xaml::Result;
+
+/// The peer that other programs are given for `element`: ours where there is
+/// one in the place of the control's own (`xaml::usable`).
+pub(super) fn peer(element: &UIElement) -> Result<IAutomationPeerOverrides> {
+    let own = FrameworkElementAutomationPeer::CreatePeerForElement(element)?;
+    let ours = own.cast::<IAutomationPeer>()?.EventsSource();
+    ours.unwrap_or(own).cast()
+}
+
+/// What `peer` offers of one kind of action or state. `None`: nothing.
+pub(super) fn pattern<T: Interface>(
+    peer: &IAutomationPeerOverrides,
+    kind: PatternInterface,
+) -> Option<T> {
+    peer.GetPatternCore(kind).ok()?.cast().ok()
+}
+
+impl WinUiTestDriver {
+    /// Do `action` with widget `id`, as the user would.
+    ///
+    /// # Errors
+    ///
+    /// The user could not: the widget is disabled, hidden or behind a dialog,
+    /// or it is of a kind that has no such action.
+    pub fn try_perform(
+        &mut self,
+        id: WidgetId,
+        action: NativeAction,
+    ) -> std::result::Result<(), String> {
+        let why = |why: String| format!("{action:?} of {id}: {why}");
+        let widget = self.widget(id).map_err(why)?;
+        if let NativeAction::Hover(inside) = action {
+            return self.hover(id, inside).map_err(why);
+        }
+        if !widgets::is_usable(&self.content, &widget) {
+            return Err(why("the user can do nothing with it now".into()));
+        }
+        // A user's click makes the window the active one first.
+        if let Some(window) = self.content.window(widget.window) {
+            // SAFETY: a live window of this thread.
+            let _ = unsafe { SetActiveWindow(window.hwnd) };
+        }
+        self.act(&widget, &action).map_err(why)
+    }
+
+    fn act(&mut self, widget: &Widget, action: &NativeAction) -> std::result::Result<(), String> {
+        use NativeAction as A;
+        use WidgetKind as K;
+        let id = widget.id;
+        let element = &widget.element;
+        match (action, widget.kind) {
+            (A::Click, K::Surface) => match press(element).map_err(said)? {
+                true => Ok(()),
+                // It tells assistive technology of no click: the pointer then.
+                false => self.click(id),
+            },
+            (A::Click | A::Toggle, K::Button | K::Checkbox | K::Switch) => {
+                match press(element).map_err(said)? {
+                    true => Ok(()),
+                    false => Err("its peer offers nothing to press".into()),
+                }
+            }
+            (A::SetText(text), K::TextInput | K::SecureInput | K::TextArea) => {
+                let peer = peer(element).map_err(said)?;
+                pattern::<IValueProvider>(&peer, PatternInterface::Value)
+                    .ok_or("its peer has no value")?
+                    .SetValue(text)
+                    .map_err(said)
+            }
+            // The text in its field is a draft until Return.
+            (A::SetText(text), K::NumberInput) => {
+                let field = widget.control.focus_part().map_err(said)?;
+                let field = field.cast::<ITextBox>().map_err(said)?;
+                field.SetText(text).map_err(said)
+            }
+            (A::Submit, K::TextInput | K::SecureInput | K::NumberInput) => {
+                self.press_in(widget, Key::Enter)
+            }
+            (A::Step(up), K::Slider) => self.press_in(
+                widget,
+                match up {
+                    true => Key::ArrowRight,
+                    false => Key::ArrowLeft,
+                },
+            ),
+            (A::Step(up), K::NumberInput) => self.press_in(
+                widget,
+                match up {
+                    true => Key::ArrowUp,
+                    false => Key::ArrowDown,
+                },
+            ),
+            (A::SetValue(value), K::Slider | K::NumberInput) => self.set_range(id, *value),
+            // What a click on a row of the open list does, which closes it.
+            (A::Select(index), K::Select) => {
+                let rows = element.cast::<IItemsControl>().and_then(|all| all.Items());
+                let count = rows.and_then(|rows| rows.Size()).map_err(said)? as usize;
+                if *index >= count {
+                    return Err(format!("it has {count} options"));
+                }
+                let list = element.cast::<ISelector>().map_err(said)?;
+                list.SetSelectedIndex(*index as i32).map_err(said)
+            }
+            (A::Select(index), K::RadioGroup) => {
+                let group = element.cast::<IRadioButtons>().map_err(said)?;
+                let row = group.ContainerFromIndex(*index as i32);
+                let row = row.map_err(|_| "it has no such option".to_string())?;
+                let peer = peer(&row).map_err(said)?;
+                pattern::<ISelectionItemProvider>(&peer, PatternInterface::SelectionItem)
+                    .ok_or("its option's peer cannot be chosen")?
+                    .Select()
+                    .map_err(said)
+            }
+            (A::Focus, _) if widgets::can_focus(&self.content, id) => self.focus(id),
+            (A::Focus, _) => Err("it cannot have the focus".into()),
+            (_, kind) => Err(format!("a {kind:?} on WinUI has no such action")),
+        }
+    }
+
+    /// `value` by the peer of a slider, a number field or a surface that is one.
+    pub(super) fn set_range(&self, id: WidgetId, value: f64) -> std::result::Result<(), String> {
+        let peer = peer(&self.widget(id)?.element).map_err(said)?;
+        pattern::<IRangeValueProvider>(&peer, PatternInterface::RangeValue)
+            .ok_or_else(|| format!("{id}'s peer has no range"))?
+            .SetValue(value)
+            .map_err(said)
+    }
+
+    pub(super) fn focus(&mut self, id: WidgetId) -> std::result::Result<(), String> {
+        if self.focused() == Some(id) {
+            return Ok(());
+        }
+        match self.content.focus(id) {
+            Focused::Moved => {}
+            _ => return Err("XAML has not loaded it yet".into()),
+        }
+        self.settle();
+        Ok(())
+    }
+
+    /// Press `key` in `widget`, which gets the focus for that.
+    fn press_in(&mut self, widget: &Widget, key: Key) -> std::result::Result<(), String> {
+        self.focus(widget.id)?;
+        self.key_press(widget.window, key, Modifiers::NONE)
+    }
+
+    /// A click of the real pointer in the middle of it.
+    fn click(&mut self, id: WidgetId) -> std::result::Result<(), String> {
+        let (window, at) = self.middle_of(id)?;
+        let (button, none) = (PointerButton::Primary, Modifiers::NONE);
+        self.press_pointer(window, at, button, none)?;
+        self.release_pointer(window, at, button, none)
+    }
+}
+
+/// What a click does with `element`, by its peer. `false`: it offers nothing
+/// like that.
+fn press(element: &UIElement) -> Result<bool> {
+    let peer = peer(element)?;
+    if let Some(invoke) = pattern::<IInvokeProvider>(&peer, PatternInterface::Invoke) {
+        return invoke.Invoke().map(|()| true);
+    }
+    if let Some(toggle) = pattern::<IToggleProvider>(&peer, PatternInterface::Toggle) {
+        return toggle.Toggle().map(|()| true);
+    }
+    let item = pattern::<ISelectionItemProvider>(&peer, PatternInterface::SelectionItem);
+    item.map_or(Ok(false), |item| item.Select().map(|()| true))
+}

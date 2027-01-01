@@ -25,6 +25,7 @@ mod probe {
     mod area_cases;
     mod chrome_cases;
     mod composed_cases;
+    mod driver_cases;
     mod ends_cases;
     mod field_cases;
     mod font_cases;
@@ -186,6 +187,7 @@ mod probe {
             "surface-looks" => surface_cases::looks(),
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
+            "driver" => driver_cases::driver(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),
