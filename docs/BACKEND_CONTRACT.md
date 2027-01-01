@@ -1941,8 +1941,10 @@ click_count })` reports them:
   press's count; the core does not read it.
 
 **Hit testing.** A press goes to the topmost visible widget under the
-pointer that takes pointer input. Native controls take it. A `Surface` or
-`Shape` takes it when it has a non-empty mask or `Clickable(true)`.
+pointer that takes pointer input, and to that one alone: a surface around it
+that reports presses, or is clickable too, hears nothing of it. Native controls
+take it. A `Surface` or `Shape` takes it when it has a non-empty mask or
+`Clickable(true)`.
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
 what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
