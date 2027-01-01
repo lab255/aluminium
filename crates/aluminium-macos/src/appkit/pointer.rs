@@ -130,7 +130,7 @@ impl Shared {
             }
             T::LeftMouseUp | T::RightMouseUp | T::OtherMouseUp => self.pointer_up(event),
             T::MouseMoved => {
-                self.hover_moved(window, event);
+                self.hover_moved(window, event.locationInWindow());
                 self.pointer_hover(window, event)
             }
             _ => {}

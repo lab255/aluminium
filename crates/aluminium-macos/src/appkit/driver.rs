@@ -745,6 +745,7 @@ impl MacosTestDriver {
             Some(_) => NSEventType::RightMouseDragged,
             None => NSEventType::MouseMoved,
         };
+        self.put_pointer(window, x, y)?;
         if kind == NSEventType::MouseMoved {
             // AppKit tells the tracking areas of a real pointer only.
             let at = self.mouse_event(window, kind, x, y, Modifiers::NONE, 0)?;
@@ -755,6 +756,18 @@ impl MacosTestDriver {
         }
         self.send_mouse(window, kind, x, y, Modifiers::NONE, 0)
             .map(drop)
+    }
+
+    /// The pointer is at `(x, y)` in `window`, with no event that says so yet.
+    /// From then on the real one, which may be anywhere, does not count.
+    pub fn put_pointer(&mut self, window: WindowId, x: f32, y: f32) -> Result<(), String> {
+        let kind = NSEventType::MouseMoved;
+        let at = self.mouse_event(window, kind, x, y, Modifiers::NONE, 0)?;
+        if let Some(native) = self.window(window) {
+            let hovers = &self.shared.hovers;
+            hovers.script_pointer(&native, at.locationInWindow());
+        }
+        Ok(())
     }
 
     /// Release `button` at `(x, y)` in `window`.

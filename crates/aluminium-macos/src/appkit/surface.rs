@@ -1376,12 +1376,14 @@ impl SurfaceView {
         let (Some(shared), Some(window)) = (self.ivars().shared.upgrade(), self.window()) else {
             return;
         };
+        let mut point = event.locationInWindow();
         if inside {
+            point = shared.hovers.entered_at(self, &window, point);
             // It is in the areas of the surfaces around it too, which AppKit
             // may say later: the outermost is hovered first.
-            shared.enter_around(self, event.locationInWindow());
+            shared.enter_around(self, point);
         }
-        shared.hover_moved(&window, event);
+        shared.hover_moved(&window, point);
     }
 
     /// The pointer came or went. Under an alert that blocks the window the

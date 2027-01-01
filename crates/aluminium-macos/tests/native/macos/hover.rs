@@ -11,6 +11,7 @@ use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::view::OverlayPlacement;
 use aluminium_core::{WidgetId, WindowId};
 use aluminium_macos::MacosTestDriver;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::NSPoint;
 
@@ -51,6 +52,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "hover::a_tracking_area_is_only_its_rectangle",
         a_tracking_area_is_only_its_rectangle,
+    ),
+    (
+        "hover::an_enter_may_say_where_the_pointer_was",
+        an_enter_may_say_where_the_pointer_was,
     ),
 ];
 
@@ -120,15 +125,8 @@ fn a_tracking_area_is_only_its_rectangle() {
         let middle = NSPoint::new(size.width / 2.0, size.height / 2.0);
         let crossing = |kind| {
             let at = inner.convertPoint_toView(middle, None);
-            let flags = NSEventModifierFlags::empty();
             let number = window.windowNumber();
-            // SAFETY: an event for no tracking area, which nothing asks for.
-            unsafe {
-                NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
-                    kind, at, flags, 0.0, number, None, 0, 0, std::ptr::null_mut(),
-                )
-            }
-            .expect("an event")
+            crossing_event(kind, at, number)
         };
         let hovers = |on: [(&'static str, bool); 2]| if covered { vec![] } else { on.to_vec() };
         let entered = crossing(NSEventType::MouseEntered);
@@ -143,4 +141,46 @@ fn a_tracking_area_is_only_its_rectangle() {
         let neither = hovers([("inner", false), ("outer", false)]);
         assert_eq!(told.take(), neither, "covered: {covered}");
     }
+}
+
+fn crossing_event(kind: NSEventType, at: NSPoint, window: isize) -> Retained<NSEvent> {
+    let flags = NSEventModifierFlags::empty();
+    // SAFETY: an event for no tracking area, which nothing asks for.
+    unsafe {
+        NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+            kind, at, flags, 0.0, window, None, 0, 0, std::ptr::null_mut(),
+        )
+    }
+    .expect("an event")
+}
+
+/// An event that says the pointer came into an area, and a place outside it:
+/// the pointer itself is asked where it is, and only that place counts.
+fn an_enter_may_say_where_the_pointer_was() {
+    let told: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let app = |told: Rc<RefCell<Vec<bool>>>| {
+        let content = move || {
+            let told = told.clone();
+            let card = Surface::new().width(100.0).height(80.0).test_id("card");
+            let card = card.on_hover(move |on| told.borrow_mut().push(on));
+            Column::new().align(Align::Start).child(card).into()
+        };
+        App::new().window(Window::new("Late", content).size(400.0, 300.0))
+    };
+    let card = HeadlessUi::new(app(Rc::default()));
+    let card = card.find_by_test_id("card").unwrap();
+    let mut driver = driver(app(told.clone()));
+    let window = make_key(&mut driver, WINDOW);
+    let view = driver.view(card).unwrap();
+    // The event says the right bottom of the window's content.
+    let late = NSPoint::new(390.0, 10.0);
+    let entered = crossing_event(NSEventType::MouseEntered, late, window.windowNumber());
+    driver.put_pointer(WINDOW, 300.0, 200.0).unwrap();
+    told.borrow_mut().clear();
+    view.mouseEntered(&entered);
+    assert_eq!(told.take(), [], "the pointer is not there either");
+    driver.put_pointer(WINDOW, 50.0, 40.0).unwrap();
+    assert_eq!(told.take(), [], "nothing said that it is there");
+    view.mouseEntered(&entered);
+    assert_eq!(told.take(), [true], "it is there");
 }

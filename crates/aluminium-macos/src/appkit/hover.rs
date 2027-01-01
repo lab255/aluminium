@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 
 use aluminium_core::protocol::WidgetId;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSView, NSWindow};
+use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::NSPoint;
 
 use super::app::Shared;
@@ -31,6 +31,9 @@ pub(super) struct Hovers {
     /// Where the pointer was last: the number of a window, and a point in its
     /// coordinates.
     place: Cell<Option<(isize, NSPoint)>>,
+    /// Where a test says the pointer is, which then counts instead of the real
+    /// one.
+    scripted: Cell<Option<(isize, NSPoint)>>,
     /// Set while the hit test for a hover runs: a hoverable surface is hit.
     pub(super) hit: Cell<bool>,
 }
@@ -48,22 +51,51 @@ impl Hovers {
     pub(super) fn set_place(&self, window: &NSWindow, point: NSPoint) {
         self.place.set(Some((window.windowNumber(), point)));
     }
+
+    pub(super) fn script_pointer(&self, window: &NSWindow, point: NSPoint) {
+        self.scripted.set(Some((window.windowNumber(), point)));
+    }
+
+    /// Where the pointer is now, in `window`'s coordinates, whatever the events
+    /// say that are still on their way.
+    fn pointer(&self, window: &NSWindow) -> Option<NSPoint> {
+        match self.scripted.get() {
+            Some((number, point)) => (number == window.windowNumber()).then_some(point),
+            None => Some(window.mouseLocationOutsideOfEventStream()),
+        }
+    }
+
+    /// Where the pointer is that came into the area of `surface`, by an event
+    /// that says `point`. That may be out of date, and the move that said the
+    /// right place over: then the pointer itself is asked.
+    pub(super) fn entered_at(
+        &self,
+        surface: &SurfaceView,
+        window: &NSWindow,
+        point: NSPoint,
+    ) -> NSPoint {
+        if surface.has(point) {
+            return point;
+        }
+        let now = self.pointer(window).filter(|now| surface.has(*now));
+        now.unwrap_or(point)
+    }
 }
 
 impl Shared {
     /// The pointer moved in `window`, or came into an area there or left one.
-    pub(super) fn hover_moved(&self, window: &NSWindow, event: &NSEvent) {
-        self.hovers.set_place(window, event.locationInWindow());
+    pub(super) fn hover_moved(&self, window: &NSWindow, point: NSPoint) {
+        self.hovers.set_place(window, point);
         if self.state.borrow().applying {
             return;
         }
-        let under = self.hoverable_under(window, event.locationInWindow());
+        let under = self.hoverable_under(window, point);
         self.end_hovers(window, Some(&under));
         let mut told = false;
         for surface in under.iter().rev() {
             // The app's answer to the one before may have changed this one.
             let still = || {
-                let under = self.hoverable_under(window, event.locationInWindow());
+                let under = self.hoverable_under(window, point);
                 is_among(surface, &under)
             };
             let starts = surface.may_hover() && !surface.is_hovered() && (!told || still());
