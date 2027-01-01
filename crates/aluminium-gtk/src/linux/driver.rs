@@ -1221,6 +1221,14 @@ impl BackendTestDriver for GtkTestDriver {
         }
     }
 
+    fn press_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+    ) -> aluminium_core::inspect::DriverResult {
+        self.press_table_row_of(id, index)
+    }
+
     fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {
         self.table_rows_in_view_of(id)
     }
