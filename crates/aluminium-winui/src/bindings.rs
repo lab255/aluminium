@@ -2651,6 +2651,97 @@ unsafe impl Send for CoreWebView2 {}
 unsafe impl Sync for CoreWebView2 {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoreWebView2Environment(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CoreWebView2Environment,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl CoreWebView2Environment {
+    pub fn CreateWithOptionsAsync<P2>(
+        browserexecutablefolder: &str,
+        userdatafolder: &str,
+        options: P2,
+    ) -> windows_core::Result<windows_future::IAsyncOperation<Self>>
+    where
+        P2: windows_core::Param<CoreWebView2EnvironmentOptions>,
+    {
+        Self::ICoreWebView2EnvironmentStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateWithOptionsAsync)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(browserexecutablefolder)),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(userdatafolder)),
+                options.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn ICoreWebView2EnvironmentStatics<
+        R,
+        F: FnOnce(&ICoreWebView2EnvironmentStatics) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            CoreWebView2Environment,
+            ICoreWebView2EnvironmentStatics,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for CoreWebView2Environment {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICoreWebView2Environment>();
+}
+unsafe impl windows_core::Interface for CoreWebView2Environment {
+    type Vtable = <ICoreWebView2Environment as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ICoreWebView2Environment as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CoreWebView2Environment {
+    type Target = ICoreWebView2Environment;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CoreWebView2Environment {
+    const NAME: &'static str = "Microsoft.Web.WebView2.Core.CoreWebView2Environment";
+}
+unsafe impl Send for CoreWebView2Environment {}
+unsafe impl Sync for CoreWebView2Environment {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoreWebView2EnvironmentOptions(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CoreWebView2EnvironmentOptions,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for CoreWebView2EnvironmentOptions {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICoreWebView2EnvironmentOptions>();
+}
+unsafe impl windows_core::Interface for CoreWebView2EnvironmentOptions {
+    type Vtable = <ICoreWebView2EnvironmentOptions as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID =
+        <ICoreWebView2EnvironmentOptions as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CoreWebView2EnvironmentOptions {
+    type Target = ICoreWebView2EnvironmentOptions;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CoreWebView2EnvironmentOptions {
+    const NAME: &'static str = "Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions";
+}
+unsafe impl Send for CoreWebView2EnvironmentOptions {}
+unsafe impl Sync for CoreWebView2EnvironmentOptions {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoreWebView2InitializedEventArgs(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     CoreWebView2InitializedEventArgs,
@@ -2678,38 +2769,6 @@ impl windows_core::RuntimeName for CoreWebView2InitializedEventArgs {
 }
 unsafe impl Send for CoreWebView2InitializedEventArgs {}
 unsafe impl Sync for CoreWebView2InitializedEventArgs {}
-#[repr(transparent)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CoreWebView2NavigationCompletedEventArgs(windows_core::IUnknown);
-windows_core::imp::interface_hierarchy!(
-    CoreWebView2NavigationCompletedEventArgs,
-    windows_core::IUnknown,
-    windows_core::IInspectable
-);
-impl windows_core::RuntimeType for CoreWebView2NavigationCompletedEventArgs {
-    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::for_class::<
-        Self,
-        ICoreWebView2NavigationCompletedEventArgs,
-    >();
-}
-unsafe impl windows_core::Interface for CoreWebView2NavigationCompletedEventArgs {
-    type Vtable = <ICoreWebView2NavigationCompletedEventArgs as windows_core::Interface>::Vtable;
-    const IID: windows_core::GUID =
-        <ICoreWebView2NavigationCompletedEventArgs as windows_core::Interface>::IID;
-    const INSPECTABLE: bool = true;
-}
-impl core::ops::Deref for CoreWebView2NavigationCompletedEventArgs {
-    type Target = ICoreWebView2NavigationCompletedEventArgs;
-    fn deref(&self) -> &Self::Target {
-        unsafe { core::mem::transmute(self) }
-    }
-}
-impl windows_core::RuntimeName for CoreWebView2NavigationCompletedEventArgs {
-    const NAME: &'static str =
-        "Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs";
-}
-unsafe impl Send for CoreWebView2NavigationCompletedEventArgs {}
-unsafe impl Sync for CoreWebView2NavigationCompletedEventArgs {}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CornerRadius {
@@ -10057,6 +10116,41 @@ pub struct ICoreWebView2_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
+    ICoreWebView2Environment,
+    ICoreWebView2Environment_Vtbl,
+    0xd8cc7831_b783_556b_b9ce_899c1e95d585
+);
+#[repr(C)]
+pub struct ICoreWebView2Environment_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ICoreWebView2EnvironmentOptions,
+    ICoreWebView2EnvironmentOptions_Vtbl,
+    0x25d6dc39_0062_5735_8b09_a6f535f19e97
+);
+#[repr(C)]
+pub struct ICoreWebView2EnvironmentOptions_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ICoreWebView2EnvironmentStatics,
+    ICoreWebView2EnvironmentStatics_Vtbl,
+    0x0e33f804_f20b_5635_8491_162aaa27517b
+);
+#[repr(C)]
+pub struct ICoreWebView2EnvironmentStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    CreateAsync: usize,
+    pub CreateWithOptionsAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     ICoreWebView2InitializedEventArgs,
     ICoreWebView2InitializedEventArgs_Vtbl,
     0xee59d277_8b2e_57ab_8631_91d27b12ebd9
@@ -10080,29 +10174,6 @@ pub struct ICoreWebView2InitializedEventArgs_Vtbl {
         *mut core::ffi::c_void,
         *mut windows_core::HRESULT,
     ) -> windows_core::HRESULT,
-}
-windows_core::imp::define_winrt_interface!(
-    ICoreWebView2NavigationCompletedEventArgs,
-    ICoreWebView2NavigationCompletedEventArgs_Vtbl,
-    0x4865e238_036a_5664_95a3_447ec44cf498
-);
-impl ICoreWebView2NavigationCompletedEventArgs {
-    pub fn IsSuccess(&self) -> windows_core::Result<bool> {
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(self).IsSuccess)(
-                windows_core::Interface::as_raw(self),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-}
-#[repr(C)]
-pub struct ICoreWebView2NavigationCompletedEventArgs_Vtbl {
-    pub base__: windows_core::IInspectable_Vtbl,
-    pub IsSuccess:
-        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IDataPackage,
@@ -25348,60 +25419,10 @@ impl IWebView2 {
             .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
-    pub fn EnsureCoreWebView2Async(&self) -> windows_core::Result<windows_future::IAsyncAction> {
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(self).EnsureCoreWebView2Async)(
-                windows_core::Interface::as_raw(self),
-                &mut result__,
-            )
-            .and_then(|| windows_core::imp::from_abi(result__))
-        }
-    }
-    pub fn NavigateToString(&self, htmlcontent: &str) -> windows_core::Result<()> {
-        unsafe {
-            (windows_core::Interface::vtable(self).NavigateToString)(
-                windows_core::Interface::as_raw(self),
-                core::mem::transmute_copy(&windows_core::HSTRING::from(htmlcontent)),
-            )
-            .ok()
-        }
-    }
     pub fn Close(&self) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).Close)(windows_core::Interface::as_raw(self))
                 .ok()
-        }
-    }
-    pub fn NavigationCompleted<F>(
-        &self,
-        handler: F,
-    ) -> windows_core::Result<windows_core::EventRevoker>
-    where
-        F: Fn(
-                windows_core::Ref<WebView2>,
-                windows_core::Ref<CoreWebView2NavigationCompletedEventArgs>,
-            ) + Send
-            + Sync
-            + 'static,
-    {
-        let handler: TypedEventHandler<WebView2, CoreWebView2NavigationCompletedEventArgs> = {
-            let com = windows_core::imp::DelegateBox::< TypedEventHandler < WebView2 , CoreWebView2NavigationCompletedEventArgs > , F >::new (& TypedEventHandlerBox::< WebView2 , CoreWebView2NavigationCompletedEventArgs , F >::VTABLE , handler) ;
-            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
-        };
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            let token__ = (windows_core::Interface::vtable(self).NavigationCompleted)(
-                windows_core::Interface::as_raw(self),
-                windows_core::Interface::as_raw(&handler),
-                &mut result__,
-            )
-            .map(|| result__)?;
-            Ok(windows_core::EventRevoker::new(
-                self.clone(),
-                token__,
-                windows_core::Interface::vtable(self).RemoveNavigationCompleted,
-            ))
         }
     }
     pub fn CoreWebView2Initialized<F>(
@@ -25447,10 +25468,7 @@ pub struct IWebView2_Vtbl {
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    pub EnsureCoreWebView2Async: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
+    EnsureCoreWebView2Async: usize,
     ExecuteScriptAsync: usize,
     Source: usize,
     SetSource: usize,
@@ -25463,18 +25481,10 @@ pub struct IWebView2_Vtbl {
     Reload: usize,
     GoForward: usize,
     GoBack: usize,
-    pub NavigateToString: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
+    NavigateToString: usize,
     pub Close: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
-    pub NavigationCompleted: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
-    pub RemoveNavigationCompleted:
-        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    NavigationCompleted: usize,
+    RemoveNavigationCompleted: usize,
     WebMessageReceived: usize,
     RemoveWebMessageReceived: usize,
     NavigationStarting: usize,
@@ -25488,6 +25498,40 @@ pub struct IWebView2_Vtbl {
     ) -> windows_core::HRESULT,
     pub RemoveCoreWebView2Initialized:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IWebView22,
+    IWebView22_Vtbl,
+    0x560c5eed_3e7a_51e4_b14f_107ba02b89be
+);
+impl IWebView22 {
+    pub fn EnsureCoreWebView2WithEnvironmentAsync<P0>(
+        &self,
+        environment: P0,
+    ) -> windows_core::Result<windows_future::IAsyncAction>
+    where
+        P0: windows_core::Param<CoreWebView2Environment>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).EnsureCoreWebView2WithEnvironmentAsync)(
+                windows_core::Interface::as_raw(self),
+                environment.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IWebView22_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub EnsureCoreWebView2WithEnvironmentAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    )
+        -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IWebView2Factory,

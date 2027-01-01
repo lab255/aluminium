@@ -6,11 +6,15 @@ use std::rc::Weak;
 
 use aluminium_core::protocol::{Modifiers, WidgetId, WindowId};
 use aluminium_windows::line::{Place, Shell};
+use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, VK_CONTROL, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetWindow, IsChild, SetWindowPos, GW_OWNER, HWND_TOP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+};
 use windows_core::{EventRevoker, Interface};
 
 use super::{asks, menu_keys, pointer, ring, WinUiContent};
@@ -247,6 +251,23 @@ impl Window {
     pub(super) fn has(&self, hwnd: HWND) -> bool {
         // SAFETY: a plain query.
         unsafe { IsChild(self.hwnd, hwnd) }.as_bool()
+    }
+
+    /// XAML's window for input comes before those of pages, which are beside it: then
+    /// a program that reads the window has all of it in one walk.
+    pub(super) fn input_first(&self) {
+        // SAFETY: windows of the island, by their names.
+        unsafe {
+            let mut bridge = None;
+            while let Ok(next) = FindWindowExW(Some(self.hwnd), bridge, None, None) {
+                let input = FindWindowExW(Some(next), None, w!("InputSiteWindowClass"), None);
+                if let Ok(input) = input {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(input, Some(HWND_TOP), 0, 0, 0, 0, flags);
+                }
+                bridge = Some(next);
+            }
+        }
     }
 
     /// Whether the text of a document that names `hwnd` is this window's: it

@@ -41,6 +41,7 @@ mod probe {
     mod state_cases;
     mod surface_cases;
     mod text_cases;
+    mod web_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -97,6 +98,12 @@ mod probe {
         if case == "listen" {
             return state_cases::listen();
         }
+        // Nor this one: that of the web views.
+        if case == "tree" {
+            let window: isize = std::env::args().nth(2).unwrap().parse().unwrap();
+            let _ = desk::print_tree(HWND(window as *mut c_void), &[]);
+            std::process::exit(0);
+        }
         match case.as_str() {
             "first" => first(),
             "rows" => rows(),
@@ -152,6 +159,11 @@ mod probe {
             "log-read" => read_cases::read(),
             "log-read-wide" => read_cases::wide(),
             "log-million" => log_cases::million(),
+            "web" => web_cases::web_view(),
+            "web-ask" => web_cases::asks(),
+            "web-fails" => web_cases::fails(),
+            "web-place" => web_cases::place(),
+            "web-keys" => web_cases::keys(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),

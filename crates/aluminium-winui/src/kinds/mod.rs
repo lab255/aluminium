@@ -61,6 +61,8 @@ pub mod surface;
 pub mod switch;
 #[cfg(target_os = "windows")]
 pub mod text_input;
+#[cfg(target_os = "windows")]
+pub mod web_view;
 
 use aluminium_core::protocol::{next_step, snap_to_step};
 
@@ -84,7 +86,7 @@ mod windows_only {
     use super::ring::Ring;
     use super::{
         button, checkbox, divider, image, label, log_view, number_input, progress_bar, radio_group,
-        scroll, secure_input, select, shape, slider, surface, switch, text_input,
+        scroll, secure_input, select, shape, slider, surface, switch, text_input, web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -411,6 +413,9 @@ mod windows_only {
         fn as_scroll(&self) -> Option<&scroll::Scroll> {
             None
         }
+        fn as_web(&self) -> Option<&web_view::WebPlace> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -488,6 +493,7 @@ mod windows_only {
             WidgetKind::Surface => surface::make(id, tell)?.into(),
             WidgetKind::Shape => shape::make(id, tell)?.into(),
             WidgetKind::LogView => log_view::make(tell)?.into(),
+            WidgetKind::WebView => web_view::make(tell)?.into(),
             _ => return Ok(None),
         }))
     }

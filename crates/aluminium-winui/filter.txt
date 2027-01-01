@@ -133,10 +133,10 @@ Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider
 Microsoft.UI.Xaml.Automation.Provider.IValueProvider
 
 // The web view, and WinUI's own window.
-Microsoft.UI.Xaml.Controls.WebView2::{CreateInstance,CoreWebView2,NavigateToString,EnsureCoreWebView2Async,NavigationCompleted,CoreWebView2Initialized,Close}
+Microsoft.UI.Xaml.Controls.WebView2::{CreateInstance,CoreWebView2,EnsureCoreWebView2WithEnvironmentAsync,CoreWebView2Initialized,Close}
 Microsoft.UI.Xaml.Controls.CoreWebView2InitializedEventArgs::{Exception}
 Microsoft.Web.WebView2.Core.CoreWebView2::{}
-Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs::{IsSuccess}
+Microsoft.Web.WebView2.Core.CoreWebView2Environment::{CreateWithOptionsAsync}
 Microsoft.UI.Xaml.Window::{CreateInstance,Content,Activate,Close,Closed,Title}
 Microsoft.UI.Xaml.WindowEventArgs::{Handled}
 

@@ -191,8 +191,8 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
-corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
+`NumberInput`, `LogView`, `WebView`, `Scroll`, `Divider`, `Surface` (a background, a border,
+round corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
 waits for its turn when the app asks for the dialog is not told either.
@@ -205,8 +205,6 @@ between them, which the user cannot drag.
 **What it has not got yet.** Tables and cell grids have no widget of their own: the
 core makes them of others, as on every backend without one. Such a cell grid shows its
 text in one colour and takes no input.
-
-A web view is left out, and a line on stderr says so.
 
 **What is different, and stays so for now:**
 
@@ -242,6 +240,14 @@ A web view is left out, and a line on stderr says so.
 - In a `LogView` characters of scripts that are joined or read from right to left may
   take another width than is counted for them: such a line can end early in its row or
   be cut at the edge.
+- A `WebView` follows the same rules as on Win32, with the same WebView2 runtime. Here
+  the page is a part of the window's content: other widgets can lie over it, and a
+  `Scroll` or round corners cut it.
+- While a page has the keyboard, what one types and edits with goes to the page, and
+  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
+  The commands of the Edit menu do not reach a page when they are picked with the mouse.
+- A screen reader may find a page twice in its window: at its place in the content and
+  once more beside it.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a
