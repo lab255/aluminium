@@ -403,6 +403,7 @@ jobs:
             bun packages/aluminium-bun/test/examples.test.mjs
             bun packages/aluminium-bun/test/lifecycle.test.mjs
             bun packages/aluminium-bun/test/adapter.test.mjs
+            bun packages/aluminium-bun/test/oldest.test.mjs
             bun packages/aluminium-bun/test/dev.test.mjs
             for example in examples/*.ts; do
               echo "alu-bun run $example --headless"

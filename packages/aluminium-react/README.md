@@ -71,7 +71,7 @@ Node runs the files as they are, so there is no `./Row.js`, and it does not gues
 Plain `node app.tsx` stops at `Unknown file extension ".tsx"`: `alu-node` is what
 starts the app, and `oxc-transform` compiles its JSX.
 
-**On Bun** (1.2 or later) install with `bun add` and `bun add --dev`, take
+**On Bun** (1.3.4 or later) install with `bun add` and `bun add --dev`, take
 `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`, and write
 `alu-bun` for `alu-node` in the scripts. `bun run dev` needs `oxc-transform`, `bun run start` does not.
 

@@ -31,7 +31,7 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 > **Not published yet.** These commands do not work before the first release.
 > Until then use [this repository](#node-and-bun).
 
-On Node 22.18 or later, or on Bun 1.2 or later:
+On Node 22.18 or later, or on Bun 1.3.4 or later:
 
 ```sh
 npm install @able.online/aluminium @able.online/aluminium-node
@@ -51,7 +51,7 @@ module built in and needs no package.
 |---|---|---|
 | macOS | arm64, x64 | macOS 14, or what your Node or Bun needs; tested on 15 and 26 |
 | Linux with glibc | x64, arm64 | Ubuntu 24.04, Debian 13, Fedora 40: GTK 4.14, libadwaita 1.5, WebKitGTK 6.0 and glibc 2.35 |
-| Windows | x64, arm64 | what your Node or Bun needs |
+| Windows | x64, arm64 | what your Node or Bun needs; the first Bun for arm64 is 1.3.10 |
 
 On Linux the system has to have those libraries: `apt install libgtk-4-1
 libadwaita-1-0 libwebkitgtk-6.0-4` on Debian and Ubuntu, `dnf install gtk4
@@ -1360,8 +1360,8 @@ bun  packages/aluminium-bun/bin/alu-bun.js  run app.ts [--headless]
 or from code, `import { run } from '@able.online/aluminium-node'` (or
 `'@able.online/aluminium-bun'`) and `process.exitCode = await run('app.ts')`. Exit
 codes are those of `alu run`. Node strips the types itself (Node 22.18 or
-later; CI runs the current LTS); Bun runs TypeScript natively (1.2 or
-later, and 1.4 or later with WinUI). Under these hosts the app has the runtime's whole standard library
+later; CI runs the current LTS); Bun runs TypeScript natively (1.3.4 or
+later, and 1.4 or later with WinUI; an older one is refused, with what it needs). Under these hosts the app has the runtime's whole standard library
 (`fetch`, `fs`, npm packages), unlike under `alu run`.
 
 On Windows, `{ windows: { winui: true } }` or `--winui` asks for Microsoft's
