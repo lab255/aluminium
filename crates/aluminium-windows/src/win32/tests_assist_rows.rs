@@ -118,18 +118,20 @@ impl On {
 #[test]
 fn a_cell_has_the_title_of_its_column() {
     let _serial = serial();
-    let (shows, width) = (signal(true), TableColumnWidth::Fixed(900.0.into()));
-    let mut driver = start(window(move || {
-        let text = |n: &u32| Content::text(format!("Machine {n}"));
-        Table::new(|| (0..5).collect(), |n: &u32| *n)
-            .column(TableColumn::new("name", "Name", text).sort_by(u32::cmp))
-            .column(TableColumn::new("cpu", "CPU", |n: &u32| {
-                Content::text(format!("{n}%"))
-            }))
-            .column(TableColumn::new("far", "Far", |_: &u32| Content::text("x")).width(width))
-            .header(move || shows.get())
-            .into()
-    }));
+    let titled = |header: bool| {
+        window(move || {
+            let text = |n: &u32| Content::text(format!("Machine {n}"));
+            let share = |n: &u32| Content::text(format!("{n}%"));
+            let far = TableColumn::new("far", "Far", |_: &u32| Content::text("x"));
+            Table::new(|| (0..5).collect(), |n: &u32| *n)
+                .column(TableColumn::new("name", "Name", text).sort_by(u32::cmp))
+                .column(TableColumn::new("cpu", "CPU", share))
+                .column(far.width(TableColumnWidth::Fixed(900.0.into())))
+                .header(header)
+                .into()
+        })
+    };
+    let mut driver = start(titled(true));
     driver.pump(SETTLE);
     let id = nth(&driver, WidgetKind::Table, 0);
     let root = element(driver.hwnd(id).unwrap(), None);
@@ -204,11 +206,14 @@ fn a_cell_has_the_title_of_its_column() {
     assert_eq!(driver.take_events().iter().filter(|e| sorts(e)).count(), 1);
 
     // No header, no titles.
-    shows.set(false);
-    let batch = driver.core().flush();
-    driver.apply_mutations(batch).expect("it is applied");
+    drop(driver);
+    let mut driver = start(titled(false));
     driver.pump(SETTLE);
-    assert!(titles().is_empty() && of_cell(0).is_empty());
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let root = element(driver.hwnd(id).unwrap(), None);
+    let table: IUIAutomationTablePattern =
+        unsafe { root.GetCurrentPatternAs(UIA_TablePatternId) }.unwrap();
+    assert!(all(unsafe { table.GetCurrentColumnHeaders() }.unwrap()).is_empty());
     let first = unsafe { walker.GetFirstChildElement(&root) }.unwrap();
     assert_eq!(name(&first), "Machine 0");
 }
