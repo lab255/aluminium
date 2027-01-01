@@ -1493,6 +1493,10 @@ impl Capabilities {
 ///
 /// Added in wave 7 (wire 33): `Surface` takes `AccessibilityActions`.
 ///
+/// Added in wave 7 (wire 34): `Table` takes `AccessibilityActions`, of which
+/// `PRESS` says that its enabled rows may be pressed
+/// ([`Event::RowPressed`]).
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -2957,6 +2961,14 @@ pub enum Event {
     AccessibilityAction {
         id: WidgetId,
         action: AccessibilityAction,
+    },
+    /// Assistive technology pressed `row` of table `id`, which offers that
+    /// ([`Prop::AccessibilityActions`]). The core does what a click that
+    /// activates the row does: the focus, the selection, the activation.
+    RowPressed {
+        id: WidgetId,
+        revision: u64,
+        row: RowRef,
     },
 }
 

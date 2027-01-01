@@ -128,7 +128,8 @@ pub(super) fn wave6_prop(w: &mut FakeWidget, prop: &Prop) -> bool {
             w.wave6.range = r.as_deref().cloned();
         }
         Prop::AccessibilityActions(actions) => {
-            super::expect_kind(w, "AccessibilityActions", &[WidgetKind::Surface]);
+            let kinds = [WidgetKind::Surface, WidgetKind::Table];
+            super::expect_kind(w, "AccessibilityActions", &kinds);
             w.wave6.actions = *actions;
         }
         _ => return false,

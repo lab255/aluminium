@@ -1,6 +1,6 @@
 //! What assistive technology asks of a surface
-//! ([`Event::AccessibilityAction`](crate::protocol::Event)), and when it is
-//! done.
+//! ([`Event::AccessibilityAction`](crate::protocol::Event)) or of a row of a
+//! native table (`Event::RowPressed`), and when it is done.
 //!
 //! It may ask for anything, and late, so what it asks for is judged at its
 //! turn ([`UiCore::may_assist`]): the surface is there and shown, offers the
@@ -18,10 +18,10 @@
 
 use super::context::{CurrentWindowGuard, CURRENT_CORE};
 use super::events::Flow;
-use super::focus::FocusHandle;
+use super::focus::{request_focus, FocusHandle};
 use super::{modal_focus, CoreInner, Timer, UiCore};
 use crate::protocol::{
-    AccessibilityAction, Event, Mutation, PointerEvent, PointerPhase, WidgetId, WindowId,
+    AccessibilityAction, Event, Mutation, PointerEvent, PointerPhase, RowRef, WidgetId, WindowId,
 };
 use crate::view::Assistive;
 use std::cell::RefCell;
@@ -46,17 +46,40 @@ impl UiCore {
     }
 }
 
+/// What assistive technology asks for.
+#[derive(Clone, Copy)]
+pub(super) enum Asked {
+    /// An action of a surface.
+    Of(WidgetId, AccessibilityAction),
+    /// The press of a row of table `id`.
+    Row {
+        id: WidgetId,
+        revision: u64,
+        row: RowRef,
+    },
+}
+
+impl Asked {
+    /// The widget it is asked of, and for what.
+    fn of(self) -> (WidgetId, AccessibilityAction) {
+        match self {
+            Asked::Of(id, action) => (id, action),
+            Asked::Row { id, .. } => (id, AccessibilityAction::Press),
+        }
+    }
+}
+
 /// A press between its two turns.
 struct Waiting {
     window: WindowId,
     /// What was pressed; `None` once a dialog came over it.
-    pressed: Option<WidgetId>,
+    pressed: Option<Asked>,
     /// What gets the focus.
     focus: WidgetId,
     /// Its second turn if that never comes.
     timer: u64,
     /// What was asked for in the window since.
-    then: Vec<(WidgetId, AccessibilityAction)>,
+    then: Vec<Asked>,
 }
 
 /// The press of surface `id`, going on now, needs the focus on the widget of
@@ -68,10 +91,21 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
     let (Some(core), Some(to), false) = (core, focus.widget(), focus.is_focused()) else {
         return false;
     };
-    let Some(window) = core.borrow().window_of_widget(id) else {
+    let asked = Asked::Of(id, AccessibilityAction::Press);
+    wait_for_focus(&core, asked, to, || focus.focus())
+}
+
+/// [`press_after_focus`] for `asked`: `ask` for the focus on `to`, and wait.
+fn wait_for_focus(
+    core: &Rc<RefCell<CoreInner>>,
+    asked: Asked,
+    to: WidgetId,
+    ask: impl FnOnce(),
+) -> bool {
+    let Some(window) = core.borrow().window_of_widget(asked.of().0) else {
         return false;
     };
-    focus.focus();
+    ask();
     let mut inner = core.borrow_mut();
     let timer = inner.tree.alloc_timer();
     let nothing = Rc::new(RefCell::new(|| {}));
@@ -89,7 +123,7 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
     inner.tree.mutations.push(start);
     inner.assist.waiting.push(Waiting {
         window,
-        pressed: Some(id),
+        pressed: Some(asked),
         focus: to,
         timer,
         then: Vec::new(),
@@ -100,10 +134,10 @@ pub(crate) fn press_after_focus(id: WidgetId, focus: &FocusHandle) -> bool {
 /// A batch is over: what waits is no more if a dialog is over it now.
 pub(super) fn dialog_came(inner: &mut CoreInner) {
     let mut all = std::mem::take(&mut inner.assist.waiting);
-    let behind = |id: &WidgetId| modal_focus::is_behind(inner, *id);
+    let behind = |asked: &Asked| modal_focus::is_behind(inner, asked.of().0);
     for waiting in &mut all {
-        waiting.pressed = waiting.pressed.filter(|id| !behind(id));
-        waiting.then.retain(|(id, _)| !behind(id));
+        waiting.pressed = waiting.pressed.filter(|asked| !behind(asked));
+        waiting.then.retain(|asked| !behind(asked));
     }
     inner.assist.waiting = all;
 }
@@ -129,8 +163,10 @@ impl UiCore {
         inner.assist.held = held;
     }
 
-    /// Whether assistive technology may do `action` with surface `id` now.
-    fn may_assist(&self, id: WidgetId, action: AccessibilityAction) -> bool {
+    /// Whether assistive technology may do what it `asked` for now. Of a row
+    /// its table says more: whether it is there, and enabled.
+    fn may_assist(&self, asked: Asked) -> bool {
+        let (id, action) = asked.of();
         let inner = self.inner.borrow();
         let window = inner.window_of_widget(id);
         // The press on what is gone ended with it: that is in no window.
@@ -142,25 +178,45 @@ impl UiCore {
             && !(busy && action == AccessibilityAction::Press)
     }
 
-    /// Assistive technology asks surface `id` for `action`.
-    pub(super) fn assistive(&self, id: WidgetId, action: AccessibilityAction) -> Flow {
-        if !self.may_assist(id, action) {
+    /// Assistive technology asks for something.
+    pub(super) fn assistive(&self, asked: Asked) -> Flow {
+        if !self.may_assist(asked) {
             return Flow::Finish;
         }
         {
             let mut inner = self.inner.borrow_mut();
-            let window = inner.window_of_widget(id);
+            let window = inner.window_of_widget(asked.of().0);
             let mut all = inner.assist.waiting.iter_mut();
             if let Some(waiting) = all.find(|w| Some(w.window) == window) {
-                waiting.then.push((id, action));
+                waiting.then.push(asked);
                 return Flow::Finish;
             }
         }
-        self.call(
-            id,
-            |h| h.on_assistive.clone(),
-            |f| f(Assistive::Act(action, id)),
-        )
+        match asked {
+            Asked::Of(id, action) => self.call(
+                id,
+                |h| h.on_assistive.clone(),
+                |f| f(Assistive::Act(action, id)),
+            ),
+            Asked::Row { id, .. } => {
+                let focused = self.inner.borrow().tree.focused == Some(id);
+                let ask = || request_focus(&self.inner, id);
+                if !focused && wait_for_focus(&self.inner, asked, id, ask) {
+                    return Flow::Finish;
+                }
+                self.press(asked)
+            }
+        }
+    }
+
+    /// The press that `asked` is, its focus there: what it does.
+    fn press(&self, asked: Asked) -> Flow {
+        match asked {
+            Asked::Of(id, _) => self.call(id, |h| h.on_assistive.clone(), |f| f(Assistive::Press)),
+            Asked::Row { id, revision, row } => {
+                self.route_to_owner(id, Event::RowPressed { id, revision, row })
+            }
+        }
     }
 
     /// `event` was handled: if it is what a press waits for, that goes on.
@@ -181,12 +237,11 @@ impl UiCore {
         };
         // The app answers in that window, whatever the event's was.
         let _window = CurrentWindowGuard::enter(Some(waiting.window));
-        let press = AccessibilityAction::Press;
-        if let Some(id) = waiting.pressed.filter(|id| self.may_assist(*id, press)) {
-            let _ = self.call(id, |h| h.on_assistive.clone(), |f| f(Assistive::Press));
+        if let Some(asked) = waiting.pressed.filter(|asked| self.may_assist(*asked)) {
+            let _ = self.press(asked);
         }
-        for (id, action) in waiting.then {
-            let _ = self.assistive(id, action);
+        for asked in waiting.then {
+            let _ = self.assistive(asked);
         }
     }
 }

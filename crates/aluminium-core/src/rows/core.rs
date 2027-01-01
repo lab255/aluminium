@@ -1474,6 +1474,29 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                         .collect();
                 }
             }
+            // Assistive technology pressed a row, and the table has the focus:
+            // the rest of a click that activates it.
+            Event::RowPressed { revision, row, .. } => {
+                let (keys, targets) = (&self.keys, ActivationTargets::Row(*row));
+                let pressed = self
+                    .log
+                    .resolve_activation(*revision, &targets, |id| keys.position(id));
+                let pressed = match pressed {
+                    ActivationOutcome::Rows(ranges) => ranges.first().map(|r| r.first),
+                    _ => None,
+                };
+                if let Some(i) = pressed.filter(|i| self.is_enabled(*i, source)) {
+                    let before = (self.selection.ranges().to_vec(), self.selection.lead());
+                    let rows = match self.selection.mode() {
+                        TableSelection::None => Vec::new(),
+                        _ => vec![range(i, 1)],
+                    };
+                    self.select(rows, Some(i), source, out);
+                    fx.selection_changed =
+                        before != (self.selection.ranges().to_vec(), self.selection.lead());
+                    fx.activate = vec![i];
+                }
+            }
             Event::RowMenuRequested { revision, row, .. } => {
                 // On the empty area: the selection. On a row: none for a
                 // disabled row or one that is gone; the selection when the

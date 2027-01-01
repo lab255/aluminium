@@ -317,6 +317,10 @@ impl BackendTestDriver for NativeDriver {
     {
         BackendTestDriver::table_selection(&self.driver, id)
     }
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        BackendTestDriver::press_table_row(&mut self.driver, id, index)
+    }
+
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> aluminium_core::inspect::DriverResult {
         BackendTestDriver::scroll_table(&mut self.driver, id, top)
     }

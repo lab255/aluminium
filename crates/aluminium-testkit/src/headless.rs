@@ -834,6 +834,11 @@ impl ScenarioTarget for HeadlessTarget {
         self.answer_pending()
     }
 
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        self.ui.press_table_row(id, index)?;
+        self.answer_pending()
+    }
+
     fn context_click_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
         let w = self.widget(id)?;
         refuse_if_disabled(id, w.enabled, &NativeAction::Click)?;

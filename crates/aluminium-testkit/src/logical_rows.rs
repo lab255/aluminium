@@ -167,7 +167,21 @@ pub fn click_row(
     })
 }
 
-/// The state of row `key` of `list`.
+/// Press the row of `list` whose key is `key` as assistive technology does:
+/// the table's row, or the composed row's widget.
+pub fn press_row(target: &mut dyn ScenarioTarget, list: WidgetId, key: &str) -> Result<(), String> {
+    let tree = target.tree();
+    if is_table(&tree, list)? {
+        let index = table_row(target, list, key)?.index;
+        return target.press_table_row(list, index);
+    }
+    let (id, action) = (
+        composed_row(&tree, list, key)?.id,
+        aluminium_core::AccessibilityAction::Press,
+    );
+    target.input(&Input::PerformAccessibility { id, action })
+}
+
 /// Ask for the context menu of the row of `list` whose key is `key`, as a
 /// secondary click on it: the table's row (the rows core picks what the
 /// menu acts on), or the composed row's widget.
@@ -189,6 +203,7 @@ pub fn context_click_row(
     })
 }
 
+/// The state of row `key` of `list`.
 pub fn row_state(
     target: &dyn ScenarioTarget,
     list: WidgetId,
