@@ -283,12 +283,12 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let made = match kind {
+    let parts = match kind {
         // What the content does not declare it has not got.
         WidgetKind::Table if !content.tables.are_on => None,
         _ => kinds::make(kind, id, tell)?,
     };
-    let Some(Own(events, control)) = made else {
+    let Some(Own(events, control)) = parts else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
