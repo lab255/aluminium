@@ -1487,11 +1487,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 };
                 if let Some(i) = pressed.filter(|i| self.is_enabled(*i, source)) {
                     let before = (self.selection.ranges().to_vec(), self.selection.lead());
-                    let rows = match self.selection.mode() {
-                        TableSelection::None => Vec::new(),
-                        _ => vec![range(i, 1)],
-                    };
-                    self.select(rows, Some(i), source, out);
+                    self.select(vec![range(i, 1)], Some(i), source, out);
                     fx.selection_changed =
                         before != (self.selection.ranges().to_vec(), self.selection.lead());
                     fx.activate = vec![i];

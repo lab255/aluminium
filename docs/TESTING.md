@@ -575,6 +575,8 @@ the platform's own assistive interface. A driver without it fails the step.
 through `BackendTestDriver::perform_accessibility`: it fails where the surface
 does not offer the action, or refuses it. On macOS `Select` works only in a
 selection of one, and in others the row is added and removed.
+`press_row` presses a row of a native table or list in the same way, through
+`BackendTestDriver::press_table_row`.
 
 The WS-1 Phase D chrome inputs go to the core trait's methods directly
 (`click_toolbar_item`, `click_status_item`, `drag_divider`,
