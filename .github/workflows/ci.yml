@@ -316,6 +316,11 @@ jobs:
         shell: bash
         run: .github/scripts/test-parts.sh
 
+      - name: Plain test programs self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
+        shell: bash
+        run: .github/scripts/test-rustc-plain-tests.sh
+
       - name: Rebaseline rule self-test
         if: ${{ !cancelled() && runner.os == 'Linux' && needs.plan.outputs.captures != 'true' }}
         shell: bash
@@ -532,8 +537,8 @@ jobs:
     # About 45 minutes on macOS and Windows, 26 on Linux.
     timeout-minutes: 75
     env:
-      # Our slow crates optimised, with debug assertions and overflow checks
-      # as ever. Their frames are then half as large, so `check` runs the test
+      # Our slow crates optimised, but not their test programs, with debug
+      # assertions and overflow checks as ever. Their frames are then half as large, so `check` runs the test
       # of the stack's depth, unoptimised.
       OPTIMISED: .github/optimised-tests.toml
       ALUMINIUM_STACK_DEPTH: skip
@@ -559,6 +564,14 @@ jobs:
         with:
           shared-key: check
           save-if: false
+
+      # Here only: `cargo clippy` has this variable for itself. Windows needs
+      # the `.exe`, and the others do not mind it.
+      - name: Build test programs without OPTIMISED's opt-level
+        shell: bash
+        run: |
+          rustc --edition 2021 .github/rustc-plain-tests.rs -o "$RUNNER_TEMP/rustc-plain-tests.exe"
+          echo "RUSTC_WORKSPACE_WRAPPER=$RUNNER_TEMP/rustc-plain-tests.exe" >>"$GITHUB_ENV"
 
       # The hosted Windows runner leaves windows of its own on the desktop
       # (a Windows Terminal on windows-2025 as of December 2026), which

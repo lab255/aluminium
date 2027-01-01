@@ -1,5 +1,7 @@
 # `cargo test --config .github/optimised-tests.toml`: the tests with our slow
-# crates optimised, for CI's `test` job. They run in a quarter of the CPU time.
+# crates optimised, for CI's `test` job. They run in under half the CPU time.
+# A test program is built without it (rustc-plain-tests.rs); cargo does not say
+# when a package named here does not exist (test-ci-ok.sh does).
 # Nothing but opt-level belongs here, so that debug assertions and overflow
 # checks stay as in any debug build (test-ci-ok.sh checks that). Other people's
 # crates stay as they are, so that the cache `check` saves still fits.
@@ -10,5 +12,5 @@ opt-level = 1
 [profile.dev.package.aluminium-testkit]
 opt-level = 1
 
-[profile.dev.package.taffy]
+[profile.dev.package.aluminium-taffy]
 opt-level = 1

@@ -265,6 +265,18 @@ grep -qxF "    timeout-minutes: \${{ github.ref == 'refs/heads/main' && 75 || 45
 if grep -vE '^(#.*|\[profile\.dev\.package\.[a-z-]+\]|opt-level = 1)?$' "$here/../optimised-tests.toml"; then
   fail "optimised-tests.toml sets more than opt-level"
 fi
+# cargo ignores a name that no package has. Ours have no source in the lock file.
+ours=$(awk -F'"' '/^name = /{name = $2} /^source = /{name = ""} /^$/{if (name) print name; name = ""} END{if (name) print name}' \
+  "$here/../../Cargo.lock")
+optimised=$(sed -n 's/^\[profile\.dev\.package\.\(.*\)\]$/\1/p' "$here/../optimised-tests.toml")
+[[ -n $optimised ]] || fail "optimised-tests.toml names no package"
+for package in $optimised; do
+  grep -qxF "$package" <<<"$ours" || fail "optimised-tests.toml names $package, which is no package of ours"
+done
+# cargo clippy has this variable for itself.
+[[ $(grep -cE '^[^#]*RUSTC_WORKSPACE_WRAPPER' "$workflow") == 1 ]] \
+  && grep -qF 'echo "RUSTC_WORKSPACE_WRAPPER=$RUNNER_TEMP/rustc-plain-tests.exe" >>"$GITHUB_ENV"' <<<"$test_job" \
+  || fail "RUSTC_WORKSPACE_WRAPPER is not set in the test job alone"
 grep -qxF '      ALUMINIUM_STACK_DEPTH: skip' <<<"$test_job" || fail "the test job measures the stack of optimised code"
 grep -qxF '        run: cargo test -p aluminium-testkit --test stack_depth --locked' <<<"$check_job" \
   || fail "the check job does not measure the stack"

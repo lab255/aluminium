@@ -1253,15 +1253,20 @@ WS-8 Phase A merges.
 
 ### Optimised tests
 
-The `test` job builds `aluminium-core`, `aluminium-testkit` and `taffy` with
+The `test` job builds `aluminium-core`, `aluminium-testkit` and `aluminium-taffy` with
 `opt-level = 1` (`.github/optimised-tests.toml`, given to cargo with
-`--config`). The tests then take about a quarter of the CPU time. Debug
+`--config`). The tests then take less than half the CPU time. Debug
 assertions and overflow checks stay on, because the file sets nothing but
 `opt-level`, which `test-ci-ok.sh` checks.
 
-- **CI only.** Building takes two and a half times the CPU time, which pays when
-  every test runs once and not when you change the core and run a few. To try
-  it: `cargo test --config .github/optimised-tests.toml --workspace`.
+- **Libraries only.** The test programs are built without the `opt-level`: core's
+  unit tests alone took ten times as long to build. cargo has no setting for
+  that, so the job sets `RUSTC_WORKSPACE_WRAPPER` to
+  `.github/rustc-plain-tests.rs`, which leaves it out and refuses what it does
+  not know. `test-rustc-plain-tests.sh` checks it.
+- **CI only.** It pays when every test runs once and not when you change the core
+  and run a few. To try it, without the wrapper:
+  `cargo test --config .github/optimised-tests.toml --workspace`.
 - **The stack.** Optimised frames are about half as large, so
   `tests/stack_depth.rs` would prove nothing there. `test` skips it
   (`ALUMINIUM_STACK_DEPTH=skip`) and `check` runs it, unoptimised. One of its
