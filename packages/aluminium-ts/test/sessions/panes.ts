@@ -1,6 +1,7 @@
 // One pane for whichever note is open, by the note's key, for panes.json: what
 // the user did on a note before the app went on to the next is for no note.
 import { Dyn, invokeCommand, run, signal, Text, TextInput, ui } from 'aluminium';
+import { busy } from './held.ts';
 
 const at = signal('a');
 const title = { a: signal('Alpha'), b: signal('Beta') } as Record<string, ReturnType<typeof signal<string>>>;
@@ -13,12 +14,6 @@ const say = (text: string) => {
 const again = signal(0);
 const menu = signal(true);
 const confirm = { title: 'Erase it?', buttons: [{ title: 'Erase', role: 'destructive' as const }, { title: 'Keep', role: 'cancel' as const }] };
-/** The app is busy, and what the user does meanwhile waits for it. */
-const busy = (change: () => void) => () => {
-  const until = Date.now() + 100;
-  while (Date.now() < until);
-  change();
-};
 
 run(
   {
