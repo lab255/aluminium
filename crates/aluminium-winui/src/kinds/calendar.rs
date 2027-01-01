@@ -13,7 +13,7 @@
 //!   day is called by its number alone. The calendar and its days have peers of
 //!   ours (`xaml/usable.rs`), and each day its whole date for a name.
 //!
-//! WinRT has moments, the protocol days: [`moment`] and [`day_of`] go between
+//! WinRT has moments, the protocol days: `moment` and `day_of` go between
 //! them by the zone that the control shows them in.
 
 use std::cell::{Cell, RefCell};
