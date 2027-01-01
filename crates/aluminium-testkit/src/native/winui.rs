@@ -124,6 +124,12 @@ impl BackendTestDriver for NativeDriver {
     fn clipboard_text(&self) -> Result<Option<String>, String> {
         self.driver.clipboard_text()
     }
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        self.driver.cells(id)
+    }
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        self.driver.cell_text(id)
+    }
 }
 
 impl TestDriverExt for NativeDriver {

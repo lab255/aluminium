@@ -1266,19 +1266,7 @@ fn send_pointer(
 
 /// What grid `id` holds, as the driver's `cells` reads it.
 pub(super) fn snapshot_cells(shared: &Win32Content, id: WidgetId) -> Option<CellsSnapshot> {
-    read(shared, id, |g| {
-        let v = &g.grid.viewport;
-        let mut snapshot = CellsSnapshot::default();
-        snapshot.revision = v.revision;
-        snapshot.size = v.size;
-        snapshot.top_line = v.top_line;
-        snapshot.rows = v.rows_text();
-        snapshot.paints = v.rows_paints();
-        snapshot.paint_table = v.paints_in_use();
-        snapshot.cursor = v.cursor;
-        snapshot.selection = v.selection.clone();
-        snapshot
-    })
+    read(shared, id, |g| super::cell_rows::snapshot(&g.grid.viewport))
 }
 
 /// The published text of grid `id`, cached until it changes. Read from the

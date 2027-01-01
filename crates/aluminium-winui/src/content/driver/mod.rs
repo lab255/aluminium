@@ -28,8 +28,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{
-    AlertResponse, BackendTestDriver, DriverResult, NativeAction, PointerPress, WidgetSnapshot,
-    WindowCapture, WindowSnapshot,
+    AlertResponse, BackendTestDriver, CellsSnapshot, DriverResult, NativeAction, PointerPress,
+    WidgetSnapshot, WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
     Appearance, Environment, Key, Modifiers, PointerButton, StatusItemId, TextMeasurer,
@@ -42,7 +42,7 @@ use windows_core::Interface;
 
 use super::widgets::Widget;
 use super::WinUiContent;
-use crate::bindings::IUIElement;
+use crate::bindings::{ITextProvider, IUIElement, PatternInterface};
 use crate::xaml::text::Metrics;
 use crate::WinUiBackend;
 
@@ -159,6 +159,10 @@ impl WinUiTestDriver {
     fn settle(&mut self) {
         self.shell.pump(SETTLE);
     }
+}
+
+fn not_a_grid(id: WidgetId) -> String {
+    format!("{id} is not a cell grid of WinUI's")
 }
 
 /// An error of XAML's in the words of a driver's.
@@ -320,6 +324,32 @@ impl BackendTestDriver for WinUiTestDriver {
 
     fn accessibility_tree(&self) -> DriverResult<String> {
         self.a11y_tree()
+    }
+
+    fn cells(&self, id: WidgetId) -> DriverResult<CellsSnapshot> {
+        let widget = self.widget(id)?;
+        let grid = widget.control.as_cells();
+        Ok(grid.ok_or_else(|| not_a_grid(id))?.snapshot())
+    }
+
+    /// What another program is told that shows.
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        let widget = self.widget(id)?;
+        widget.control.as_cells().ok_or_else(|| not_a_grid(id))?;
+        let read = || {
+            let peer = act::peer(&widget.element)?;
+            let Some(text) = act::pattern::<ITextProvider>(&peer, PatternInterface::Text) else {
+                return Ok(None);
+            };
+            let mut all = String::new();
+            for range in text.GetVisibleRanges()?.iter().flatten() {
+                all += &range.GetText(-1)?;
+            }
+            Ok(Some(all.trim_end_matches('\n').to_string()))
+        };
+        read()
+            .map_err(said)?
+            .ok_or_else(|| "its peer has no text".into())
     }
 
     fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {

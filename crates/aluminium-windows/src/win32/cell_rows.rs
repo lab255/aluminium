@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use aluminium_core::cells::patch::{Cell as GridCell, CellViewport};
 use aluminium_core::cells::{box_glyph, BoxCell, BoxPart, Quarter};
+use aluminium_core::inspect::CellsSnapshot;
 use aluminium_core::protocol::{
     CellMetrics, CellPaint, CellPatch, CursorShape, Figures, FontFamily, Rgba, TextStyle,
     Underline, PAINT_CURSOR, PAINT_DEFAULT, PAINT_SELECTION, PAINT_SELECTION_UNFOCUSED,
@@ -1245,4 +1246,18 @@ fn single_char(text: &str) -> Option<char> {
     let mut chars = text.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
+}
+
+/// What a grid shows, for a test driver.
+pub fn snapshot(v: &CellViewport) -> CellsSnapshot {
+    let mut snapshot = CellsSnapshot::default();
+    snapshot.revision = v.revision;
+    snapshot.size = v.size;
+    snapshot.top_line = v.top_line;
+    snapshot.rows = v.rows_text();
+    snapshot.paints = v.rows_paints();
+    snapshot.paint_table = v.paints_in_use();
+    snapshot.cursor = v.cursor;
+    snapshot.selection = v.selection.clone();
+    snapshot
 }

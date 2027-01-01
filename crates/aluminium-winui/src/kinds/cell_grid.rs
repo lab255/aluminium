@@ -14,12 +14,15 @@ use std::sync::Arc;
 
 use aluminium_core::cells::patch::{CellGridState, PatchError, Received};
 use aluminium_core::cells::CellText;
+use aluminium_core::inspect::CellsSnapshot;
 use aluminium_core::protocol::{
     AccessibilityRole, CellMetrics, CellPatch, CursorKind, Event, FontFamily as Family,
     PointerButton, PointerPhase, Prop, Rgba, TextPoint, WidgetId,
 };
 use aluminium_windows::cell_places::{character_of, lines_between, places_of};
-use aluminium_windows::cell_rows::{blink_period, char_cells, Before, CellRows, Colors, Frame};
+use aluminium_windows::cell_rows::{
+    self, blink_period, char_cells, Before, CellRows, Colors, Frame,
+};
 use aluminium_windows::line::{Shell, View};
 use aluminium_windows::text_ranges::TextLines;
 use aluminium_windows::typed::{forget_dead_key, layout_text, take_layout_text, LayoutText};
@@ -320,6 +323,11 @@ impl CellGrid {
         let me = Rc::downgrade(self);
         let blinks = self.timer.Tick(handler!(move || on(&me, Self::blink)))?;
         Ok(vec![scrolled, wheel, sized, blinks])
+    }
+
+    /// For a test driver.
+    pub(crate) fn snapshot(&self) -> CellsSnapshot {
+        cell_rows::snapshot(&self.state.borrow().viewport)
     }
 
     pub(crate) fn put_in(&self, around: Rc<dyn Around>) {
