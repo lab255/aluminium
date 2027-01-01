@@ -26,11 +26,17 @@
 //!   `ComboBox` derives from XAML's and makes a peer of ours itself. All
 //!   controls would do as well, but nothing can derive from `ToggleSwitch`.
 //!
+//! An element tells its own peer alone that it is gone. Ours may be there a little
+//! longer, and XAML would ask it where it was. So what is in a control has the
+//! control's own peer as its parent ([`settle_parents`]), and for other programs that
+//! is ours.
+//!
 //! **A calendar and its days** have peers that no class of ours can derive from.
 //! Ours ask those for what they are and what is in them
 //! ([`OurPeer::through`]), and answer for the value and the choice themselves.
 #![allow(non_snake_case)]
 
+use std::cell::RefCell;
 use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -38,7 +44,7 @@ use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, HSTRING};
 
 use super::compose::{composed, Base, WithBase};
-use super::local::{on_thread, OneThread};
+use super::local::{later, on_thread, OneThread};
 use super::panel::{known_peer, tell_selected, INVALID_OPERATION};
 use super::Result;
 use crate::bindings::*;
@@ -387,13 +393,56 @@ fn stand_in_by(
 /// `children` of a peer of ours, with ours in the place of those they stand in
 /// for.
 pub(super) fn stood_for(children: IVector<AutomationPeer>) -> Result<IVector<AutomationPeer>> {
-    let mut peers = Vec::new();
+    Ok(both_of(children)?.0)
+}
+
+/// The same, and those that none stands in for.
+fn both_of(
+    children: IVector<AutomationPeer>,
+) -> Result<(IVector<AutomationPeer>, Vec<AutomationPeer>)> {
+    let (mut peers, mut alone) = (Vec::new(), Vec::new());
     for n in 0..children.Size()? {
         let own = children.GetAt(n)?;
         let ours = own.cast::<IAutomationPeer>()?.EventsSource();
+        if ours.is_err() {
+            alone.push(own.clone());
+        }
         peers.push(Some(ours.unwrap_or(own)));
     }
-    Ok(peers.into())
+    Ok((peers.into(), alone))
+}
+
+/// What a peer of ours has said is in it, with the peer that it stands in for.
+type Said = (AutomationPeer, Vec<AutomationPeer>);
+
+thread_local! {
+    static SAID: RefCell<Vec<Said>> = const { RefCell::new(Vec::new()) };
+}
+
+/// XAML makes a peer of ours the parent of all that it says is in it. Those that none
+/// stands in for get the control's own one instead: now, if anything may go next.
+///
+/// One that XAML refuses keeps the parent it has, and the app goes on. Tests fail by
+/// [`refused_parents`].
+pub(crate) fn settle_parents() {
+    for (own, inside) in SAID.take() {
+        for peer in inside {
+            let peer = peer.cast::<IAutomationPeer>();
+            if let Err(why) = peer.and_then(|peer| peer.SetParent(&own)) {
+                if REFUSED.fetch_add(1, Ordering::SeqCst) == 0 {
+                    eprintln!("aluminium-winui: the parent of a peer is not set: {why}");
+                }
+            }
+        }
+    }
+}
+
+/// How many parents [`settle_parents`] could not set.
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn refused_parents() -> usize {
+    REFUSED.load(Ordering::SeqCst)
 }
 
 /// A peer of ours, derived from the one that `make` makes.
@@ -987,10 +1036,21 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     fn GetChildrenCore(&self) -> Result<IVector<AutomationPeer>> {
-        match self.through()? {
-            Some(own) => stood_for(own.GetChildren()?),
-            None => stood_for(self.base()?.GetChildrenCore()?),
+        let (peers, alone) = both_of(match self.through()? {
+            Some(own) => own.GetChildren()?,
+            None => self.base()?.GetChildrenCore()?,
+        })?;
+        if let Some(own) = self.own.get().upgrade().filter(|_| !alone.is_empty()) {
+            let is_first = SAID.with_borrow_mut(|said| {
+                said.push((own, alone));
+                said.len() == 1
+            });
+            // XAML makes this one their parent after this call.
+            if is_first {
+                later(settle_parents);
+            }
         }
+        Ok(peers)
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {

@@ -70,6 +70,7 @@ use crate::kinds::presses::Presses;
 use crate::xaml::host::{pre_translate, Runtime};
 use crate::xaml::local::{around, take_panic};
 use crate::xaml::text::{Measurer, Metrics};
+use crate::xaml::usable;
 use aluminium_windows::web_view::{self, WebViews};
 use widgets::{Widget, Wish};
 use windows::{Inside, Window};
@@ -491,6 +492,7 @@ impl Content for WinUiContent {
         if let Some(me) = self.me.upgrade() {
             web_view::release_all(&me);
         }
+        usable::settle_parents();
         let widgets = self.widgets.take();
         self.elements.take();
         self.order.take();
@@ -504,6 +506,7 @@ impl Content for WinUiContent {
     fn end(&self) {}
 
     fn begin_batch(&self) {
+        usable::settle_parents();
         let focused = self.windows.borrow().keys().copied().collect::<Vec<_>>();
         let focused =
             focused

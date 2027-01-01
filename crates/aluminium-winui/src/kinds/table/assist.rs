@@ -1116,11 +1116,6 @@ impl ITableProvider_Impl for Peer_Impl {
 
     fn GetColumnHeaders(&self) -> Result<Array<IRawElementProviderSimple>> {
         let table = self.table()?;
-        eprintln!(
-            "DEBUG headers {} {:?}",
-            table.header(),
-            table.children(&Part::Header).map(|all| all.len())
-        );
         match table.header() > 0.0 {
             true => self.providers(&table.children(&Part::Header)?),
             false => Ok(Array::new()),

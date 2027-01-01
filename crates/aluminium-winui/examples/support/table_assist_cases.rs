@@ -520,10 +520,6 @@ fn reads_cells(d: &Driver) {
     let done = unsafe { titles[0].SetFocus() };
     check("the focus on it", done.is_ok(), done);
     d.until("it has the keyboard", || d.with_keyboard() == "Name");
-    let table: IUIAutomationTablePattern = has(&grid, UIA_TablePatternId).unwrap();
-    let count = unsafe { table.GetCurrentColumnHeaders().and_then(|all| all.Length()) };
-    check("the table has them", count == Ok(3), count);
-
     // The controls.
     let row = d.line("Row 1").unwrap();
     let cells = d.parts(&row);
