@@ -670,7 +670,7 @@ mod imp {
                 state.loads.ready() && state.failed.is_none()
             };
             let view = self.view.clone();
-            stands.then(|| move || view.execute_editing_command(command))
+            stands.then_some(move || view.execute_editing_command(command))
         }
 
         /// The URL the view shows.
