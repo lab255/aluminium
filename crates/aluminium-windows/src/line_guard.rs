@@ -39,6 +39,7 @@ const FLOOR: &[&str] = &[
     "annotate",
     "buffer",
     "capture",
+    "cell_rows",
     "clipboard",
     "comctl",
     "cues",

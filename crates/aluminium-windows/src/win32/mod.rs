@@ -62,6 +62,7 @@ mod buffer;
 mod button;
 mod capture;
 mod cell_grid;
+mod cell_rows;
 mod chrome;
 mod clipboard;
 mod clipping;

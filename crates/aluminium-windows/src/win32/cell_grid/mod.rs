@@ -51,20 +51,20 @@ pub(super) mod uia;
 pub(super) mod tests;
 
 use crate::win32::Win32Content;
-pub(super) use paint::cell_metrics;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::cells::patch::{CellGridState, CellViewport, PatchError, Received};
+use aluminium_core::cells::patch::{CellGridState, PatchError, Received};
 use aluminium_core::inspect::{CellsSnapshot, FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
     CellMetrics, CellPatch, Event, FontFamily, Modifiers, Mutation, PointerButton, PointerEvent,
     PointerPhase, Prop, WidgetId, WindowId,
 };
 
+use super::cell_rows::{Before, PaintState};
 use super::modals::Began;
 use super::procs::class_proc;
 use super::util::{key, signed_x, signed_y, wheel_delta};
@@ -156,7 +156,7 @@ pub(super) struct Grid {
     blink_on: bool,
     blink_running: bool,
     /// The drawing caches (`paint.rs`).
-    paint: paint::PaintState,
+    paint: PaintState,
     /// Frames drawn, kept while the test driver reads them.
     presented: Vec<PresentedFrame>,
     /// The UI-thread time spent taking the patches not yet drawn.
@@ -205,7 +205,7 @@ impl Grid {
             page: 0.0,
             blink_on: true,
             blink_running: false,
-            paint: paint::PaintState::default(),
+            paint: PaintState::default(),
             presented: Vec::new(),
             pending_work: None,
             recorded: None,
@@ -440,28 +440,6 @@ pub(super) fn mutation(shared: &Rc<Win32Content>, m: &Mutation) -> bool {
             true
         }
         _ => false,
-    }
-}
-
-/// The viewport's state before a patch, for invalidation and the
-/// accessibility events.
-struct Before {
-    size: (u16, u16),
-    cursor: Option<u16>,
-    caret: Option<(u16, u16)>,
-    selection: Vec<u16>,
-    spans: usize,
-}
-
-impl Before {
-    fn of(v: &CellViewport) -> Self {
-        Self {
-            size: v.size,
-            cursor: v.cursor.map(|c| c.row),
-            caret: v.cursor.map(|c| (c.row, c.column)),
-            selection: v.selection.iter().map(|s| s.row).collect(),
-            spans: v.selection.len(),
-        }
     }
 }
 
