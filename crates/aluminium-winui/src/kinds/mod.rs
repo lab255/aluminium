@@ -119,6 +119,7 @@ mod windows_only {
         pointer_free: Usable,
         let_go: LetGo,
         covered: InFront,
+        came: InFront,
         drawn: Rc<dyn Drawn>,
         selected: Rc<Cell<Option<bool>>>,
     }
@@ -192,6 +193,7 @@ mod windows_only {
                 pointer_free: Rc::new(|| true),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
+                came: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
                 selected: Rc::default(),
             }
@@ -331,6 +333,20 @@ mod windows_only {
         ) -> Self {
             self.covered = Rc::new(covered);
             self
+        }
+
+        /// `came`: XAML says that the pointer came over the widget. Whether the
+        /// host tells of each surface it is over now, as it finds them.
+        pub fn when_came(
+            mut self,
+            came: impl Fn(&PointerRoutedEventArgs) -> bool + 'static,
+        ) -> Self {
+            self.came = Rc::new(came);
+            self
+        }
+
+        pub(super) fn came(&self, args: &PointerRoutedEventArgs) -> bool {
+            (self.came)(args)
         }
 
         pub(super) fn is_covered(&self, args: &PointerRoutedEventArgs) -> bool {

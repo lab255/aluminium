@@ -405,8 +405,22 @@ modal`, `content/modals.rs`):
   Win32: nothing can press it but XAML.
 - The hover goes the same way: a surface behind a label hears that the pointer
   came and left, and nothing as it goes from the one to the other.
-- What the pointer was over when something else took it, XAML does not tell that it
-  left. The content ends such a hover as the pointer is let go of.
+- **What is hovered, the content says too** (`content/hover.rs`, `content_probe
+  hover-still` and the others of that name): what the pointer is over by the core's
+  frames, against what was told. What starts together is told from the outside in, as
+  by the other backends. A view that goes, comes or moves under a pointer that rests,
+  and a sibling, an overlay or a dialog over it, count at once, both ways.
+- Of another program's window over a resting pointer, of our window moved from under
+  it, of a menu, an open list and the end of an alert, XAML tells with the next move;
+  of scrolling, when it has come to rest. So the content looks every 50 ms while the
+  mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
+  at once then. It comes back with the next move.
+- XAML repeats the last event of the pointer as what it shows changes, also while the
+  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
+  content itself. A finger is not where the cursor is, and is not looked for.
+- Nothing behind the topmost dialog that the core draws is hovered, wherever the
+  pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
+  back as it goes, with no move.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows

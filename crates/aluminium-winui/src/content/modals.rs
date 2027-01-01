@@ -18,6 +18,7 @@ use aluminium_windows::line::Modal;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 
+use super::hover;
 use super::widgets::{self, Widget};
 use super::windows::{is_or_has, Inside};
 use super::WinUiContent;
@@ -126,7 +127,9 @@ pub(super) fn came(content: &WinUiContent) {
         }
         window.let_go();
     }
-    content.modals_shown.replace(all);
+    if content.modals_shown.replace(all.clone()) != all {
+        hover::modals_changed(content);
+    }
     // What was disabled, hidden or removed has lost the focus for good.
     for aside in content.aside.borrow_mut().values_mut() {
         aside.waits = aside.waits.filter(|waits| {

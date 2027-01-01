@@ -262,6 +262,7 @@ fn create(
     let front = content.me.clone();
     let held = content.me.clone();
     let covered = content.me.clone();
+    let came = content.me.clone();
     let placed = content.me.clone();
     let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
@@ -275,14 +276,21 @@ fn create(
         .chosen_by(selected.clone())
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
-                super::pointer::passed(&content, window, args);
+                super::hover::passed(&content, window, args);
                 super::pointer::target(&content, window, args)
             });
             front.is_some_and(|widget| widget.id == id)
         })
         .when_covered(move |args| {
             let content = covered.upgrade();
-            content.is_some_and(|content| super::pointer::is_covered(&content, window, id, args))
+            content.is_some_and(|content| super::hover::is_covered(&content, window, id, args))
+        })
+        .when_came(move |args| match came.upgrade() {
+            Some(content) => {
+                super::hover::passed(&content, window, args);
+                true
+            }
+            None => false,
         })
         .when_placed(move |args| {
             let content = placed.upgrade()?;
