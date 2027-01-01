@@ -200,7 +200,7 @@ export interface ButtonProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A push button. Reports `Invoked` when pressed. */
+/** A push button. Calls `onInvoke` when pressed. */
 export function Button(props: ButtonProps): View;
 
 /** Props of {@link TextInput}. */
@@ -251,7 +251,7 @@ export interface TextInputProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A single-line text field. Reports `TextChanged` and `Submitted`. */
+/** A single-line text field. Calls `onInput` and `onSubmit`. */
 export function TextInput(props?: TextInputProps): View;
 
 /** Props of {@link SecureInput}. */
@@ -302,7 +302,7 @@ export interface SecureInputProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A password field. Reports `TextChanged` and `Submitted`. */
+/** A password field. Calls `onInput` and `onSubmit`. */
 export function SecureInput(props?: SecureInputProps): View;
 
 /** Props of {@link SearchField}. */
@@ -331,7 +331,7 @@ export interface SearchFieldProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A search field. Reports `TextChanged` and `Submitted`. */
+/** A search field. Calls `onInput` and `onSubmit`. */
 export function SearchField(props?: SearchFieldProps): View;
 
 /** Props of {@link Checkbox}. */
@@ -380,7 +380,7 @@ export interface CheckboxProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A checkbox with a label. Reports `Toggled`. */
+/** A checkbox with a label. Calls `onToggle`. */
 export function Checkbox(props: CheckboxProps): View;
 
 /** Props of {@link Switch}. */
@@ -421,7 +421,7 @@ export interface SwitchProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** An on/off switch. Reports `Toggled`. */
+/** An on/off switch. Calls `onToggle`. */
 export function Switch(props?: SwitchProps): View;
 
 /** Props of {@link Select}. */
@@ -464,7 +464,7 @@ export interface SelectProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A pop-up menu of choices. Reports `SelectionChanged`. */
+/** A pop-up menu of choices. Calls `onSelect`. */
 export function Select(props: SelectProps): View;
 
 /** Props of {@link RadioGroup}. */
@@ -513,7 +513,7 @@ export interface RadioGroupProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A column of radio buttons. Reports `SelectionChanged`. */
+/** A column of radio buttons. Calls `onSelect`. */
 export function RadioGroup(props: RadioGroupProps): View;
 
 /** Props of {@link Segmented}. */
@@ -538,7 +538,7 @@ export interface SegmentedProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A segmented control. Reports `SelectionChanged`. */
+/** A segmented control. Calls `onSelect`. */
 export function Segmented(props: SegmentedProps): View;
 
 /** Props of {@link Slider}. */
@@ -585,7 +585,7 @@ export interface SliderProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A slider over a range. Reports `ValueChanged`. */
+/** A slider over a range. Calls `onChange`. */
 export function Slider(props?: SliderProps): View;
 
 /** Props of {@link NumberInput}. */
@@ -636,7 +636,7 @@ export interface NumberInputProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A numeric field with a stepper. Reports `ValueChanged`. */
+/** A numeric field with a stepper. Calls `onChange`. */
 export function NumberInput(props?: NumberInputProps): View;
 
 /** Props of {@link ProgressBar}. */
@@ -751,7 +751,7 @@ export interface DatePickerProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one. */
+/** A date picker. Calls `onChange`, and with `null` when the user clears an optional one. */
 export function DatePicker(props?: DatePickerProps): View;
 
 /** Props of {@link TimePicker}. */
@@ -782,7 +782,7 @@ export interface TimePickerProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A time picker. Reports `DateChanged`, whose date means nothing. */
+/** A time picker. Calls `onChange`, whose date means nothing. */
 export function TimePicker(props?: TimePickerProps): View;
 
 /** Props of {@link DateTimePicker}. */
@@ -825,7 +825,7 @@ export interface DateTimePickerProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A date and time picker, without a time zone. Reports `DateChanged`. */
+/** A date and time picker, without a time zone. Calls `onChange`. */
 export function DateTimePicker(props?: DateTimePickerProps): View;
 
 /** Props of {@link ColorPicker}. */
@@ -860,7 +860,7 @@ export interface ColorPickerProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A colour picker. Reports `ColorChanged`, and whether the colour is final. */
+/** A colour picker. Calls `onChange`, and whether the colour is final. */
 export function ColorPicker(props?: ColorPickerProps): View;
 
 /** Props of {@link VStack}. */
@@ -1093,7 +1093,7 @@ export interface NavigableRowProps extends CommonProps {
   onInvoke?: () => void;
 }
 
-/** A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; reports `Invoked` when it is pressed. */
+/** A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; calls `onInvoke` when it is pressed. */
 export function NavigableRow(props: NavigableRowProps): View;
 
 /** Props of {@link Group}. */
@@ -1219,7 +1219,7 @@ export interface EmptyStateProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A placeholder for empty content. Reports `Invoked` when its action is pressed. */
+/** A placeholder for empty content. Calls `onInvoke` when its action is pressed. */
 export function EmptyState(props: EmptyStateProps): View;
 
 /** Props of {@link Banner}. */
@@ -1248,7 +1248,7 @@ export interface BannerProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** An inline message with a severity. Reports `Invoked` for its action and `Dismissed` for its close button. */
+/** An inline message with a severity. Calls `onInvoke` for its action and `onDismiss` for its close button. */
 export function Banner(props: BannerProps): View;
 
 /** Props of {@link ProgressView}. */
@@ -1288,7 +1288,7 @@ export interface SplitViewProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Reports `SplitChanged` when the user drags a divider or collapses a pane. */
+/** Side-by-side panes with draggable dividers. Its `panes` slot takes two or three `Pane`s (any other node is a pane with the default size; missing panes are empty, a fourth and later are not shown). Calls `onSplitChange` when the user drags a divider or collapses a pane. */
 export function SplitView(props: SplitViewProps, ...panes: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function SplitView(props: SplitViewProps, panes: () => readonly SlotChild[]): View;
@@ -1371,7 +1371,7 @@ export interface WebViewHandle extends Handle {
   reload(): void;
 }
 
-/** A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page, and each `true` written to `reload` loads the page again (both dropped while the page is not shown, as `WebViewHandle` does). */
+/** A web page. Calls `onNavigate`, `onTitleChange`, `onLoadFailed` and `onMessage` (from the page's script). Each write to `postMessage` sends its text to the page, and each `true` written to `reload` loads the page again (both dropped while the page is not shown, as `WebViewHandle` does). */
 export function WebView(props: WebViewProps): View;
 export namespace WebView {
   /** A handle to pass as `handle`. What is written through it waits until the
@@ -1530,7 +1530,7 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
+/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `onInvoke` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
 export function Surface(props: SurfaceProps, ...children: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Surface(props: SurfaceProps, children: () => readonly SlotChild[]): View;
@@ -1622,7 +1622,7 @@ export interface NavigationSplitProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and reports `Toggled`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
+/** A sidebar, content, an optional detail pane and an optional inspector on a split view. With a `detail`, the content and the detail stack below `collapseBelow`: `detailShown` chooses, and its Back button clears it and calls `onToggle`. Below `collapseBelow` the sidebar collapses; a Show Sidebar item in the window's toolbar (or, without one, a sidebar button above the content) shows it. */
 export function NavigationSplit(props: NavigationSplitProps): View;
 
 /** Props of {@link Sidebar}. */
@@ -1647,7 +1647,7 @@ export interface SidebarProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** Sections of destinations with one selection. Reports `Selected` with the destination's key when the user chooses one. */
+/** Sections of destinations with one selection. Calls `onSelect` with the destination's key when the user chooses one. */
 export function Sidebar(props: SidebarProps): View;
 
 /** Props of {@link Tabs}. */
@@ -1668,7 +1668,7 @@ export interface TabsProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** Peer views, one current. Each tab's content is kept while another is current. Reports `Selected` with the tab's key when the user switches. */
+/** Peer views, one current. Each tab's content is kept while another is current. Calls `onSelect` with the tab's key when the user switches. */
 export function Tabs(props: TabsProps, ...content: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Tabs(props: TabsProps, content: () => readonly SlotChild[]): View;

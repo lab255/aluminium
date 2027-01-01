@@ -31,11 +31,25 @@ An app uses one of the two for its views.
 > **Not published yet.** This does not work before the first release:
 
 ```sh
-npm install @able.online/aluminium @able.online/aluminium-react @able.online/aluminium-node react
-npm install --save-dev typescript @types/react
+npm install @able.online/aluminium @able.online/aluminium-react @able.online/aluminium-node react@~19.3.0
+npm install --save-dev oxc-transform@~0.165.1 typescript @types/react@~19.3.0
 ```
 
-On Bun take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`.
+and have `package.json` start the app, with `"type": "module"`:
+
+```json
+"scripts": {
+  "dev": "alu-node dev app.tsx",
+  "start": "alu-node run app.tsx"
+}
+```
+
+`npm run dev` opens it. A script finds only what the app has installed, which a
+bare `npx alu-node` does not promise: outside of a script it is
+`npx --no-install alu-node dev app.tsx`, and `bunx --no-install alu-bun dev app.tsx`.
+
+On Bun take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`,
+and `alu-bun` in the scripts.
 [TYPESCRIPT.md](TYPESCRIPT.md#install) says which systems there are libraries for.
 
 Until then use it from this repository:
@@ -77,12 +91,18 @@ The compiler options that matter, for the editor and for `tsc`:
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
-    "moduleResolution": "NodeNext",
     "jsx": "react-jsx",
-    "strict": true
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   }
 }
 ```
+
+**Import the app's own files by their whole name**, `./Row.tsx`. That is the one form
+that Node, Bun, `alu` and `tsc` all take, with these options and `"type": "module"`.
+`tsc` would also take `./Row.js`, as it expects to write that file; Node and `alu`
+run the files as they are and say that `./Row.tsx` is there.
 
 `--headless` builds the window and checks it without showing it, as
 [elsewhere](TYPESCRIPT.md#headless-mode).
@@ -710,7 +730,7 @@ and renders what that changes before it returns.
 
 ```sh
 npm install --save-dev oxc-transform@~0.165.1   # on Node and on Bun
-npx alu-node dev app.tsx                        # or: bunx alu-bun dev app.tsx
+npm run dev                                     # the script above
 ```
 
 `alu dev app.tsx` needs no compiler, as it has one.
@@ -720,7 +740,7 @@ is that of the signals API, with the same options, results and errors, and React
 Fast Refresh in it: a component goes on with the new code and keeps its state.
 Bun needs the compiler too, but only here: it marks the components and hooks in
 each file. Without it dev mode stops at the first file of a React app and
-says what to install.
+says what to install. Start dev mode again once it is there.
 
 **What stays:** the state and refs of a component (`useState`, `useReducer`,
 `useRef`), the controls with their focus, typed text, selection and scroll

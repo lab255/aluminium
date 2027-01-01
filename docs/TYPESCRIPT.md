@@ -35,12 +35,12 @@ On Node 22.18 or later, or on Bun 1.2 or later:
 
 ```sh
 npm install @able.online/aluminium @able.online/aluminium-node
-npx alu-node run app.ts
+npx --no-install alu-node run app.ts
 ```
 
 ```sh
 bun add @able.online/aluminium @able.online/aluminium-bun
-bunx alu-bun run app.ts
+bunx --no-install alu-bun run app.ts
 ```
 
 The name is `@able.online/aluminium`: `aluminium` on npm is a package of
@@ -1011,7 +1011,8 @@ relative './…' or '../…' imports are supported`:
 
 Extension handling: the path is tried as written; only when it has *no
 extension at all* are `.ts`, `.js`, `.tsx` and `.jsx` appended, in this order. So `import './math'` and
-`import './math.ts'` both work, but `./math.txt` will not try `.ts`. There is
+`import './math.ts'` both work, but `./math.txt` will not try `.ts`, and for
+`./math.js` beside a `math.ts` the error names the file that is there. There is
 no `node_modules`, no `package.json`, and no `index.*` directory resolution.
 Imported `.ts`/`.tsx`/`.mts`/`.cts` files are type-stripped on load, and the JSX of
 `.tsx` and `.jsx` is compiled; `.js` files load raw.

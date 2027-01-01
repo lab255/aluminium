@@ -814,7 +814,7 @@ test('where dev mode is to keep no state, React keeps none', () =>
 test('without the compiler dev mode says what is missing, and an app of signals needs none', async () => {
   await assert.rejects(
     inDevMode({ 'app.js': "import { run, Text } from '@able.online/aluminium-react';\n" }, () => {}, { entry: 'app.js', without: ['oxc-transform'] }),
-    /app\.js:1:1: dev mode needs the package 'oxc-transform' for React: npm install --save-dev oxc-transform@~0\.165\.1/,
+    /app\.js:1:1: dev mode needs the package 'oxc-transform' for React: (npm install --save-dev|bun add --dev) oxc-transform@~0\.165\.1, and start dev mode again/,
   );
   const signals = "import { run, Text } from '@able.online/aluminium';\nconst useThing = () => 'plain';\nrun({ title: 'S' }, () => Text(useThing()));\n";
   await inDevMode({ 'app.js': signals }, async (app) => {

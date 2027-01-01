@@ -6,6 +6,7 @@
 import { createRequire } from 'node:module';
 import { dirname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { adding } from './missing.js';
 
 /** The versions that are tested, as in the React package's package.json. */
 export const COMPILER = 'oxc-transform@~0.165.1';
@@ -15,8 +16,8 @@ export const isJsx = (path) => /\.[tj]sx$/.test(path);
 
 const compilers = new Map();
 
-const FOR_JSX = `Node needs the package 'oxc-transform' for .tsx and .jsx files: npm install --save-dev ${COMPILER}`;
-const FOR_REACT = `dev mode needs the package 'oxc-transform' for React: npm install --save-dev ${COMPILER}`;
+const FOR_JSX = `Node needs the package 'oxc-transform' for .tsx and .jsx files: ${adding(COMPILER, { dev: true })}`;
+const FOR_REACT = `dev mode needs the package 'oxc-transform' for React: ${adding(COMPILER, { dev: true })}, and start dev mode again`;
 
 /** Where the file `file` finds `name`, or undefined. */
 function found(file, name) {

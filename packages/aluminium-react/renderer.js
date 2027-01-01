@@ -917,9 +917,9 @@ export class Root {
   _open(id, win) {
     this._win = win;
     this._container.open(id, win);
-    const uncaught = (error, { componentStack }) => seam.report('uncaught error in a React component', withStack(error, componentStack));
+    const uncaught = (error, { componentStack }) => seam.report('uncaught error in a React component', withStack(explained(error), componentStack));
     // A boundary shows it: the app goes on.
-    const caught = (error, { componentStack }) => console.error(withStack(error, componentStack));
+    const caught = (error, { componentStack }) => console.error(withStack(explained(error), componentStack));
     this._fiber = react.createContainer(this._container, ConcurrentRoot, null, false, null, '', uncaught, caught, (error) => console.warn(error), null);
     this._show(this._element);
   }
@@ -945,6 +945,22 @@ export class Root {
     this._element = this._win = this._fiber = this._container = null;
   }
 }
+
+/** `error`, or what it means if a hook found no React around it: then it is of another copy of React. */
+function explained(error) {
+  // "Cannot read properties of null (reading 'useState')", as each engine says it.
+  if (!(error instanceof TypeError) || !/\bnull\b/.test(error.message) || !/['.]use(?:[A-Z]\w*)?'/.test(error.message)) return error;
+  // The one that shows the app is the reconciler's. (`alu` has no `resolve` here, and one React.)
+  const copies = seam.copiesOf('react', error.stack, [import.meta.url, import.meta.resolve?.('react-reconciler')]);
+  const why = copies.length > 1
+    ? `there are two copies of React, and a hook works only in the one that shows the app: ${copies.join(' and ')}. Keep one of them: \`npm ls react\` says which package brings the other`
+    : `a hook was called outside of a component, or in another copy of React: \`npm ls react\` lists the copies (${error.message})`;
+  const more = new TypeError(why, { cause: error });
+  more.stack = `TypeError: ${why}\n${framesOf(error)}`;
+  return more;
+}
+/** The stack of `error` without what it says, which some engines have before it. */
+const framesOf = ({ name, message, stack = '' }) => (stack.startsWith(`${name}: ${message}`) ? stack.slice(`${name}: ${message}`.length + 1) : stack);
 
 function withStack(error, stack) {
   if (!(error instanceof Error) || !stack) return error;
@@ -1025,8 +1041,8 @@ function trial(element, win) {
     flush();
   }
   if (failed === null) return;
-  const { error } = failed;
-  if (!trying.byRows.has(error) || !(error instanceof Error)) throw error;
+  const error = explained(failed.error);
+  if (!trying.byRows.has(failed.error) || !(error instanceof Error)) throw error;
   const more = new Error(`${error.message} (in a row of a <List> or <Table>, which dev mode tried before any effect ran)`, { cause: error });
   more.stack = error.stack;
   throw more;

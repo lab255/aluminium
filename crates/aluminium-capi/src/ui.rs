@@ -416,7 +416,7 @@ pub fn react_types() -> String {
         let _ = writeln!(
             out,
             "\n/** {} */\nexport const {name}: {host}<ui.{name}Props{more}>;",
-            doc(spec.doc)
+            component_doc(spec)
         );
     }
     out
@@ -612,7 +612,7 @@ fn component(out: &mut String, spec: &CompositeSpec) {
         out.push_str("}\n");
     }
 
-    let _ = writeln!(out, "\n/** {} */", doc(spec.doc));
+    let _ = writeln!(out, "\n/** {} */", component_doc(spec));
     let props = format!("props: {name}Props");
     match main {
         Some(s) if s.single => {
@@ -759,6 +759,27 @@ pub(crate) fn camel(name: &str) -> String {
         Some(first) => first.to_lowercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// What a component is, with the events that it reports by the props that take
+/// them: an app never sees the core's names.
+fn component_doc(spec: &CompositeSpec) -> String {
+    let mut text = doc(spec.doc);
+    for event in spec.events {
+        // That one has no prop of its own: the handler gets `null`.
+        if clears(spec, event) {
+            text = text.replace(&format!("`{event}` with an empty text"), "with `null`");
+            continue;
+        }
+        let Some((_, prop, ..)) = HANDLERS.iter().find(|(e, ..)| e == event) else {
+            continue;
+        };
+        for (says, calls) in [("Reports", "Calls"), ("reports", "calls")] {
+            text = text.replace(&format!("{says} `{event}`"), &format!("{calls} `{prop}`"));
+        }
+        text = text.replace(&format!("`{event}`"), &format!("`{prop}`"));
+    }
+    text
 }
 
 /// A Rust doc string on one line, safe in a block comment.

@@ -21,6 +21,8 @@
 //     attach(runtime: Runtime): void;          // called once, on load
 //     teardown(): void;                        // the app's last window closed
 //     platform: 'macos' | 'windows' | 'linux'; // whose keyboard it has
+//     copiesOf?(name, stack, files): string[]; // where the package `name` is
+//                                              // for the files of a stack
 //   }
 //   interface Runtime {
 //     loaded(): number;   // module evaluation is over: how many windows
@@ -68,7 +70,10 @@ const TIMERS = Symbol.for('aluminium.timers');
 
 function host() {
   const h = globalThis[HOST];
-  if (!h) throw new Error('aluminium: no host is installed (run the app with `alu run`)');
+  if (!h) {
+    const start = typeof Bun === 'undefined' ? 'npx --no-install alu-node' : 'bunx --no-install alu-bun';
+    throw new Error(`aluminium: an app needs its host to run: start it with \`${start} run <file>\`, or by a script in package.json that does (\`alu run <file>\` if you have alu)`);
+  }
   return h;
 }
 
@@ -4269,6 +4274,8 @@ export const __renderer = Object.freeze({
    * new, and called again to take that back: the new version may fail yet.
    */
   lasting: (make, swap) => (dev === null ? make() : dev.lasting(make, swap)),
+  /** Where the files of the `stack`, and `files`, have the package `name`: each copy once. Nothing under `alu`, which reads no packages. */
+  copiesOf: (name, stack, files) => host().copiesOf?.(name, stack, files) ?? [],
   report,
 });
 

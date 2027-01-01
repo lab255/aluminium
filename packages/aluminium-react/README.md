@@ -6,12 +6,26 @@ for Aluminium where `react-dom` has one for HTML. There is no DOM and no CSS.
 
 > Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
 
-```sh
-npm install @able.online/aluminium-react @able.online/aluminium-node @able.online/aluminium react
-npm install --save-dev typescript @types/react
+In an empty folder, `package.json`:
+
+```json
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "alu-node dev app.tsx",
+    "start": "alu-node run app.tsx",
+    "check": "tsc"
+  }
+}
 ```
 
-On Bun, take `@able.online/aluminium-bun` instead of `@able.online/aluminium-node`.
+```sh
+npm install @able.online/aluminium-react @able.online/aluminium-node @able.online/aluminium react@~19.3.0
+npm install --save-dev oxc-transform@~0.165.1 typescript @types/react@~19.3.0
+```
+
+`app.tsx`:
 
 ```tsx
 import { useState } from 'react';
@@ -30,17 +44,42 @@ function Counter() {
 run({ title: 'Counter', width: 320, height: 220 }, <Counter />);
 ```
 
-```sh
-bunx alu-bun run app.tsx
+`tsconfig.json`, for the editor and `npm run check`:
 
-npm install --save-dev oxc-transform@~0.165.1   # Node reads no JSX itself
-npx alu-node run app.tsx
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  }
+}
 ```
 
-With `dev` in the place of `run`, each save shows in the open window, and
-components keep their state (Fast Refresh). That needs `oxc-transform` on Bun too.
+```sh
+npm run dev     # the window, and each save shows in it: components keep their state (Fast Refresh)
+npm start       # without that
+npm start -- --headless   # build and check it without a window, for CI
+```
 
-`tsconfig.json` needs `"jsx": "react-jsx"`, and `"module": "NodeNext"`.
+**Import your own files by their whole name:** `import { Row } from './Row.tsx'`.
+Node runs the files as they are, so there is no `./Row.js`, and it does not guess an ending.
+
+Plain `node app.tsx` stops at `Unknown file extension ".tsx"`: `alu-node` is what
+starts the app, and `oxc-transform` compiles its JSX.
+
+**On Bun** (1.2 or later) install with `bun add` and `bun add --dev`, take
+`@able.online/aluminium-bun` instead of `@able.online/aluminium-node`, and write
+`alu-bun` for `alu-node` in the scripts. `bun run dev` needs `oxc-transform`, `bun run start` does not.
+
+**With `alu`**, the command of Aluminium, nothing has to be installed: `alu dev app.tsx`.
+It has React and this package in it.
+
+Node has to be 22.18 or later. Linux needs GTK 4, libadwaita and WebKitGTK:
+[systems](https://github.com/lab255/aluminium/blob/main/packages/aluminium-node/README.md#systems).
 
 ## React's version
 

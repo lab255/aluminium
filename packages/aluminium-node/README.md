@@ -26,9 +26,9 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 ```
 
 ```sh
-npx alu-node run app.ts              # in a window
-npx alu-node run app.ts --headless   # build and check it without one, for CI
-npx alu-node dev app.ts              # show each save in the open window
+npx --no-install alu-node run app.ts              # in a window
+npx --no-install alu-node run app.ts --headless   # build and check it without one, for CI
+npx --no-install alu-node dev app.ts              # show each save in the open window
 ```
 
 Node 22.18 or later. Node reads TypeScript but no JSX: an app with `.tsx` or `.jsx`
