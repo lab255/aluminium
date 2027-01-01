@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
+use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Mutation, Prop};
+use aluminium_core::protocol::{Event, Mutation, Prop};
 use aluminium_core::{HeuristicMeasurer, WidgetId};
 use aluminium_gtk::GtkTestDriver;
 
@@ -42,6 +43,10 @@ pub const CASES: &[Case] = &[
         "hover_hidden_or_not_hoverable",
         shared::hidden_or_not_hoverable::<GtkTestDriver>,
     ),
+    (
+        "hover_first_hoverable_under_the_pointer",
+        first_hoverable_under_the_pointer,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -67,4 +72,32 @@ impl shared::Pointer for GtkTestDriver {
     fn settle(&mut self) {
         self.pump(SETTLE);
     }
+}
+
+/// GTK tells a controller that is put on a surface under the pointer of no
+/// crossing: the next move, on a control inside, starts the hover.
+fn first_hoverable_under_the_pointer() {
+    use shared::Pointer;
+    fn app() -> App {
+        let content = || {
+            let inside = Button::new("Inside").test_id("inside");
+            let card = Surface::new().padding(24.0).test_id("card").child(inside);
+            Column::new().align(Align::Start).child(card).into()
+        };
+        App::new().window(Window::new("Hover", content).size(400.0, 300.0))
+    }
+    let ids = HeadlessUi::new(app());
+    let [card, inside] = ["card", "inside"].map(|id| ids.find_by_test_id(id).unwrap());
+    let mut driver = GtkTestDriver::start(app());
+    driver.go(inside, 20.0, 10.0);
+    driver.settle();
+    driver.set(card, Prop::Hoverable(true));
+    driver.settle();
+    driver.go(inside, 22.0, 10.0);
+    driver.settle();
+    let told = driver.events().into_iter().filter_map(|e| match e {
+        Event::HoverChanged { id, hovered } => Some((id, hovered)),
+        _ => None,
+    });
+    assert_eq!(told.collect::<Vec<_>>(), [(card, true)]);
 }
