@@ -4,7 +4,7 @@
 //! ([`Content`]).
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
-//! * `pointer`: whose a press is; `ring`: a surface's focus ring.
+//! * `pointer`: whose a press is; `hover`: what it is over; `ring`: a surface's focus ring.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
@@ -23,6 +23,7 @@
 mod asks;
 mod colors;
 mod drawn;
+mod hover;
 mod menu_keys;
 mod pointer;
 mod ring;
@@ -120,9 +121,10 @@ struct WinUiContent {
     windows: RefCell<HashMap<u32, Rc<Window>>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
-    /// The surfaces the pointer is over that XAML does not tell so: something
-    /// before them lets it through.
-    behind: RefCell<Vec<WidgetId>>,
+    /// The surfaces that are hovered, the outermost first; some may not be any
+    /// more.
+    hovered: RefCell<Vec<WidgetId>>,
+    clock: RefCell<Option<Rc<hover::Clock>>>,
     /// The presses that a dialog came over before they were told.
     presses: RefCell<Presses>,
     /// The widgets to be scrolled into view as soon as XAML can, in the order
@@ -206,7 +208,8 @@ impl WinUiContent {
             order: Default::default(),
             windows: Default::default(),
             texts: Default::default(),
-            behind: Default::default(),
+            hovered: Default::default(),
+            clock: Default::default(),
             presses: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
@@ -414,6 +417,8 @@ impl Content for WinUiContent {
     /// All of XAML's but the runtime: an island goes before the window it is
     /// in.
     fn stop(&self) {
+        let clock = self.clock.take();
+        drop(clock);
         let widgets = self.widgets.take();
         self.elements.take();
         self.order.take();

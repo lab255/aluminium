@@ -247,7 +247,8 @@ impl Pointer {
         self.hoverable.get()
     }
 
-    /// The pointer is over it, behind something that lets it through.
+    /// The pointer is over it, or over something that is in it or that lets
+    /// it through.
     pub fn over(&self) {
         self.hover(self.hoverable.get());
     }
@@ -488,8 +489,10 @@ impl Pointer {
         }
     }
 
-    fn entered(&self, _args: &PointerRoutedEventArgs) -> Result<()> {
-        self.hover(self.hoverable.get());
+    fn entered(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        if !self.tell.came(args) {
+            self.over();
+        }
         Ok(())
     }
 
@@ -503,7 +506,7 @@ impl Pointer {
     }
 
     fn hover(&self, hovered: bool) {
-        // The next move after the menu tells it (`content/pointer.rs`).
+        // The next move after the menu tells it (`content/hover.rs`).
         if hovered && !self.tell.is_pointer_free() {
             return;
         }

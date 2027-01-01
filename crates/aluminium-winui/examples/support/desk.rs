@@ -155,6 +155,26 @@ pub fn move_to(at: POINT) {
     send(&[input]);
 }
 
+/// The left button down, where the pointer is.
+pub fn press_here() {
+    send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+    std::thread::sleep(Duration::from_millis(40));
+}
+
+/// A move of one pixel, and another one back.
+pub fn nudge() {
+    let mut at = POINT::default();
+    // SAFETY: a plain query.
+    unsafe { GetCursorPos(&mut at) }.unwrap();
+    for by in [1, 0] {
+        move_to(POINT {
+            x: at.x + by,
+            y: at.y,
+        });
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 pub fn release() {
     send(&[button(MOUSEEVENTF_LEFTUP)]);
 }
