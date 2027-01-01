@@ -2,7 +2,8 @@
 //! `calendar` chooses days by all ways there are, `calendar-limits` has days that
 //! are ruled out, `calendar-dialog` is behind a dialog, disabled and hidden,
 //! `calendar-writes` has the app write meanwhile, `calendar-told` is what another
-//! process hears, `calendar-ends` shows the first and the last days there are,
+//! process hears, `calendar-point` is what another program finds at a place,
+//! `calendar-ends` shows the first and the last days there are,
 //! `calendar-more` has an empty one, one with a time and one that tells at its
 //! end, and `calendar-looks` takes pictures.
 
@@ -261,6 +262,78 @@ impl Driver {
         let name = calendar_locale().long_date(date);
         let there = wait(|| self.day_with_focus() == name);
         check(what, there, self.day_with_focus());
+    }
+
+    /// What another program finds at `at`: its name.
+    fn name_at(&self, at: POINT) -> String {
+        // SAFETY: a UI Automation client.
+        let name =
+            unsafe { (self.automation.ElementFromPoint(at)).and_then(|it| it.CurrentName()) };
+        name.map_or_else(|error| error.to_string(), |name| name.to_string())
+    }
+
+    /// At the place of each of `dates` is that day.
+    fn finds(&self, what: &str, dates: &[Date]) {
+        for date in dates {
+            let name = calendar_locale().long_date(*date);
+            let there = wait(|| self.name_at(middle(&self.day(*date))) == name);
+            let found = self.name_at(middle(&self.day(*date)));
+            check(&format!("{what}: {date}"), there, found);
+        }
+    }
+
+    /// The part of the calendar that scrolls `date`, and its pattern.
+    fn scroll_of(&self, date: Date) -> (IUIAutomationElement, IUIAutomationScrollPattern) {
+        // SAFETY: a UI Automation client.
+        unsafe {
+            let walker = self.automation.RawViewWalker().unwrap();
+            let above = walker.GetParentElement(&self.day(date)).unwrap();
+            let scrolls = above.GetCurrentPattern(UIA_ScrollPatternId).unwrap();
+            (above, scrolls.cast().unwrap())
+        }
+    }
+
+    /// What the calendar has in it when it shows a year, and what of that shows.
+    fn months(&self) -> (usize, Vec<IUIAutomationElement>) {
+        // SAFETY: a UI Automation client.
+        unsafe {
+            let of = |class: &str| {
+                let class = VARIANT::from(class);
+                (self.automation)
+                    .CreatePropertyCondition(UIA_ClassNamePropertyId, &class)
+                    .unwrap()
+            };
+            let all = self
+                .element("cal")
+                .FindAll(TreeScope_Descendants, &of("CalendarViewItem"))
+                .unwrap();
+            let all: Vec<_> = (0..all.Length().unwrap())
+                .map(|i| all.GetElement(i).unwrap())
+                .collect();
+            let count = all.len();
+            let walker = self.automation.RawViewWalker().unwrap();
+            let room = all.first().and_then(|one| {
+                let around = walker.GetParentElement(one).ok()?;
+                around.CurrentBoundingRectangle().ok()
+            });
+            let room = room.unwrap_or_default();
+            let shows = |part: &IUIAutomationElement| {
+                let at = middle(part);
+                let across = room.left < at.x && at.x < room.right;
+                across && room.top < at.y && at.y < room.bottom
+            };
+            (count, all.into_iter().filter(shows).collect())
+        }
+    }
+
+    /// Whether another program finds `part` at its place.
+    fn is_found(&self, part: &IUIAutomationElement) -> bool {
+        // SAFETY: a UI Automation client.
+        let same = unsafe {
+            (self.automation.ElementFromPoint(middle(part)))
+                .and_then(|at| self.automation.CompareElements(&at, part))
+        };
+        same.is_ok_and(|same| same.as_bool())
     }
 
     /// The names of the buttons above the days: the month, and two arrows.
@@ -856,4 +929,105 @@ fn seen(d: &Driver, name: &str) {
     let _ = press(&d.heads()[0]);
     std::thread::sleep(Duration::from_millis(900));
     d.look(&format!("calendar-{name}-year"));
+}
+
+/// What another program finds at a place, and around it.
+pub fn point() {
+    with(view, ROOM, |d| {
+        let days = [1, 15, 20, 31].map(day);
+        d.finds("the month", &days);
+        // SAFETY: a UI Automation client.
+        let same = unsafe {
+            let at = d.automation.ElementFromPoint(middle(&d.day(day(20))));
+            at.and_then(|at| d.automation.CompareElements(&at, &d.day(day(20))))
+        };
+        let is_same = same.as_ref().is_ok_and(|same| same.as_bool());
+        check("it is the day that a search finds", is_same, same);
+        // SAFETY: a UI Automation client.
+        let (before, after, above) = unsafe {
+            let walker = d.automation.RawViewWalker().unwrap();
+            let twentieth = d.day(day(20));
+            let name = |of: windows::core::Result<IUIAutomationElement>| {
+                of.and_then(|it| it.CurrentName()).map(|it| it.to_string())
+            };
+            let (scrolls, _) = d.scroll_of(day(20));
+            (
+                name(walker.GetPreviousSiblingElement(&twentieth)),
+                name(walker.GetNextSiblingElement(&twentieth)),
+                walker
+                    .GetParentElement(&scrolls)
+                    .and_then(|it| it.CurrentName())
+                    .map(|it| it.to_string()),
+            )
+        };
+        let long = |of| Ok(calendar_locale().long_date(day(of)));
+        check("the day before it", before == long(19), before);
+        check("the day after it", after == long(21), after);
+        check("the calendar above", above == Ok("Due".into()), above);
+        let heads = d.heads();
+        for head in &heads {
+            // SAFETY: a plain read.
+            let name = unsafe { head.CurrentName() }.unwrap_or_default();
+            let found = d.name_at(middle(head));
+            check("a button above", name == *found, found);
+        }
+
+        d.app("range 2027-01-10 2027-01-20");
+        d.finds("ruled out", &[day(9), day(21)]);
+        d.app("range 2000-01-01 2099-12-31");
+        d.app("off true");
+        d.finds("disabled", &days);
+        d.app("off false");
+        d.app("hide true");
+        d.app("hide false");
+        d.finds("after it was hidden", &days);
+        d.app("value 2027-06-10");
+        d.finds("another month", &[date("2027-06-01"), date("2027-06-30")]);
+
+        // The months of the year, and back.
+        let year = press(&d.heads()[0]);
+        check("the year", year.is_ok(), year);
+        let gone = wait(|| d.day_element(date("2027-06-10")).is_none());
+        check("no days in it", gone, ());
+        // They grow into their places. The control has a row more on each side.
+        let are_there = || {
+            let (all, shown) = d.months();
+            (16..=24).contains(&all) && shown.len() == 16 && shown.iter().all(|it| d.is_found(it))
+        };
+        let there = wait(are_there);
+        let (all, shown) = d.months();
+        let is_so = there && all <= 24;
+        check("the months are at their places", is_so, (all, shown.len()));
+        // SAFETY: a UI Automation client.
+        let sixth = unsafe { d.automation.ElementFromPoint(middle(&shown[5])) };
+        let opens = sixth.and_then(|sixth| press(&sixth));
+        check("one opens", opens.is_ok(), opens);
+        let opened = || {
+            let mut all = (1..=12).map(|m| Date::new(2027, m, 15).unwrap());
+            all.find(|date| d.day_element(*date).is_some())
+        };
+        wait(|| opened().is_some());
+        let opened = opened().expect("a month of the year");
+        d.finds("back from the year", &[opened]);
+
+        // What scrolls is no more there for other programs than the days.
+        d.app("value 2027-01-15");
+        d.has_chosen("January again", day(15));
+        let (_, scrolls) = d.scroll_of(day(15));
+        // SAFETY: a UI Automation client.
+        let (to, at) = unsafe {
+            let down = || scrolls.SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0);
+            let at = || scrolls.CurrentVerticalScrollPercent().unwrap();
+            let before = at();
+            d.app("ask");
+            d.until("the dialog", || window("Sure?").is_some());
+            let refused = down();
+            d.settle();
+            let after = at();
+            d.says_no();
+            (refused, (before, after))
+        };
+        check("no scrolling behind a dialog", to.is_err(), to);
+        check("it stays where it was", at.0 == at.1, at);
+    });
 }
