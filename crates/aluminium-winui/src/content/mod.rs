@@ -343,6 +343,9 @@ impl Content for WinUiContent {
         c.shapes = true;
         c.shape_gradients = true;
         c.log_view = true;
+        // The month in the page. The fields for a date or a time are drawn.
+        c.calendar = true;
+        c.calendar_limits = true;
         c
     }
 
@@ -476,6 +479,13 @@ impl Content for WinUiContent {
     /// back.
     fn telling(&self, began: Began, event: Event) -> Option<Event> {
         ring::answered(self);
+        // Also after a change of the user's region.
+        if let Event::EnvironmentChanged(_) = event {
+            let widgets: Vec<_> = self.widgets.borrow().values().cloned().collect();
+            for widget in widgets {
+                self.report(widget.control.region());
+            }
+        }
         let late = |id| self.is_late(began, id);
         // A number field's step is a value only now: the app may have answered
         // to what was typed before it, also so that there is no step any more.
@@ -599,7 +609,8 @@ impl Content for WinUiContent {
                     // In `walk`, if nothing takes it.
                     Some(TextTabPress::Leaves { .. }) | None => {}
                 }
-                match focused_key(widget.kind, key, modifiers) {
+                let own = widget.control.own_key(key, modifiers);
+                match own.unwrap_or_else(|| focused_key(widget.kind, key, modifiers)) {
                     FocusedKey::Consumed => Offered::Pass { walk: true },
                     FocusedKey::ThenContinue => Offered::NotTaken(Deliver::Before),
                     FocusedKey::Continue => Offered::left(key, modifiers),

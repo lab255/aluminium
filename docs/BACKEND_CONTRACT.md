@@ -4088,8 +4088,8 @@ indicator and paints.
 |------------|--------|----------|--------|
 | `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | Win32 on (W6-F), AppKit on (W6-G), GTK on (W6-I) |
 | `date_picker` | `DateStyle::Field` | off (W6-A2) | AppKit on (W6-K3) |
-| `calendar` | `DateStyle::Calendar` | off (W6-A2) | AppKit on, GTK on (W6-K3) |
-| `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | AppKit on (W6-K3) |
+| `calendar` | `DateStyle::Calendar` | off (W6-A2) | AppKit on, GTK on (W6-K3), the WinUI preview on |
+| `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | AppKit on (W6-K3), the WinUI preview on |
 | `color_well` | `WidgetKind::ColorWell` | off (W6-A2) | AppKit on, GTK on (W6-K3) |
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |

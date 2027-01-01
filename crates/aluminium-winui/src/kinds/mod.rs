@@ -21,6 +21,8 @@ mod outline;
 #[cfg(target_os = "windows")]
 pub mod button;
 #[cfg(target_os = "windows")]
+pub mod calendar;
+#[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
@@ -76,15 +78,15 @@ mod windows_only {
     use aluminium_core::protocol::{
         Event, Key, Modifiers, Prop, TextEdit, TextTabPress, WidgetId, WidgetKind,
     };
-    use aluminium_windows::line::Edit;
+    use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
     use windows_core::EventRevoker;
 
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, checkbox, divider, image, label, log_view, number_input, progress_bar, radio_group,
-        scroll, secure_input, select, shape, slider, surface, switch, text_input,
+        button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
+        radio_group, scroll, secure_input, select, shape, slider, surface, switch, text_input,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -399,6 +401,15 @@ mod windows_only {
         fn edit(&self, _command: Edit) -> Result<()> {
             Ok(())
         }
+        /// Who has this key while the focus is in it, where the contract's table
+        /// does not say so for its kind.
+        fn own_key(&self, _key: Key, _modifiers: Modifiers) -> Option<FocusedKey> {
+            None
+        }
+        /// The user's region may be another one: how dates are written.
+        fn region(&self) -> Result<()> {
+            Ok(())
+        }
         /// What Tab does in it. `None`: as in every other control, or it is no
         /// press of Tab.
         fn tab(&self, _key: Key, _modifiers: Modifiers) -> Option<TextTabPress> {
@@ -488,6 +499,7 @@ mod windows_only {
             WidgetKind::Surface => surface::make(id, tell)?.into(),
             WidgetKind::Shape => shape::make(id, tell)?.into(),
             WidgetKind::LogView => log_view::make(tell)?.into(),
+            WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }

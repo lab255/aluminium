@@ -25,9 +25,13 @@
 //! - **The rows of a drop-down.** The control's own peer makes theirs. So a
 //!   `ComboBox` derives from XAML's and makes a peer of ours itself. All
 //!   controls would do as well, but nothing can derive from `ToggleSwitch`.
+//!
+//! **A calendar and its days** have peers that no class of ours can derive from.
+//! Ours ask those for what they are and what is in them
+//! ([`OurPeer::through`]), and answer for the value and the choice themselves.
 #![allow(non_snake_case)]
 
-use std::rc::Rc;
+use std::rc::{self, Rc};
 
 use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, IInspectable, Interface, Ref, Weak, HRESULT, HSTRING};
@@ -53,6 +57,18 @@ struct Asked {
     step: Rc<dyn Fn() -> f64>,
     /// The control, for a part of one, or a row of a list.
     part_of: Option<Weak<UIElement>>,
+    /// Of a calendar, and with `part_of` of a day in it.
+    month: Option<rc::Weak<dyn Month>>,
+}
+
+/// What the peers of a calendar and its days ask of it. A day is its element.
+pub(crate) trait Month {
+    /// The value in words.
+    fn words(&self) -> String;
+    /// Whether the limits have `day`.
+    fn allows(&self, day: &UIElement) -> bool;
+    /// The user chooses `day`, which may be chosen already.
+    fn choose(&self, day: &UIElement) -> Result<()>;
 }
 
 impl From<Usable> for Asked {
@@ -63,6 +79,7 @@ impl From<Usable> for Asked {
             after: Rc::new(|_| ()),
             step: Rc::new(|| 0.0),
             part_of: None,
+            month: None,
         }
     }
 }
@@ -128,11 +145,8 @@ impl Class for ComboBox {
 /// of a screen reader does not come across it.
 pub(crate) fn root(inside: &UIElement) -> Result<Grid> {
     let peer = |panel: &UIElement| {
-        let panel = panel.cast::<FrameworkElement>()?;
         let usable: Usable = Rc::new(|| true);
-        ours(Weak::new(), usable.into(), |ours| {
-            FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&panel, ours)?.cast()
-        })
+        ours(Weak::new(), usable.into(), |ours| plain_peer(panel, ours))
     };
     let panel = peered(peer, Grid::compose)?;
     AutomationProperties::SetAccessibilityView(&panel, AccessibilityView::Raw)?;
@@ -234,6 +248,40 @@ pub(crate) fn stand_in_buttons(control: &UIElement, usable: Usable) -> Result<()
     })
 }
 
+/// Put a peer of ours in the place of that of `view`, a calendar.
+pub(crate) fn stand_in_calendar(
+    view: &UIElement,
+    usable: Usable,
+    month: rc::Weak<dyn Month>,
+) -> Result<()> {
+    let asked = Asked {
+        month: Some(month),
+        ..usable.into()
+    };
+    each_time(view, move |view| stand_in_by(view, &asked, plain_peer))
+}
+
+/// The same for one of its days, which may come to show another.
+pub(crate) fn stand_in_day(
+    day: &UIElement,
+    view: &UIElement,
+    usable: Usable,
+    month: rc::Weak<dyn Month>,
+) -> Result<()> {
+    let asked = Asked {
+        part_of: Some(view.downgrade()?),
+        month: Some(month),
+        ..usable.into()
+    };
+    each_time(day, move |day| stand_in_by(day, &asked, plain_peer))
+}
+
+/// A peer that knows of an element's place, its state and its name.
+fn plain_peer(of: &UIElement, ours: WithBase<OurPeer>) -> Result<AutomationPeer> {
+    let of = of.cast::<FrameworkElement>()?;
+    FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&of, ours)?.cast()
+}
+
 /// No room for the button that clears `control`, a text field: what is around it has
 /// one, or wants none. The template shows it and hides it, and never asks for its
 /// width.
@@ -298,10 +346,17 @@ fn each_time(element: &UIElement, put: impl Fn(&UIElement) -> Result<()> + 'stat
 
 /// Put a peer of ours in the place of that of `element`, which shows.
 fn stand_in<C: Own>(element: &UIElement, asked: &Asked) -> Result<()> {
+    stand_in_by(element, asked, C::peer)
+}
+
+/// The same with the peer that `make` makes for it, with ours round it.
+fn stand_in_by(
+    element: &UIElement,
+    asked: &Asked,
+    make: fn(&UIElement, WithBase<OurPeer>) -> Result<AutomationPeer>,
+) -> Result<()> {
     let own = FrameworkElementAutomationPeer::CreatePeerForElement(element)?;
-    let ours = ours(own.downgrade()?, asked.clone(), |ours| {
-        C::peer(element, ours)
-    })?;
+    let ours = ours(own.downgrade()?, asked.clone(), |ours| make(element, ours))?;
     own.cast::<IAutomationPeer>()?.SetEventsSource(&ours)
 }
 
@@ -468,6 +523,35 @@ impl OurPeer {
         passing.cast()
     }
 
+    /// XAML's own peer, which knows what a calendar or a day is. `None`: ours is
+    /// derived from a peer of that kind.
+    fn through(&self) -> Result<Option<IAutomationPeer>> {
+        if self.asked.get().month.is_none() {
+            return Ok(None);
+        }
+        let own = self.own.get().upgrade().ok_or(GONE)?;
+        own.cast().map(Some)
+    }
+
+    /// `of` of a calendar or one of its days.
+    fn pattern_through(&self, own: &IAutomationPeer, of: PatternInterface) -> Result<IInspectable> {
+        let asked = self.asked.get().clone();
+        match (of, asked.part_of.is_some()) {
+            (PatternInterface::Value, false) => {
+                IValueProvider::from(Words(OneThread::new(asked))).cast()
+            }
+            (PatternInterface::SelectionItem, true) => {
+                let choosing = ISelectionItemProvider::from(Choosing {
+                    day: OneThread::new(self.owner()?.downgrade()?),
+                    own: OneThread::new(own.GetPattern(of)?.downgrade()?),
+                    asked: OneThread::new(asked),
+                });
+                choosing.cast()
+            }
+            _ => own.GetPattern(of),
+        }
+    }
+
     fn base(&self) -> Result<IAutomationPeerOverrides> {
         // SAFETY: called from the object's own methods only.
         unsafe { self.base.get() }
@@ -545,6 +629,89 @@ impl Passing {
     }
 }
 
+implement_decl! {
+    impl Words as Words_Impl: [IValueProvider]
+}
+
+/// The value of a calendar, to be read.
+struct Words(OneThread<Asked>);
+
+impl IValueProvider_Impl for Words_Impl {
+    fn IsReadOnly(&self) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn Value(&self) -> Result<HSTRING> {
+        let month = self.0.get().month.as_ref().and_then(rc::Weak::upgrade);
+        Ok(month.ok_or(GONE)?.words().into())
+    }
+
+    fn SetValue(&self, _value: &HSTRING) -> Result<()> {
+        Err(INVALID_OPERATION.into())
+    }
+}
+
+implement_decl! {
+    impl Choosing as Choosing_Impl: [ISelectionItemProvider]
+}
+
+/// The choice of a day.
+struct Choosing {
+    /// Another program may keep this for longer than the day is there.
+    day: OneThread<Weak<UIElement>>,
+    /// The pattern of the day's own peer.
+    own: OneThread<Weak<IInspectable>>,
+    asked: OneThread<Asked>,
+}
+
+impl Choosing {
+    fn own(&self) -> Result<ISelectionItemProvider> {
+        self.own.get().upgrade().ok_or(GONE)?.cast()
+    }
+
+    fn choose(&self) -> Result<()> {
+        let asked = self.asked.get();
+        let view = asked.part_of.as_ref().and_then(Weak::upgrade);
+        let month = asked.month.as_ref().and_then(rc::Weak::upgrade);
+        let day = self.day.get().upgrade().ok_or(GONE)?;
+        let month = month.ok_or(GONE)?;
+        allowed(&view.ok_or(GONE)?, &asked.usable)?;
+        match month.allows(&day) {
+            true => month.choose(&day),
+            false => Err(NOT_ENABLED.into()),
+        }
+    }
+}
+
+impl ISelectionItemProvider_Impl for Choosing_Impl {
+    fn IsSelected(&self) -> Result<bool> {
+        self.own()?.IsSelected()
+    }
+
+    fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+        self.own()?.SelectionContainer()
+    }
+
+    fn AddToSelection(&self) -> Result<()> {
+        self.choose()
+    }
+
+    /// One day is always chosen.
+    fn RemoveFromSelection(&self) -> Result<()> {
+        Err(INVALID_OPERATION.into())
+    }
+
+    fn Select(&self) -> Result<()> {
+        self.choose()
+    }
+}
+
+/// `UIA_E_INVALIDOPERATION`.
+const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
+
+/// `UIA_E_ELEMENTNOTENABLED`, as from XAML's own actions.
+const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
+
 /// Windows' own, for this release of `windows-core`.
 const E_ACCESSDENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
 
@@ -588,8 +755,6 @@ impl IRangeValueProvider_Impl for Passing_Impl {
 
 /// An error unless the user could do it too.
 fn allowed(control: &UIElement, usable: &Usable) -> Result<()> {
-    /// `UIA_E_ELEMENTNOTENABLED`, as from XAML's other actions.
-    const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
     match usable() && control.cast::<IControl>()?.IsEnabled()? {
         true => Ok(()),
         false => Err(NOT_ENABLED.into()),
@@ -628,6 +793,9 @@ impl IValueProvider_Impl for Asking_Impl {
 
 impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     fn GetPatternCore(&self, patternInterface: PatternInterface) -> Result<IInspectable> {
+        if let Some(own) = self.through()? {
+            return self.pattern_through(&own, patternInterface);
+        }
         // SAFETY: called from the object's own methods only.
         let (text, password, number) = unsafe {
             (
@@ -647,15 +815,24 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     fn GetAutomationControlTypeCore(&self) -> Result<AutomationControlType> {
-        self.base()?.GetAutomationControlTypeCore()
+        match self.through()? {
+            Some(own) => own.GetAutomationControlType(),
+            None => self.base()?.GetAutomationControlTypeCore(),
+        }
     }
 
     fn GetLocalizedControlTypeCore(&self) -> Result<HSTRING> {
-        self.base()?.GetLocalizedControlTypeCore().map(Into::into)
+        match self.through()? {
+            Some(own) => own.GetLocalizedControlType().map(Into::into),
+            None => self.base()?.GetLocalizedControlTypeCore().map(Into::into),
+        }
     }
 
     fn GetClassNameCore(&self) -> Result<HSTRING> {
-        self.base()?.GetClassNameCore().map(Into::into)
+        match self.through()? {
+            Some(own) => own.GetClassName().map(Into::into),
+            None => self.base()?.GetClassNameCore().map(Into::into),
+        }
     }
 
     fn GetNameCore(&self) -> Result<HSTRING> {
@@ -663,7 +840,10 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
     }
 
     fn GetChildrenCore(&self) -> Result<IVector<AutomationPeer>> {
-        self.base()?.GetChildrenCore()
+        match self.through()? {
+            Some(own) => own.GetChildren(),
+            None => self.base()?.GetChildrenCore(),
+        }
     }
 
     fn IsContentElementCore(&self) -> Result<bool> {
@@ -742,6 +922,14 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
 
     /// XAML's actions ask this before they do anything.
     fn IsEnabledCore(&self) -> Result<bool> {
+        let asked = self.asked.get();
+        let month = asked.month.as_ref().filter(|_| asked.part_of.is_some());
+        // A day outside the limits.
+        if let Some(month) = month.and_then(rc::Weak::upgrade) {
+            if !month.allows(&self.owner()?) {
+                return Ok(false);
+            }
+        }
         Ok(self.is_usable()? && self.base()?.IsEnabledCore()?)
     }
 

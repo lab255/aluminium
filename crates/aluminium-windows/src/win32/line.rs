@@ -20,16 +20,18 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, Rgba, WidgetId,
-    WindowId,
+    Capabilities, ColorValue, DateTime, Event, Key, ModalToolbar, Modifiers, Mutation, Prop, Rgba,
+    WidgetId, WindowId,
 };
-use aluminium_core::{AluError, UiCore};
+use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
 
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, WM_CLEAR, WM_COPY, WM_CUT, WM_PASTE, WM_UNDO,
 };
 
+/// How the user's region writes dates, read from Windows each time.
+pub use super::locale::current as calendar_locale;
 pub use super::modals::Began;
 use super::palette::Palette;
 use super::state::Shared;
@@ -43,6 +45,11 @@ pub use crate::logic::{equivalent_button, focused_key, role_button, FocusedKey, 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::MSG;
+
+/// The wall-clock time in the user's zone.
+pub fn local_now() -> DateTime {
+    super::locale::now().unwrap_or_else(|| DefaultMetrics.local_now())
+}
 
 /// What is inside the windows.
 pub trait Content {

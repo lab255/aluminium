@@ -133,15 +133,20 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
+`NumberInput`, `DatePicker` as a calendar in the page, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
 corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
 waits for its turn when the app asks for the dialog is not told either.
 
 **Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
-`ControlStyle::Themed` those that Aluminium draws. Date pickers and colour pickers
-are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
+`ControlStyle::Themed` those that Aluminium draws. A `DatePicker` or a
+`DateTimePicker` with `DatePickerStyle::Calendar` is WinUI's calendar, unless you ask
+it for what WinUI's has not got: week numbers, days of your own that cannot be chosen,
+another language or first day of the week than the user's. Then Aluminium draws it.
+The fields for a date or a time are always drawn, and that is our choice: ours can be
+typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn too:
+WinUI's own is not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
 **What it has not got yet.** An app that uses context menus on widgets ends with an
@@ -165,6 +170,11 @@ A web view is left out, and a line on stderr says so.
 - While a menu of the window is open, WinUI's own controls still light up under the
   pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
   controls of Win32.
+- A calendar takes 300 x 352 points and never less: a smaller width that your app asks
+  for has no effect. Where there is less room, it is cut at the right and at the bottom.
+- A calendar shows the years 1 to 9999, in the Gregorian calendar.
+- In a language that is read from right to left a calendar's days run that way, though
+  the rest of the window does not.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - After your app writes a text into a `SecureInput` that the user is in, the caret is

@@ -349,6 +349,7 @@ pub(super) fn used(event: &Event) -> Option<WidgetId> {
         | Event::Submitted { id }
         | Event::Toggled { id, .. }
         | Event::SelectionChanged { id, .. }
+        | Event::DateChanged { id, .. }
         | Event::ValueChanged { id, .. } => Some(*id),
         _ => None,
     }

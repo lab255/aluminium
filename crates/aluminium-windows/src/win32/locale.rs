@@ -49,7 +49,7 @@ pub(super) fn reads() -> u32 {
 }
 
 /// The user's locale.
-pub(super) fn current() -> CalendarLocale {
+pub fn current() -> CalendarLocale {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
     #[cfg(test)]
