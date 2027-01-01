@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aluminium_core::protocol::{ColorValue, Figures, FontFamily, Prop, TextAlign, Truncation};
+use aluminium_core::protocol::{ColorValue, Prop, TextAlign, Truncation};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
@@ -80,11 +80,7 @@ pub fn make(tell: Tell) -> Result<Made<Label>> {
         lines: Cell::new(0),
         ruler: RefCell::default(),
         part: RefCell::default(),
-        font: Cell::new(Font {
-            family: FontFamily::System,
-            weight: 400,
-            figures: Figures::Proportional,
-        }),
+        font: Cell::new(Font::PLAIN),
         face: RefCell::default(),
     });
     Ok(Made {

@@ -4,8 +4,10 @@
 //! ([`Content`]).
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
-//! * `pointer`: whose a press is; `ring`: a surface's focus ring.
+//! * `pointer`: whose a press is; `hover`: what it is over; `ring`: a surface's
+//!   focus ring.
 //! * `modals`: what is behind a dialog that the core draws.
+//! * `tables`: what the tables show, and the rows they ask for.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
@@ -23,13 +25,16 @@
 //! [`start`]: WinUiContent::start
 
 mod asks;
+mod cells;
 mod colors;
 mod drawn;
 pub(crate) mod driver;
+mod hover;
 mod menu_keys;
 mod modals;
 mod pointer;
 mod ring;
+mod tables;
 mod web;
 mod widgets;
 pub(crate) mod windows;
@@ -67,8 +72,11 @@ use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
-pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
-    aluminium_windows::run_with(core, WinUiContent::start)
+/// `with_tables`: also with what is not declared yet.
+pub(crate) fn run(core: UiCore, with_tables: bool) -> Result<(), AluError> {
+    aluminium_windows::run_with(core, move |shell, measuring| {
+        WinUiContent::start(shell, measuring, with_tables)
+    })
 }
 
 fn error(what: impl std::fmt::Display) -> AluError {
@@ -100,6 +108,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     // WinUI's own controls, though they have one size.
     c.native_controls_preferred = true;
     c.accessibility_range = true;
+    c.accessibility_actions = true;
     c.pointer_events = true;
     c.cursors = true;
     c.surface_corner_radii = true;
@@ -113,6 +122,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     c.calendar = true;
     c.calendar_limits = true;
     c.modal_surfaces = true;
+    c.cell_grid = true;
     // One that changes shows what it would have been made with. `Classic`
     // is `Auto`, there as in a scroll view.
     c.text_area_scroll_bars_after_creation = true;
@@ -136,9 +146,14 @@ struct WinUiContent {
     aside: RefCell<HashMap<u32, modals::Aside>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
-    /// The surfaces the pointer is over that XAML does not tell so: something
-    /// before them lets it through.
-    behind: RefCell<Vec<WidgetId>>,
+    tables: tables::Tables,
+    grids: RefCell<Vec<WidgetId>>,
+    /// The surfaces that are hovered, the outermost first; some may not be any
+    /// more.
+    hovered: RefCell<Vec<WidgetId>>,
+    clock: RefCell<Option<Rc<hover::Clock>>>,
+    /// The pointer that was last seen is the mouse's.
+    by_mouse: Cell<bool>,
     /// The presses that a dialog came over before they were told.
     presses: RefCell<Presses>,
     /// The widgets to be scrolled into view as soon as XAML can, in the order
@@ -201,11 +216,19 @@ impl Drop for InHandler {
 }
 
 impl WinUiContent {
-    fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
-        Ok(Self::make(shell, measuring)?)
+    fn start(
+        shell: Shell,
+        measuring: Measuring,
+        with_tables: bool,
+    ) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring, with_tables)?)
     }
 
-    fn make(shell: Shell, measuring: Measuring) -> Result<Rc<WinUiContent>, AluError> {
+    fn make(
+        shell: Shell,
+        measuring: Measuring,
+        with_tables: bool,
+    ) -> Result<Rc<WinUiContent>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
@@ -230,7 +253,11 @@ impl WinUiContent {
             modals_shown: Default::default(),
             aside: Default::default(),
             texts: Default::default(),
-            behind: Default::default(),
+            tables: tables::Tables::new(with_tables),
+            grids: Default::default(),
+            hovered: Default::default(),
+            clock: Default::default(),
+            by_mouse: Cell::new(false),
             presses: Default::default(),
             unshown: Default::default(),
             batch: Default::default(),
@@ -385,6 +412,7 @@ impl Content for WinUiContent {
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         let mut c = declared(offered);
+        c.tables = self.tables.are_on;
         c.web_view = web_view::runtime_available();
         c.web_view_failures = c.web_view;
         c
@@ -399,6 +427,7 @@ impl Content for WinUiContent {
     fn place(&self, window: WindowId, place: Place) {
         if let Some(window) = self.window(window) {
             self.report(window.place(place));
+            self.report(cells::restyle(self, window.id));
         }
     }
 
@@ -410,6 +439,7 @@ impl Content for WinUiContent {
         if let (Some(window), Some(dark)) = (self.window(id), dark) {
             self.report(window.set_dark(dark));
             self.report(widgets::recolor(self, id));
+            self.report(cells::restyle(self, id));
         }
     }
 
@@ -448,6 +478,8 @@ impl Content for WinUiContent {
     /// All of XAML's but the runtime: an island goes before the window it is
     /// in.
     fn stop(&self) {
+        let clock = self.clock.take();
+        drop(clock);
         if let Some(me) = self.me.upgrade() {
             web_view::release_all(&me);
         }
@@ -507,6 +539,16 @@ impl Content for WinUiContent {
         for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {
             widget.control.settle().map_err(error)?;
         }
+        // What is behind a grid may be another.
+        cells::each(self, |widget, _| {
+            let waits = touched.contains(&widget.window.0) && !unsettled.contains(&widget.id);
+            if waits {
+                widget.control.settle()
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(error)?;
         for id in show {
             let moved = Vec::new();
             self.show(Wish { id, moved }).map_err(error)?;
@@ -549,12 +591,24 @@ impl Content for WinUiContent {
                 return Some(step);
             }
         }
+        // What it offered as it was asked may not be there any more.
+        if let Event::AccessibilityAction { id, action } = event {
+            let widget = self.widget(id)?;
+            let goes =
+                !late(id) && widgets::is_usable(self, &widget) && widget.control.offers(action);
+            return goes.then_some(event);
+        }
+        if let Event::CellScrolled { id, .. } = event {
+            return self.widget(id)?.control.as_cells()?.scrolled();
+        }
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
             Event::KeyDown { id, .. }
             | Event::AccessibilityAdjusted { id, .. }
             | Event::ContextMenuRequested { id, .. }
+            | Event::CellText { id, .. }
+            | Event::CellSelectRequested { id, .. }
                 if late(*id) =>
             {
                 return None;
@@ -581,14 +635,15 @@ impl Content for WinUiContent {
         None
     }
 
-    fn idle(&self, _turn: &Turn) -> Vec<Event> {
+    fn idle(&self, turn: &Turn) -> Vec<Event> {
+        self.report(tables::step(self, turn));
         for wish in self.unshown.take() {
             // One that fails now is no more than a wish that is not met.
             let _ = self.show(wish);
         }
         ring::answered(self);
         ring::update(self);
-        Vec::new()
+        cells::idle(self)
     }
 
     fn tick(&self) {}
@@ -621,6 +676,10 @@ impl Content for WinUiContent {
             self.menu_keys.pressed();
         }
         let alt_alone = self.menu_keys.see(msg, key);
+        if cells::types(self, window, msg, key.is_some()) {
+            self.by_own_key.set(true);
+            return Offered::Used;
+        }
         let (Some(window), Some((key, modifiers))) = (window, key) else {
             if let Some(window) = window.filter(|_| alt_alone) {
                 // In an open drop-down it is that one's, and elsewhere it is

@@ -54,23 +54,61 @@ pub(crate) struct Font {
 }
 
 impl Font {
-    /// Give it to `block`. What comes back is to be kept as long as the block draws in
-    /// it.
-    pub fn put(self, block: &TextBlock) -> Result<Option<Arc<Installed>>> {
+    pub const PLAIN: Font = Font {
+        family: Family::System,
+        weight: 400,
+        figures: Figures::Proportional,
+    };
+
+    /// The face of the app's own, if it is one.
+    fn face(self) -> Option<(Arc<Installed>, Arc<FontFace>)> {
         let chosen = match self.family {
             Family::Named(id) => {
                 select_face(id, Weight(self.weight), self.figures, Instances::Variable)
             }
             _ => None,
         };
-        let face = chosen.and_then(|face| Some((installed(&face)?, face)));
-        let source = match &face {
-            Some((installed, _)) => Some(&*installed.source),
-            None if self.family == Family::Mono => Some(MONO),
-            None => None,
+        chosen.and_then(|face| Some((installed(&face)?, face)))
+    }
+
+    /// As XAML knows it. `None`: the control's own.
+    fn source(self, face: Option<&Installed>) -> Result<Option<FontFamily>> {
+        let source = match face {
+            Some(installed) => &*installed.source,
+            None if self.family == Family::Mono => MONO,
+            None => return Ok(None),
         };
-        match source {
-            Some(source) => block.SetFontFamily(&FontFamily::CreateInstanceWithName(source)?)?,
+        FontFamily::CreateInstanceWithName(source).map(Some)
+    }
+
+    fn put_figures(self, on: &DependencyObject) -> Result<()> {
+        let even = self.figures == Figures::Tabular || self.family == Family::MonoDigits;
+        let figures = match even {
+            true => FontNumeralAlignment::Tabular,
+            false => FontNumeralAlignment::Normal,
+        };
+        Typography::SetNumeralAlignment(on, figures)
+    }
+
+    /// Give it to `control`, whose texts have it from there. The weight stays as it is.
+    /// What comes back is to be kept as long as the control draws in it.
+    pub fn put_on(self, control: &IControl) -> Result<Option<Arc<Installed>>> {
+        let face = self.face();
+        let object = control.cast::<DependencyObject>()?;
+        match self.source(face.as_ref().map(|(installed, _)| &**installed))? {
+            Some(source) => control.SetFontFamily(&source)?,
+            None => object.ClearValue(&Control::FontFamilyProperty()?)?,
+        }
+        self.put_figures(&object)?;
+        Ok(face.map(|(installed, _)| installed))
+    }
+
+    /// Give it to `block`. What comes back is to be kept as long as the block draws in
+    /// it.
+    pub fn put(self, block: &TextBlock) -> Result<Option<Arc<Installed>>> {
+        let face = self.face();
+        match self.source(face.as_ref().map(|(installed, _)| &**installed))? {
+            Some(source) => block.SetFontFamily(&source)?,
             None => {
                 let object = block.cast::<DependencyObject>()?;
                 object.ClearValue(&TextBlock::FontFamilyProperty()?)?;
@@ -85,12 +123,7 @@ impl Font {
                 None => face.weight().0,
             });
         block.SetFontWeight(FontWeight { weight })?;
-        let even = self.figures == Figures::Tabular || self.family == Family::MonoDigits;
-        let figures = match even {
-            true => FontNumeralAlignment::Tabular,
-            false => FontNumeralAlignment::Normal,
-        };
-        Typography::SetNumeralAlignment(&block.cast::<DependencyObject>()?, figures)?;
+        self.put_figures(&block.cast()?)?;
         Ok(face.map(|(installed, _)| installed))
     }
 }

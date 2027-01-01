@@ -10,7 +10,7 @@ mod reading;
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::AccessibilityRole;
+use aluminium_core::protocol::{AccessibilityAction, AccessibilityRole};
 use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, IInspectable, Interface, Ref, HRESULT, HSTRING};
 
@@ -20,7 +20,9 @@ use super::Result;
 use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
 
-pub(crate) use patterns::{tell, tell_chosen, tell_options, Part};
+pub(crate) use patterns::{
+    known_peer, tell, tell_chosen, tell_options, tell_selected, Part, INVALID_OPERATION,
+};
 pub(crate) use reading::{tell_text, Ends, Go, Reads, Text, Way};
 
 /// `UIA_E_ELEMENTNOTENABLED`.
@@ -41,6 +43,12 @@ pub(crate) trait Parts {
     fn is_enabled(&self) -> bool;
     /// Assistive technology presses it.
     fn press(&self);
+    /// Assistive technology asks for `action`, which [`said`](Self::said) offers.
+    fn act(&self, _action: AccessibilityAction) {}
+    /// What has the focus in its place: the list, of a row.
+    fn list(&self) -> Option<UIElement> {
+        None
+    }
     /// What it says of its state in the role it has.
     fn said(&self) -> Said {
         Said::default()
@@ -297,6 +305,7 @@ pub(crate) fn control_type(
         R::PopUpButton => (T::ComboBox, None),
         R::TextField | R::SecureTextField | R::TextArea => (T::Edit, None),
         R::Log => (T::Edit, Some("log")),
+        R::Terminal => (T::Document, Some("terminal")),
         R::SpinButton => (T::Spinner, None),
         R::Image => (T::Image, None),
         R::ScrollArea => (T::Pane, None),
@@ -479,7 +488,14 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
                 let group = option.group.cast::<IUIElement>()?;
                 group.Focus(FocusState::Programmatic).map(|_| ())
             }
-            None => self.base()?.SetFocusCore(),
+            None => match self.parts.get().list() {
+                Some(_) if !self.is_enabled() => Err(NOT_ENABLED.into()),
+                Some(list) => {
+                    let list = list.cast::<IUIElement>()?;
+                    list.Focus(FocusState::Programmatic).map(|_| ())
+                }
+                None => self.base()?.SetFocusCore(),
+            },
         }
     }
 

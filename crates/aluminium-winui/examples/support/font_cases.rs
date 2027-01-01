@@ -1,4 +1,5 @@
-//! Fonts and figures of a `Text` in the real content, for `content_probe`: `fonts`.
+//! Fonts and figures of a `Text` in the real content, for `content_probe`: `fonts`,
+//! and of the controls that are XAML's: `kinds-fonts`.
 //! How wide a text is drawn tells its font: the core knows it from the font's own
 //! numbers.
 
@@ -107,7 +108,11 @@ fn own(text: &str, family: &str, weight: u16) -> f64 {
 
 /// The files of fonts that this process has made and not yet given back.
 fn files() -> Vec<PathBuf> {
-    let ours = format!("aluminium-{}-", std::process::id());
+    files_of(std::process::id())
+}
+
+fn files_of(process: u32) -> Vec<PathBuf> {
+    let ours = format!("aluminium-{process}-");
     let all = std::fs::read_dir(std::env::temp_dir()).unwrap();
     all.filter_map(|file| Some(file.ok()?.path()))
         .filter(|file| {
@@ -220,4 +225,108 @@ pub fn fonts() {
     check("the app ends well", done.is_ok(), done);
     let left = files();
     check("no file is left", left.is_empty(), left);
+}
+
+fn field(id: &'static str, text: &'static str) -> TextInput {
+    TextInput::new()
+        .control_style(ControlStyle::Native)
+        .text(move || text.into())
+        .width(360.0)
+        .test_id(id)
+}
+
+/// Each control of XAML's in a font of the app's choice.
+fn kinds() -> View {
+    let native = ControlStyle::Native;
+    let button = |id: &'static str, text| Button::new(text).control_style(native).test_id(id);
+    let (ours, even) = (FontFamily::named(STATIC), Figures::Tabular);
+    macro_rules! each {
+        ($($made:expr),* $(,)?) => {
+            Column::new()
+                .spacing(4.0)
+                $(.child($made.control_style(native).font_family(ours).figures(even)))*
+        };
+    }
+    let all = each![
+        Button::new("Button"),
+        Checkbox::new("Check"),
+        RadioGroup::new(["One", "Two"]),
+        SecureInput::new().text(|| "one".into()),
+        NumberInput::new(0.0, 10.0),
+    ];
+    Column::new()
+        .padding(10.0)
+        .spacing(4.0)
+        .child(all)
+        .child(field("system", TEXT))
+        .child(field("mono", TEXT).font_family(FontFamily::Mono))
+        .child(field("ours", NOUGHTS).font_family(ours))
+        .child(field("nowhere", TEXT).font_family(FontFamily::named("Nowhere")))
+        .child(field("ones", ONES))
+        .child(field("noughts", NOUGHTS))
+        .child(
+            Row::new()
+                .gap(4.0)
+                .child(button("odd 1", ONES))
+                .child(button("odd 0", NOUGHTS)),
+        )
+        .child(
+            Row::new()
+                .gap(4.0)
+                .child(button("even 1", ONES).figures(even))
+                .child(button("even 0", NOUGHTS).figures(even)),
+        )
+        .into()
+}
+
+/// XAML may keep the file of a field's font for longer than the field, and it goes
+/// with the program. So a second one shows them.
+pub fn of_kinds() {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    let mut shown = command.arg("kinds-fonts-shown").spawn().unwrap();
+    let done = shown.wait();
+    let good = done.as_ref().is_ok_and(|done| done.success());
+    check("the controls in their fonts", good, done);
+    let left = files_of(shown.id());
+    check("no file is left", left.is_empty(), left);
+}
+
+pub fn of_kinds_shown() {
+    bytes(STATIC, font_fixture!(face "Regular"));
+    let app = App::new().window(Window::new("Content", kinds).size(420.0, 640.0));
+    let done = run(app, WinUiBackend::new(), |d| {
+        d.settle();
+        let width = |id: &str| d.text_width(id);
+        let [system, mono, ours, nowhere] = ["system", "mono", "ours", "nowhere"].map(width);
+        let fixed = mono / TEXT.len() as f64;
+        check("a character of fixed width", mono > system + 5.0, fixed);
+        let [ones, noughts] = ["ones", "noughts"].map(width);
+        // The field has text of 14, and its own numbers say how wide that is.
+        let want = own(NOUGHTS, STATIC, 400) * 14.0 / f64::from(SIZE);
+        let good = (ours - want).abs() < want * 0.01 + 1.0 && (ours - noughts).abs() > 5.0;
+        check("the app's own font", good, (ours, want, noughts));
+        check(
+            "one that is not there",
+            (nowhere - system).abs() < 0.1,
+            nowhere,
+        );
+        check(
+            "digits of their own widths",
+            ones + 2.0 < noughts,
+            (ones, noughts),
+        );
+        let wide = |id: &str| {
+            let r = d.rect(id);
+            f64::from(r.right - r.left) / d.scale()
+        };
+        let [one, nought] = ["odd 1", "odd 0"].map(wide);
+        check("in a button too", one + 2.0 < nought, (one, nought));
+        let [one, nought] = ["even 1", "even 0"].map(wide);
+        let good = (one - nought).abs() < 1.1;
+        check("as wide as each other", good, (one, nought));
+        check("one file", files().len() == 1, files());
+        d.look("kinds-fonts");
+    });
+    check("the app ends well", done.is_ok(), done);
+    println!("still there: {:?}", files());
 }

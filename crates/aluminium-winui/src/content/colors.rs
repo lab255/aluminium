@@ -4,7 +4,7 @@
 
 use std::mem::{discriminant, Discriminant};
 
-use aluminium_core::protocol::{ColorValue, Prop};
+use aluminium_core::protocol::{ColorValue, Prop, TableLook};
 use aluminium_windows::line::View;
 
 /// The props of a widget that name a colour, as the core gave them.
@@ -17,7 +17,8 @@ impl Named {
     pub(super) fn note(&mut self, prop: &Prop) -> bool {
         let of: Discriminant<Prop> = discriminant(prop);
         self.0.retain(|other| discriminant(other) != of);
-        let names = color_in(&mut prop.clone()).is_some_and(|c| !matches!(c, ColorValue::Rgba(_)));
+        let names = (colors_in(&mut prop.clone()).iter())
+            .any(|color| !matches!(color, ColorValue::Rgba(_)));
         if names {
             self.0.push(prop.clone());
         }
@@ -29,20 +30,39 @@ impl Named {
     }
 }
 
-/// `prop` with the colour that `view` has for the one it names.
+/// `prop` with the colours that `view` has for those it names.
 pub(super) fn resolved(mut prop: Prop, view: &View) -> Prop {
-    if let Some(color) = color_in(&mut prop) {
+    for color in colors_in(&mut prop) {
         *color = ColorValue::Rgba(view.color(*color));
     }
     prop
 }
 
-fn color_in(prop: &mut Prop) -> Option<&mut ColorValue> {
-    match prop {
+fn colors_in(prop: &mut Prop) -> Vec<&mut ColorValue> {
+    let one = match prop {
         Prop::Background(color) | Prop::BorderColor(color) | Prop::ImageTint(color) => Some(color),
         Prop::TextColor(color) | Prop::Fill(color) => color.as_mut(),
         Prop::Stroke(stroke) => stroke.as_mut().map(|stroke| &mut stroke.color),
         Prop::Shadow(shadow) => shadow.as_mut().map(|shadow| &mut shadow.color),
+        Prop::TableLook(Some(look)) => return colors_of(look),
         _ => None,
-    }
+    };
+    one.into_iter().collect()
+}
+
+fn colors_of(look: &mut TableLook) -> Vec<&mut ColorValue> {
+    let rows = [
+        &mut look.header,
+        &mut look.row,
+        &mut look.hovered,
+        &mut look.selected,
+        &mut look.selected_unfocused,
+        &mut look.disabled,
+        &mut look.alternate,
+    ];
+    let rows = rows
+        .into_iter()
+        .flat_map(|row| [&mut row.background, &mut row.title, &mut row.detail]);
+    rows.chain([&mut look.background, &mut look.separator, &mut look.border])
+        .collect()
 }

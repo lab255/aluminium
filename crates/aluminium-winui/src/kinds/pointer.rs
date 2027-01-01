@@ -23,7 +23,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
+    AccessibilityAction, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase,
+    WidgetId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
@@ -51,6 +52,8 @@ pub struct Pointer {
     focusable: Cell<bool>,
     enabled: Cell<bool>,
     hoverable: Cell<bool>,
+    /// A finger does something else with it: it scrolls.
+    leaves_fingers: Cell<bool>,
     held: Cell<Option<Held>>,
     hovered: Cell<bool>,
     clicks: Cell<Clicks>,
@@ -114,6 +117,7 @@ struct Now {
     pressed: Option<PointerButton>,
     /// Any button, those the core has no name for among them.
     any_down: bool,
+    is_finger: bool,
 }
 
 impl Pointer {
@@ -129,6 +133,7 @@ impl Pointer {
             focusable: Cell::default(),
             enabled: Cell::new(true),
             hoverable: Cell::default(),
+            leaves_fingers: Cell::default(),
             held: Cell::default(),
             hovered: Cell::default(),
             clicks: Cell::default(),
@@ -159,6 +164,11 @@ impl Pointer {
     pub fn set_focusable(&self, on: bool) -> Result<()> {
         self.focusable.set(on);
         self.listen()
+    }
+
+    /// The press of a finger is not told.
+    pub fn leave_fingers(&self) {
+        self.leaves_fingers.set(true);
     }
 
     /// A disabled one takes a press as any other, and nothing comes of it.
@@ -210,6 +220,12 @@ impl Pointer {
         (self.tell)(Event::AccessibilityAdjusted { id, value });
     }
 
+    /// Assistive technology asks for `action`.
+    pub fn act(&self, action: AccessibilityAction) {
+        let id = self.id;
+        (self.tell)(Event::AccessibilityAction { id, action });
+    }
+
     /// As a press at `at`, and its end. `false`: not while the user holds
     /// another in the window.
     pub fn press_at(&self, at: (f32, f32)) -> bool {
@@ -247,7 +263,8 @@ impl Pointer {
         self.hoverable.get()
     }
 
-    /// The pointer is over it, behind something that lets it through.
+    /// The pointer is over it, or over something that is in it or that lets
+    /// it through.
     pub fn over(&self) {
         self.hover(self.hoverable.get());
     }
@@ -316,6 +333,7 @@ impl Pointer {
             pointer: point.PointerId()?,
             at: (at.x, at.y),
             time: point.Timestamp()?,
+            is_finger: point.PointerDeviceType()? == PointerDeviceType::Touch,
             any_down: !down.is_empty()
                 || props.IsXButton1Pressed()?
                 || props.IsXButton2Pressed()?,
@@ -346,6 +364,9 @@ impl Pointer {
         let Some(button) = now.pressed.filter(|_| self.enabled.get()) else {
             return Ok(());
         };
+        if self.leaves_fingers.get() && now.is_finger {
+            return Ok(());
+        }
         let told = self.mask.get().contains(PointerMask::PRESS);
         let clicks = self.clickable.get() && button == PointerButton::Primary;
         if !told && !clicks {
@@ -488,8 +509,10 @@ impl Pointer {
         }
     }
 
-    fn entered(&self, _args: &PointerRoutedEventArgs) -> Result<()> {
-        self.hover(self.hoverable.get());
+    fn entered(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        if !self.tell.came(args) {
+            self.over();
+        }
         Ok(())
     }
 
@@ -503,7 +526,7 @@ impl Pointer {
     }
 
     fn hover(&self, hovered: bool) {
-        // The next move after the menu tells it (`content/pointer.rs`).
+        // The next move after the menu tells it (`content/hover.rs`).
         if hovered && !self.tell.is_pointer_free() {
             return;
         }

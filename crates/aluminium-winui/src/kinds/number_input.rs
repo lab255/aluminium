@@ -77,7 +77,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<NumberInput>> {
         let kind = steps.get().and_then(Weak::upgrade);
         kind.map_or(0.0, |kind| kind.finite_step())
     };
-    let control = number_box(tell.usable(), before, after, step)?;
+    let control = number_box(tell.says(), before, after, step)?;
     let kind = Rc::new(NumberInput {
         id,
         control,

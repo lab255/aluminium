@@ -125,6 +125,7 @@ fn bindings() -> Result<()> {
             "Microsoft.UI.Xaml.Automation.Peers.ComboBoxItemDataAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.NumberBoxAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.PasswordBoxAutomationPeer",
+            "Microsoft.UI.Xaml.Automation.Peers.ProgressBarAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.RadioButtonAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.RepeatButtonAutomationPeer",
             "Microsoft.UI.Xaml.Automation.Peers.ScrollViewerAutomationPeer",

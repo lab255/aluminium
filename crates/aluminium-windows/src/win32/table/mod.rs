@@ -51,12 +51,13 @@ use aluminium_core::inspect::FrameTime;
 use aluminium_core::protocol::{
     CellKey, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
 };
-use aluminium_core::rows::{TablePolicy, TableState, ROW_STEP_ROUNDS};
+use aluminium_core::rows::{TablePolicy, TableState};
 
 use super::procs::class_proc;
 use super::state::ContentState;
 use super::util::key;
 use crate::scroll_indicator::{Axis, ScrollIndicator, Wheel};
+use crate::table_rules::{self, Steps};
 use crate::win32::line::Turn;
 use crate::win32::Win32Content;
 
@@ -310,43 +311,12 @@ pub(super) fn prop(shared: &Rc<Win32Content>, id: WidgetId, prop: &Prop) -> bool
 
 /// A table mutation: true if `m` was one.
 pub(super) fn mutation(shared: &Rc<Win32Content>, m: &Mutation) -> bool {
-    let id = match m {
-        Mutation::EditRows { id, .. }
-        | Mutation::PutRows { id, .. }
-        | Mutation::ReleaseRows { id, .. }
-        | Mutation::ForgetRowHeights { id }
-        | Mutation::SelectRows { id, .. }
-        | Mutation::ScrollToRow { id, .. }
-        | Mutation::RowLocated { id, .. } => *id,
-        _ => return false,
+    let Some(id) = table_rules::table_of(m) else {
+        return false;
     };
     let scrolled = with(shared, id, |t| {
         let before = (t.state.offset(), t.state.revision);
-        match m {
-            Mutation::EditRows {
-                revision,
-                edit,
-                anchor,
-                ..
-            } => {
-                // Rows that end take their providers' identity with them;
-                // a provider's next call finds its row by id or fails.
-                let _ = t.state.edit(id, *revision, edit.clone(), *anchor);
-            }
-            Mutation::PutRows { rows, .. } => t.state.put(id, rows.clone()),
-            Mutation::ReleaseRows { rows, .. } => t.state.release(rows),
-            Mutation::ForgetRowHeights { .. } => t.state.forget_heights(),
-            Mutation::SelectRows { ranges, lead, .. } => t.state.select(id, ranges.clone(), *lead),
-            Mutation::ScrollToRow { index, align, .. } => t.state.scroll_to_row(id, *index, *align),
-            Mutation::RowLocated {
-                request,
-                revision,
-                row,
-                ..
-            } => t.state.set_located(*request, *revision, *row),
-            _ => {}
-        }
-        t.state.dirty = true;
+        table_rules::apply(&mut t.state, m);
         t.touched();
         before.0 != t.state.offset() || before.1 != t.state.revision
     });
@@ -464,11 +434,33 @@ pub(super) fn invalidate_header(shared: &Win32Content, id: WidgetId) {
 // The row step
 // ---------------------------------------------------------------------------
 
-/// The outer dispatcher (`WAVE6.md` §2.1): for each table with pending
-/// work, up to [`ROW_STEP_ROUNDS`] rounds of one request at a time, each
-/// reply applied whole before the table is looked up again. Runs in `pump`
-/// with its queue empty, so no batch is being applied and no borrow is
-/// held; a request made while it runs waits for the next run.
+/// The tables of `shared`, and how the core is told for them.
+struct Step<'a>(&'a Rc<Win32Content>, &'a Turn);
+
+impl Steps for Step<'_> {
+    fn tables(&self) -> Vec<WidgetId> {
+        self.0.tables.borrow().tables.keys().copied().collect()
+    }
+
+    fn with<R>(&self, id: WidgetId, f: impl FnOnce(&mut TableState) -> R) -> Option<R> {
+        with(self.0, id, |t| f(&mut t.state))
+    }
+
+    fn asks(&self, id: WidgetId) {
+        let _ = with(self.0, id, Table::touched);
+    }
+
+    fn tell(&self, event: aluminium_core::protocol::Event) -> bool {
+        self.1.tell(event)
+    }
+
+    fn is_ending(&self) -> bool {
+        self.0.shell.is_ending()
+    }
+}
+
+/// The row step ([`table_rules::row_step`]). Runs in `pump` with its queue
+/// empty, so no batch is being applied and no borrow is held.
 pub(super) fn row_step(shared: &Rc<Win32Content>, turn: &Turn) {
     {
         let Ok(mut tables) = shared.tables.try_borrow_mut() else {
@@ -479,57 +471,10 @@ pub(super) fn row_step(shared: &Rc<Win32Content>, turn: &Turn) {
         }
         tables.stepping = true;
     }
-    for _ in 0..ROW_STEP_ROUNDS {
-        let mut sent_in_round = false;
-        let ids: Vec<WidgetId> = {
-            let mut tables = shared.tables.borrow_mut();
-            for t in tables.tables.values_mut() {
-                t.state.begin_round();
-            }
-            let mut ids: Vec<WidgetId> = tables.tables.keys().copied().collect();
-            ids.sort();
-            ids
-        };
-        for id in ids {
-            let mut sent_visible = false;
-            loop {
-                if shared.shell.is_ending() {
-                    break;
-                }
-                // Looked up again after each reply: it may have destroyed
-                // the table (its pending work goes with it).
-                let request = with(shared, id, |t| {
-                    let r = t.state.next_request(id, &mut sent_visible);
-                    if r.is_some() {
-                        t.state.sent += 1;
-                        t.touched();
-                    }
-                    r
-                })
-                .flatten();
-                let Some(request) = request else {
-                    break;
-                };
-                sent_in_round = true;
-                if !turn.tell(request) {
-                    break;
-                }
-                let _ = with(shared, id, |t| t.state.refresh());
-            }
-        }
-        if !sent_in_round {
-            break;
-        }
-    }
-    let ids: Vec<WidgetId> = {
-        let mut tables = shared.tables.borrow_mut();
-        for t in tables.tables.values_mut() {
-            t.state.end_step();
-        }
-        tables.stepping = false;
-        tables.tables.keys().copied().collect()
-    };
-    for id in ids {
+    let step = Step(shared, turn);
+    table_rules::row_step(&step);
+    shared.tables.borrow_mut().stepping = false;
+    for id in step.tables() {
         // The final cache: hosts at their rows' places, the frame drawn.
         place_hosts(shared, id);
         invalidate(shared, id);
@@ -610,7 +555,7 @@ pub(super) fn host_origin(
     if let (Some(h), Some(c)) = (hosted, column) {
         if h.placement != HostedPlacement::Fill {
             let width = t.state.width_of(c);
-            let pad = t.look.as_ref().map_or(0.0, |l| l.pad);
+            let pad = t.look.as_ref().map_or(0.0, |l| l.sizes.pad);
             x += f64::from((width - pad - h.width).max(0.0));
             y += (height - f64::from(h.height)) / 2.0;
         }
@@ -698,7 +643,7 @@ pub(super) fn place_hosts(shared: &Rc<Win32Content>, id: WidgetId) {
 pub(super) fn geometry_offset(shared: &Win32Content, id: WidgetId) -> Option<(f32, f32)> {
     let tables = shared.tables.try_borrow().ok()?;
     let t = tables.tables.get(&id)?;
-    let header = t.look.as_ref().map_or(0.0, |l| f64::from(l.header_pt));
+    let header = t.look.as_ref().map_or(0.0, |l| f64::from(l.sizes.header));
     Some((
         t.state.sideways() as f32,
         (t.state.offset() - header) as f32,

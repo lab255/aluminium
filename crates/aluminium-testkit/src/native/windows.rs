@@ -89,46 +89,9 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            // The page events run script in the page, and WebView2 builds
-            // the page asynchronously after the widget is created: wait for
-            // it to load (as the backend's own web view tests do) before
-            // handing the event to the driver, which refuses a web view with
-            // no page yet, and say so if it does not.
-            // A navigation then waits for its load to end at the new
-            // address or fail: a name that never resolves can take the
-            // resolver's whole timeout.
-            Input::WebNavigate { id, url } => {
-                let id = *id;
-                if self.web_view_unavailable() {
-                    return super::hooks::by_name!(self, input)
-                        .unwrap_or_else(|| refuse_unified(input));
-                }
-                self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
-                // A navigation the app refused ends it too: nothing loads.
-                let failures = self.web_view_failures_reported(id);
-                let refused = self.web_view_navigations_refused(id);
-                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))?;
-                let ended = self.pump_until(WEB_LOAD_WAIT, |driver| {
-                    driver.web_view_failures_reported(id) != failures
-                        || driver.web_view_navigations_refused(id) != refused
-                        || (driver.web_view_url(id).as_deref() == Some(url.as_str())
-                            && driver.web_view_idle(id))
-                });
-                if !ended {
-                    return Err(format!(
-                        "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
-                        WEB_LOAD_WAIT.as_secs()
-                    ));
-                }
-                Ok(())
-            }
-            Input::WebSetPageTitle { id, .. } | Input::WebPostFromPage { id, .. } => {
-                let id = *id;
-                if !self.web_view_unavailable() {
-                    self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
-                }
-                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
-            }
+            Input::WebNavigate { id, .. }
+            | Input::WebSetPageTitle { id, .. }
+            | Input::WebPostFromPage { id, .. } => page_input!(self, input, *id),
             other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
@@ -136,16 +99,78 @@ impl DriverHooks for Win32TestDriver {
     }
 }
 
-/// How long a page event waits for WebView2 to load the web view's first
-/// page: the backend's own worst case, every start missing its deadlines,
-/// then the load. It ends as soon as the page has loaded, or the view has
-/// given up and said why. The `web-view` scenario usually takes 2 to 4 s on
-/// CI, all told; the first WebView2 start on a fresh runner took 21 s once
-/// in eighteen.
-const WEB_PAGE_WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
+/// A page event for web view `$id` of `$driver`, which has the methods of
+/// `drives_pages!`.
+///
+/// Such an event runs script in the page, and WebView2 builds the page
+/// asynchronously after the widget is created: wait for it to load (as the
+/// backend's own web view tests do) before handing the event to the driver,
+/// which refuses a web view with no page yet, and say so if it does not. That
+/// takes at most the rules' own worst case, every start missing its deadlines,
+/// then the load. It ends as soon as the page has loaded, or the view has given
+/// up and said why. The `web-view` scenario usually takes 2 to 4 s on CI, all
+/// told; the first WebView2 start on a fresh runner took 21 s once in eighteen.
+///
+/// A navigation then waits for its load to end at the new address or fail: a
+/// name that never resolves can take the resolver's whole timeout. One that the
+/// app refused ends it too: nothing loads.
+macro_rules! page_input {
+    ($driver:expr, $input:expr, $id:expr) => {{
+        let (driver, input, id) = ($driver, $input, $id);
+        let no_browser = driver.web_view_unavailable();
+        if !no_browser {
+            driver.wait_for_web_page(id, $crate::native::windows::WEB_PAGE_WAIT)?;
+        }
+        let failures = driver.web_view_failures_reported(id);
+        let refused = driver.web_view_navigations_refused(id);
+        $crate::native::hooks::by_name!(driver, input)
+            .unwrap_or_else(|| $crate::native::hooks::refuse_unified(input))?;
+        if let (Input::WebNavigate { url, .. }, false) = (input, no_browser) {
+            let wait = $crate::native::windows::WEB_LOAD_WAIT;
+            let ended = driver.pump_until(wait, |driver| {
+                driver.web_view_failures_reported(id) != failures
+                    || driver.web_view_navigations_refused(id) != refused
+                    || (driver.web_view_url(id).as_deref() == Some(url.as_str())
+                        && driver.web_view_idle(id))
+            });
+            if !ended {
+                return Err(format!(
+                    "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+                    wait.as_secs()
+                ));
+            }
+        }
+        Ok(())
+    }};
+}
+pub(super) use page_input;
+
+/// The methods of a `TestDriverExt` that read pages from `self.driver`.
+macro_rules! page_readbacks {
+    () => {
+        /// The messages the page received.
+        fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
+            self.driver.page_messages(id)
+        }
+
+        /// The failures the backend reported, waiting for a load to give up.
+        fn web_failures(&mut self, id: WidgetId, at_least: u32, wait: Duration) -> Option<u32> {
+            let driver = &mut self.driver;
+            driver.pump_until(wait, |d| d.web_view_failures_reported(id) >= at_least);
+            // A failure more than asked for arrives too.
+            driver.pump(Duration::from_millis(200));
+            Some(driver.web_view_failures_reported(id))
+        }
+    };
+}
+#[cfg(feature = "winui")]
+pub(super) use page_readbacks;
+
+/// How long a page event waits for its web view's first page.
+pub(super) const WEB_PAGE_WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
 
 /// How long a page navigation waits for its load to end or fail.
-const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
+pub(super) const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
@@ -671,28 +696,7 @@ impl TestDriverExt for NativeDriver {
         )
     }
 
-    /// The messages the page received, from the driver's
-    /// `page_messages(&self, WidgetId) -> Option<Vec<String>>` by name: not
-    /// read back until the backend's bridge logs them.
-    fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
-        #[allow(unused_imports)]
-        use super::hooks::DriverHooks as _;
-        self.driver.page_messages(id)
-    }
-
-    /// The failures the backend reported, waiting for a load to give up.
-    fn web_failures(
-        &mut self,
-        id: WidgetId,
-        at_least: u32,
-        timeout: std::time::Duration,
-    ) -> Option<u32> {
-        let driver = &mut self.driver;
-        driver.pump_until(timeout, |d| d.web_view_failures_reported(id) >= at_least);
-        // A failure more than asked for arrives too.
-        driver.pump(std::time::Duration::from_millis(200));
-        Some(driver.web_view_failures_reported(id))
-    }
+    page_readbacks!();
 
     /// The insets Win32 reported to its core (its Fluent caption's), from
     /// the driver's `reported_window_insets(&self, WindowId) ->

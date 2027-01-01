@@ -381,6 +381,32 @@ impl Service {
         )
     }
 
+    /// `text` at the selection, by an input method that does not compose.
+    pub fn insert(&self, text: &str) -> windows::core::Result<()> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let context = self.context()?;
+        let inside = context.clone();
+        self.edit_in(
+            &context,
+            true,
+            Box::new(move |cookie| {
+                // SAFETY: inside an edit session with leave to write.
+                unsafe {
+                    let insert: ITfInsertAtSelection = inside.cast()?;
+                    insert
+                        .InsertTextAtSelection(cookie, Default::default(), &text)
+                        .map(drop)
+                }
+            }),
+        )
+    }
+
+    /// The document with the focus loses its contexts.
+    pub fn take_out(&self) -> windows::core::Result<()> {
+        // SAFETY: plain calls on live objects.
+        unsafe { self.manager.GetFocus()?.Pop(TF_POPF_ALL) }
+    }
+
     /// Where the selection is on the screen: an input method asks this to
     /// place its candidates.
     pub fn text_rect(&self) -> windows::core::Result<(i32, i32, i32, i32)> {

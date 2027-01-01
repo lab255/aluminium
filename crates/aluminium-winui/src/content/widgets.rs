@@ -4,12 +4,14 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
     NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
+use aluminium_windows::table_rules::table_of;
 use aluminium_windows::web_view;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -25,7 +27,8 @@ use crate::bindings::{
 };
 use crate::handler;
 use crate::kinds::{self, Control, Own, Tell};
-use crate::xaml::{boxed, cursor, Result};
+use crate::xaml::fonts::{Font, Installed};
+use crate::xaml::{boxed, cursor, usable, Result};
 
 pub(super) struct Widget {
     // Before the element they listen to.
@@ -46,7 +49,11 @@ pub(super) struct Widget {
     pub(super) has_menu: Cell<bool>,
     /// What a surface says of itself, and paints.
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
-    pub(super) a11y_selected: Cell<bool>,
+    pub(super) a11y_selected: Rc<Cell<Option<bool>>>,
+    /// Of a control of XAML's. A label has its own.
+    font: Cell<Font>,
+    /// A font of the app's own, as long as the control draws in it.
+    face: RefCell<Option<Arc<Installed>>>,
     pub(super) fill: Cell<Rgba>,
     /// Whether it is one, of a surface that is modal, and what it leaves of the
     /// toolbar.
@@ -96,6 +103,15 @@ impl Widget {
 
 /// Apply `mutation`, one about a widget.
 pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
+    if let Some(id) = table_of(&mutation) {
+        if let Some(table) = changed(content, id)
+            .as_ref()
+            .and_then(|w| w.control.as_table())
+        {
+            table.apply(&mutation);
+        }
+        return Ok(());
+    }
     match mutation {
         Mutation::Create {
             id,
@@ -139,6 +155,22 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             }
             Ok(())
         }
+        Mutation::UpdateCells { id, patch } => {
+            if let Some(widget) = changed(content, id) {
+                if let Some(grid) = widget.control.as_cells() {
+                    grid.receive(&patch);
+                }
+                unsettle(content, &widget);
+            }
+            Ok(())
+        }
+        Mutation::PasteCells { id } => {
+            let widget = content.widget(id);
+            if let Some(grid) = widget.as_ref().and_then(|w| w.control.as_cells()) {
+                grid.paste();
+            }
+            Ok(())
+        }
         // With the frames that the whole batch gives.
         Mutation::ScrollToVisible { id } => {
             content.batch.borrow_mut().show.push(id);
@@ -173,7 +205,8 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
 /// It shows what the batch has for it when that is all there.
 fn unsettle(content: &WinUiContent, widget: &Widget) {
     let waiting = &mut content.batch.borrow_mut().unsettled;
-    if widget.kind == WidgetKind::LogView && !waiting.contains(&widget.id) {
+    let waits = matches!(widget.kind, WidgetKind::LogView | WidgetKind::CellGrid);
+    if waits && !waiting.contains(&widget.id) {
         waiting.push(widget.id);
     }
 }
@@ -239,6 +272,7 @@ fn create(
     let front = content.me.clone();
     let held = content.me.clone();
     let covered = content.me.clone();
+    let came = content.me.clone();
     let placed = content.me.clone();
     let pressing = content.me.clone();
     let (there, inside) = (content.me.clone(), content.me.clone());
@@ -247,17 +281,26 @@ fn create(
     // Another one may have its number later.
     let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
     let own = made.clone();
+    let selected: Rc<Cell<Option<bool>>> = Rc::default();
     let tell = tell
+        .chosen_by(selected.clone())
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
-                super::pointer::passed(&content, window, args);
+                super::hover::passed(&content, window, args);
                 super::pointer::target(&content, window, args)
             });
             front.is_some_and(|widget| widget.id == id)
         })
         .when_covered(move |args| {
             let content = covered.upgrade();
-            content.is_some_and(|content| super::pointer::is_covered(&content, window, id, args))
+            content.is_some_and(|content| super::hover::is_covered(&content, window, id, args))
+        })
+        .when_came(move |args| match came.upgrade() {
+            Some(content) => {
+                super::hover::passed(&content, window, args);
+                true
+            }
+            None => false,
         })
         .when_placed(move |args| {
             let content = placed.upgrade()?;
@@ -300,7 +343,12 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let Some(Own(events, control)) = kinds::make(kind, id, tell)? else {
+    let parts = match kind {
+        // What the content does not declare it has not got.
+        WidgetKind::Table if !content.tables.are_on => None,
+        _ => kinds::make(kind, id, tell)?,
+    };
+    let Some(Own(events, control)) = parts else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };
@@ -319,7 +367,9 @@ fn create(
         enabled: Cell::new(true),
         has_menu: Cell::new(false),
         a11y_role: Cell::new(None),
-        a11y_selected: Cell::new(false),
+        a11y_selected: selected,
+        font: Cell::new(Font::PLAIN),
+        face: RefCell::default(),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
         modal: Cell::new(false),
         modal_toolbar: Cell::default(),
@@ -334,6 +384,12 @@ fn create(
     content.widgets.borrow_mut().insert(id.0, widget.clone());
     if takes_text(kind) {
         content.texts.borrow_mut().push(id);
+    }
+    if let Some(table) = widget.control.as_table() {
+        super::tables::add(content, id, table);
+    }
+    if let Some(grid) = widget.control.as_cells() {
+        super::cells::created(content, window, id, grid);
     }
     touch(content, window);
     unsettle(content, &widget);
@@ -522,21 +578,49 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
+            let mut selected = None;
             match prop {
                 Prop::ButtonRole(role) => widget.role.set(role),
                 Prop::AccessibilityRole(role) => widget.a11y_role.set(Some(role)),
-                Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
+                Prop::AccessibilitySelected(on) => {
+                    selected = Some((widget.a11y_selected.replace(Some(on)), on))
+                }
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
                 Prop::FieldChrome(on) => widget.chrome.set(on),
                 _ => {}
             }
             let other = widget.control.set(prop)?;
-            // The controls of XAML's cannot be told that they are selected.
-            let other = other.filter(|prop| !matches!(prop, Prop::AccessibilitySelected(_)));
-            if let Some(prop) = other {
-                missing(content, format!("{prop:?} of {:?}", widget.kind));
+            match other {
+                None => {}
+                // Of a control of XAML's, whose peer asks for it.
+                Some(Prop::AccessibilitySelected(_)) => {
+                    if let Some((was, now)) = selected {
+                        if (was == Some(true)) != now {
+                            usable::tell_chosen(&widget.element, now)?;
+                        }
+                    }
+                }
+                Some(Prop::FontFamily(family)) => {
+                    dress(widget, |font| font.family = family)?;
+                }
+                Some(Prop::Figures(figures)) => dress(widget, |font| font.figures = figures)?,
+                Some(prop) => missing(content, format!("{prop:?} of {:?}", widget.kind)),
             }
         }
+    }
+    Ok(())
+}
+
+/// Another font for a control of XAML's. What is none has the one that it draws in:
+/// no app fails for a font.
+fn dress(widget: &Widget, change: impl FnOnce(&mut Font)) -> Result<()> {
+    let mut font = widget.font.get();
+    change(&mut font);
+    widget.font.set(font);
+    if let Ok(control) = widget.element.cast::<IControl>() {
+        // The one before is in use until here.
+        let face = font.put_on(&control)?;
+        drop(widget.face.replace(face));
     }
     Ok(())
 }
@@ -604,7 +688,9 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
+    content.tables.remove(id);
     content.modals.borrow_mut().retain(|modal| *modal != id);
+    content.grids.borrow_mut().retain(|grid| *grid != id);
     content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();

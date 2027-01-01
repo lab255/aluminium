@@ -110,6 +110,9 @@ mod scroll_indicator;
 /// For a backend that puts its own content in this one's windows; not for
 /// apps.
 #[doc(hidden)]
+pub mod table_rules;
+/// As `table_rules`.
+#[doc(hidden)]
 pub mod text_ranges;
 #[cfg(target_os = "windows")]
 mod win32;
@@ -126,7 +129,7 @@ pub use win32::log_view::LogStats;
 /// apps.
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
-pub use win32::{line, run_with, web_view};
+pub use win32::{cell_places, cell_rows, line, run_with, typed, web_view};
 
 use aluminium_core::{AluError, Backend, UiCore};
 

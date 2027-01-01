@@ -10,6 +10,8 @@
 //!   not do them either: a widget that is disabled, hidden or behind a dialog.
 //! * `input`: the pointer and the wheel are the system's own input. XAML takes
 //!   no messages that only look like the mouse's.
+//! * The pages of web views (`web_navigate` and the like) are asked and worked
+//!   by script, by the same methods as the other driver's.
 //! * `text`: an input method in this process, by the Text Services Framework.
 //!
 //! Keys are messages to the window with the focus, as in the other driver.
@@ -26,20 +28,21 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{
-    AlertResponse, BackendTestDriver, DriverResult, NativeAction, PointerPress, WidgetSnapshot,
-    WindowCapture, WindowSnapshot,
+    AlertResponse, BackendTestDriver, CellsSnapshot, DriverResult, NativeAction, PointerPress,
+    WidgetSnapshot, WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    Appearance, Environment, Key, Modifiers, PointerButton, StatusItemId, TextMeasurer,
-    ToolbarItemId, WidgetId, WindowId,
+    AccessibilityAction, Appearance, Environment, Event, Key, Modifiers, PointerButton,
+    StatusItemId, TextMeasurer, ToolbarItemId, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 use aluminium_windows::line::{Content, Measuring, ShellDriver};
+use aluminium_windows::web_view;
 use windows_core::Interface;
 
 use super::widgets::Widget;
 use super::WinUiContent;
-use crate::bindings::IUIElement;
+use crate::bindings::{ITextProvider, IUIElement, PatternInterface};
 use crate::xaml::text::Metrics;
 use crate::WinUiBackend;
 
@@ -62,7 +65,13 @@ pub struct WinUiTestDriver {
     _backend: WinUiBackend,
 }
 
+aluminium_windows::drives_pages!(WinUiTestDriver, pages);
+
 impl WinUiTestDriver {
+    fn pages(&self) -> &Rc<WinUiContent> {
+        &self.content
+    }
+
     /// Start `app` and show its windows, measuring text as an app's own run
     /// does.
     pub fn new(app: App) -> Result<Self, AluError> {
@@ -86,15 +95,18 @@ impl WinUiTestDriver {
         let backend = WinUiBackend::prepare()?;
         let mut content = None;
         let make = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
-            let made = WinUiContent::make(shell, measuring)?;
+            let made = WinUiContent::make(shell, measuring, false)?;
             content = Some(made.clone());
             Ok(made)
         };
         let shell = ShellDriver::start(core, make, measuring)?;
+        let content = content.expect("the session made its content");
+        // None has its page yet: that takes the message loop.
+        web_view::log_received(&content);
         let mut driver = WinUiTestDriver {
             drafts: HashMap::new(),
             method: None,
-            content: content.expect("the session made its content"),
+            content,
             pointer: input::Pointer::default(),
             shell,
             _backend: backend,
@@ -102,6 +114,11 @@ impl WinUiTestDriver {
         // A pointer that a run before left over the window hovers in it.
         driver.park_pointer().map_err(AluError::Backend)?;
         Ok(driver)
+    }
+
+    /// What the core was told since the last call, oldest first.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        self.shell.take_events()
     }
 
     /// The widgets there are, in the order of their numbers.
@@ -147,6 +164,10 @@ impl WinUiTestDriver {
     fn settle(&mut self) {
         self.shell.pump(SETTLE);
     }
+}
+
+fn not_a_grid(id: WidgetId) -> String {
+    format!("{id} is not a cell grid of WinUI's")
 }
 
 /// An error of XAML's in the words of a driver's.
@@ -199,6 +220,12 @@ impl BackendTestDriver for WinUiTestDriver {
 
     fn send_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) -> DriverResult {
         self.key_press(window, key, modifiers)
+    }
+
+    fn perform_accessibility(&mut self, id: WidgetId, action: AccessibilityAction) -> DriverResult {
+        self.ask(id, action)?;
+        self.settle();
+        Ok(())
     }
 
     fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {
@@ -308,6 +335,32 @@ impl BackendTestDriver for WinUiTestDriver {
 
     fn accessibility_tree(&self) -> DriverResult<String> {
         self.a11y_tree()
+    }
+
+    fn cells(&self, id: WidgetId) -> DriverResult<CellsSnapshot> {
+        let widget = self.widget(id)?;
+        let grid = widget.control.as_cells();
+        Ok(grid.ok_or_else(|| not_a_grid(id))?.snapshot())
+    }
+
+    /// What another program is told that shows.
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        let widget = self.widget(id)?;
+        widget.control.as_cells().ok_or_else(|| not_a_grid(id))?;
+        let read = || {
+            let peer = act::peer(&widget.element)?;
+            let Some(text) = act::pattern::<ITextProvider>(&peer, PatternInterface::Text) else {
+                return Ok(None);
+            };
+            let mut all = String::new();
+            for range in text.GetVisibleRanges()?.iter().flatten() {
+                all += &range.GetText(-1)?;
+            }
+            Ok(Some(all.trim_end_matches('\n').to_string()))
+        };
+        read()
+            .map_err(said)?
+            .ok_or_else(|| "its peer has no text".into())
     }
 
     fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {

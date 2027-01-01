@@ -83,7 +83,9 @@ pub fn row_inset(theme: &Theme, sidebar: bool) -> f32 {
 /// Whether a table drawn on `platform` under `theme` is sent a
 /// `TableLook`: when the theme is not the platform's own preset (a kit,
 /// another platform's preset), and always on Win32, which draws its rows.
-/// The platform's own table draws the platform's own theme.
+/// The platform's own table draws the platform's own theme. A backend on
+/// Windows that has a look of its own is sent less
+/// ([`PlatformMetrics::own_table_look`](crate::metrics::PlatformMetrics::own_table_look)).
 pub fn sends_table_look(theme: &Theme, platform: Platform) -> bool {
     platform == Platform::Windows || theme.native_palette != Some(platform)
 }

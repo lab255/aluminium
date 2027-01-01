@@ -622,6 +622,15 @@ impl ThemeHandle {
         provide_context(ThemeContext(self.theme.clone()));
     }
 
+    /// `platform`'s own preset where this theme is: in the same window, under
+    /// the same settings of the user's.
+    pub(crate) fn preset(&self, platform: Platform) -> ThemeHandle {
+        ThemeHandle {
+            theme: ThemeReader::Fixed(Rc::new(Theme::for_platform(platform))),
+            ..self.clone()
+        }
+    }
+
     /// Read the theme by reference. Tracked: an effect or dynamic prop that
     /// calls this re-runs when the theme changes.
     pub fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {

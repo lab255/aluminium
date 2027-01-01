@@ -23,6 +23,8 @@ pub mod button;
 #[cfg(target_os = "windows")]
 pub mod calendar;
 #[cfg(target_os = "windows")]
+pub mod cell_grid;
+#[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
@@ -46,7 +48,10 @@ pub mod radio_group;
 #[cfg(target_os = "windows")]
 pub mod ring;
 #[cfg(target_os = "windows")]
+mod roller;
+#[cfg(target_os = "windows")]
 pub mod scroll;
+#[cfg(target_os = "windows")]
 #[cfg(target_os = "windows")]
 pub mod secure_input;
 #[cfg(target_os = "windows")]
@@ -61,6 +66,7 @@ pub(crate) mod states;
 pub mod surface;
 #[cfg(target_os = "windows")]
 pub mod switch;
+pub mod table;
 #[cfg(target_os = "windows")]
 pub mod text_input;
 #[cfg(target_os = "windows")]
@@ -78,8 +84,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress, Truncation, WidgetId,
-        WidgetKind,
+        AccessibilityAction, ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress,
+        Truncation, WidgetId, WidgetKind,
     };
     use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
@@ -88,13 +94,13 @@ mod windows_only {
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
-        radio_group, scroll, secure_input, select, shape, slider, surface, switch, text_input,
-        web_view,
+        button, calendar, cell_grid, checkbox, divider, image, label, log_view, number_input,
+        progress_bar, radio_group, scroll, secure_input, select, shape, slider, surface, switch,
+        table, text_input, web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
-    use crate::xaml::usable::{Class, Usable};
+    use crate::xaml::usable::{Class, Says, Usable};
     use crate::xaml::Result;
 
     /// Where a kind's reports go. It must only take them down: a kind calls
@@ -115,7 +121,9 @@ mod windows_only {
         pointer_free: Usable,
         let_go: LetGo,
         covered: InFront,
+        came: InFront,
         drawn: Rc<dyn Drawn>,
+        selected: Rc<Cell<Option<bool>>>,
     }
 
     /// What a drawn control has around it: surfaces that are widgets too.
@@ -124,6 +132,8 @@ mod windows_only {
         fn parts(&self) -> Vec<(UIElement, f32)>;
         /// The option it draws of the group it is in.
         fn option(&self) -> Option<Part>;
+        /// The list around it that can have the focus.
+        fn list(&self) -> Option<UIElement>;
     }
 
     struct Alone;
@@ -134,6 +144,10 @@ mod windows_only {
         }
 
         fn option(&self) -> Option<Part> {
+            None
+        }
+
+        fn list(&self) -> Option<UIElement> {
             None
         }
     }
@@ -181,8 +195,21 @@ mod windows_only {
                 pointer_free: Rc::new(|| true),
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
+                came: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
+                selected: Rc::default(),
             }
+        }
+
+        /// `what`: what is told in the place of an event, if anything.
+        pub(super) fn through(mut self, what: impl Fn(Event) -> Option<Event> + 'static) -> Self {
+            let event = self.event.clone();
+            self.event = Rc::new(move |told| {
+                if let Some(told) = what(told) {
+                    event(told);
+                }
+            });
+            self
         }
 
         /// Whether nothing blocks the widget now.
@@ -203,6 +230,22 @@ mod windows_only {
         pub(crate) fn usable(&self) -> Usable {
             let (unblocked, there) = (self.unblocked.clone(), self.there.clone());
             Rc::new(move || unblocked() && there())
+        }
+
+        /// What the peers of a control that is the whole widget ask.
+        pub(crate) fn says(&self) -> Says {
+            let selected = self.selected.clone();
+            Says {
+                usable: self.usable(),
+                selected: Rc::new(move || selected.get()),
+            }
+        }
+
+        /// `selected`: whether the widget is the chosen one of several, once the
+        /// app has said so or not.
+        pub(crate) fn chosen_by(mut self, selected: Rc<Cell<Option<bool>>>) -> Self {
+            self.selected = selected;
+            self
         }
 
         /// Whether nothing blocks the widget, to be asked later.
@@ -294,6 +337,20 @@ mod windows_only {
             self
         }
 
+        /// `came`: XAML says that the pointer came over the widget. Whether the
+        /// host tells of each surface it is over now, as it finds them.
+        pub fn when_came(
+            mut self,
+            came: impl Fn(&PointerRoutedEventArgs) -> bool + 'static,
+        ) -> Self {
+            self.came = Rc::new(came);
+            self
+        }
+
+        pub(super) fn came(&self, args: &PointerRoutedEventArgs) -> bool {
+            (self.came)(args)
+        }
+
         pub(super) fn is_covered(&self, args: &PointerRoutedEventArgs) -> bool {
             (self.covered)(args)
         }
@@ -318,13 +375,16 @@ mod windows_only {
         /// A control for the widget. Every one that has an automation action
         /// comes from here, or asks [`usable`](Self::usable) itself.
         pub(crate) fn control<C: Class>(&self) -> Result<C> {
-            C::make(self.usable())
+            C::make(self.says())
         }
 
         /// One that is a part of the widget as long as `there` says so.
         pub(crate) fn part<C: Class>(&self, there: Rc<Cell<bool>>) -> Result<C> {
             let usable = self.usable();
-            C::make(Rc::new(move || there.get() && usable()))
+            C::make(Says {
+                usable: Rc::new(move || there.get() && usable()),
+                selected: Rc::new(|| None),
+            })
         }
     }
 
@@ -377,6 +437,10 @@ mod windows_only {
         fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
             (!late).then_some(edit)
         }
+        /// Whether assistive technology may ask it for `action` now.
+        fn offers(&self, _action: AccessibilityAction) -> bool {
+            false
+        }
         /// The turn of a step up or down that it asked for with
         /// `AccessibilityAdjusted`: what the core is told, from the value that
         /// it has by now. That is `held`, if a write of it was held back.
@@ -426,7 +490,13 @@ mod windows_only {
         fn as_scroll(&self) -> Option<&scroll::Scroll> {
             None
         }
+        fn as_table(&self) -> Option<&table::Table> {
+            None
+        }
         fn as_web(&self) -> Option<&web_view::WebPlace> {
+            None
+        }
+        fn as_cells(&self) -> Option<&cell_grid::CellGrid> {
             None
         }
         /// The core gave it another frame, which its element has by now. For
@@ -503,7 +573,7 @@ mod windows_only {
             WidgetKind::TextArea => text_input::make_area(id, tell)?.into(),
             WidgetKind::SecureInput => secure_input::make(id, tell)?.into(),
             WidgetKind::NumberInput => number_input::make(id, tell)?.into(),
-            WidgetKind::ProgressBar => progress_bar::make()?.into(),
+            WidgetKind::ProgressBar => progress_bar::make(&tell)?.into(),
             WidgetKind::Scroll => scroll::make(tell)?.into(),
             WidgetKind::Image => image::make()?.into(),
             WidgetKind::Divider => divider::make()?.into(),
@@ -512,6 +582,8 @@ mod windows_only {
             WidgetKind::LogView => log_view::make(tell)?.into(),
             WidgetKind::WebView => web_view::make(tell)?.into(),
             WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
+            WidgetKind::Table => table::make(id, tell)?.into(),
+            WidgetKind::CellGrid => cell_grid::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }

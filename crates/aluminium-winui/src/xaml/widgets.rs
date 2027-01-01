@@ -149,7 +149,7 @@ pub(crate) fn create(
         WidgetKind::Slider => own(&mut events, slider::make(id, tell())?.into())?,
         WidgetKind::Select => own(&mut events, select::make(id, tell())?.into())?,
         WidgetKind::Image => own(&mut events, image::make()?.into())?,
-        WidgetKind::ProgressBar => own(&mut events, progress_bar::make()?.into())?,
+        WidgetKind::ProgressBar => own(&mut events, progress_bar::make(&tell())?.into())?,
         WidgetKind::Label => {
             let label = TextBlock::new()?;
             label.SetFontSize(f64::from(super::text::BODY))?;

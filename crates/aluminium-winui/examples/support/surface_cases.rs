@@ -1095,22 +1095,29 @@ pub fn through() {
         desk::move_to(d.at("shade", 60.0, 20.0));
         beat();
         desk::move_to(d.at("f", 150.0, 20.0));
-        beat();
+        d.settle();
+        // The pointer is off it, though held. That and the move there are told
+        // in either order.
+        let mut left = d.since(at).split_off(4);
+        left.sort();
+        let want = ["f Move 150,20 Primary", "over shade false"];
+        check("a drag off it", left == want, left);
         desk::release();
         d.settle();
         d.away();
-        d.told(
+        let mut said = d.since(at);
+        said.retain(|line| line != "over shade false");
+        check(
             "a drag that starts before it",
-            at,
-            &[
+            said == [
                 "over shade true",
                 "f Move 40,20",
                 "f Down 40,20 Primary x1",
                 "f Move 60,20 Primary",
                 "f Move 150,20 Primary",
                 "f Up 150,20 Primary x1",
-                "over shade false",
             ],
+            said,
         );
         // One in it, which stays under the pointer.
         let at = d.mark();

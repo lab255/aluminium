@@ -1102,6 +1102,9 @@ impl aluminium_core::PlatformMetrics for SharedMetrics {
     ) -> f32 {
         self.base.table_inset(style, look)
     }
+    fn own_table_look(&self) -> bool {
+        self.base.own_table_look()
+    }
     fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
         self.base.calendar_locale()
     }
@@ -1180,6 +1183,9 @@ mod metrics_tests {
             scroll.gutter = 17.0;
             scroll
         }
+        fn own_table_look(&self) -> bool {
+            true
+        }
         fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
             96.0
         }
@@ -1214,6 +1220,7 @@ mod metrics_tests {
         );
         assert_eq!(have.scroll_metrics(), Odd.scroll_metrics());
         assert_eq!(have.table_inset(TableStyle::Plain, None), 96.0);
+        assert!(have.own_table_look());
         let picker = |m: &dyn PlatformMetrics| {
             m.date_picker_size(DateParts::Date, DateStyle::Field, ControlSize::Regular)
         };

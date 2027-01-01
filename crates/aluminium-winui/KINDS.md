@@ -322,6 +322,11 @@ input: `kinds_probe first`, `second` and `third`.
   `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
   are ours as long as the label is cut, and the selection's bar for touch is off.
   A selection that another program makes behind a dialog is put back at once.
+- `FontFamily` and `Figures` of a control of XAML's (`content_probe kinds-fonts`) are set
+  on the control, and its texts have them from there. A kind that draws its own text
+  keeps its font (`LogView`: the one with fixed width): no app fails for a font.
+  A field of XAML's does not heed the figures. It may keep a font's file open until
+  the program ends.
 - Fonts of a `Label` (`xaml/fonts.rs`; the measurer uses the same): a face of the
   app's own is asked for by an address among XAML's resources that nobody has. The
   resource manager then asks us, and gets the path of a file with the registered
@@ -400,8 +405,22 @@ modal`, `content/modals.rs`):
   Win32: nothing can press it but XAML.
 - The hover goes the same way: a surface behind a label hears that the pointer
   came and left, and nothing as it goes from the one to the other.
-- What the pointer was over when something else took it, XAML does not tell that it
-  left. The content ends such a hover as the pointer is let go of.
+- **What is hovered, the content says too** (`content/hover.rs`, `content_probe
+  hover-still` and the others of that name): what the pointer is over by the core's
+  frames, against what was told. What starts together is told from the outside in, as
+  by the other backends. A view that goes, comes or moves under a pointer that rests,
+  and a sibling, an overlay or a dialog over it, count at once, both ways.
+- Of another program's window over a resting pointer, of our window moved from under
+  it, of a menu, an open list and the end of an alert, XAML tells with the next move;
+  of scrolling, when it has come to rest. So the content looks every 50 ms while the
+  mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
+  at once then. It comes back with the next move.
+- XAML repeats the last event of the pointer as what it shows changes, also while the
+  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
+  content itself. A finger is not where the cursor is, and is not looked for.
+- Nothing behind the topmost dialog that the core draws is hovered, wherever the
+  pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
+  back as it goes, with no move.
 - **The focus ring** is ours (`content/ring.rs`, `kinds/ring.rs`): where the core
   has it, in the theme's colours, over all else in the surface. XAML's own would go
   round the frame only, and a panel with round corners cuts its shadow. It shows
@@ -419,10 +438,18 @@ modal`, `content/modals.rs`):
   drawn radio group are elements of their own in a `Selection`. A value that a
   client sets on a drawn slider reaches the core as a press on the track, or as
   `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
-  list a row belongs to (`SelectionContainer` is empty), and that a control of
-  XAML's or a label is selected (`AccessibilitySelected`).
-- `AccessibilityActions` is not there yet (`accessibility_actions` is off, so the
-  core sends none): a row of a drawn list is not pressed or selected from there.
+  list a row belongs to (`SelectionContainer` is empty).
+- **A control of XAML's that is one of several** (`AccessibilitySelected`; `content_probe
+  kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
+  To select a button is to press it; of another control it is refused. What has no
+  peer of ours does not say so: a label, an image, a group of radio buttons.
+- **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
+  while the bar has no value. Without a name from the app that word is the name.
+- **What the app offers of a surface** (`AccessibilityActions`, `content_probe
+  rows-asked`): a press by `Invoke`, and `SelectionItem` with what it selects, adds
+  and takes away. What is not offered is refused, as on Win32; nothing but the
+  event comes of the rest, and what is late or not offered any more by its turn is
+  dropped. A row that is given the focus hands it to its list.
 - `Material` has no effect: the background is all there is.
 
 ## 5. `TextInput` and `Scroll`
@@ -443,14 +470,14 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   edit says so in its turn (`discarded_text`), and the core writes again.
 - **The end of a composition has its place in the queue, and its text later.**
   `TextCompositionEnded` comes with the last draft in the field, also when it
-  was cancelled. The next change, or the end's own turn, settles it: it was
-  cancelled if its last draft is empty, or if the text changes after it to the
-  one from before, with or without what was selected then. A write by UI
-  Automation and a command of the Edit menu settle it before they change
-  anything: they are edits of their own, also back to the text from before. A key
-  or a paste into the field is not told apart so. It comes in a turn after the
-  end's; were it in the same one and brought back exactly that text, it would
-  count as the cancellation.
+  was cancelled or another text was chosen. The next change, or the end's own
+  turn, settles it, as one edit: it was cancelled if its last draft is empty, or
+  if the text is then the one from before without what was selected. The whole
+  text from before, with what was selected, is a choice of the user's that
+  happens to be the same. A write by UI Automation and a command of the Edit menu
+  settle it before they change anything: they are edits of their own, also back
+  to the text from before. A key or a paste into the field is not told apart so,
+  but comes in a turn after the end's.
 - **A field that loses the focus ends its composition**, whichever comes first,
   that or XAML's event. An end without a start does nothing.
 - **`composing` answers for the field with the focus** only.
@@ -706,3 +733,71 @@ shown, `content/web.rs` goes between it and the rules, which are
   to an end. It finds the page's field twice.
 - **Hidden** pages rest: the control is told, and not only the panel.
 - **Not there yet:** the Edit menu's commands for a page, as on Win32.
+
+## 13. `CellGrid`
+
+Ours: `kinds/cell_grid.rs` is the view, `content/cells.rs` its place in the window, and
+`xaml/composing.rs` the text that input methods write into. Tested by `content_probe
+cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-flood`.
+
+- **The rows are Win32's.** `aluminium_windows::cell_rows` draws them, into memory and not
+  into a window, so a cell looks the same with both backends. Each row of the screen is an
+  `Image` whose picture has a pixel for each pixel. A patch draws and hands over only the
+  rows it changed, and a shift moves the pictures of the others.
+- **Scrolling** is the one of `LogView` (`kinds/roller.rs`): a `ScrollViewer` over the view
+  that scrolls an empty `Canvas`. The place is kept as a line and a part of one. The core's
+  first line is obeyed, unless the view is on a part of that line, or the user scrolled and
+  the core has not heard of it yet. At most one `CellScrolled` waits in the queue, and says
+  where the view is when its turn comes.
+- **Typed text** comes from the keyboard layout, asked before XAML sees the key
+  (`aluminium_windows::typed`). What is no text goes to the core as a key. An accent that
+  waits for its letter is drawn at the cursor.
+- **Input methods** write into a document of the Text Services Framework that is the
+  grid's own, as XAML has none for a panel. It has the text focus while the grid has the
+  keyboard and takes text, and each turn sees to that. What is finished is told as the edit
+  ends, so a key that follows comes after it, and is taken out of the document later. What
+  is being composed is drawn at the cursor. It is dropped when the focus leaves, a dialog
+  comes, or the grid takes no text any more.
+- **No focus ring:** the cursor says where the keyboard is, filled or hollow.
+- **The pointer** is told from the first line's edge, as the core counts. A finger only
+  scrolls. The right button brings the focus, and the menu if there is one.
+- **Screen readers** get a `Document` with the patterns of a `LogView`
+  (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
+- **Not there yet:** the Edit menu's commands for a grid, as on Win32.
+
+## 14. `Table` and `List`
+
+Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
+data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
+again, and `content/tables.rs` asks the core for rows. Tested by `content_probe table`,
+`table-heights`, `table-list`, `table-fling` and `table-looks`.
+
+**Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
+have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
+So far there are the rows, the header's picture, and scrolling up and down. The pointer, the
+keyboard, the header's own actions, controls in cells and UI Automation are still to come.
+
+- **Why not a list control.** The core knows the rows, which are chosen, and how high
+  each is; it gives the rows in view and a few around them, and keeps the topmost one in
+  place when something above it changes. That is `aluminium_core::rows::TableState`, which
+  the drawn table of Windows has too. What both do alike is in
+  `aluminium_windows::table_rules`.
+- **Parts.** Only rows in view have any. A part that is free is taken for the next row,
+  and one is written only where it is another than before. In a trial
+  on a runner 28 rows of 4 texts took 0.3 ms in the middle and 3.1 ms at most.
+- **Scrolling** is `kinds/roller.rs`, as in the log and the cell grid: WinUI's `ScrollViewer` scrolls
+  nothing, and the view is put where the state says.
+- **No row without its texts.** When the user scrolls to rows that are not there yet, the
+  table shows them in the turn that brings them, which follows at once. `table-fling`
+  counts the frames: 50 notches of the wheel at once, a wheel turned fast, a finger that
+  flings, and jumps by the app and by another program have no blank row, and are never
+  more than one frame behind.
+- **The look.** With the Windows theme it has WinUI's own colours: the card, and those of
+  a `ListView`'s rows, through `{ThemeResource}`, so they change with the system's. The core
+  says so by sending no `TableLook`, as `PlatformMetrics::own_table_look` asks for. If the app
+  has another theme, changed a table's colours, or asks for `ControlStyle::Themed`, the
+  core sends one, and all of it is used.
+- **High contrast** has WinUI's colours for it. `HighContrastAdjustment` is off, as in
+  WinUI's own rows: with it there would be a plate behind each text.
+- **The columns** end 13 before the edge, where the scroll bar begins at its widest, also
+  while there is none.

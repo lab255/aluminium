@@ -8,8 +8,9 @@ use std::sync::Arc;
 use aluminium_core::fonts::generation;
 use aluminium_core::metrics::{CalendarLocale, ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, DateParts, DateStyle, DateTime, FontFamily, FontMetrics,
-    HeuristicMeasurer, Rgba, Size, SystemColor, TextMeasurer, TextStyle, WidgetKind,
+    Appearance, CellMetrics, ControlSize, DateParts, DateStyle, DateTime, FontFamily, FontMetrics,
+    HeuristicMeasurer, Rgba, Size, SystemColor, TableLook, TableStyle, TextMeasurer, TextStyle,
+    WidgetKind,
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, Edges, PlatformMetrics};
 use aluminium_windows::line;
@@ -24,6 +25,8 @@ use crate::kinds::calendar;
 pub(crate) const BODY: f32 = 14.0;
 /// WinUI's `ControlHeight`-tall controls.
 const CONTROL_HEIGHT: f32 = 32.0;
+/// How far in from the edge a scroll bar of WinUI's comes, at its widest.
+const BAR: f32 = 13.0;
 
 /// A text, its size, its font, and the width it wraps at.
 type Key = (String, u32, Font, Option<u32>);
@@ -171,6 +174,12 @@ impl Measurer {
 }
 
 impl TextMeasurer for Measurer {
+    /// Of the font that a cell grid is drawn in.
+    fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
+        let drawn = aluminium_windows::cell_rows::measure(style, scale);
+        drawn.unwrap_or_else(|| HeuristicMeasurer.cell_metrics(style, scale))
+    }
+
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         self.read(text, style, max_width).0
     }
@@ -248,9 +257,19 @@ impl PlatformMetrics for Metrics {
         line::local_now()
     }
 
-    /// WinUI's bar lies over the content, 13 in from the edge at its widest.
+    /// WinUI's bar lies over the content.
     fn scroll_metrics(&self) -> ScrollMetrics {
-        ScrollMetrics::OVERLAY.with_clearance(13.0)
+        ScrollMetrics::OVERLAY.with_clearance(BAR)
+    }
+
+    /// The columns end where the bar begins at its widest, as in the tables of the
+    /// other backend for Windows, also while there is none.
+    fn table_inset(&self, _: TableStyle, _: Option<&TableLook>) -> f32 {
+        BAR
+    }
+
+    fn own_table_look(&self) -> bool {
+        true
     }
 
     fn body_font(&self) -> TextStyle {

@@ -31,16 +31,20 @@ const ROLE: &str = "log";
 impl Driver {
     /// It has no identifier: a log has none in the core.
     pub(super) fn log(&self) -> IUIAutomationElement {
+        self.of_role(ROLE)
+    }
+
+    pub(super) fn of_role(&self, role: &str) -> IUIAutomationElement {
         let find = || {
             // SAFETY: a UI Automation client.
             unsafe {
-                let role = windows::Win32::System::Variant::VARIANT::from(ROLE);
+                let role = windows::Win32::System::Variant::VARIANT::from(role);
                 let is = (self.automation)
                     .CreatePropertyCondition(UIA_LocalizedControlTypePropertyId, &role)?;
                 self.root.FindFirst(TreeScope_Descendants, &is)
             }
         };
-        assert!(wait(|| find().is_ok()), "no log");
+        assert!(wait(|| find().is_ok()), "no {role}");
         find().unwrap()
     }
 
@@ -82,7 +86,7 @@ impl Driver {
         SENDER.lock().unwrap().as_ref().unwrap().append(text);
     }
 
-    fn inside(&self, from: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+    pub(super) fn inside(&self, from: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
         // SAFETY: a UI Automation client.
         unsafe {
             let walker = self.automation.RawViewWalker().unwrap();
