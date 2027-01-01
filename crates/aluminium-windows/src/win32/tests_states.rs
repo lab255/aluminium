@@ -693,7 +693,7 @@ fn uia_handle(
 
 /// The window's own accessible object (what `WM_GETOBJECT` returns,
 /// before any annotation layer). Call with COM initialised.
-fn own_acc(
+pub(super) fn own_acc(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> windows::Win32::UI::Accessibility::IAccessible {
     use windows::core::Interface;
@@ -776,6 +776,7 @@ fn the_custom_accessibility_objects_are_not_agile() {
     check(
         "the range provider",
         super::uia_provider::provider(shared, volume, super::uia_provider::Role::Heading)
+            .unwrap()
             .cast()
             .unwrap(),
     );
@@ -783,12 +784,14 @@ fn the_custom_accessibility_objects_are_not_agile() {
     check(
         "the heading provider",
         super::uia_provider::provider(shared, agree, super::uia_provider::Role::Heading)
+            .unwrap()
             .cast()
             .unwrap(),
     );
     check(
         "the web area provider",
         super::uia_provider::provider(shared, agree, super::uia_provider::Role::WebArea)
+            .unwrap()
             .cast()
             .unwrap(),
     );

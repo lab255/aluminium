@@ -408,6 +408,9 @@ fn a_rows_focus_is_that_rows_after_the_app_moved_it() {
     }
 }
 
+/// The most that a slow machine has to tell what it owes.
+const LONG: Duration = Duration::from_secs(10);
+
 /// The focus moves, and the pointer is let go, while the state is borrowed for a
 /// change: no panic ends the session, and the app hears of it after.
 #[test]
@@ -474,6 +477,11 @@ fn what_goes_while_the_state_is_borrowed_is_told_after() {
                 let _ = unsafe { SetFocus(Some(hwnd)) };
             });
             on.driver.run_for(Duration::from_millis(50));
+            // (Longer on a slow machine.)
+            on.driver.pump_until(LONG, |driver| {
+                let told = !typed || number.get_untracked() == 7.0;
+                told && driver.focused() == Some(there)
+            });
             let error = on.driver.take_error();
             assert!(error.is_none(), "{half:?}, {from:?} to {to:?}: {error:?}");
             assert_eq!(
@@ -499,6 +507,12 @@ fn what_goes_while_the_state_is_borrowed_is_told_after() {
             let _ = unsafe { ReleaseCapture() };
         });
         on.driver.run_for(Duration::from_millis(50));
+        on.driver.pump_until(LONG, |driver| {
+            let log = driver.session().shared.event_log.borrow();
+            log.iter().flatten().any(
+                |e| matches!(e, Event::Pointer(e) if e.id == id && e.phase == PointerPhase::Cancel),
+            )
+        });
         let error = on.driver.take_error();
         assert!(error.is_none(), "{half:?}, {kind:?}: {error:?}");
         let told = told_of(id, on.driver.take_events());

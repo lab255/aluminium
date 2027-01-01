@@ -6,7 +6,7 @@
 // A component is known by its file and its name. `react-refresh` tells whether the new
 // one can have the state of the old one, by the hooks that both call. The reconciler
 // does the rest: it renders the new one in the place of the old, with all effects anew.
-import React from 'react';
+import { React } from './version.js';
 import runtime from 'react-refresh/runtime';
 import { __renderer as seam } from '@able.online/aluminium';
 import { flush, react, refreshWith } from './renderer.js';

@@ -6,10 +6,11 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue,
-    CursorKind, Event, Figures, FontFamily, ImageFit, ModalToolbar, NativeParent, PointerButton,
-    PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation, UntoldValues, WidgetId,
-    WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    AccessibilityActions, AccessibilityRange, AccessibilityRole, Appearance, ButtonRole,
+    ButtonStyle, ColorValue, CursorKind, Event, Figures, FontFamily, ImageFit, ModalToolbar,
+    NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
+    UntoldValues, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -279,6 +280,8 @@ pub(super) struct A11yData {
     pub(super) selected: bool,
     /// `AccessibilityRequired` (any kind).
     pub(super) required: bool,
+    /// `AccessibilityActions` (a surface; `uia_actions.rs`).
+    pub(super) actions: AccessibilityActions,
     /// A themed control's state, carried by its outer surface's
     /// `Enabled`, `Checked`, `Value`, `Range`, `Items` and `Selected`.
     pub(super) themed: ThemedState,

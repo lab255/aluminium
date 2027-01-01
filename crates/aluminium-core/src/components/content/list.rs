@@ -19,8 +19,9 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::controls::Model;
 use crate::protocol::{
-    AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop, RowActivation, Truncation,
+    AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize, Icon,
+    Key, Modifiers, PointerButton, PointerEvent, PointerPhase, Prop, RowActivation, Truncation,
+    WidgetId,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::rows::click;
@@ -32,7 +33,7 @@ use crate::theme::{
 };
 use crate::view::presentation::Collection;
 use crate::view::{
-    list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
+    list_keyed, Assistive, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -235,6 +236,8 @@ pub struct List<K: 'static, T: 'static = ListItem<K>> {
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     /// [`List::invoke`].
     invoke: Option<Rc<dyn Fn()>>,
+    /// [`List::activates_while`].
+    activates: Option<Rc<dyn Fn() -> bool>>,
     /// The store its rows come from ([`List::from_store`]).
     store: Option<Model>,
     /// What it is a part of says which collection it shows (see
@@ -304,6 +307,7 @@ struct Parts<K: 'static> {
     empty: Option<Slot>,
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     invoke: Option<Rc<dyn Fn()>>,
+    activates: Option<Rc<dyn Fn() -> bool>>,
     /// The collection it shows, for its menu.
     of: Option<Collection>,
 }
@@ -403,6 +407,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
             rows: RowOptions::default(),
             selection_shown: None,
             invoke: None,
+            activates: None,
             store: None,
             part_of: None,
         }
@@ -493,6 +498,15 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     /// them when it became a pane row).
     pub(crate) fn invoke(mut self, f: impl Fn() + 'static) -> Self {
         self.invoke = Some(Rc::new(f));
+        self
+    }
+
+    /// Whether [`List::on_activate`] does anything now, read reactively: a
+    /// client's list always has the handler, and offers assistive technology
+    /// no press while the client does not listen. Without this it always
+    /// does.
+    pub(crate) fn activates_while(mut self, f: Rc<dyn Fn() -> bool>) -> Self {
+        self.activates = Some(f);
         self
     }
 
@@ -1046,6 +1060,8 @@ struct State<K: 'static> {
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     /// [`List::invoke`].
     invoke: Option<Rc<dyn Fn()>>,
+    /// [`List::activates_while`].
+    activates: Option<Rc<dyn Fn() -> bool>>,
     /// The click that activates ([`List::activation`]).
     activation: RowActivation,
     /// [`List::type_select`].
@@ -1185,6 +1201,77 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         self.cursor.set(Some(key.clone()));
     }
 
+    /// Select `key` as well as the others, or no longer, and make it the
+    /// anchor and the cursor.
+    fn toggle(&self, key: &K) {
+        let mut keys = self.selected_keys();
+        if let Some(at) = keys.iter().position(|k| k == key) {
+            keys.remove(at);
+        } else {
+            let index = self.index_of(key);
+            keys.push(key.clone());
+            // Back into list order.
+            keys.sort_by_key(|k| self.index_of(k).or(index));
+        }
+        self.select(keys);
+        self.anchor.set(Some(key.clone()));
+        self.cursor.set(Some(key.clone()));
+    }
+
+    /// What assistive technology may do with a row, as with one of a native
+    /// table: press it while a press activates, and select it as the list
+    /// selects. A list of buttons ([`List::invoke`]) has their press alone.
+    /// Tracked.
+    fn assistive_actions(&self) -> AccessibilityActions {
+        if self.invoke.is_some() {
+            return AccessibilityActions::NONE;
+        }
+        let activates =
+            self.on_activate.is_some() && self.activates.as_ref().is_none_or(|now| now());
+        let press = match activates {
+            true => AccessibilityActions::PRESS,
+            false => AccessibilityActions::NONE,
+        };
+        press
+            | match self.mode() {
+                SelectionMode::None => AccessibilityActions::NONE,
+                SelectionMode::Single => AccessibilityActions::SELECT,
+                SelectionMode::Multiple => {
+                    AccessibilityActions::SELECT | AccessibilityActions::EXTEND
+                }
+            }
+    }
+
+    /// Assistive technology asked for `action` on the row `key`, which offers
+    /// it now: it is there and enabled, or the core would not have handed
+    /// this on. Selecting leaves the keyboard focus where it is, as in a
+    /// native table; a press is a click that activates, focus included: like
+    /// that it does nothing before the list has the focus, and what loses it
+    /// was heard.
+    fn assist(&self, key: &K, action: AccessibilityAction, row: WidgetId) {
+        match action {
+            AccessibilityAction::Press => {
+                if !crate::runtime::press_after_focus(row, &self.focus) {
+                    self.assistive_press(key);
+                }
+            }
+            AccessibilityAction::Select => self.select_only(key),
+            AccessibilityAction::AddToSelection if !self.is_selected_now(key) => self.toggle(key),
+            AccessibilityAction::RemoveFromSelection if self.is_selected_now(key) => {
+                self.toggle(key)
+            }
+            _ => {}
+        }
+    }
+
+    fn assistive_press(&self, key: &K) {
+        match self.mode() {
+            SelectionMode::None => self.cursor.set(Some(key.clone())),
+            _ => self.select_only(key),
+        }
+        self.activate(vec![key.clone()]);
+    }
+
     /// The press before is over, or was taken away with no release: it is no
     /// click any more.
     fn end_press(&self) {
@@ -1233,18 +1320,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
         match self.mode() {
             SelectionMode::Multiple if modifiers.contains(self.primary) => {
-                let mut keys = self.selected_keys();
-                if let Some(at) = keys.iter().position(|k| k == key) {
-                    keys.remove(at);
-                } else {
-                    let index = self.index_of(key);
-                    keys.push(key.clone());
-                    // Back into list order.
-                    keys.sort_by_key(|k| self.index_of(k).or(index));
-                }
-                self.select(keys);
-                self.anchor.set(Some(key.clone()));
-                self.cursor.set(Some(key.clone()));
+                self.toggle(key);
             }
             SelectionMode::Multiple if modifiers.contains(Modifiers::SHIFT) => {
                 let anchor = untrack(|| self.anchor.get()).and_then(|a| self.index_of(&a));
@@ -1648,6 +1724,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             rows,
             selection_shown,
             invoke,
+            activates,
             store,
             part_of,
         } = list;
@@ -1682,6 +1759,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             empty,
             selection_shown,
             invoke,
+            activates,
             of: part_of.or(told.clone()),
         };
         let adapter = adapter.expect("every list has an adapter");
@@ -2088,6 +2166,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         empty,
         selection_shown,
         invoke,
+        activates,
         of,
         ..
     } = parts;
@@ -2142,6 +2221,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
         selection_shown,
         invoke,
+        activates,
         activation: match options.activation {
             Activation::SingleClick => RowActivation::SingleClick,
             _ => RowActivation::DoubleClick,
@@ -2845,6 +2925,41 @@ fn selection_indicator(
     column.into()
 }
 
+/// The row `key` with what assistive technology may do with it.
+fn assistive<K: Eq + Hash + Clone + 'static>(
+    mut surface: Surface,
+    state: &Rc<State<K>>,
+    key: &K,
+) -> Surface {
+    let changes = state.on_activate.is_some() && state.activates.is_some();
+    let actions = untrack(|| state.assistive_actions());
+    if !changes && actions.is_empty() {
+        return surface;
+    }
+    let (acting, key) = (state.clone(), key.clone());
+    let el = surface.el_mut();
+    el.handlers.hear_assistive(move |asked| match asked {
+        Assistive::Act(action, row) => {
+            acting.assist(&key, action, row);
+            true
+        }
+        Assistive::Press => {
+            acting.assistive_press(&key);
+            true
+        }
+        _ => false,
+    });
+    if changes {
+        let state = state.clone();
+        el.push_dynamic(Prop::AccessibilityActions, move || {
+            state.assistive_actions()
+        });
+    } else {
+        el.push_static_prop(Prop::AccessibilityActions(actions));
+    }
+    surface
+}
+
 fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
@@ -2957,6 +3072,9 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     if let Some(id) = props.test_id {
         surface = surface.test_id(id);
+    }
+    if !props.disabled {
+        surface = assistive(surface, state, &key);
     }
     if let Some(invoke) = state.invoke.clone() {
         // The list keeps the keyboard focus, as for any row.

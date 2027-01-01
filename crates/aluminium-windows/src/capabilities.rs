@@ -86,6 +86,7 @@ pub(crate) fn with_widgets(
     c.hidden = true;
     c.accessibility = true;
     c.accessibility_range = true;
+    c.accessibility_actions = true;
     c.focus = true;
     c.key_events = true;
     c.key_equivalents = true;

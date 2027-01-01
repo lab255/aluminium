@@ -32,7 +32,8 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect, HBRUSH};
 use windows::Win32::UI::Controls::GetWindowTheme;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_F5, VK_F6, VK_SHIFT, VK_TAB,
+    GetActiveWindow, GetFocus, GetKeyboardState, SetActiveWindow, SetFocus, SetKeyboardState,
+    VK_F5, VK_F6, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
@@ -109,6 +110,10 @@ struct Answers {
     in_idle: Option<(Event, Event)>,
     /// The events it lets nobody hear, by name.
     drops: &'static str,
+    /// Whether its widgets show; `None`: it knows of no widget's place.
+    shows: Option<bool>,
+    /// Whether a page of its has the keyboard.
+    page: bool,
 }
 
 struct Recorder {
@@ -155,6 +160,8 @@ impl Recorder {
                 in_declined: None,
                 in_idle: None,
                 drops: "none",
+                shows: None,
+                page: false,
             }),
         }))
     }
@@ -458,7 +465,10 @@ impl Content for Recorder {
     }
 
     fn lend(&self) -> Option<Lent> {
-        None
+        self.answers.borrow().page.then(|| Lent {
+            widget: WidgetId(0),
+            hwnd: self.window(W),
+        })
     }
 
     fn still_lent(&self, _page: &Lent) -> bool {
@@ -480,8 +490,19 @@ impl Content for Recorder {
         self.answers.borrow().modal
     }
 
-    fn bounds(&self, _widget: WidgetId) -> Result<Option<Bounds>, InUse> {
-        Ok(None)
+    fn bounds(&self, widget: WidgetId) -> Result<Option<Bounds>, InUse> {
+        let Some(shows) = self.answers.borrow().shows else {
+            return Ok(None);
+        };
+        let window = self.widgets.borrow()[&widget.0];
+        let mut rect = RECT::default();
+        // SAFETY: a live window of this thread; rect is valid for writes.
+        unsafe { GetWindowRect(self.window(window), &mut rect) }.expect("its place");
+        Ok(Some(Bounds {
+            window,
+            rect,
+            shows,
+        }))
     }
 
     fn edit(&self, command: Edit) {
@@ -1702,6 +1723,112 @@ fn a_focus_that_cannot_be_given_yet_is_given_later() {
     run.answer(|a| a.focus_in_use = false);
     shell.later();
     assert_eq!(asked(&run), 1);
+}
+
+/// The batch that asks for the focus activates the window too, which gives the
+/// focus back to what had it there. That is no move of the user's: the wish
+/// waits all the same.
+#[test]
+fn a_focus_that_waits_outlives_the_activation_of_its_window() {
+    let _serial = serial();
+    const OTHER_ONE: WindowId = WindowId(2);
+    let window = |title: &str| {
+        let view = || Column::new().child(Button::new("Go")).into();
+        Window::new(title, view).size(240.0, 160.0)
+    };
+    for activates in [false, true] {
+        let app = App::new().window(window("First")).window(window("Second"));
+        let run = Run::quiet(native(app));
+        let shell = run.content.shell.clone();
+        let there = shell.view(OTHER_ONE).expect("the second window").hwnd;
+        let widgets = run.content.widgets.borrow().clone();
+        let button = widgets.iter().find(|(_, window)| **window == OTHER_ONE);
+        let id = WidgetId(*button.expect("its button").0);
+        let focus = format!("focus {}", id.0);
+        let asked = || CALLS.take().iter().filter(|call| **call == focus).count();
+        let mut batch = vec![Mutation::Focus { id }];
+        if activates {
+            batch.insert(0, Mutation::FocusWindow { window: OTHER_ONE });
+        }
+        let what = format!("{batch:?}");
+        // Each window has had the focus in its content, and the first is active.
+        for window in [OTHER_ONE, W] {
+            let root = shell.view(window).expect("a window").hwnd;
+            // SAFETY: live windows of this thread.
+            unsafe {
+                let _ = SetActiveWindow(root);
+                let _ = SetFocus(Some(run.content.window(window)));
+            }
+        }
+        run.content.focused.set(None);
+        run.pump();
+        // SAFETY: a plain query.
+        assert_ne!(unsafe { GetActiveWindow() }, there, "{what}");
+        CALLS.take();
+        run.events();
+
+        run.answer(|a| a.not_now = true);
+        super::batch::apply_batch(&run.session.shared, batch).expect("apply");
+        assert_eq!(asked(), 1, "{what}");
+        // SAFETY: plain queries.
+        let now = unsafe { (GetActiveWindow(), GetFocus()) };
+        assert_eq!(now, (there, run.content.window(OTHER_ONE)), "{what}");
+        run.pump();
+        CALLS.take();
+        run.answer(|a| a.not_now = false);
+        shell.later();
+        run.pump();
+        assert_eq!(asked(), 1, "{what}");
+        let gained = Event::FocusChanged { id, focused: true };
+        assert_eq!(run.events(), [gained], "{what}");
+    }
+}
+
+/// The content hides the widget of an open menu, or a page of its is pressed,
+/// maybe in the middle of a handler: the menu ends, and the app hears of it in
+/// a turn of its own.
+#[test]
+fn a_menu_that_the_content_ends_is_told_of_later() {
+    let _serial = serial();
+    let view = || {
+        // A native one would wait for a user in a loop of its own.
+        let menu = || {
+            let menu = Menu::new("").item(MenuItem::new("Copy", || {}));
+            menu.presentation(MenuPresentation::Drawn)
+        };
+        Button::new("Go").context_menu(menu).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Menu", view))));
+    let (shared, shell) = (&run.session.shared, &run.content.shell);
+    let id = run.widget(0);
+    let hides = || {
+        run.answer(|a| a.shows = Some(false));
+        shell.hidden();
+    };
+    let has_page_pressed = || {
+        run.answer(|a| a.page = true);
+        shell.page_focused();
+    };
+    for (what, ends) in [
+        ("hidden", &hides as &dyn Fn()),
+        ("a page", &has_page_pressed),
+    ] {
+        run.answer(|a| (a.shows, a.page) = (Some(true), false));
+        shell.menu_asked(Event::ContextMenuRequested { id, x: 1.0, y: 1.0 }, false);
+        run.pump();
+        assert!(super::drawn_menu::is_open(shared), "{what}");
+        run.events();
+        ends();
+        assert_eq!(run.events(), [], "{what}: told in the call");
+        run.pump();
+        assert!(!super::drawn_menu::is_open(shared), "{what}");
+        let events = run.events();
+        let closed = |e: &Event| matches!(e, Event::ContextMenuClosed { id: of, .. } if *of == id);
+        assert!(
+            events.len() == 1 && closed(&events[0]),
+            "{what}: {events:?}"
+        );
+    }
 }
 
 /// A slider, a checkbox and a select, and what the app writes to them.

@@ -224,7 +224,7 @@ fn two() -> View {
 }
 
 /// Fingers on the screen, each at its place and with what it does now.
-fn fingers(all: &[(u32, POINT, POINTER_FLAGS)]) -> windows::core::Result<()> {
+pub(super) fn fingers(all: &[(u32, POINT, POINTER_FLAGS)]) -> windows::core::Result<()> {
     let contacts: Vec<_> = all
         .iter()
         .map(|(id, at, flags)| {

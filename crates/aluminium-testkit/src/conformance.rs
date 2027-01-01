@@ -579,6 +579,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_shortcuts(),
         shortcut_in_text_area(),
         modal_dialog(),
+        key_after_a_dialog(),
         alert_held(),
         context_menu_held(),
         button_styles(),
@@ -587,6 +588,7 @@ pub fn scenarios() -> Vec<Scenario> {
         line_limit(),
         truncation(),
         list_rows(),
+        assistive_rows(),
         selectable(),
         ime_commit(),
         ime_tab(),
@@ -1706,6 +1708,82 @@ fn modal_dialog() -> Scenario {
     .expect_text(Locator::test_id("log"), "pressed DXW")
 }
 
+/// One key, one owner: Return submits a field, or is heard by a surface, and
+/// the app's answer opens a dialog that is gone at once. The key has had its
+/// effect, and presses no default button after it; the next one does.
+fn key_after_a_dialog() -> Scenario {
+    use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+    let (field, pad, log) = (
+        || Locator::test_id("field"),
+        || Locator::test_id("pad"),
+        || Locator::test_id("log"),
+    );
+    Scenario::new("key-after-a-dialog", || {
+        window("A key and a dialog", || {
+            let log = signal(String::new());
+            let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+            // Its field has it closed as it gets the focus.
+            let flash = move |open: &Rc<RefCell<Option<OverlayHandle>>>| {
+                let slot = open.clone();
+                let dialog = show_modal_overlay(OverlayPlacement::Center, move || {
+                    let slot = slot.clone();
+                    let gone = move |has: bool| {
+                        if let Some(dialog) = slot.borrow_mut().take_if(|_| has) {
+                            log.update(|l| l.push('F'));
+                            dialog.close();
+                        }
+                    };
+                    TextInput::new().autofocus().on_focus(gone).into()
+                });
+                *open.borrow_mut() = Some(dialog);
+            };
+            let answer = move |heard: char, open: &Rc<RefCell<Option<OverlayHandle>>>| {
+                let first = !log.get_untracked().contains(heard);
+                log.update(|l| l.push(heard));
+                if first {
+                    flash(open);
+                }
+            };
+            let (submitted, pressed) = (open.clone(), open);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("heard {}", log.get())).test_id("log"))
+                .child(
+                    TextInput::new()
+                        .test_id("field")
+                        .on_submit(move || answer('S', &submitted)),
+                )
+                .child(
+                    Surface::new()
+                        .width(60.0)
+                        .height(30.0)
+                        .focusable(true)
+                        .test_id("pad")
+                        .on_key_down(move |_, _| answer('K', &pressed)),
+                )
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push('W'))),
+                )
+                .into()
+        })
+    })
+    .focus(field())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SF")
+    .focus(field())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSW")
+    .focus(pad())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSWKF")
+    .focus(pad())
+    .key(Key::Enter)
+    .expect_text(log(), "heard SFSWKFKW")
+}
+
 /// `ButtonStyle`, read back from each native button.
 fn button_styles() -> Scenario {
     Scenario::new("button-styles", || {
@@ -1879,6 +1957,50 @@ fn list_rows() -> Scenario {
     .expect_shown("pressed one")
     .click("Open all")
     .expect_shown("pressed all")
+}
+
+/// What assistive technology does with the rows of composed lists
+/// (`AccessibilityActions`): where one may be selected it selects one, and
+/// presses one, which activates it; where several may it adds and removes.
+fn assistive_rows() -> Scenario {
+    use aluminium_core::components::content::{BuildRows, List, ListRow};
+    use aluminium_core::AccessibilityAction as Action;
+    let row = |name: &str| Locator::test_id(format!("row-{name}"));
+    let list = |names: &'static [&'static str]| {
+        let row = |name: &&'static str| ListRow::new(*name).test_id(format!("row-{name}"));
+        List::new(|| names.to_vec(), |name| *name, row).build_rows(BuildRows::All)
+    };
+    Scenario::new("assistive-rows", move || {
+        window("Assistive rows", move || {
+            let (one, many) = (signal(None::<&str>), signal(Vec::<&str>::new()));
+            let opened = signal("nothing".to_string());
+            let single = list(&["a", "b"])
+                .selection(one)
+                .on_activate(move |names| opened.set(names.join(" ")));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("one {:?}", one.get())))
+                .child(Text::dynamic(move || format!("many {:?}", many.get())))
+                .child(Text::dynamic(move || format!("opened {}", opened.get())))
+                .child(single)
+                .child(list(&["c", "d"]).multi_selection(many))
+                .into()
+        })
+    })
+    .expect_shown("one None")
+    .perform_accessibility(row("b"), Action::Select)
+    .expect_shown("one Some(\"b\")")
+    .expect_shown("opened nothing")
+    .perform_accessibility(row("a"), Action::Press)
+    .expect_shown("one Some(\"a\")")
+    .expect_shown("opened a")
+    .perform_accessibility(row("d"), Action::AddToSelection)
+    .expect_shown("many [\"d\"]")
+    .perform_accessibility(row("c"), Action::AddToSelection)
+    .expect_shown("many [\"c\", \"d\"]")
+    .perform_accessibility(row("d"), Action::RemoveFromSelection)
+    .expect_shown("many [\"c\"]")
 }
 
 /// `Selectable` labels, read back, including after the text changes.

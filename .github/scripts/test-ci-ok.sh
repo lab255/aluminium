@@ -168,7 +168,7 @@ plan "draft, iPad"                   "$LINUX false false false" pull_request tru
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
 winui=crates/aluminium-winui-setup/pin/packages.txt
-plan "draft, WinUI pin"              "winui=true $LINUX false false false" pull_request true "" "$winui"
+plan "draft, WinUI pin"              "winui=true winui_content=true $LINUX false false false" pull_request true "" "$winui"
 plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
 for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} \
   .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
@@ -180,6 +180,8 @@ for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/supp
   .github/scripts/{{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
+plan "draft, WinUI setup"            "winui=true winui_content=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/src/stage.rs
+plan "draft, WinUI setup's notes"    "winui=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/tests/reference/differences.txt
 plan "push, WinUI preview"           "winui=true winui_content=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs
 CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true $ALL true true true" push "" "" ""
 CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"

@@ -190,7 +190,7 @@ test('dev mode says what to install too', () =>
     try {
       await assert.rejects(open(join(dir, 'app.tsx'), { dev }), new RegExp(COMPILER));
       const { errors } = await client.status();
-      assert.deepEqual([errors[0].at.path, errors[0].message.includes(`npm install --save-dev ${COMPILER}`)], ['app.tsx', true]);
+      assert.deepEqual([errors[0].at.path, errors[0].message.includes(`${HOST === 'bun' ? 'bun add --dev' : 'npm install --save-dev'} ${COMPILER}, and start dev mode again`)], ['app.tsx', true]);
     } finally {
       client.close();
       dev.close();

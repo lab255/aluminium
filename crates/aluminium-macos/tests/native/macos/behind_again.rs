@@ -10,7 +10,7 @@ use aluminium_core::components::content::{
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, PointerEvent, PointerMask, PointerPhase};
+use aluminium_core::protocol::{Event, Mutation, PointerEvent, PointerMask, PointerPhase, Prop};
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 use aluminium_core::{WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
@@ -24,7 +24,7 @@ use objc2_foundation::{ns_string, NSDate, NSDefaultRunLoopMode, NSPoint, NSRunLo
 
 use super::behind::inside;
 use super::common::{driver, make_key, only, SETTLE};
-use super::focus::{press, PLAIN};
+use super::focus::{key_down, press, PLAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -62,6 +62,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "behind_again::a_drag_over_cells_ends",
         a_drag_over_cells_ends,
+    ),
+    (
+        "behind_again::a_held_key_is_one_press",
+        a_held_key_is_one_press,
     ),
     ("behind_again::a_columns_edge_stays", a_columns_edge_stays),
     (
@@ -741,45 +745,160 @@ fn a_press_from_before_clicks_nothing_after() {
     assert_eq!(clicks.get(), 1);
 }
 
-/// A program in a cell grid that hears of the pointer hears no more of a
-/// drag; one that selects selects no more.
+/// Any end the system or the app puts to a press on a cell grid is a `Cancel`,
+/// and its program hears a release, once: it would stay in its drag. Another
+/// button that comes and goes meanwhile is no part of it.
 fn a_drag_over_cells_ends() {
-    let heard: Heard<String> = Rc::default();
-    let hears = heard.clone();
-    let (mut driver, _) = boot(move || {
-        let hears = hears.clone();
-        let size = GridSize::Fixed {
-            columns: 20,
-            rows: 4,
-        };
-        let grid = CellGrid::new(&CellGridHandle::new()).size(size);
-        let grid = grid.mouse(CellMouse::Report).on_input(move |input| {
-            if let CellInput::Pointer(p) = input {
-                hears.borrow_mut().push(format!("{:?}", p.action));
-                notice();
-            }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum By {
+        Dialog,
+        Flash,
+        KeyLost,
+        Disabled,
+        Hidden,
+        OtherButton,
+    }
+    use By::*;
+    use PointerPhase::{Cancel, Down, Move, Up};
+    for by in [Dialog, Flash, KeyLost, Disabled, Hidden, OtherButton] {
+        let heard: Heard<String> = Rc::default();
+        let hears = heard.clone();
+        let (mut driver, window) = boot(move || {
+            let hears = hears.clone();
+            let hidden = signal(false);
+            let size = GridSize::Fixed {
+                columns: 20,
+                rows: 4,
+            };
+            let grid = CellGrid::new(&CellGridHandle::new()).size(size);
+            let grid = grid.mouse(CellMouse::Report).on_input(move |input| {
+                if let CellInput::Pointer(p) = input {
+                    hears.borrow_mut().push(format!("{:?}", p.action));
+                    match by {
+                        Dialog | Flash => come(by == Flash),
+                        Hidden => hidden.set(!QUIET.replace(true)),
+                        _ => {}
+                    }
+                }
+            });
+            Column::new()
+                .child(grid)
+                .hidden(move || hidden.get())
+                .into()
         });
-        grid.into()
+        let id = only(&driver, WidgetKind::CellGrid);
+        let enable = |driver: &mut MacosTestDriver, on: bool| {
+            let prop = Prop::Enabled(on);
+            driver.apply(vec![Mutation::SetProp { id, prop }]);
+        };
+        driver.record_cells_events(id).unwrap();
+        let (x, y) = middle(&driver, id);
+        let primary = PointerButton::Primary;
+        let first = Some(primary);
+        driver.pointer_down(MAIN, x, y, primary).unwrap();
+        driver.pump(SETTLE);
+        match by {
+            Dialog | Flash | Hidden => {}
+            KeyLost => window.resignKeyWindow(),
+            Disabled => enable(&mut driver, false),
+            OtherButton => {
+                let other = PointerButton::Middle;
+                driver.pointer_down(MAIN, x, y, other).unwrap();
+                driver.pointer_up(MAIN, x, y, other).unwrap();
+            }
+        }
+        driver.pump(SETTLE);
+        driver.pointer_move(MAIN, x + 60.0, y).unwrap();
+        driver.pointer_up(MAIN, x + 60.0, y, primary).unwrap();
+        driver.pump(SETTLE);
+        let phases = |driver: &mut MacosTestDriver| -> Vec<_> {
+            let of = |e| match e {
+                Event::Pointer(p) => Some((p.phase, p.button)),
+                _ => None,
+            };
+            let events = driver.take_cells_events(id).unwrap();
+            events.into_iter().filter_map(of).collect()
+        };
+        let (told, told_app) = match by {
+            OtherButton => (
+                vec![(Down, first), (Move, first), (Up, first)],
+                vec![
+                    "Press(Primary)",
+                    "Move { held: Some(Primary) }",
+                    "Release(Primary)",
+                ],
+            ),
+            _ => (
+                vec![(Down, first), (Cancel, first)],
+                vec!["Press(Primary)", "Release(Primary)"],
+            ),
+        };
+        assert_eq!(phases(&mut driver), told, "{by:?}");
+        assert_eq!(*heard.borrow(), told_app, "{by:?}");
+        // The next press is one of its own.
+        if matches!(by, Dialog | Flash) {
+            came(&mut driver, by == Flash);
+        }
+        enable(&mut driver, true);
+        if by == KeyLost {
+            window.becomeKeyWindow();
+        }
+        driver.pump(SETTLE);
+        click(&mut driver, (x, y));
+        assert_eq!(phases(&mut driver), [(Down, first), (Up, first)], "{by:?}");
+    }
+}
+
+/// A key is held in a field whose answer to it has a dialog come and go: its
+/// repeats do nothing more there, nor to the window's default button. On
+/// another control they start afresh, and so does another press.
+fn a_held_key_is_one_press() {
+    let heard: Heard<&'static str> = Rc::default();
+    let hears = heard.clone();
+    let (mut driver, window) = boot(move || {
+        let hears = |what| {
+            let hears = hears.clone();
+            move || hears.borrow_mut().push(what)
+        };
+        let (told, other, ok) = (hears("first"), hears("second"), hears("OK"));
+        let first = TextInput::new().on_submit(move || {
+            told();
+            flash();
+        });
+        let ok = Button::new("OK").role(ButtonRole::Default).on_click(ok);
+        let second = TextInput::new().on_submit(other);
+        Column::new().child(first).child(second).child(ok).into()
     });
-    let id = only(&driver, WidgetKind::CellGrid);
-    driver.record_cells_events(id).unwrap();
-    let (x, y) = middle(&driver, id);
-    driver
-        .pointer_down(MAIN, x, y, PointerButton::Primary)
-        .unwrap();
-    driver.pointer_move(MAIN, x + 60.0, y).unwrap();
-    driver
-        .pointer_up(MAIN, x + 60.0, y, PointerButton::Primary)
-        .unwrap();
-    driver.pump(SETTLE);
-    let events = driver.take_cells_events(id).unwrap();
-    let phases = events.iter().filter_map(|e| match e {
-        Event::Pointer(p) => Some(p.phase),
-        _ => None,
-    });
-    let phases: Vec<_> = phases.collect();
-    assert_eq!(phases, [PointerPhase::Down, PointerPhase::Cancel]);
-    assert_eq!(heard.borrow().len(), 1, "{:?}", heard.borrow());
+    let fields: Vec<WidgetId> = {
+        let ids = driver.widget_ids().into_iter();
+        let field = |id: &WidgetId| {
+            let its = driver.snapshot(*id);
+            its.is_some_and(|its| its.kind == WidgetKind::TextInput)
+        };
+        ids.filter(field).collect()
+    };
+    let focus = |driver: &mut MacosTestDriver, n: usize| {
+        let field = driver.input_view(fields[n]).expect("its view");
+        window.makeFirstResponder(Some(&field));
+        driver.pump(SETTLE);
+    };
+    let enter = |driver: &mut MacosTestDriver, repeats: bool| {
+        let event = key_down(&window, "\r", 36, PLAIN, repeats);
+        NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).sendEvent(&event);
+        driver.pump(SETTLE);
+        heard.take()
+    };
+    focus(&mut driver, 0);
+    assert_eq!(enter(&mut driver, false), ["first"]);
+    came(&mut driver, true);
+    for _ in 0..2 {
+        focus(&mut driver, 1);
+        assert_eq!(enter(&mut driver, true), ["second", "OK"], "elsewhere");
+        focus(&mut driver, 0);
+        assert_eq!(enter(&mut driver, true), [""; 0], "held on");
+    }
+    assert_eq!(enter(&mut driver, false), ["first", "OK"], "another press");
+    assert_eq!(enter(&mut driver, true), ["first", "OK"], "with no dialog");
 }
 
 /// What AppKit follows itself is over for good once a dialog came: it does

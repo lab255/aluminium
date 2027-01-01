@@ -252,9 +252,16 @@ impl Root {
     }
 
     /// The module that `specifier` (`./x`, `../x.ts`) names in `from`: as it
-    /// is written, then with each of [`ENDS`]; and a name written with `.js` or
-    /// `.jsx` is also that of the TypeScript it would be compiled from.
-    pub fn resolve(&self, version: &mut Version, from: &str, specifier: &str) -> Found {
+    /// is written, then with each of [`ENDS`]. With `js_is_ts` a name written
+    /// with `.js` or `.jsx` is also that of the TypeScript it would be compiled
+    /// from: Bun takes it so without dev mode too, and no other host does.
+    pub fn resolve(
+        &self,
+        version: &mut Version,
+        from: &str,
+        specifier: &str,
+        js_is_ts: bool,
+    ) -> Found {
         let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
         let Some(base) = inside(format!("{dir}/{specifier}").trim_start_matches('/')) else {
             // Outside the root: the host's own business, if it is there.
@@ -278,10 +285,12 @@ impl Root {
             || !is_module(&base)
         {
             tried.extend(ENDS.map(|end| format!("{base}{end}")));
-        } else if let Some(stem) = base.strip_suffix(".js") {
-            tried.extend([format!("{stem}.ts"), format!("{stem}.tsx")]);
-        } else if let Some(stem) = base.strip_suffix(".jsx") {
-            tried.push(format!("{stem}.tsx"));
+        } else if js_is_ts {
+            if let Some(stem) = base.strip_suffix(".js") {
+                tried.extend([format!("{stem}.ts"), format!("{stem}.tsx")]);
+            } else if let Some(stem) = base.strip_suffix(".jsx") {
+                tried.push(format!("{stem}.tsx"));
+            }
         }
         for path in &mut tried {
             let Some(is) = self.canonical(version, path) else {
@@ -311,6 +320,21 @@ impl Root {
             }
         }
         Found::Nothing(tried)
+    }
+
+    /// The name by which to import the file that `specifier`, which led to
+    /// nothing in `from`, may have meant: `./Row.tsx` for `./Row.js`.
+    pub fn nearby(&self, version: &Version, from: &str, specifier: &str) -> Option<String> {
+        let stem = ENDS.iter().find_map(|end| specifier.strip_suffix(end))?;
+        let dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
+        [".ts", ".tsx", ".js", ".jsx"].iter().find_map(|end| {
+            let name = format!("{stem}{end}");
+            let path = inside(format!("{dir}/{name}").trim_start_matches('/'))?;
+            let path = self.canonical(version, &path)?.path;
+            let there = version.files.contains_key(&path)
+                || (!version.removed.contains(&path) && self.file(&path).is_file());
+            there.then_some(name)
+        })
     }
 }
 
@@ -357,11 +381,14 @@ pub(crate) fn not_found(
     from: &str,
     specifier: &str,
     tried: Vec<String>,
+    nearby: Option<&str>,
 ) -> DevError {
     let text = files.files.get(from).map_or("", |t| t);
     let (line, column) = import_place(text, specifier);
     let message = if tried.is_empty() {
         format!("cannot find the package '{specifier}'")
+    } else if let Some(name) = nearby {
+        format!("cannot find '{specifier}', but '{name}' is there: import it by that name")
     } else {
         format!("cannot find '{specifier}' (tried {})", tried.join(", "))
     };
@@ -455,10 +482,41 @@ mod tests {
         let mut version = Version::default();
         let text = "// './b'\nconst s = './b';\nimport { x } from './b';\n";
         version.files.insert("a.ts".into(), text.into());
-        let error = not_found(3, &version, "a.ts", "./b", vec!["b".into()]);
+        let error = not_found(3, &version, "a.ts", "./b", vec!["b".into()], None);
         let at = error.at.unwrap();
         assert_eq!((at.line, at.column), (3, 19));
         let at = import_of(&version, "x").unwrap();
         assert_eq!((at.path.as_str(), at.line, at.column), ("a.ts", 3, 10));
+    }
+
+    #[test]
+    fn a_js_name_is_that_of_a_ts_file_only_where_the_host_takes_it_so() {
+        // There is no `ui` on the disk.
+        let root = Root {
+            dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap(),
+            ..Root::default()
+        };
+        let mut version = Version::default();
+        version.set("ui/Row.tsx", Some("export const n = 1;"));
+        let mut found =
+            |name: &str, js_is_ts| match root.resolve(&mut version, "ui/app.tsx", name, js_is_ts) {
+                Found::Module(path) => Ok(path),
+                Found::File(file) => panic!("{file:?}"),
+                Found::Nothing(tried) => Err((tried, root.nearby(&version, "ui/app.tsx", name))),
+            };
+        for name in ["./Row.js", "./Row.jsx"] {
+            assert_eq!(found(name, true), Ok("ui/Row.tsx".into()));
+            let (tried, nearby) = found(name, false).unwrap_err();
+            assert_eq!(tried.len(), 1, "{tried:?}");
+            assert_eq!(nearby.as_deref(), Some("./Row.tsx"));
+        }
+        for js_is_ts in [true, false] {
+            assert_eq!(found("./Row.tsx", js_is_ts), Ok("ui/Row.tsx".into()));
+            assert_eq!(found("./Gone.js", js_is_ts).unwrap_err().1, None);
+        }
+        version.set("ui/Row.tsx", None);
+        assert_eq!(root.nearby(&version, "ui/app.tsx", "./Row.js"), None);
     }
 }

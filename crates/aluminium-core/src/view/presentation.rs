@@ -334,11 +334,13 @@ impl PresentationState {
     /// open: what a cell grid handing its focus on must not take it from
     /// (W6-D).
     pub(crate) fn blocks_window(&self, window: WindowId) -> bool {
-        self.context_menu.is_some()
-            || self
-                .alerts
-                .values()
-                .any(|a| a.window.is_none_or(|w| w == window))
+        self.context_menu.is_some() || self.alert_blocks(window)
+    }
+
+    /// Whether an alert of `window`, or of the app, is open.
+    pub(crate) fn alert_blocks(&self, window: WindowId) -> bool {
+        let mut alerts = self.alerts.values();
+        alerts.any(|a| a.window.is_none_or(|w| w == window))
     }
 
     pub(super) fn item_ids(&self) -> Rc<Cell<u64>> {
