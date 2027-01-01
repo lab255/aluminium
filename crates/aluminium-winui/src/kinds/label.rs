@@ -399,7 +399,7 @@ impl Label {
 }
 
 /// An item of the menu, with WinUI's own words, picture and key for it.
-fn item(
+pub(super) fn item(
     kind: StandardUICommandKind,
     act: impl Fn() + 'static,
 ) -> Result<(MenuFlyoutItem, EventRevoker)> {
@@ -420,7 +420,8 @@ fn is_copy(args: &KeyRoutedEventArgs) -> bool {
         && !down(VK_MENU.0)
 }
 
-fn give(text: &str) {
+/// Put `text` on the clipboard.
+pub(super) fn give(text: &str) {
     let set = || {
         let package = DataPackage::new()?;
         package.SetText(text)?;
@@ -438,6 +439,6 @@ fn give(text: &str) {
         done = set();
     }
     if let Err(error) = done {
-        eprintln!("aluminium-winui: a label's text did not get to the clipboard: {error}");
+        eprintln!("aluminium-winui: a text did not get to the clipboard: {error}");
     }
 }

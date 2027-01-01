@@ -33,6 +33,7 @@ mod probe {
     mod press_cases;
     mod review_cases;
     mod scroll_cases;
+    mod select_cases;
     mod state_cases;
     mod surface_cases;
     mod text_cases;
@@ -134,6 +135,8 @@ mod probe {
             "log-wrap" => log_cases::wrap(),
             "log-sideways" => log_cases::sideways(),
             "log-wide" => log_cases::wide(),
+            "log-select" => select_cases::select(),
+            "log-select-keys" => select_cases::keys(),
             "log-million" => log_cases::million(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),

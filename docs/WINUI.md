@@ -178,8 +178,9 @@ A web view is left out, and a line on stderr says so.
   with `ScrollBars::Classic`: `Capabilities::honours_scroll_bars` says so. A
   `TextArea` follows a change of its `scroll_bars`, which shows the same bar.
 - A disabled `TextArea` cannot be scrolled, as on the rest of Windows.
-- A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Nothing can
-  be selected or copied in it yet, and screen readers find a log without its text.
+- A `LogView` is drawn by Aluminium, in the looks of a WinUI text field. Its text can be
+  selected with the mouse, a pen or the keyboard, not with a finger, which scrolls it.
+  Screen readers find a log without its text yet.
 - In a `LogView` characters of scripts that are joined or read from right to left may
   take another width than is counted for them: such a line can end early in its row or
   be cut at the edge.

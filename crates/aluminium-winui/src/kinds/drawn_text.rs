@@ -84,15 +84,18 @@ struct Block {
 /// The blocks.
 pub(super) struct Blocks {
     pub canvas: Canvas,
+    /// The theme's brush that they draw with; `None`: as all text.
+    brush: Option<&'static str>,
     all: RefCell<Vec<Block>>,
 }
 
 impl Blocks {
-    pub fn new() -> Result<Self> {
+    pub fn new(brush: Option<&'static str>) -> Result<Self> {
         let canvas = Canvas::new()?;
         canvas.cast::<IUIElement>()?.SetIsHitTestVisible(false)?;
         Ok(Self {
             canvas,
+            brush,
             all: RefCell::default(),
         })
     }
@@ -135,7 +138,10 @@ impl Blocks {
     }
 
     fn add(&self, font: &Font) -> Result<Block> {
-        let block = TextBlock::new()?;
+        let block = match self.brush {
+            Some(brush) => themed("TextBlock", "Foreground", brush)?.cast()?,
+            None => TextBlock::new()?,
+        };
         dress(&block, font)?;
         // A reader is told of the whole text, not of the part that shows.
         let object = block.cast::<DependencyObject>()?;
@@ -148,6 +154,65 @@ impl Blocks {
             at: (0.0, 0.0),
             text: String::new(),
         })
+    }
+}
+
+/// An element with a brush of the theme's: it follows the theme only if it comes from
+/// text.
+fn themed(class: &str, property: &str, brush: &str) -> Result<UIElement> {
+    let text = format!(
+        r#"<{class} xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" {property}="{{ThemeResource {brush}}}"/>"#
+    );
+    XamlReader::Load(&text)?.cast()
+}
+
+/// What marks the selected text, behind it.
+pub(super) struct Marks {
+    pub canvas: Canvas,
+    brush: &'static str,
+    /// Each with its place and its size; those without one are not in use.
+    all: RefCell<Vec<(UIElement, Option<Mark>)>>,
+}
+
+/// In points: left, top, width and height.
+pub(super) type Mark = (f64, f64, f64, f64);
+
+impl Marks {
+    pub fn new(brush: &'static str) -> Result<Self> {
+        let canvas = Canvas::new()?;
+        canvas.cast::<IUIElement>()?.SetIsHitTestVisible(false)?;
+        Ok(Self {
+            canvas,
+            brush,
+            all: RefCell::default(),
+        })
+    }
+
+    /// Show `marks`, and nothing else.
+    pub fn show(&self, marks: Vec<Mark>) -> Result<()> {
+        // Nothing is borrowed while XAML is called.
+        let mut all = self.all.take();
+        let list = self.canvas.cast::<IPanel>()?.Children()?;
+        while all.len() < marks.len() {
+            let mark = themed("Border", "Background", self.brush)?;
+            list.Append(&mark)?;
+            all.push((mark, None));
+        }
+        let wanted = marks.into_iter().map(Some).chain(std::iter::repeat(None));
+        for ((mark, is), want) in all.iter_mut().zip(wanted) {
+            if *is == want {
+                continue;
+            }
+            let frame = mark.cast::<IFrameworkElement>()?;
+            let (left, top, width, height) = want.unwrap_or_default();
+            frame.SetWidth(width)?;
+            frame.SetHeight(height)?;
+            Canvas::SetLeft(&*mark, left)?;
+            Canvas::SetTop(&*mark, top)?;
+            *is = want;
+        }
+        *self.all.borrow_mut() = all;
+        Ok(())
     }
 }
 

@@ -13,17 +13,17 @@ use super::*;
 
 static SENDER: Mutex<Option<LogSender>> = Mutex::new(None);
 
-fn numbered(lines: std::ops::Range<usize>) -> String {
+pub(super) fn numbered(lines: std::ops::Range<usize>) -> String {
     lines.map(|n| format!("line {n}\n")).collect()
 }
 
 /// A piece that is drawn: its text, and where it is in the view, in points.
 #[derive(Clone, Debug, PartialEq)]
-struct Shown {
-    text: String,
-    top: f64,
-    left: f64,
-    right: f64,
+pub(super) struct Shown {
+    pub text: String,
+    pub top: f64,
+    pub left: f64,
+    pub right: f64,
 }
 
 const ROLE: &str = "log";
@@ -44,12 +44,12 @@ impl Driver {
         find().unwrap()
     }
 
-    fn place(&self) -> RECT {
+    pub(super) fn place(&self) -> RECT {
         // SAFETY: a plain read.
         unsafe { self.log().CurrentBoundingRectangle() }.unwrap_or_default()
     }
 
-    fn middle(&self) -> POINT {
+    pub(super) fn middle(&self) -> POINT {
         let r = self.place();
         POINT {
             x: (r.left + r.right) / 2,
@@ -57,7 +57,7 @@ impl Driver {
         }
     }
 
-    fn is_log_focused(&self) -> bool {
+    pub(super) fn is_log_focused(&self) -> bool {
         // SAFETY: plain reads.
         let role = unsafe {
             (self.automation.GetFocusedElement()).and_then(|e| e.CurrentLocalizedControlType())
@@ -78,7 +78,7 @@ impl Driver {
         check(name, has == want, light);
     }
 
-    fn add(&self, text: &str) {
+    pub(super) fn add(&self, text: &str) {
         SENDER.lock().unwrap().as_ref().unwrap().append(text);
     }
 
@@ -97,7 +97,7 @@ impl Driver {
     }
 
     /// What is drawn, from top to bottom.
-    fn drawn(&self) -> Vec<Shown> {
+    pub(super) fn drawn(&self) -> Vec<Shown> {
         let log = self.log();
         let (r, scale) = (self.place(), self.scale());
         let points = |x: i32, from: i32| f64::from(x - from) / scale;
@@ -124,12 +124,12 @@ impl Driver {
         all
     }
 
-    fn rows(&self) -> Vec<String> {
+    pub(super) fn rows(&self) -> Vec<String> {
         self.drawn().into_iter().map(|row| row.text).collect()
     }
 
     /// The last row is `text`, whole, and above the edge.
-    fn ends_with(&self, what: &str, text: &str) {
+    pub(super) fn ends_with(&self, what: &str, text: &str) {
         let (mut saw, mut room) = (None, 0.0);
         let good = wait(|| {
             let r = self.place();
@@ -140,7 +140,7 @@ impl Driver {
         check(what, good, (saw, room));
     }
 
-    fn starts_with(&self, what: &str, text: &str) {
+    pub(super) fn starts_with(&self, what: &str, text: &str) {
         let mut saw = None;
         let good = wait(|| {
             saw = self.drawn().into_iter().next();
@@ -150,7 +150,7 @@ impl Driver {
     }
 
     /// Once the view stands: one place ten times.
-    fn stands(&self) -> Vec<Shown> {
+    pub(super) fn stands(&self) -> Vec<Shown> {
         let (mut last, mut same) = (self.drawn(), 0);
         let stands = wait(|| {
             let now = self.drawn();
@@ -168,7 +168,7 @@ impl Driver {
     }
 
     /// Sideways, and down.
-    fn percents(&self) -> (f64, f64) {
+    pub(super) fn percents(&self) -> (f64, f64) {
         let log = self.log();
         let found = (self.inside(&log).into_iter()).find_map(|element| {
             // SAFETY: a UI Automation client.
@@ -192,7 +192,7 @@ fn is_even(rows: &[Shown]) -> bool {
 }
 
 /// `max`: the cap. The app opens it with `before` in it.
-fn drive(wrap: bool, max: u32, before: &str, cases: fn(&Driver)) {
+pub(super) fn drive(wrap: bool, max: u32, before: &str, cases: fn(&Driver)) {
     let log = LogHandle::new();
     log.append(before);
     *SENDER.lock().unwrap() = Some(log.sender());

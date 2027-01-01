@@ -23,6 +23,8 @@ use aluminium_core::cells::screen::grapheme_width;
 use aluminium_core::protocol::TextPoint;
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(crate) mod selecting;
+
 /// The columns from one tab stop to the next.
 const TAB: f32 = 8.0;
 
@@ -58,6 +60,16 @@ pub(crate) struct Row {
     pub bytes: Range<usize>,
 }
 
+/// What is drawn in one piece.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Part {
+    /// Where it begins.
+    pub column: f32,
+    pub text: String,
+    /// It is selected.
+    pub chosen: bool,
+}
+
 pub(crate) struct Lines {
     lines: VecDeque<Line>,
     /// The number of the first line.
@@ -78,6 +90,7 @@ pub(crate) struct Lines {
     top: Place,
     /// From where to where it was made.
     selection: Option<(TextPoint, TextPoint)>,
+    selecting: selecting::Selecting,
     widths: Widths,
 }
 
@@ -196,6 +209,7 @@ impl Default for Lines {
                 above: 0.0,
             },
             selection: None,
+            selecting: Default::default(),
             widths: Widths::default(),
         }
     }
@@ -235,6 +249,7 @@ impl Lines {
         self.lines.clear();
         self.partial = false;
         self.selection = None;
+        self.selecting = Default::default();
         self.top = self.start();
         self.append(text);
     }
@@ -276,6 +291,7 @@ impl Lines {
         self.selection = (self.selection)
             .map(|(from, to)| (from.max(first), to.max(first)))
             .filter(|(from, to)| from != to);
+        self.selecting.cut(first);
         self.hold();
     }
 
@@ -362,6 +378,7 @@ impl Lines {
     /// view.
     pub fn scroll_to(&mut self, top: f64) {
         let top = top.clamp(0.0, self.most());
+        self.selecting.scrolled();
         self.following = self.most() - top < NOTHING;
         self.top = self.place(top);
     }
@@ -508,52 +525,6 @@ impl Lines {
     }
 }
 
-/// The selection.
-// Nothing selects yet.
-#[allow(dead_code)]
-impl Lines {
-    /// Select from `from`, where it began, to `to`, which the user moves.
-    pub fn select(&mut self, from: TextPoint, to: TextPoint) {
-        let (from, to) = (self.inside(from), self.inside(to));
-        self.selection = (from != to).then_some((from, to));
-    }
-
-    pub fn select_all(&mut self) {
-        self.select(TextPoint::new(0, 0), TextPoint::new(u64::MAX, 0));
-    }
-
-    pub fn clear_selection(&mut self) {
-        self.selection = None;
-    }
-
-    /// Where it began, and the end that moves.
-    pub fn selection(&self) -> Option<(TextPoint, TextPoint)> {
-        self.selection
-    }
-
-    /// The nearest place there is.
-    fn inside(&self, point: TextPoint) -> TextPoint {
-        let first = TextPoint::new(self.first, 0);
-        if point < first {
-            return first;
-        }
-        let Some(last) = self.lines.len().checked_sub(1) else {
-            return first;
-        };
-        let at = self.index(point.line);
-        let letters = |at: usize| self.lines[at].text.chars().count() as u32;
-        match at > last {
-            true => TextPoint::new(self.first + last as u64, letters(last)),
-            false => TextPoint::new(point.line, point.character.min(letters(at))),
-        }
-    }
-
-    /// The numbers of the lines there are.
-    pub fn numbers(&self) -> Range<u64> {
-        self.first..self.first + self.lines.len() as u64
-    }
-}
-
 /// The text.
 impl Lines {
     /// The text of a line, without its end.
@@ -576,14 +547,17 @@ impl Lines {
 
     /// What there is to draw of a row in these columns: each piece with the column it
     /// begins in. A tab is the blanks up to its stop, and where that is between two
-    /// columns another piece begins. Characters that have no picture are left out.
-    pub fn drawn(&self, row: &Row, columns: Range<f32>) -> Vec<(f32, String)> {
+    /// columns another piece begins, and another where the selection begins or ends.
+    /// Characters that have no picture are left out.
+    pub fn drawn(&self, row: &Row, columns: Range<f32>) -> Vec<Part> {
+        let marked = self.marked_bytes(row).unwrap_or_default();
         let text = self.line(row.line).and_then(|t| t.get(row.bytes.clone()));
-        let (mut pieces, mut x, mut next) = (Vec::<(f32, String)>::new(), 0f32, 0);
+        let (mut pieces, mut x, mut next) = (Vec::<Part>::new(), 0f32, 0);
         let mut goes_on = false;
         while let Some(cluster) = text.and_then(|text| cluster_at(text, next)) {
             let (width, _) = self.widths.of(cluster, x);
             let (from, to) = (x, x + width);
+            let chosen = marked.contains(&(row.bytes.start + next));
             (x, next) = (to, next + cluster.len());
             if to <= columns.start || width == 0.0 {
                 continue;
@@ -591,11 +565,15 @@ impl Lines {
             if from >= columns.end {
                 break;
             }
-            if !goes_on {
-                pieces.push((from, String::new()));
+            if !goes_on || pieces.last().is_some_and(|piece| piece.chosen != chosen) {
+                pieces.push(Part {
+                    column: from,
+                    text: String::new(),
+                    chosen,
+                });
             }
             goes_on = cluster != "\t" || from.fract() == 0.0;
-            if let Some((_, piece)) = pieces.last_mut() {
+            if let Some(Part { text: piece, .. }) = pieces.last_mut() {
                 match cluster {
                     "\t" if !goes_on => {}
                     "\t" => piece.extend(std::iter::repeat_n(' ', width as usize)),
@@ -603,7 +581,7 @@ impl Lines {
                 }
             }
         }
-        pieces.retain(|(_, piece)| !piece.trim_end().is_empty());
+        pieces.retain(|piece| !piece.text.trim_end().is_empty());
         pieces
     }
 }
@@ -643,7 +621,10 @@ mod tests {
             let pieces = log.drawn(&rows[n], from..to);
             pieces
                 .into_iter()
-                .map(|(x, t)| format!("{x}{t}"))
+                .map(|part| {
+                    let (x, t) = (part.column, part.text);
+                    format!("{x}{t}{}", if part.chosen { "*" } else { "" })
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(drawn(&log, 0, 0.0, 99.0), ["0ab      cd"]);
@@ -654,6 +635,11 @@ mod tests {
         assert!(drawn(&log, 3, 0.0, 99.0).is_empty());
         // Only what shows of a long row.
         assert_eq!(drawn(&log, 4, 2.0, 5.0), ["2234"]);
+        // What is selected, apart.
+        log.select(at(0, 1), at(4, 4));
+        assert_eq!(drawn(&log, 0, 0.0, 99.0), ["0a", "1b      cd*"]);
+        assert_eq!(drawn(&log, 4, 0.0, 99.0), ["00123*", "4456789"]);
+        log.select(at(0, 1), at(0, 1));
         assert_eq!(log.text(), text);
         log.append("x");
         assert_eq!(log.text(), format!("{text}x"));

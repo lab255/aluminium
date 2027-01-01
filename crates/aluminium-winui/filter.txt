@@ -332,3 +332,9 @@ Microsoft.UI.Xaml.Controls.PasswordBoxPasswordChangingEventArgs::{IsContentChang
 Microsoft.UI.Xaml.Controls.Control::{IsTabStop}
 Windows.Globalization.NumberFormatting.INumberFormatter2
 Windows.Globalization.NumberFormatting.INumberParser
+
+// A log's selection: a finger scrolls and does not select, and a drag past the edge
+// goes on by itself.
+Microsoft.UI.Input.PointerPoint::{PointerDeviceType}
+Microsoft.UI.Input.PointerDeviceType
+Microsoft.UI.Xaml.DispatcherTimer::{CreateInstance,Interval,IsEnabled,Start,Stop,Tick}

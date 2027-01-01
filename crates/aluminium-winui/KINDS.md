@@ -553,7 +553,7 @@ the tests' own.
 Ours: `kinds/log_view.rs` is the view, `kinds/log_lines.rs` the lines and the rows they
 take (plain data, tested on every host), and `kinds/drawn_text.rs` the blocks that draw
 text in rows and columns. Tested by `content_probe log`, `log-wrap`, `log-sideways`,
-`log-wide` and `log-million`, and by `kinds_probe log-change` and `log`, which
+`log-wide`, `log-select`, `log-select-keys` and `log-million`, and by `kinds_probe log-change` and `log`, which
 measures.
 
 - **Why not a text control.** A log has many lines, and one line in and one out should
@@ -572,6 +572,15 @@ measures.
   are counted with guesses.
 - **A change shows at the end of its batch** (`Control::settle`), however many lines and
   settings came in it.
+- **The selection** (`kinds/log_lines/selecting.rs`) is kept as places in the text, so it
+  stays on it while lines come and go. Two clicks take a word, as in a cell grid, three a
+  line, and a drag goes on in the same way. Past an edge a drag scrolls, the farther the
+  faster. While the button is down the view of a log that follows stands still.
+- **What is copied** is the lines as they came, with CRLF, however many rows each has.
+  With Ctrl+C, Ctrl+Insert, the Edit menu, or the log's own menu, which has Select All
+  too.
+- **The selected part of a row** is a block of its own, as it has another colour. What
+  marks it lies under the text.
 - **The focus ring** is the one of a `Surface` (`content/ring.rs`): it comes with a key
   and goes with a press.
 - **The font** is Cascadia Mono, or Consolas where that is not there. Each row has the

@@ -19,16 +19,24 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{AccessibilityRole, CornerRadii, FontFamily as Family, Prop};
+use aluminium_core::protocol::{
+    AccessibilityRole, CornerRadii, CursorKind, FontFamily as Family, PointerButton, Prop,
+};
+use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::Interface;
 
-use super::drawn_text::{Blocks, Font, Piece};
+use super::drawn_text::{Blocks, Font, Marks, Piece};
+use super::label::{give, item};
+use super::log_lines::selecting::{Hit, Step, Unit};
 use super::log_lines::Lines;
+use super::outline::Clicks;
+use super::pointer::limits;
 use super::ring::{Ring, Strokes};
 use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
+use crate::xaml::cursor;
 use crate::xaml::panel::{self, Parts};
 use crate::xaml::text::BODY;
 use crate::xaml::usable::Usable;
@@ -50,6 +58,8 @@ const CLEAR: Color = Color {
 const LEFT: f64 = 11.0;
 const TOP: f64 = 6.0;
 const BAR: f64 = 14.0;
+/// From one step to the next while a drag scrolls.
+const AGAIN: windows_time::TimeSpan = windows_time::TimeSpan { duration: 500_000 };
 /// `ControlCornerRadius`, as its face has.
 const CORNER: f32 = 4.0;
 
@@ -66,7 +76,12 @@ pub struct LogView {
     scroll: ScrollViewer,
     /// What is scrolled.
     empty: Canvas,
+    /// The rows in view: what marks the selected text, the text, and the part of it
+    /// that is selected.
+    rows: Canvas,
+    marks: Marks,
     blocks: Blocks,
+    chosen: Blocks,
     ring: Strokes,
     /// Cuts the rows that are in view in part.
     cut: RectangleGeometry,
@@ -85,6 +100,11 @@ pub struct LogView {
     end: Cell<f64>,
     /// The user is scrolling.
     is_moving: Cell<bool>,
+    clicks: Cell<Clicks>,
+    /// The pointer that selects, with a button down, and where it is.
+    held: Cell<Option<(u32, Point)>>,
+    /// Scrolls while it is held past an edge.
+    timer: DispatcherTimer,
     /// We change the view now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
 }
@@ -103,7 +123,14 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
     let panel = panel::make(look.clone())?;
     let scroll = tell.control::<ScrollViewer>()?;
     let empty = Canvas::new()?;
-    let blocks = Blocks::new()?;
+    let rows = Canvas::new()?;
+    let marks = Marks::new("TextControlSelectionHighlightColor")?;
+    let blocks = Blocks::new(None)?;
+    let chosen = Blocks::new(Some("TextOnAccentFillColorSelectedTextBrush"))?;
+    let parts = rows.cast::<IPanel>()?.Children()?;
+    for canvas in [&marks.canvas, &blocks.canvas, &chosen.canvas] {
+        parts.Append(&canvas.cast::<UIElement>()?)?;
+    }
     let cut = RectangleGeometry::new()?;
     let clear: Brush = SolidColorBrush::CreateInstanceWithColor(CLEAR)?.cast()?;
     empty.cast::<IPanel>()?.SetBackground(&clear)?;
@@ -119,17 +146,25 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         .cast::<IScrollViewer>()?
         .SetVerticalScrollBarVisibility(ScrollBarVisibility::Auto)?;
     scroll.cast::<IContentControl>()?.SetContent(&empty)?;
-    blocks.canvas.cast::<IUIElement>()?.SetClip(&cut)?;
+    let ui = rows.cast::<IUIElement>()?;
+    ui.SetIsHitTestVisible(false)?;
+    ui.SetClip(&cut)?;
+    cursor::set(&empty.cast()?, CursorKind::Text)?;
+    let timer = DispatcherTimer::new()?;
+    timer.SetInterval(AGAIN)?;
     let parts = panel.cast::<IPanel>()?.Children()?;
     parts.Append(&XamlReader::Load(FACE)?.cast::<UIElement>()?)?;
-    parts.Append(&blocks.canvas.cast::<UIElement>()?)?;
+    parts.Append(&rows.cast::<UIElement>()?)?;
     parts.Append(&scroll.cast::<UIElement>()?)?;
     let kind = Rc::new(LogView {
         panel,
         look,
         scroll,
         empty,
+        rows,
+        marks,
         blocks,
+        chosen,
         ring: Strokes::default(),
         cut,
         font: RefCell::default(),
@@ -142,12 +177,16 @@ pub fn make(tell: Tell) -> Result<Made<LogView>> {
         sent: Cell::default(),
         end: Cell::default(),
         is_moving: Cell::default(),
+        clicks: Cell::default(),
+        held: Cell::default(),
+        timer,
         is_busy: Cell::default(),
     });
     kind.show_bars()?;
     let ui = kind.panel.cast::<IUIElement>()?;
     ui.SetIsTabStop(true)?;
-    let events = kind.listen()?;
+    let mut events = kind.listen()?;
+    events.extend(kind.offer_menu()?);
     Ok(Made { events, kind })
 }
 
@@ -174,7 +213,7 @@ impl Control for LogView {
                 self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
                 self.scroll.cast::<IControl>()?.SetIsEnabled(on)?;
                 // As XAML's own text is when nothing can be done with it.
-                let canvas = self.blocks.canvas.cast::<IUIElement>()?;
+                let canvas = self.rows.cast::<IUIElement>()?;
                 canvas.SetOpacity(if on { 1.0 } else { 0.4 })?;
             }
             // It has no other.
@@ -206,6 +245,15 @@ impl Control for LogView {
             ..ring
         });
         self.ring.show(&self.panel, ring)
+    }
+
+    fn edit(&self, command: Edit) -> Result<()> {
+        match command {
+            Edit::Copy => self.copy(),
+            Edit::SelectAll => return self.select_all(),
+            _ => {}
+        }
+        Ok(())
     }
 
     fn read(&self) -> Result<Read> {
@@ -243,12 +291,28 @@ impl LogView {
                 false => Ok(()),
             });
         }))?;
-        let panel = self.panel.clone();
-        let pressed = (self.empty.cast::<IUIElement>()?).PointerPressed(handler!(move || {
-            // Refused, the focus stays where it is.
-            let _ = (panel.cast::<IUIElement>()).and_then(|ui| ui.Focus(FocusState::Pointer));
-        }))?;
-        Ok(vec![scrolled, sized, keys, pressed])
+        let ui = self.empty.cast::<IUIElement>()?;
+        macro_rules! pointer {
+            ($event:ident, $method:ident) => {{
+                let me = Rc::downgrade(self);
+                ui.$event(handler!(move |args: PointerRoutedEventArgs| {
+                    on(&me, |me| me.$method(args));
+                }))?
+            }};
+        }
+        let me = Rc::downgrade(self);
+        let again = self.timer.Tick(handler!(move || on(&me, Self::pull)))?;
+        Ok(vec![
+            scrolled,
+            sized,
+            keys,
+            pointer!(PointerPressed, pressed),
+            pointer!(PointerMoved, moved),
+            pointer!(PointerReleased, released),
+            pointer!(PointerCanceled, released),
+            pointer!(PointerCaptureLost, released),
+            again,
+        ])
     }
 
     /// The bar for the end of long lines, if they are not wrapped.
@@ -268,6 +332,7 @@ impl LogView {
         }
         let font = Rc::new(Font::new(self.font_size.get())?);
         self.blocks.dress(&font)?;
+        self.chosen.dress(&font)?;
         self.lines.borrow_mut().forget_widths();
         *self.font.borrow_mut() = Some(font.clone());
         Ok(font)
@@ -402,33 +467,61 @@ impl LogView {
             .max(0.0)
             * PART;
         let to = from + ((width / font.width) as f32 / PART).ceil() * PART + PART;
-        let pieces = {
+        let (pieces, chosen, marks) = {
             let lines = self.lines.borrow();
             let (top, (first, rows)) = (lines.top(), lines.view());
-            let mut pieces = Vec::new();
+            let (mut pieces, mut chosen, mut marks) = (Vec::new(), Vec::new(), Vec::new());
             for (n, row) in rows.iter().enumerate() {
                 let y = TOP + ((first + n as u64) as f64 - top) * font.height;
-                for (i, (column, text)) in lines.drawn(row, from..to).into_iter().enumerate() {
-                    pieces.push(Piece {
+                let x = |column: f32| LEFT - left + f64::from(column) * font.width;
+                for (i, part) in lines.drawn(row, from..to).into_iter().enumerate() {
+                    let list = if part.chosen {
+                        &mut chosen
+                    } else {
+                        &mut pieces
+                    };
+                    list.push(Piece {
                         key: (row.line, row.bytes.start, i),
-                        at: (LEFT - left + f64::from(column) * font.width, y),
-                        text,
+                        at: (x(part.column), y),
+                        text: part.text,
                     });
                 }
+                if let Some(marked) = lines.marked(row) {
+                    let (from, to) = (marked.start.max(from), marked.end.min(to));
+                    if from < to {
+                        marks.push((x(from), y, x(to) - x(from), font.height));
+                    }
+                }
             }
-            pieces
+            (pieces, chosen, marks)
         };
-        self.blocks.show(font, pieces)
+        self.marks.show(marks)?;
+        self.blocks.show(font, pieces)?;
+        self.chosen.show(font, chosen)
     }
 
     /// Whether the key is one of its own.
     fn key(&self, key: VirtualKey) -> Result<bool> {
         // SAFETY: a plain query of this thread's keyboard.
         let down = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
-        if down(VK_MENU.0) || down(VK_SHIFT.0) {
+        if down(VK_MENU.0) {
             return Ok(false);
         }
         let control = down(VK_CONTROL.0);
+        if down(VK_SHIFT.0) {
+            return match step(key, control) {
+                Some(step) => self.extend(step).map(|()| true),
+                None => Ok(false),
+            };
+        }
+        match key {
+            VirtualKey::A if control => return self.select_all().map(|()| true),
+            VirtualKey::C | VirtualKey::Insert if control => {
+                self.copy();
+                return Ok(true);
+            }
+            _ => {}
+        }
         let scroll = self.scroll.cast::<IScrollViewer>()?;
         let font = self.font()?;
         // One that was whole stays in view.
@@ -442,11 +535,7 @@ impl LogView {
             VirtualKey::End => f64::INFINITY,
             VirtualKey::Left | VirtualKey::Right if !control && !self.wrap.get() => {
                 let by = font.width * if key == VirtualKey::Left { -8.0 } else { 8.0 };
-                let to = scroll.HorizontalOffset()? + by;
-                let to = to.clamp(0.0, scroll.ScrollableWidth()?);
-                scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
-                // Else the next key goes on from where this one did.
-                self.scroll.cast::<IUIElement>()?.UpdateLayout()?;
+                self.go_sideways(scroll.HorizontalOffset()? + by)?;
                 self.show()?;
                 return Ok(true);
             }
@@ -469,6 +558,243 @@ impl LogView {
         self.show()?;
         Ok(true)
     }
+
+    fn go_sideways(&self, to: f64) -> Result<()> {
+        let scroll = self.scroll.cast::<IScrollViewer>()?;
+        let to = to.clamp(0.0, scroll.ScrollableWidth()?);
+        scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
+        // Else the next step goes on from where this one did.
+        self.scroll.cast::<IUIElement>()?.UpdateLayout()
+    }
+
+    // --- the selection --------------------------------------------------------
+
+    /// With the left button or a pen it selects. A finger scrolls.
+    fn pressed(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        // Refused, the focus stays where it is.
+        let _ = self.panel.cast::<IUIElement>()?.Focus(FocusState::Pointer);
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        let point = events.GetCurrentPoint(&self.panel)?;
+        let point = point.cast::<IPointerPoint>()?;
+        let kind = (point.Properties()?)
+            .cast::<IPointerPointProperties>()?
+            .PointerUpdateKind()?;
+        if point.PointerDeviceType()? == PointerDeviceType::Touch
+            || kind != PointerUpdateKind::LeftButtonPressed
+            || self.held.get().is_some()
+        {
+            return Ok(());
+        }
+        let ui = self.empty.cast::<IUIElement>()?;
+        // Nothing would tell of its end without the capture.
+        if !ui.CapturePointer(&events.Pointer()?)? {
+            return Ok(());
+        }
+        let at = point.Position()?;
+        self.held.set(Some((point.PointerId()?, at)));
+        let mut clicks = self.clicks.get();
+        let (time, place) = (point.Timestamp()?, (at.x, at.y));
+        let count = clicks.press(time, place, PointerButton::Primary, limits());
+        self.clicks.set(clicks);
+        let unit = match count {
+            1 => Unit::Character,
+            2 => Unit::Word,
+            _ => Unit::Line,
+        };
+        let shift = events.KeyModifiers()?.0 & VirtualKeyModifiers::Shift.0 != 0;
+        self.hear()?;
+        let hit = self.hit(at)?;
+        (self.lines.borrow_mut()).press(hit, unit, shift && count == 1);
+        self.show()
+    }
+
+    fn moved(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let events = args.cast::<IPointerRoutedEventArgs>()?;
+        let point = events.GetCurrentPoint(&self.panel)?;
+        let point = point.cast::<IPointerPoint>()?;
+        let id = point.PointerId()?;
+        if self.held.get().is_none_or(|(held, _)| held != id) {
+            return Ok(());
+        }
+        let down = point.Properties()?.cast::<IPointerPointProperties>()?;
+        // While another button is down, its release comes as a move.
+        if !down.IsLeftButtonPressed()? {
+            return self.let_go();
+        }
+        let at = point.Position()?;
+        self.held.set(Some((id, at)));
+        match self.past_edge(at) {
+            (0.0, 0.0) => self.timer.Stop()?,
+            _ if !self.timer.IsEnabled()? => self.timer.Start()?,
+            _ => {}
+        }
+        self.drag(at)
+    }
+
+    fn released(&self, args: &PointerRoutedEventArgs) -> Result<()> {
+        let id = args
+            .cast::<IPointerRoutedEventArgs>()?
+            .Pointer()?
+            .PointerId()?;
+        match self.held.get().is_some_and(|(held, _)| held == id) {
+            true => self.let_go(),
+            false => Ok(()),
+        }
+    }
+
+    /// The press is over, and a log that followed goes on with it.
+    fn let_go(&self) -> Result<()> {
+        self.held.set(None);
+        let stopped = self.timer.Stop();
+        let released = (self.empty.cast::<IUIElement>()?).ReleasePointerCaptures();
+        self.lines.borrow_mut().release();
+        self.show()?;
+        stopped.and(released)
+    }
+
+    fn drag(&self, at: Point) -> Result<()> {
+        let hit = self.hit(at)?;
+        self.lines.borrow_mut().drag(hit);
+        self.show()
+    }
+
+    /// The pointer is held past an edge: the farther, the faster.
+    fn pull(&self) -> Result<()> {
+        let Some((_, at)) = self.held.get() else {
+            return self.timer.Stop();
+        };
+        // A dialog came over the window.
+        if !self.look.is_enabled() {
+            return self.let_go();
+        }
+        let font = self.font()?;
+        let (x, y) = self.past_edge(at);
+        let speed = |past: f64, one: f64| past.signum() * (past.abs() / one).ceil();
+        self.hear()?;
+        if y != 0.0 {
+            let rows = speed(y, font.height);
+            (self.lines.borrow_mut()).scroll_by(rows, |cluster| columns_of(&font, cluster));
+        }
+        if x != 0.0 && !self.wrap.get() {
+            let now = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+            self.go_sideways(now + speed(x, font.width) * font.width)?;
+        }
+        self.show()?;
+        self.drag(at)
+    }
+
+    /// How far `at` is beside the text, and above or below it.
+    fn past_edge(&self, at: Point) -> (f64, f64) {
+        let (width, height) = self.size.get();
+        let past = |at: f64, from: f64, to: f64| (at - from).min(0.0) + (at - to).max(0.0);
+        (
+            past(at.x.into(), 0.0, width),
+            past(at.y.into(), TOP, height - TOP),
+        )
+    }
+
+    fn hit(&self, at: Point) -> Result<Hit> {
+        let font = self.font()?;
+        let left = self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?;
+        let column = (f64::from(at.x) - LEFT + left) / font.width;
+        let down = (f64::from(at.y) - TOP) / font.height;
+        let lines = self.lines.borrow();
+        // Past an edge, what is at the edge.
+        let down = down.min(lines.page() - 0.5).max(0.0);
+        Ok(lines.hit(down, column as f32))
+    }
+
+    fn extend(&self, step: Step) -> Result<()> {
+        self.hear()?;
+        self.is_moving.set(false);
+        self.lines.borrow_mut().extend(step);
+        self.show()?;
+        let column = self.lines.borrow().head_column();
+        let Some(column) = column.filter(|_| !self.wrap.get()) else {
+            return Ok(());
+        };
+        // No further than to have the end in view.
+        let font = self.font()?;
+        let (now, x) = (
+            self.scroll.cast::<IScrollViewer>()?.HorizontalOffset()?,
+            f64::from(column) * font.width,
+        );
+        let room = self.size.get().0 - LEFT - BAR;
+        let to = now.clamp((x - room).min(x), x);
+        if to != now {
+            self.go_sideways(to)?;
+            self.show()?;
+        }
+        Ok(())
+    }
+
+    fn select_all(&self) -> Result<()> {
+        self.lines.borrow_mut().select_all();
+        self.show()
+    }
+
+    /// Without a selection the clipboard keeps what it has.
+    fn copy(&self) {
+        let text = self.lines.borrow().selected_text();
+        if let Some(text) = text {
+            give(&text);
+        }
+    }
+
+    /// Copy and Select All, as a text has them.
+    fn offer_menu(self: &Rc<Self>) -> Result<[windows_core::EventRevoker; 3]> {
+        let menu = MenuFlyout::new()?;
+        let me = Rc::downgrade(self);
+        let (copy, copying) = item(StandardUICommandKind::Copy, move || {
+            if let Some(me) = me.upgrade() {
+                me.copy();
+            }
+        })?;
+        let me = Rc::downgrade(self);
+        let (all, choosing) = item(StandardUICommandKind::SelectAll, move || {
+            on(&me, Self::select_all);
+        })?;
+        for item in [&copy, &all] {
+            menu.Items()?.Append(&item.cast::<MenuFlyoutItemBase>()?)?;
+        }
+        let me = Rc::downgrade(self);
+        let copy = copy.cast::<IUIElement>()?;
+        let opening = menu.cast::<FlyoutBase>()?.Opening(handler!(move || {
+            let some = (me.upgrade()).is_some_and(|me| me.lines.borrow().selection().is_some());
+            let _ = copy.SetVisibility(match some {
+                true => Visibility::Visible,
+                false => Visibility::Collapsed,
+            });
+        }))?;
+        let ui = self.panel.cast::<IUIElement>()?;
+        ui.SetContextFlyout(menu.cast::<FlyoutBase>().as_ref().ok())?;
+        Ok([copying, choosing, opening])
+    }
+}
+
+impl Drop for LogView {
+    fn drop(&mut self) {
+        let _ = self.timer.Stop();
+    }
+}
+
+/// Where Shift with `key` moves the end of the selection.
+fn step(key: VirtualKey, control: bool) -> Option<Step> {
+    Some(match (key, control) {
+        (VirtualKey::Left, false) => Step::Left,
+        (VirtualKey::Right, false) => Step::Right,
+        (VirtualKey::Left, true) => Step::WordLeft,
+        (VirtualKey::Right, true) => Step::WordRight,
+        (VirtualKey::Up, false) => Step::Up,
+        (VirtualKey::Down, false) => Step::Down,
+        (VirtualKey::PageUp, false) => Step::PageUp,
+        (VirtualKey::PageDown, false) => Step::PageDown,
+        (VirtualKey::Home, false) => Step::RowStart,
+        (VirtualKey::End, false) => Step::RowEnd,
+        (VirtualKey::Home, true) => Step::Start,
+        (VirtualKey::End, true) => Step::End,
+        _ => return None,
+    })
 }
 
 /// For the lines, which ask with themselves borrowed: the ruler tells nobody.
