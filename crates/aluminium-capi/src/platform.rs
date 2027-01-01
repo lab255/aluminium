@@ -67,6 +67,48 @@ pub fn capabilities_json(capabilities: &Capabilities) -> String {
     serde_json::to_string(capabilities).expect("Capabilities serialises")
 }
 
+/// WinUI in a host that is not ours, if this build has it (the Cargo feature
+/// `winui`, on Windows): `prepare` once, `run` for each app, `end` last.
+pub mod winui {
+    #[cfg(all(target_os = "windows", feature = "winui"))]
+    pub use aluminium_winui::in_host::{capabilities, check, end, prepare, run};
+
+    #[cfg(not(all(target_os = "windows", feature = "winui")))]
+    pub use absent::*;
+
+    #[cfg(not(all(target_os = "windows", feature = "winui")))]
+    mod absent {
+        use aluminium_core::{AluError, Capabilities, UiCore};
+        use std::path::Path;
+
+        const WHY: &str = if cfg!(target_os = "windows") {
+            "this build of the library has no WinUI"
+        } else {
+            "WinUI runs on Windows only"
+        };
+
+        pub fn check(_folder: &Path) -> Result<(), String> {
+            Err(WHY.into())
+        }
+
+        pub fn prepare(_folder: &Path) -> Result<(), AluError> {
+            Err(AluError::Backend(WHY.into()))
+        }
+
+        pub fn capabilities() -> Capabilities {
+            Capabilities::default()
+        }
+
+        pub fn run(_core: UiCore) -> Result<(), AluError> {
+            Err(AluError::Backend(WHY.into()))
+        }
+
+        pub fn end(_exit_code: i32) -> Result<(), AluError> {
+            Ok(())
+        }
+    }
+}
+
 type Started = Box<dyn FnOnce(Capabilities)>;
 
 thread_local! {

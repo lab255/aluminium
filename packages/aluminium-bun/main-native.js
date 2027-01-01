@@ -19,6 +19,9 @@ import { capi as realCapi, readUtf8 } from './ffi.js';
 
 const BACKEND_PLATFORM = 0;
 const BACKEND_HEADLESS = 1;
+const BACKEND_WINUI = 2;
+
+const backendOf = (headless, winui) => (headless ? BACKEND_HEADLESS : winui ? BACKEND_WINUI : BACKEND_PLATFORM);
 
 /** A timer of this adapter's own, whose event is the first of a run: above
  *  the ids an app uses. */
@@ -36,7 +39,7 @@ export function createMainNative(capi) {
       const { app, handle } = capi.newApp();
       return { app: { pointer: app, handle, callback: null, delivered: 0, known: null }, handle };
     },
-    capabilities: (headless) => capi.backendCapabilities(headless ? BACKEND_HEADLESS : BACKEND_PLATFORM),
+    capabilities: (headless, winui) => capi.backendCapabilities(backendOf(headless, winui)),
     applyOps: (app, json) => capi.apply(app.pointer, json),
     forward(app, send) {
       const callback = new JSCallback(
@@ -63,16 +66,22 @@ export function createMainNative(capi) {
       app.callback = callback;
       capi.setEventCallback(app.pointer, callback.ptr);
     },
-    run(app, headless) {
+    run(app, headless, winui) {
+      const backend = backendOf(headless, winui);
       try {
         if (!headless) {
-          app.known = capi.backendCapabilities(BACKEND_PLATFORM);
+          app.known = capi.backendCapabilities(backend);
           capi.apply(app.pointer, JSON.stringify([{ StartTimer: { id: STARTED_TIMER, ms: 1, repeat: false } }]));
         }
-        capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
+        capi.run(app.pointer, backend);
       } finally {
         release(app);
       }
+    },
+    winui: {
+      check: (folder) => capi.winuiCheck(folder),
+      prepare: (folder) => capi.winuiPrepare(folder),
+      end: (code) => capi.winuiEnd(code),
     },
     drive(app) {
       let driver;

@@ -158,12 +158,14 @@ pub fn schema() -> String {
     aluminium_capi::schema::schema_json()
 }
 
-/// What the backend of a run (the headless one with `headless`) will
-/// declare, as JSON: for the first frame, which is built before the run.
+/// What the backend of a run (the headless one with `headless`, WinUI with
+/// `winui`) will declare, as JSON: for the first frame, which is built before the run.
 #[napi]
-pub fn capabilities(headless: bool) -> String {
+pub fn capabilities(headless: bool, winui: Option<bool>) -> String {
     let capabilities = if headless {
         aluminium_core::headless::headless_capabilities()
+    } else if winui == Some(true) {
+        aluminium_capi::platform::winui::capabilities()
     } else {
         aluminium_capi::platform::capabilities()
     };
@@ -288,30 +290,61 @@ pub fn is_open(handle: u32) -> Result<bool> {
 /// own: on macOS, the main thread). `headless` runs the headless backend
 /// instead (validate the first frame and return, a smoke test). Without
 /// it, the platform's backend runs, or the headless one when
-/// `ALUMINIUM_HEADLESS` is set. Consumes the app; throws if the backend
+/// `ALUMINIUM_HEADLESS` is set; or WinUI with `winui`, after
+/// [`winui_prepare`]. Consumes the app; throws if the backend
 /// fails or the app panicked while it ran.
 #[napi]
-pub fn run(app: u32, headless: bool) -> Result<()> {
+pub fn run(app: u32, headless: bool, winui: Option<bool>) -> Result<()> {
     guard(|| {
         let core = take_app(app)?;
         let result = if headless {
             aluminium_capi::platform::run_headless(core)
         } else {
-            use aluminium_capi::platform::{capabilities, capabilities_json, when_started};
-            let known = capabilities();
+            use aluminium_capi::platform::{self, capabilities_json, when_started};
+            let (known, run): (_, fn(_) -> _) = match winui {
+                Some(true) => (platform::winui::capabilities(), platform::winui::run),
+                _ => (platform::capabilities(), platform::run),
+            };
             let watch = when_started(&core, move |now| {
                 if now != known {
                     let json = capabilities_json(&now);
                     send(app, format!("{{\"capabilities\":{json}}}"));
                 }
             });
-            let result = aluminium_capi::platform::run(core);
+            let result = run(core);
             drop(watch);
             result
         };
         let over = registry().remove(&app);
         drop(over);
         result.map_err(|e| failure(format!("aluminium: {e}")))
+    })
+}
+
+/// What is wrong with the WinUI runtime in `folder`, or null. Loads nothing.
+#[napi]
+pub fn winui_check(folder: String) -> Option<String> {
+    aluminium_capi::platform::winui::check(folder.as_ref()).err()
+}
+
+/// Bring WinUI up on this thread from `folder`, for the apps that then run
+/// with `winui`. Throws if it does not start. The process has to call
+/// [`winui_end`] before its end.
+#[napi]
+pub fn winui_prepare(folder: String) -> Result<()> {
+    guard(|| {
+        let prepared = aluminium_capi::platform::winui::prepare(folder.as_ref());
+        prepared.map_err(|e| failure(format!("aluminium: {e}")))
+    })
+}
+
+/// End WinUI, as the last thing of a process that ends with `exit_code`. It
+/// never waits longer than a few seconds: the process then ends all the same.
+#[napi]
+pub fn winui_end(exit_code: i32) -> Result<()> {
+    guard(|| {
+        let ended = aluminium_capi::platform::winui::end(exit_code);
+        ended.map_err(|e| failure(format!("aluminium: {e}")))
     })
 }
 

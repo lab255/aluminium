@@ -10,14 +10,19 @@
 //     workerAdapter: string;          // file URL of the worker-side module
 //     createApp(): { app, handle };   // app: opaque, one per launch;
 //                                     // handle: a number any thread can use
-//     capabilities(headless): string; // what the run's backend will
+//     capabilities(headless, winui): string; // what the run's backend will
 //                                     // declare, as JSON
 //     applyOps(app, json): void;      // before the run; throws on failure
 //     forward?(app, send): void;      // deliver event batches by calling
 //                                     // send(json) on this thread (Bun);
 //                                     // without it the worker listens
 //                                     // natively (Node)
-//     run(app, headless): void;       // blocks; throws on failure
+//     run(app, headless, winui): void; // blocks; throws on failure
+//     winui: {                        // WinUI on Windows (winui.js):
+//       check(folder): string | null, // what is wrong with its runtime
+//       prepare(folder): void,        // before the first run; throws
+//       end(code): void,              // as the last thing of the process
+//     };
 //     drive(app): { command(json): string, free(): void };
 //     delivered(app): number;         // event batches handed out so far
 //     free(app): void;                // an app that never ran
@@ -34,6 +39,7 @@
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { startWinUi } from './winui.js';
 
 const WORKER = new URL('./worker.js', import.meta.url).href;
 const ALUMINIUM = new URL('../index.js', import.meta.url).href;
@@ -69,9 +75,9 @@ function fontOf(batch) {
   }
 }
 
-function startWorker(native, entryUrl, handle, state, headless, dev) {
+function startWorker(native, entryUrl, handle, state, { headless, winui, dev }) {
   const worker = new Worker(new URL(WORKER), {
-    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless), dev },
+    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless, winui), dev },
   });
   // Messages that arrive while the main thread is blocked in the native
   // loop are read when it returns.
@@ -175,15 +181,16 @@ async function stopWorker(native, channel) {
  * Start the app in `entry` and apply its first frame. Resolves to the
  * running parts, or throws with the reason the app cannot start.
  */
-async function prepare(native, entry, headless, dev) {
+async function prepare(native, entry, { headless, windows, dev }) {
   const url = entryUrl(entry);
+  const winui = startWinUi(native, url, { windows, headless });
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
   let channel;
   let link;
   try {
     link = dev && { handle: dev.handle, ...dev.bind(app, { entry: fileURLToPath(url), host: native.host, headless }) };
-    channel = startWorker(native, url, handle, state, headless, link);
+    channel = startWorker(native, url, handle, state, { headless, winui, dev: link });
     if (dev) channel.worker.on('exit', () => dev.stopped());
   } catch (e) {
     native.free(app);
@@ -234,7 +241,7 @@ async function prepare(native, entry, headless, dev) {
   if (native.forward) {
     native.forward(app, (batch) => channel.worker.postMessage({ type: 'events', batch }));
   }
-  return { app, handle, channel, state };
+  return { app, handle, channel, state, winui };
 }
 
 /**
@@ -244,22 +251,24 @@ async function prepare(native, entry, headless, dev) {
  * not start, the backend failed, or the app reported uncaught errors
  * (printed to stderr as they happened).
  *
+ * `windows.winui` asks for WinUI on Windows (winui.js).
+ *
  * `dev` is a dev session (devMode() of the host's `dev` module): the app's
  * code can then be replaced while it runs.
  */
-export async function runEntry(native, entry, { headless = false, dev } = {}) {
+export async function runEntry(native, entry, { headless = false, windows, dev } = {}) {
   let parts;
   try {
-    parts = await prepare(native, entry, headless, dev);
+    parts = await prepare(native, entry, { headless, windows, dev });
   } catch (e) {
     // In dev mode the session says it, to whoever drives it, if it can.
     if (!dev || !(await dev.failedToStart())) process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
-  const { app, handle, channel, state } = parts;
+  const { app, handle, channel, state, winui } = parts;
   let failed = false;
   try {
-    native.run(app, headless);
+    native.run(app, headless, winui);
   } catch (e) {
     process.stderr.write(`alu: ${e.message}\n`);
     failed = true;
@@ -289,7 +298,7 @@ export async function runEntry(native, entry, { headless = false, dev } = {}) {
  * app's answers. Once `close()` is called every other method throws.
  */
 export async function openEntry(native, entry, { dev } = {}) {
-  const { app, handle, channel, state } = await prepare(native, entry, true, dev);
+  const { app, handle, channel, state } = await prepare(native, entry, { headless: true, dev });
   let driver;
   try {
     driver = native.drive(app);

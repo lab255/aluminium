@@ -100,8 +100,48 @@ fills `dist` with the runtime and a copy of `alu.exe` that has WinUI's
 classes in its manifest. `--languages de-DE,fr-FR` limits the texts,
 `--arch` names the processor, and `--program app.exe` stages another program
 in place of `alu.exe`. The copy is a changed file: sign it after staging.
-`dist\alu.exe winui check` says whether all is there. Node and Bun are not
-supported as hosts: their program files are not ours to change.
+`dist\alu.exe winui check` says whether all is there.
+
+**A TypeScript app under Node or Bun** (a preview, as [the backend](#the-backend-a-preview)
+is): with `windows.winui`, or `--winui` for the command.
+
+```js
+import { run } from '@able.online/aluminium-node';
+
+process.exitCode = await run('app.ts', { windows: { winui: true } });
+```
+
+```sh
+npx alu-node run app.ts --winui
+```
+
+Nothing changes in `node.exe` or `bun.exe`, in Windows or in the process's
+environment, and nothing is installed. The setting has no effect on macOS and
+Linux, and none on a run without windows (`headless`).
+
+| | |
+|---|---|
+| Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
+| Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. It is not an address to download from |
+| How it gets there | `Setup::new().accept_microsoft_licence().for_host().stage(folder, Arch::X64)` in a Rust program. A command in the npm packages is planned |
+| Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Node | as for the normal look |
+
+If a file is missing, or Bun is too old, the app does not start: nothing of
+WinUI is loaded, the message names the file, or the places that were looked in,
+and the exit code is 1. There is no silent change to the other look.
+
+WinUI starts with the first such run, stays up between the runs of a process,
+and is ended in the process's `exit` event, on the thread that has the windows.
+Until then your app's exit code is not touched. What that means for the end:
+
+- `process.exit()` in the app's code closes its windows, an open dialog too, and
+  the event comes after that. In your program's own code, after a run, it does too.
+- The end of WinUI takes milliseconds. If it takes more than five seconds, the
+  process ends all the same with its exit code, and says so on stderr.
+- A process that is killed, or ended by Ctrl+C with no handler of yours, has no
+  `exit` event. Then nothing is ended in order, as without WinUI.
+- Do not remove the process's `exit` listeners: the exit code may then be another.
 
 ## Before WinUI starts
 
@@ -124,8 +164,9 @@ against its SHA-256 in Aluminium.
 
 `crates/aluminium-winui` puts WinUI's controls into Aluminium's own windows.
 The windows, their menus, toolbars and dialogs stay the ones of the Win32
-backend. It is not published and no other crate uses it, so no app gets it
-without asking for it by name in a checkout of the repository:
+backend. It is not published. The libraries for Node and Bun have it, and use it only for
+an app that [asks for it](#turn-it-on). A Rust app asks for it by name, in a
+checkout of the repository:
 
 ```rust
 App::new().window(window).run_with(WinUiBackend::new().in_shell())

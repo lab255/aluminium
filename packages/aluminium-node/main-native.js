@@ -13,9 +13,14 @@ export default {
     // The app id doubles as its handle, which any thread may use.
     return { app, handle: app };
   },
-  capabilities: (headless) => native.capabilities(headless),
+  capabilities: (headless, winui) => native.capabilities(headless, winui),
   applyOps: (app, json) => native.applyOps(app, json),
-  run: (app, headless) => native.run(app, headless),
+  run: (app, headless, winui) => native.run(app, headless, winui),
+  winui: {
+    check: (folder) => native.winuiCheck(folder),
+    prepare: (folder) => native.winuiPrepare(folder),
+    end: (code) => native.winuiEnd(code),
+  },
   drive(app) {
     const driver = native.driveHeadless(app);
     return {

@@ -66,6 +66,7 @@
     "wire.d.ts",
     "host/runner.js",
     "host/runner.d.ts",
+    "host/winui.js",
     "host/worker.js",
     "host/names.js",
     "host/platform.js",
@@ -81,9 +82,9 @@
   ],
   "scripts": {
     "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs && node test/host-types.mjs",
-    "test": "node test/reactive.test.mjs && node test/matching.test.mjs && node test/growth.test.mjs && node test/commands.test.mjs && node test/batches.test.mjs",
-    "test:node": "node test/reactive.test.mjs && node test/matching.test.mjs && node test/growth.test.mjs && node test/commands.test.mjs && node test/batches.test.mjs",
-    "test:bun": "bun test/reactive.test.mjs && bun test/matching.test.mjs && bun test/growth.test.mjs && bun test/commands.test.mjs && bun test/batches.test.mjs"
+    "test": "node test/reactive.test.mjs && node test/matching.test.mjs && node test/growth.test.mjs && node test/commands.test.mjs && node test/batches.test.mjs && node test/winui.test.mjs",
+    "test:node": "node test/reactive.test.mjs && node test/matching.test.mjs && node test/growth.test.mjs && node test/commands.test.mjs && node test/batches.test.mjs && node test/winui.test.mjs",
+    "test:bun": "bun test/reactive.test.mjs && bun test/matching.test.mjs && bun test/growth.test.mjs && bun test/commands.test.mjs && bun test/batches.test.mjs && bun test/winui.test.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"

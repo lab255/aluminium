@@ -104,11 +104,12 @@ pub mod schema;
 pub mod ui;
 
 use aluminium_core::tree::{wire, AppEvent, NodeId, Op, OpError};
-use aluminium_core::{UiCore, UiHandle, WindowId};
+use aluminium_core::{AluError, UiCore, UiHandle, WindowId};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread::ThreadId;
@@ -124,6 +125,9 @@ pub const ALU_BACKEND_PLATFORM: u32 = 0;
 /// Run on the headless backend: build the first batch, validate it and
 /// return (a smoke test).
 pub const ALU_BACKEND_HEADLESS: u32 = 1;
+/// `backend` argument of [`alu_app_run`]: WinUI, on Windows only and after
+/// [`alu_winui_prepare`].
+pub const ALU_BACKEND_WINUI: u32 = 2;
 
 /// The result of every call. Anything but `Ok` leaves a message for
 /// [`alu_last_error`].
@@ -623,8 +627,8 @@ pub unsafe extern "C" fn alu_app_capabilities(
     })
 }
 
-/// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`] or
-/// [`ALU_BACKEND_HEADLESS`]) will declare, as JSON, known before any app
+/// The capabilities the backend `backend` ([`ALU_BACKEND_PLATFORM`],
+/// [`ALU_BACKEND_HEADLESS`] or [`ALU_BACKEND_WINUI`]) will declare, as JSON, known before any app
 /// runs: for a host that builds its first frame before the run. Written like
 /// [`alu_app_capabilities`]. From any thread.
 ///
@@ -641,6 +645,7 @@ pub unsafe extern "C" fn alu_backend_capabilities(
         let capabilities = match backend {
             ALU_BACKEND_PLATFORM => platform::capabilities(),
             ALU_BACKEND_HEADLESS => aluminium_core::headless::headless_capabilities(),
+            ALU_BACKEND_WINUI => platform::winui::capabilities(),
             other => {
                 return Err(Failure(
                     AluStatus::InvalidArgument,
@@ -870,8 +875,8 @@ pub unsafe extern "C" fn alu_handle_free(handle: *mut AluHandle) -> AluStatus {
     })
 }
 
-/// Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-/// [`ALU_BACKEND_HEADLESS`]) until it quits. Blocks the calling thread,
+/// Run the app on a backend ([`ALU_BACKEND_PLATFORM`],
+/// [`ALU_BACKEND_HEADLESS`] or [`ALU_BACKEND_WINUI`]) until it quits. Blocks the calling thread,
 /// which must be the app's own (on macOS, the main thread).
 ///
 /// Consumes the app: the pointer is invalid from this call on (inside
@@ -898,23 +903,85 @@ pub unsafe extern "C" fn alu_app_run(app: *mut AluApp, backend: u32) -> AluStatu
             }
         }
         let _over = Over(id);
-        if backend != ALU_BACKEND_PLATFORM && backend != ALU_BACKEND_HEADLESS {
-            return Err(Failure(
-                AluStatus::InvalidArgument,
-                format!("unknown backend {backend}"),
-            ));
-        }
+        let run = match backend {
+            ALU_BACKEND_PLATFORM => platform::run,
+            ALU_BACKEND_HEADLESS => platform::run_headless,
+            ALU_BACKEND_WINUI => platform::winui::run,
+            _ => {
+                return Err(Failure(
+                    AluStatus::InvalidArgument,
+                    format!("unknown backend {backend}"),
+                ))
+            }
+        };
         LIVE.with(|live| {
             if let Some(l) = live.borrow_mut().get_mut(&id) {
                 l.running = true;
             }
         });
-        let result = if backend == ALU_BACKEND_PLATFORM {
-            platform::run(core)
-        } else {
-            platform::run_headless(core)
-        };
-        result.map_err(|e| Failure(AluStatus::Backend, e.to_string()))
+        run(core).map_err(|e| Failure(AluStatus::Backend, e.to_string()))
+    })
+}
+
+/// A path the host passed.
+///
+/// # Safety
+/// `folder` is null or a NUL-terminated string.
+unsafe fn folder<'a>(folder: *const c_char) -> Result<&'a Path, Failure> {
+    if folder.is_null() {
+        return Err(null("folder"));
+    }
+    // SAFETY: the caller's contract.
+    let text = unsafe { CStr::from_ptr(folder) };
+    text.to_str()
+        .map(Path::new)
+        .map_err(|e| Failure(AluStatus::Decode, format!("the folder is not UTF-8: {e}")))
+}
+
+/// Whether `folder` (UTF-8) has the whole WinUI runtime that this library is
+/// made for. [`AluStatus::Backend`] if not, and the last error says what is
+/// wrong with it. Loads nothing. From any thread.
+///
+/// # Safety
+/// `folder` is a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn alu_winui_check(folder: *const c_char) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let folder = unsafe { self::folder(folder)? };
+        platform::winui::check(folder).map_err(|why| Failure(AluStatus::Backend, why))
+    })
+}
+
+/// Bring WinUI up on this thread from `folder` (UTF-8), for a program whose
+/// manifest and folder are not the host's to change. Then [`alu_app_run`]
+/// takes [`ALU_BACKEND_WINUI`] on this thread, for one app after the other.
+/// The second time, with the same folder, it does nothing.
+///
+/// The host calls [`alu_winui_end`] before the process ends, or WinUI ends it
+/// with an exit code of its own.
+///
+/// # Safety
+/// `folder` is a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn alu_winui_prepare(folder: *const c_char) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let folder = unsafe { self::folder(folder)? };
+        let failure = |e: AluError| Failure(AluStatus::Backend, e.to_string());
+        platform::winui::prepare(folder).map_err(failure)
+    })
+}
+
+/// End WinUI, as the last thing of a process that ends with `exit_code`; on
+/// the thread of [`alu_winui_prepare`], with no app running there. Without
+/// WinUI, and the second time, it does nothing. If the end takes longer than
+/// five seconds, the process is ended with `exit_code` all the same.
+#[no_mangle]
+pub extern "C" fn alu_winui_end(exit_code: i32) -> AluStatus {
+    guard(|| {
+        let failure = |e: AluError| Failure(AluStatus::Backend, e.to_string());
+        platform::winui::end(exit_code).map_err(failure)
     })
 }
 

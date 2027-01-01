@@ -31,7 +31,7 @@ bunx alu-bun run app.ts --headless   # build and check it without one, for CI
 bunx alu-bun dev app.ts              # show each save in the open window
 ```
 
-Bun 1.2 or later. It runs `.ts` and `.tsx` files as they are.
+Bun 1.2 or later, and 1.4 or later with WinUI. It runs `.ts` and `.tsx` files as they are.
 
 From code, `run(entry)` does what the command does, and `open(entry)` starts the
 app without a window for a test that clicks and types:
@@ -55,6 +55,10 @@ to be installed:
 sudo apt install libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4   # Debian, Ubuntu
 sudo dnf install gtk4 libadwaita webkitgtk6.0                   # Fedora
 ```
+
+On Windows, `--winui` or `run('app.ts', { windows: { winui: true } })` asks for
+Microsoft's WinUI controls, as a preview. Your app then ships Microsoft's runtime:
+[how](https://github.com/lab255/aluminium/blob/main/docs/WINUI.md#turn-it-on).
 
 The library for your system is a package of its own, `@able.online/aluminium-bun-<system>`,
 which npm installs as an optional dependency. If it is missing, the error says
