@@ -213,7 +213,9 @@ pub(super) struct SurfaceViewIvars {
     /// `Focusable`: takes first responder and sits in the key-view loop.
     focusable: Cell<bool>,
     hoverable: Cell<bool>,
-    /// Whether the pointer is over it, and what was last reported: they
+    /// Whether the pointer is in its tracking area, whatever covers it there.
+    inside: Cell<bool>,
+    /// Whether the pointer is over it (`hover.rs`), and what was last reported: they
     /// differ only under an alert that blocks its window (`app_alert.rs`).
     hovered: Cell<bool>,
     reported_hover: Cell<bool>,
@@ -555,20 +557,21 @@ define_class!(
         }
 
         #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) { self.dispatch_hover(true); }
+        fn mouse_entered(&self, event: &NSEvent) { self.crossed(event, true); }
 
         #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) { self.dispatch_hover(false); }
+        fn mouse_exited(&self, event: &NSEvent) { self.crossed(event, false); }
 
         /// Transparent to AppKit's hit test where the surface itself (not a
         /// child) is hit, unless it takes the pointer (see `pointer.rs`)
-        /// or is focusable, so a click still focuses it.
+        /// or is focusable, so a click still focuses it. What a hover is over
+        /// is asked for by itself (`hover.rs`).
         #[unsafe(method_id(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
             // SAFETY: the superclass implementation, same argument.
             let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
             let own = hit.as_deref().is_some_and(|hit| self.is_own_view(hit));
-            if own && !self.takes_pointer() {
+            if own && !self.takes_pointer() && !self.takes_hover() {
                 None
             } else {
                 hit
@@ -632,6 +635,7 @@ impl SurfaceView {
             clickable: Cell::new(false),
             focusable: Cell::new(false),
             hoverable: Cell::new(false),
+            inside: Cell::new(false),
             hovered: Cell::new(false),
             reported_hover: Cell::new(false),
             pressed: Cell::new(false),
@@ -1099,6 +1103,12 @@ impl SurfaceView {
                 .is_some_and(|s| s.hit_all.get())
     }
 
+    /// Whether a hit test that is for a hover finds the surface itself.
+    fn takes_hover(&self) -> bool {
+        let shared = self.ivars().shared.upgrade();
+        self.is_hoverable() && shared.is_some_and(|s| s.hovers.hit.get())
+    }
+
     /// Whether `view` is this surface or one of its own views (the content
     /// view, the effect view), as opposed to a child widget.
     fn is_own_view(&self, view: &NSView) -> bool {
@@ -1304,6 +1314,8 @@ impl SurfaceView {
     fn set_hoverable(&self, enabled: bool) {
         if self.ivars().hoverable.replace(enabled) != enabled {
             let _: () = unsafe { msg_send![self, updateTrackingAreas] };
+            // The next area says so again.
+            self.set_inside(false);
         }
     }
 
@@ -1330,12 +1342,57 @@ impl SurfaceView {
         }
     }
 
+    pub(super) fn id(&self) -> WidgetId {
+        self.ivars().id
+    }
+
+    pub(super) fn is_hoverable(&self) -> bool {
+        self.ivars().hoverable.get()
+    }
+
+    pub(super) fn is_hovered(&self) -> bool {
+        self.ivars().hovered.get()
+    }
+
+    /// Whether the surface is shown, hoverable, and the pointer in its area.
+    pub(super) fn may_hover(&self) -> bool {
+        self.is_hoverable() && self.ivars().inside.get() && !self.isHiddenOrHasHiddenAncestor()
+    }
+
+    /// The pointer came into the surface's tracking area, or left it.
+    pub(super) fn set_inside(&self, inside: bool) {
+        self.ivars().inside.set(inside);
+    }
+
+    /// Whether `point` of the window is in what is in view of the surface.
+    pub(super) fn has(&self, point: NSPoint) -> bool {
+        let at = self.convertPoint_fromView(point, None);
+        self.mouse_inRect(at, self.visibleRect())
+    }
+
+    /// AppKit says that the pointer did either.
+    fn crossed(&self, event: &NSEvent, inside: bool) {
+        self.set_inside(inside);
+        let (Some(shared), Some(window)) = (self.ivars().shared.upgrade(), self.window()) else {
+            return;
+        };
+        if inside {
+            // It is in the areas of the surfaces around it too, which AppKit
+            // may say later: the outermost is hovered first.
+            shared.enter_around(self, event.locationInWindow());
+        }
+        shared.hover_moved(&window, event);
+    }
+
     /// The pointer came or went. Under an alert that blocks the window the
     /// report waits until the alert is gone.
     pub(super) fn dispatch_hover(&self, hovered: bool) {
         self.ivars().hovered.set(hovered);
-        if self.ivars().hoverable.get() {
-            if let Some(shared) = self.ivars().shared.upgrade() {
+        // The end of a hover is told when `Hoverable` went off, too.
+        let ends = !hovered && self.ivars().reported_hover.get();
+        if let Some(shared) = self.ivars().shared.upgrade() {
+            shared.hovers.set(self.ivars().id, hovered);
+            if self.is_hoverable() || ends {
                 if shared.is_blocked(self.window()) {
                     return;
                 }

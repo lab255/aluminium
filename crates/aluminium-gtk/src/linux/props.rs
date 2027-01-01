@@ -6,7 +6,7 @@ use super::animate::{self, Channel};
 use super::canvas::{ShadowStyle, SurfaceStyle};
 use super::native::{self, Native};
 use super::shape::StrokeStyle;
-use super::{dispatch, pointer, Shared, WidgetEntry};
+use super::{dispatch, hover, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
     ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontFamily, FontWeight, ImageFit,
     PointerMask, Prop, Rect, Rgba, TextAlign, TextTabKey, Truncation, WidgetId, WidgetKind,
@@ -600,7 +600,10 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             refresh_pointer(shared, id, entry);
         }
         Prop::Hoverable(on) => {
-            set_hoverable(shared, id, entry, on);
+            entry.state.hoverable = on;
+            if let Native::Surface { canvas, motion, .. } = &mut entry.native {
+                hover::set_hoverable(shared, id, canvas.upcast_ref(), motion, on);
+            }
             sync_pass_through(entry);
         }
         // Sibling order already draws a backdrop below the later siblings
@@ -954,7 +957,7 @@ fn refresh_pointer(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry) {
 /// name of its own: a screen reader finds what the pointer is over by the
 /// same search.
 fn sync_pass_through(entry: &WidgetEntry) {
-    let Native::Surface { canvas, motion, .. } = &entry.native else {
+    let Native::Surface { canvas, .. } = &entry.native else {
         return;
     };
     let state = &entry.state;
@@ -966,7 +969,7 @@ fn sync_pass_through(entry: &WidgetEntry) {
         || state
             .cursor
             .is_some_and(|c| pointer::cursor_name(c).is_some())
-        || motion.is_some()
+        || state.hoverable
         || canvas.has_tooltip();
     canvas.set_pass_through(!wants);
 }
@@ -1169,36 +1172,6 @@ fn set_clickable(
         (false, Some(existing)) => {
             canvas.remove_controller(&existing);
         }
-        (false, None) => {}
-    }
-}
-
-/// A hoverable surface reports `HoverChanged` as the pointer enters and
-/// leaves it.
-fn set_hoverable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
-    let Native::Surface { canvas, motion, .. } = &mut entry.native else {
-        return;
-    };
-    match (on, motion.take()) {
-        (true, Some(existing)) => *motion = Some(existing),
-        (true, None) => {
-            let controller = gtk4::EventControllerMotion::new();
-            let weak = Rc::downgrade(shared);
-            controller.connect_enter(move |_, _, _| {
-                if let Some(shared) = weak.upgrade() {
-                    dispatch(&shared, Event::HoverChanged { id, hovered: true });
-                }
-            });
-            let weak = Rc::downgrade(shared);
-            controller.connect_leave(move |_| {
-                if let Some(shared) = weak.upgrade() {
-                    dispatch(&shared, Event::HoverChanged { id, hovered: false });
-                }
-            });
-            canvas.add_controller(controller.clone());
-            *motion = Some(controller);
-        }
-        (false, Some(existing)) => canvas.remove_controller(&existing),
         (false, None) => {}
     }
 }

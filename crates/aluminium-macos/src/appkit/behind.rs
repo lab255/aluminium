@@ -425,7 +425,7 @@ impl Shared {
     }
 
     /// Whether widget `id` of `window` is behind a modal surface.
-    fn is_behind(&self, window: &NSWindow, id: WidgetId) -> bool {
+    pub(super) fn is_behind(&self, window: &NSWindow, id: WidgetId) -> bool {
         self.before_modal(window).contains(&self.outermost(id))
     }
 

@@ -745,6 +745,14 @@ impl MacosTestDriver {
             Some(_) => NSEventType::RightMouseDragged,
             None => NSEventType::MouseMoved,
         };
+        if kind == NSEventType::MouseMoved {
+            // AppKit tells the tracking areas of a real pointer only.
+            let at = self.mouse_event(window, kind, x, y, Modifiers::NONE, 0)?;
+            if let Some(native) = self.window(window) {
+                let point = at.locationInWindow();
+                self.shared.simulate_areas(&native, point);
+            }
+        }
         self.send_mouse(window, kind, x, y, Modifiers::NONE, 0)
             .map(drop)
     }
@@ -2152,7 +2160,20 @@ impl BackendTestDriver for MacosTestDriver {
                 unsafe { row.performClick(None) };
             }
             (Target::Surface(view), NativeAction::Click) => view.perform_press(),
-            (Target::Surface(view), NativeAction::Hover(hovered)) => view.dispatch_hover(hovered),
+            (Target::Surface(view), NativeAction::Hover(hovered)) => {
+                view.set_inside(hovered);
+                if let Some(window) = view.window().filter(|_| hovered) {
+                    let (all, size) = (view.bounds(), view.visibleRect());
+                    let area = if size.size.width > 0.0 { size } else { all };
+                    let middle = objc2_foundation::NSPoint::new(
+                        area.origin.x + area.size.width / 2.0,
+                        area.origin.y + area.size.height / 2.0,
+                    );
+                    let at = view.convertPoint_toView(middle, None);
+                    self.shared.hovers.set_place(&window, at);
+                }
+                view.dispatch_hover(hovered)
+            }
             (Target::Control(control), NativeAction::Focus) => {
                 assert!(self.focus(&control), "could not focus {id}");
             }

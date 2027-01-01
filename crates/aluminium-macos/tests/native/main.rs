@@ -37,6 +37,7 @@ mod macos {
     mod focus;
     mod fonts;
     mod hooks;
+    mod hover;
     mod legacy;
     mod lifecycle;
     mod log_view;
@@ -154,6 +155,7 @@ mod macos {
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);
+        tests.extend_from_slice(hover::TESTS);
         tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(log_view::TESTS);
         tests.extend_from_slice(announce::TESTS);

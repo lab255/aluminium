@@ -46,7 +46,7 @@ use objc2_app_kit::{
     NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSTrackingArea, NSTrackingAreaOptions,
     NSView, NSWindow,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSRect};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect};
 
 use super::app::Shared;
 use super::context_menu::top_left_point;
@@ -129,7 +129,10 @@ impl Shared {
                 self.pointer_dragged(event)
             }
             T::LeftMouseUp | T::RightMouseUp | T::OtherMouseUp => self.pointer_up(event),
-            T::MouseMoved => self.pointer_hover(window, event),
+            T::MouseMoved => {
+                self.hover_moved(window, event);
+                self.pointer_hover(window, event)
+            }
             _ => {}
         }
     }
@@ -272,11 +275,20 @@ impl Shared {
 
     /// The deepest view AppKit's hit test finds at `event`'s location.
     pub(super) fn hit_view(&self, window: &NSWindow, event: &NSEvent) -> Option<Retained<NSView>> {
+        self.hit_view_at(window, event.locationInWindow())
+    }
+
+    /// The deepest view AppKit's hit test finds at `point` of `window`.
+    pub(super) fn hit_view_at(
+        &self,
+        window: &NSWindow,
+        point: NSPoint,
+    ) -> Option<Retained<NSView>> {
         let root = window.contentView()?;
         // `hitTest:` takes a point in the receiver's superview.
         // SAFETY: `superview` is a plain property read on the main thread.
         let frame_view = unsafe { root.superview() }?;
-        root.hitTest(frame_view.convertPoint_fromView(event.locationInWindow(), None))
+        root.hitTest(frame_view.convertPoint_fromView(point, None))
     }
 
     fn dispatch_pointer(self: &Rc<Self>, event: PointerEvent) {
