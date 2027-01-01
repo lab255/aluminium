@@ -12,7 +12,7 @@
 //! - WinUI's `ScrollViewer` under the header (`kinds/roller.rs`), for the wheel, a
 //!   finger, and the bars, which scrolls nothing.
 //!
-//! `input.rs` has what the user does with them.
+//! `input.rs` has what the user does with the rows, and `head.rs` with the header.
 //!
 //! **When it changes.** What the core tells only changes the state. The content
 //! shows all tables in the turn in which there is nothing left to tell, after it
@@ -21,8 +21,12 @@
 //! which is asked for, if not: so they never see a row without what is in it.
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod columns;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) mod plan;
 
+#[cfg(target_os = "windows")]
+mod head;
 #[cfg(target_os = "windows")]
 mod input;
 #[cfg(target_os = "windows")]
@@ -38,13 +42,14 @@ mod windows_only {
     use std::time::Instant;
 
     use aluminium_core::protocol::{
-        AccessibilityRole, CornerRadii, Mutation, PointerMask, Prop, TableModel, TableSemantics,
-        WidgetId,
+        AccessibilityRole, ColumnId, CornerRadii, Mutation, PointerMask, Prop, TableModel,
+        TableSemantics, WidgetId,
     };
     use aluminium_core::rows::{TablePolicy, TableState};
     use aluminium_windows::table_rules;
     use windows_core::Interface;
 
+    use super::head::Grab;
     use super::input::Press;
     use super::parts::{layers, Layer};
     use super::plan::{self, Dress, Face};
@@ -109,7 +114,7 @@ mod windows_only {
         pub(super) scroll: Roller,
         pub(super) pointer: Rc<Pointer>,
         pub(super) state: RefCell<TableState>,
-        dress: RefCell<Option<Dress>>,
+        pub(super) dress: RefCell<Option<Dress>>,
         face: RefCell<Option<Rc<Shown>>>,
         size: Cell<(f64, f64)>,
         pub(super) is_enabled: Cell<bool>,
@@ -119,6 +124,13 @@ mod windows_only {
         pub(super) over: Cell<Option<(f64, f64)>>,
         /// The press that is not over.
         pub(super) press: Cell<Option<Press>>,
+        /// The same of the header: what is under the pointer there, and whether the
+        /// pointer says that it is an edge.
+        pub(super) grab: Cell<Option<Grab>>,
+        pub(super) head_over: Cell<Option<(usize, bool)>>,
+        pub(super) edge_cursor: Cell<bool>,
+        /// The keyboard is in the header, at this column.
+        pub(super) on_head: Cell<Option<ColumnId>>,
         /// From when its keys count the time.
         pub(super) born: Instant,
         ring: Cell<Option<Ring>>,
@@ -128,7 +140,7 @@ mod windows_only {
         strokes: Strokes,
         /// Something of it is another than what it shows.
         pub(super) is_stale: Cell<bool>,
-        host: OnceCell<Host>,
+        pub(super) host: OnceCell<Host>,
     }
 
     /// What a table needs of the content.
@@ -163,6 +175,7 @@ mod windows_only {
         });
         let panel = panel::make(look.clone())?;
         let scroll = Roller::new(&tell)?;
+        scroll.go_across()?;
         let over_rows: Panel = Canvas::new()?.cast()?;
         over_rows.cast::<IUIElement>()?.SetIsHitTestVisible(false)?;
         let parts = panel.cast::<IPanel>()?.Children()?;
@@ -178,10 +191,15 @@ mod windows_only {
             None
         });
         let pointer = Pointer::new(panel.cast()?, id, told, Box::new(|_, _| true));
-        pointer.set_mask(PointerMask::PRESS | PointerMask::HOVER)?;
+        pointer.set_mask(PointerMask::PRESS | PointerMask::DRAG | PointerMask::HOVER)?;
         pointer.set_hoverable(true)?;
         pointer.set_focusable(true)?;
-        pointer.leave_fingers();
+        // They scroll the rows.
+        let of = me.clone();
+        pointer.leave_fingers(Box::new(move |at| {
+            let table = of.get().and_then(Weak::upgrade);
+            table.is_some_and(|table| !table.is_in_head((at.0.into(), at.1.into())))
+        }));
         let kind = Rc::new(Table {
             id,
             tell,
@@ -200,6 +218,10 @@ mod windows_only {
             is_focused: Cell::default(),
             over: Cell::default(),
             press: Cell::default(),
+            grab: Cell::default(),
+            head_over: Cell::default(),
+            edge_cursor: Cell::default(),
+            on_head: Cell::default(),
             born: Instant::now(),
             ring: Cell::default(),
             ring_shown: Cell::default(),
@@ -396,6 +418,11 @@ mod windows_only {
                     self.is_stale.set(true);
                 }
             }
+            if let Some(to) = self.scroll.hear_across()? {
+                if self.state.borrow_mut().scroll_sideways_to(to) {
+                    self.is_stale.set(true);
+                }
+            }
             Ok(())
         }
 
@@ -403,14 +430,20 @@ mod windows_only {
         /// what is heard next is how far they go from here, and the last of it brings
         /// the two together.
         fn follow(&self) -> Result<()> {
-            let (whole, top) = {
+            let (whole, left, top) = {
                 let state = self.state.borrow();
                 let (width, height) = state.viewport();
-                let whole = (width, state.content_height().max(height));
-                (whole, state.offset())
+                // Columns that only add up to more than that are as wide as the view.
+                let wide = match state.max_sideways() > 0.5 {
+                    true => state.columns_width(),
+                    false => width,
+                };
+                let whole = (wide, state.content_height().max(height));
+                (whole, state.sideways(), state.offset())
             };
-            let top = (!self.scroll.is_moving()).then_some(top);
-            self.scroll.put(whole, top)
+            let is_free = !self.scroll.is_moving();
+            let (left, top) = (is_free.then_some(left), is_free.then_some(top));
+            self.scroll.put_both(whole, left, top)
         }
 
         /// Show it as it is now, if that is another than before.
@@ -435,7 +468,7 @@ mod windows_only {
             if !(width > 0.0 && height > 0.0) {
                 return Ok(());
             }
-            let (hovered, pressed) = (self.hovered(), self.pressed());
+            let (hovered, pressed, head) = (self.hovered(), self.pressed(), self.head());
             let (kept, header, rows) = {
                 let mut state = self.state.borrow_mut();
                 if state.model.is_none() {
@@ -447,7 +480,7 @@ mod windows_only {
                     None if self.look.is_table.get() => Kept::Card,
                     None => Kept::Plain,
                 };
-                let header = plan::header(&state, &dress, measure);
+                let header = plan::header(&state, &dress, head, measure);
                 let (is_enabled, is_focused) = (self.is_enabled.get(), self.is_focused.get());
                 let rows = plan::rows(&state, &dress, is_enabled, is_focused, pressed, measure);
                 state.presented();
@@ -482,11 +515,12 @@ mod windows_only {
 
         /// The ring that the content gave, round the row that has it as the rows are
         /// now: they move between two turns too.
-        fn draw_ring(&self) -> Result<()> {
+        pub(super) fn draw_ring(&self) -> Result<()> {
+            let title = self.head_focus();
             let ring = self.ring.get().and_then(|mut ring| {
                 let dress = self.dress.borrow();
                 let state = self.state.borrow();
-                (ring.frame, ring.radii) = plan::ring(&state, dress.as_ref()?, ring.radii);
+                (ring.frame, ring.radii) = plan::ring(&state, dress.as_ref()?, title, ring.radii);
                 Some(ring)
             });
             if self.ring_shown.replace(ring) == ring {

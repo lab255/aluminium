@@ -209,6 +209,15 @@ fn button(flags: MOUSE_EVENT_FLAGS) -> INPUT {
 
 /// The wheel, in notches towards the user, over `at`.
 pub fn wheel(at: POINT, notches: i32) {
+    turn(at, MOUSEEVENTF_WHEEL, -notches);
+}
+
+/// The wheel that goes sideways, in notches to the right.
+pub fn wheel_across(at: POINT, notches: i32) {
+    turn(at, MOUSEEVENTF_HWHEEL, notches);
+}
+
+fn turn(at: POINT, wheel: MOUSE_EVENT_FLAGS, notches: i32) {
     // SAFETY: pointer input on a test machine.
     unsafe {
         let _ = SetCursorPos(at.x, at.y);
@@ -217,8 +226,8 @@ pub fn wheel(at: POINT, notches: i32) {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dwFlags: MOUSEEVENTF_WHEEL,
-                mouseData: (-120 * notches) as u32,
+                dwFlags: wheel,
+                mouseData: (120 * notches) as u32,
                 ..Default::default()
             },
         },

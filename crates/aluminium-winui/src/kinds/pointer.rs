@@ -19,7 +19,7 @@
 //! While one button is down XAML tells of another only as a move, and of the
 //! first one's release too: what is down is read from every event.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
@@ -52,8 +52,8 @@ pub struct Pointer {
     focusable: Cell<bool>,
     enabled: Cell<bool>,
     hoverable: Cell<bool>,
-    /// A finger does something else with it: it scrolls.
-    leaves_fingers: Cell<bool>,
+    /// Where a finger does something else with it: it scrolls.
+    leaves_fingers: OnceCell<Leaves>,
     held: Cell<Option<Held>>,
     hovered: Cell<bool>,
     clicks: Cell<Clicks>,
@@ -107,6 +107,9 @@ impl Release {
 /// Whether a point is on a widget of a size.
 type IsOn = Box<dyn Fn((f32, f32), (f32, f32)) -> bool>;
 
+/// Whether a point of it is one that it leaves to others.
+type Leaves = Box<dyn Fn((f32, f32)) -> bool>;
+
 /// What an event says of its pointer.
 struct Now {
     pointer: u32,
@@ -133,7 +136,7 @@ impl Pointer {
             focusable: Cell::default(),
             enabled: Cell::new(true),
             hoverable: Cell::default(),
-            leaves_fingers: Cell::default(),
+            leaves_fingers: OnceCell::new(),
             held: Cell::default(),
             hovered: Cell::default(),
             clicks: Cell::default(),
@@ -166,9 +169,9 @@ impl Pointer {
         self.listen()
     }
 
-    /// The press of a finger is not told.
-    pub fn leave_fingers(&self) {
-        self.leaves_fingers.set(true);
+    /// The press of a finger is not told where `leaves` says so.
+    pub fn leave_fingers(&self, leaves: Leaves) {
+        let _ = self.leaves_fingers.set(leaves);
     }
 
     /// A disabled one takes a press as any other, and nothing comes of it.
@@ -364,7 +367,8 @@ impl Pointer {
         let Some(button) = now.pressed.filter(|_| self.enabled.get()) else {
             return Ok(());
         };
-        if self.leaves_fingers.get() && now.is_finger {
+        let leaves = |leaves: &Leaves| leaves(now.at);
+        if now.is_finger && self.leaves_fingers.get().is_some_and(leaves) {
             return Ok(());
         }
         let told = self.mask.get().contains(PointerMask::PRESS);

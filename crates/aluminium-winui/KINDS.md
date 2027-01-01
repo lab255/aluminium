@@ -771,17 +771,18 @@ cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-f
 
 Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
-again, `kinds/table/input.rs` what the user does with the rows, and `content/tables.rs` asks
+again, `kinds/table/input.rs` what the user does with the rows, `kinds/table/head.rs` what
+they do with the header (its sums are in `kinds/table/columns.rs`), and `content/tables.rs` asks
 the core for rows. Tested by `content_probe table`, `table-heights`, `table-list`,
 `table-fling`, `table-looks`, `table-press`, `table-busy`, `table-keys`, `table-menu`,
-`table-touch`, `table-through` and `table-rings`. Four of them are there with `-plain` too: the same with
+`table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
+`table-sideways` and `table-header-looks`. Five of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 **Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
 have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
-So far there are the rows, the header's picture, scrolling up and down, and what the pointer, a
-finger and the keyboard do with rows. The header's own actions, controls in cells and UI
-Automation are still to come.
+So far there are the rows, the header, scrolling both ways, and what the pointer, a finger and the
+keyboard do with all that. Controls in cells and UI Automation are still to come.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high
   each is; it gives the rows in view and a few around them, and keeps the topmost one in
@@ -813,6 +814,17 @@ Automation are still to come.
   In WinUI's look it is round the row's fill, and clear of the mark of a selected row.
 - **The menu** is asked for with the row under the pointer, or by the keyboard with the row that
   it moves from (`RowMenuRequested`); the core says what it acts on.
+- **The header** asks, and the core answers with a new model: until then nothing of it is
+  another here. A click on a title that sorts is a `SortRequested`. The edge after a column is
+  dragged to another width, which the core hears with each move (`ColumnResized`), and two clicks
+  on it fit the column to the rows that are there. With `reorderable_columns` a title can be
+  dragged, and a line shows where it would go (`ColumnMoved`). Where an edge is, and how far it
+  goes, is in `aluminium_windows::table_rules`. A finger does the same there as the mouse.
+- **The header's keys** are those of `docs/design/WAVE6.md` 3.5: if a column sorts, Tab comes to
+  the header first and then to the rows. Left and Right go from title to title, which are scrolled
+  into view, and Space or Return sorts. The ring is round the title then.
+- **Sideways**, columns that are wider than the view scroll with the wheel, a finger, the bar, and
+  Left and Right in the rows. The header goes with them.
 - **The look.** With the Windows theme it has WinUI's own colours: the card, and those of
   a `ListView`'s rows, through `{ThemeResource}`, so they change with the system's. The core
   says so by sending no `TableLook`, as `PlatformMetrics::own_table_look` asks for. If the app

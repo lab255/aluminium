@@ -173,7 +173,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<CellGrid>> {
     });
     let pointer = Pointer::new(panel.cast()?, id, told, Box::new(|_, _| true));
     pointer.set_focusable(true)?;
-    pointer.leave_fingers();
+    pointer.leave_fingers(Box::new(|_| true));
     let kind = Rc::new(CellGrid {
         id,
         tell,

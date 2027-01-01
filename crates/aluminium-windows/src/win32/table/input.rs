@@ -11,9 +11,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{
-    ActivationTargets, ColumnId, Event, Key, Modifiers, RowRef, WidgetId,
-};
+use aluminium_core::protocol::{ActivationTargets, Event, Key, Modifiers, RowRef, WidgetId};
 use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
@@ -24,6 +22,7 @@ use super::{
 };
 use crate::logic::{to_pt, to_px};
 use crate::scroll_indicator::Press;
+use crate::table_rules::{header_at, Resize};
 use crate::win32::Win32Content;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -44,8 +43,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_UPDATEUISTATE,
 };
 
-/// How near a column's edge, in points, the header's pointer resizes it.
-const EDGE: f32 = 4.0;
 /// `MK_SHIFT` and `MK_CONTROL` in a mouse message's `wParam`.
 const MK_SHIFT: usize = 0x4;
 const MK_CONTROL: usize = 0x8;
@@ -59,12 +56,9 @@ pub(in super::super) struct RowPress {
 }
 
 /// A column being resized from the header.
-struct Resize {
-    column: ColumnId,
+struct Resizing {
+    of: Resize,
     start_x: i32,
-    start_width: f32,
-    min: f32,
-    max: Option<f32>,
 }
 
 /// The header's pointer state.
@@ -72,7 +66,7 @@ struct Resize {
 pub(in super::super) struct HeaderState {
     hovered: Option<usize>,
     pressed: Option<usize>,
-    resizing: Option<Resize>,
+    resizing: Option<Resizing>,
 }
 
 impl HeaderState {
@@ -269,20 +263,7 @@ pub(super) fn table_message(
 /// The header column at `x` (table client pixels) and whether `x` is on
 /// its trailing edge (a resizable column's).
 fn header_hit(t: &Table, x: i32, dpi: u32) -> Option<(usize, bool)> {
-    let model = t.state.model.as_ref()?;
-    let x = to_pt(x, dpi) as f64 + t.state.sideways();
-    let mut left = 0.0;
-    for (i, c) in model.columns.iter().enumerate() {
-        let right = left + f64::from(t.state.width_of(i));
-        if (right - x).abs() <= f64::from(EDGE) && c.resizable {
-            return Some((i, true));
-        }
-        if x >= left && x < right {
-            return Some((i, false));
-        }
-        left = right;
-    }
-    None
+    header_at(&t.state, to_pt(x, dpi) as f64)
 }
 
 fn in_header(t: &Table, y: i32, dpi: u32) -> bool {
@@ -311,12 +292,8 @@ fn header_move(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPAR
     let dpi = super::dpi_of(shared, hwnd);
     let resized = with(shared, id, |t| {
         if let Some(r) = &t.header.resizing {
-            let dx = to_pt(x - r.start_x, dpi);
-            let mut width = (r.start_width + dx).max(r.min);
-            if let Some(max) = r.max {
-                width = width.min(max);
-            }
-            return Some((r.column, width));
+            let width = r.of.by(to_pt(x - r.start_x, dpi));
+            return Some((r.of.column, width));
         }
         let hit = in_header(t, y, dpi)
             .then(|| header_hit(t, x, dpi))
@@ -357,17 +334,9 @@ fn header_press(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, lparam: LPA
         let Some((index, edge)) = header_hit(t, x, dpi) else {
             return false;
         };
-        let Some(c) = t.state.model.as_ref().map(|m| m.columns[index].clone()) else {
-            return false;
-        };
         if edge {
-            t.header.resizing = Some(Resize {
-                column: c.id,
-                start_x: x,
-                start_width: t.state.width_of(index),
-                min: c.min,
-                max: c.max,
-            });
+            let of = Resize::of(&t.state, index);
+            t.header.resizing = of.map(|of| Resizing { of, start_x: x });
         } else {
             t.header.pressed = Some(index);
         }
