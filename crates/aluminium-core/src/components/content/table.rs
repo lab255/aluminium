@@ -2152,7 +2152,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
 
     let mut el = Box::new(Element::new(ElementKind::Table));
     el.push_static_prop(Prop::TableModel(Box::new(first_model)));
-    let first_look = look();
+    // The effect below follows it, not what this table is built in.
+    let first_look = untrack(|| look());
     if let Some(l) = first_look {
         el.push_static_prop(Prop::TableLook(Some(Box::new(l))));
     }
