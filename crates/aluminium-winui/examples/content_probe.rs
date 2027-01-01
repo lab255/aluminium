@@ -27,6 +27,7 @@ mod probe {
     mod kept_cases;
     mod kinds_cases;
     mod late_cases;
+    mod menu_cases;
     mod press_cases;
     mod review_cases;
     mod scroll_cases;
@@ -153,8 +154,10 @@ mod probe {
             "surface-looks" => surface_cases::looks(),
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
+            "menu-outside" => menu_cases::outside(),
+            "menu-outside-plain" => menu_cases::outside_plain(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree")
+                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree|menu-outside|menu-outside-plain")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);

@@ -94,6 +94,12 @@ Microsoft.UI.Xaml.Controls.ContentDialogResult
 Microsoft.UI.Xaml.Controls.ContentDialogClosedEventArgs::{Result}
 Microsoft.UI.Xaml.Input.KeyRoutedEventArgs::{Key,Handled}
 
+// Every press in an island, whatever control has it.
+Microsoft.UI.Xaml.XamlRoot::{ContentIsland}
+Microsoft.UI.Content.ContentIsland::{}
+Microsoft.UI.Input.InputPointerSource::{GetForIsland,PointerPressed}
+Microsoft.UI.Input.PointerEventArgs::{}
+
 // Trees from XAML text, pointers and scrolling (the probes).
 Microsoft.UI.Xaml.Controls.ScrollViewer::{VerticalOffset,ScrollToVerticalOffset}
 Microsoft.UI.Xaml.Input.PointerRoutedEventArgs::{GetCurrentPoint,Handled}
