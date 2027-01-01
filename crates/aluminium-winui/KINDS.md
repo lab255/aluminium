@@ -674,3 +674,35 @@ from right to left, so there the cases' own arrow keys go the other way.
 whether the day that is marked as today changes at midnight or with the zone. Behind a
 dialog UI Automation can still open a month or a year in the overview, as those have no
 peer of ours. That shows other days and chooses none.
+
+## 12. `WebView`
+
+WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
+shown, `content/web.rs` goes between it and the rules, which are
+`aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
+`web-place` and `web-keys`, with pages in files and no network.
+
+- **One set of rules.** What starts when, who decides about a navigation, which page may
+  send messages, how often a page is loaded again: Win32's code does that here too. It
+  knows a page's host by two traits, `PageHost` and `Controller`. Win32's own window for
+  a page is `web_host.rs`.
+- **The rules listen to the page's own object** and not to the control's events: its calls
+  come from the message loop, so the core can be asked at once while the page waits.
+- **Starting.** The control is in the tree before it is asked for its page. All web
+  views of a process share one environment, in the same folder as on Win32.
+- **When the browser ends** there is a new control in the panel, as a control goes with
+  one page. The panel holds the focus until the new page is there and then gives it
+  back, so the next key does not go to another widget, and the app hears of no change.
+  `WebPlace` follows `GotFocus` and `LostFocus` for that: the focus can have left before
+  the rules hear of the end, but the event comes a turn later.
+- **Keys.** The window sees each key before the page does (`offer`). `page_owns` says
+  what stays the page's: what a `TextArea` would use, Space and Return. The others go to
+  the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
+  letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
+- **Tab** goes through the page and out at its end, in both directions.
+- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
+  XAML's window before the page's, each time a document begins and ends its loading.
+  The case `web` lets another program walk through the whole window, which has to come
+  to an end. It finds the page's field twice.
+- **Hidden** pages rest: the control is told, and not only the panel.
+- **Not there yet:** the Edit menu's commands for a page, as on Win32.

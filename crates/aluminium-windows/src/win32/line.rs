@@ -673,6 +673,17 @@ impl Shell {
         let _ = super::annotate::services(&self.shared().kit);
     }
 
+    /// Run the body of a callback of WebView2's with its panics contained as in
+    /// a window procedure: the session ends with the first.
+    pub(super) fn protect(&self, body: impl FnOnce()) {
+        super::procs::guarded(Some(self.shared()), || {
+            if !super::procs::panicked(self.shared()) {
+                body();
+            }
+            LRESULT(0)
+        });
+    }
+
     /// Window `window`, if it is there and can be looked at now. To be asked at
     /// any time, also in the middle of a change of the content's.
     pub fn view(&self, window: WindowId) -> Option<View> {

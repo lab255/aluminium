@@ -9,7 +9,8 @@ use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
     NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
+use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
+use aluminium_windows::web_view;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows_core::{EventRevoker, Interface};
@@ -144,6 +145,22 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             Ok(())
         }
         Mutation::Destroy { id } => destroy(content, id),
+        Mutation::DecideNavigation {
+            id,
+            navigation,
+            allow,
+        } => {
+            web_view::decide(&content.me(), id, navigation, allow);
+            Ok(())
+        }
+        Mutation::PostWebMessage { id, message } => {
+            web_view::post_message(&content.me(), id, message);
+            Ok(())
+        }
+        Mutation::ReloadWebView { id } => {
+            web_view::reload(&content.me(), id);
+            Ok(())
+        }
         other => {
             let text = format!("{other:?}");
             let name = text.split([' ', '{', '(']).next().unwrap_or_default();
@@ -215,6 +232,9 @@ fn create(
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
+    if kind == WidgetKind::WebView {
+        content.shell.before_a_web_view();
+    }
     let tell = tongue(content, window, id);
     let front = content.me.clone();
     let held = content.me.clone();
@@ -319,6 +339,8 @@ fn create(
     unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
+    let (page, props): (Vec<_>, Vec<_>) =
+        (props.into_iter()).partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_)));
     for prop in props {
         set_prop(content, &widget, prop)?;
     }
@@ -338,9 +360,16 @@ fn create(
         (at, at + 1 == siblings.len())
     };
     match last {
-        true => list.Append(&widget.element),
-        false => list.InsertAt(at as u32, &widget.element),
+        true => list.Append(&widget.element)?,
+        false => list.InsertAt(at as u32, &widget.element)?,
     }
+    if kind == WidgetKind::WebView {
+        super::web::created(&content.me(), &widget);
+    }
+    for prop in page {
+        set_prop(content, &widget, prop)?;
+    }
+    Ok(())
 }
 
 /// How a control tells.
@@ -424,6 +453,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 false => Visibility::Visible,
             };
             widget.element.cast::<IUIElement>()?.SetVisibility(shown)?;
+            widget.control.set(Prop::Hidden(hidden))?;
             if hidden {
                 content.shell.hidden();
             }
@@ -458,6 +488,12 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::Cursor(kind) => {
             cursor::set(&widget.element, kind)?;
             widget.control.set(Prop::Cursor(kind))?;
+        }
+        Prop::Url(url) if widget.kind == WidgetKind::WebView => {
+            web_view::set_url(&content.me(), widget.id, url);
+        }
+        Prop::MaxRestarts(max) if widget.kind == WidgetKind::WebView => {
+            web_view::set_max_restarts(&content.me(), widget.id, max);
         }
         // A text field keeps its own, as the contract says.
         Prop::ContextMenu(_)
@@ -561,6 +597,9 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
         return Ok(());
     };
     touch(content, widget.window);
+    if widget.kind == WidgetKind::WebView {
+        web_view::destroyed(&content.me(), id);
+    }
     widget.control.cancel(true);
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
@@ -695,6 +734,14 @@ pub(super) fn owns_return(kind: WidgetKind, key: Key, modifiers: Modifiers) -> b
     matches!(kind, WidgetKind::Button | WidgetKind::Select)
         && key == Key::Enter
         && modifiers.is_empty()
+}
+
+/// Whether the page with the focus has `key` before the window does: what one
+/// types and edits with, Space and Return. It does not say whether it used them.
+pub(super) fn page_owns(key: Key, modifiers: Modifiers) -> bool {
+    let edits = focused_key(WidgetKind::TextArea, key, modifiers) == FocusedKey::Consumed;
+    let presses = matches!(key, Key::Enter | Key::Space);
+    edits || (presses && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT)
 }
 
 /// The buttons of `window` that a key can click, in document order: a surface
