@@ -8,7 +8,7 @@
 //! * `act`: the actions on a widget. Most go through its automation peer, the
 //!   same that other programs get, so they are refused where the user could
 //!   not do them either: a widget that is disabled, hidden or behind a dialog.
-//! * `table`: what a table holds, and its rows by the pointer and the wheel.
+//! * `table`: what a table holds, and its rows by the pointer.
 //! * `input`: the pointer and the wheel are the system's own input. XAML takes
 //!   no messages that only look like the mouse's.
 //! * The pages of web views (`web_navigate` and the like) are asked and worked

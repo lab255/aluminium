@@ -1,23 +1,19 @@
-//! What a table holds and shows, and its rows by the real pointer and wheel.
+//! What a table holds and shows, and its rows by the real pointer.
 
 use std::rc::Rc;
 
 use aluminium_core::inspect::{PresentedFrame, TableRowSnapshot, TableSelectionSnapshot};
-use aluminium_core::protocol::{Modifiers, PointerButton, WidgetId, WindowId};
+use aluminium_core::protocol::{Modifiers, PointerButton, WidgetId};
 use aluminium_core::rows::TableState;
 
-use super::WinUiTestDriver;
+use super::act::{pattern, peer};
+use super::{said, WinUiTestDriver};
+use crate::bindings::{IScrollProvider, PatternInterface};
 use crate::content::widgets::Widget;
 use crate::kinds::table::Table;
 
-/// What one notch of the wheel is for Windows.
-const NOTCH: f64 = 120.0;
-/// How far a table is thought to go for one, until it has gone that far.
-const FIRST: f64 = 48.0;
-/// As much as one message can say.
-const MOST: f64 = i16::MAX as f64;
-/// So many turns of the wheel bring a table to a row, or none does.
-const TURNS: usize = 64;
+/// So many times it is asked to go to a row, at most.
+const TURNS: usize = 8;
 
 impl WinUiTestDriver {
     fn table<R>(&self, id: WidgetId, act: impl FnOnce(&Table) -> Option<R>) -> Result<R, String> {
@@ -73,54 +69,34 @@ impl WinUiTestDriver {
         self.release_pointer(window, at, button, modifiers)
     }
 
-    /// Where the wheel has to be for the rows of table `id`.
-    fn over_rows(&self, id: WidgetId) -> Result<(WindowId, (f32, f32)), String> {
-        let header = self.table(id, |table| Some(table.header()))?;
-        let (width, height) = self.state(id, |table| table.viewport())?;
-        let at = ((width / 2.0) as f32, (header + height / 2.0) as f32);
-        self.in_its_window(id, at)
-    }
-
-    /// Turn the wheel over table `id` until row `top` is the first one in view, or the
-    /// table is at its end and cannot bring it there.
+    /// By the way of another program, which goes there at once: the wheel goes in many
+    /// steps, and the core builds the rows of each. `content_probe` turns the wheel.
+    /// When the table is at its end before row `top` is the first one, it stays there.
     pub(super) fn scroll_to_row(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
-        let mut notch = FIRST;
-        let mut stays = 0;
+        let peer = peer(&self.widget(id)?.element).map_err(said)?;
+        let bars = pattern::<IScrollProvider>(&peer, PatternInterface::Scroll);
+        let bars = bars.ok_or_else(|| format!("{id} does not scroll"))?;
+        // Rows that it had not seen yet may be higher than it thought.
         for _ in 0..TURNS {
-            let (is_there, at, left) = self.state(id, |table| {
+            let (is_there, to) = self.state(id, |table| {
                 let (at, most) = (table.offset(), table.max_offset());
-                // A bit of the one above it would be the first in view.
-                let edge = table.top_of(top) + if top > 0 { 0.5 } else { 0.0 };
-                let to = edge.min(most);
+                let edge = table.top_of(top);
                 let is_first = table.rows_in_view().first() == Some(&top);
                 let is_last = edge > most && (at - most).abs() < 0.5;
-                (is_first || is_last, at, to - at)
+                // A bit of the one above it would be the first in view.
+                let to = if top > 0 { edge + 0.1 } else { 0.0 };
+                (is_first || is_last, (to / most.max(1.0) * 100.0).min(100.0))
             })?;
             if is_there {
                 return Ok(());
             }
-            let turn = (-left / notch * NOTCH).clamp(-MOST, MOST);
-            let turn = match turn.abs() < 1.0 {
-                true => turn.signum(),
-                false => turn.round(),
-            };
-            let (window, place) = self.over_rows(id)?;
-            self.turn_wheel(window, place, turn as i32)?;
-            let gone = (self.state(id, |table| table.offset())? - at).abs();
-            stays = if gone > 0.0 { 0 } else { stays + 1 };
-            if stays == 3 {
-                break;
-            }
-            // At an end it goes less far than it would.
-            if gone > 0.0 {
-                notch = (gone / turn.abs() * NOTCH).max(1.0);
-            }
+            let across = -1.0;
+            bars.SetScrollPercent(across, to).map_err(said)?;
+            self.settle();
         }
-        let now = self.state(id, |table| {
-            let rows = table.rows_in_view();
-            let (at, most) = (table.offset(), table.max_offset());
-            format!("at {at:.1} of {most:.1}, from row {:?}", rows.first())
-        })?;
-        Err(format!("the wheel does not bring {id} to row {top}: {now}"))
+        let rows = self.in_view_of(id)?;
+        Err(format!(
+            "{id} does not scroll to row {top}: it shows {rows:?}"
+        ))
     }
 }
