@@ -26,7 +26,7 @@ use super::press_cases::fingers;
 use super::surface_cases::{beat, RED};
 use super::*;
 use aluminium_core::runtime::UiHandle;
-use aluminium_core::tree::{AppEvent, EventMask, NodeEventKind};
+use aluminium_core::tree::{AppEvent, EventMask, NodeEventKind, WindowEventKind};
 
 /// What the app is to do, in an event of its own, with the pointer still.
 static DO: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -626,14 +626,26 @@ impl Backend for Beside {
         });
         let asked = core.apply_ops(&ops);
         check("its tree", asked.is_ok(), asked);
-        core.set_app_event_sink(|events| {
+        let app = core.handle();
+        core.set_app_event_sink(move |events| {
             for event in events {
-                let AppEvent::Node { id, kind, .. } = event else {
-                    continue;
-                };
-                if let NodeEventKind::HoverChanged(on) = kind {
-                    let name = if id == INNER { "inner" } else { "outer" };
-                    say(format!("{name} {on}"));
+                match event {
+                    AppEvent::Node {
+                        id,
+                        kind: NodeEventKind::HoverChanged(on),
+                        ..
+                    } => {
+                        let name = if id == INNER { "inner" } else { "outer" };
+                        say(format!("{name} {on}"));
+                    }
+                    // Its window stays until it says so, and the app with it.
+                    AppEvent::Window {
+                        window,
+                        kind: WindowEventKind::CloseRequested,
+                    } => {
+                        let _ = app.post_ops(vec![Op::CloseWindow { window }]);
+                    }
+                    _ => {}
                 }
             }
         });
@@ -670,9 +682,6 @@ pub fn behind_modal() {
         let said = d.hovers(at);
         check("onto what is behind it", said.is_empty(), said);
         modal("and it goes", false, &ON);
-        // Such an app ends when it says so, not with its last window.
-        let app = TO_APP.lock().unwrap().take().unwrap();
-        check("it is to end", app.request_quit().is_ok(), ());
     });
     check("the app ends well", done.is_ok(), done);
 }
