@@ -457,7 +457,8 @@ impl RangeProvider {
                     return Err(refused(UIA_E_ELEMENTNOTENABLED));
                 }
                 match w.a11y.themed.limits() {
-                    Some((min, max)) if (min..=max).contains(&value) => {
+                    // (A range may have no end.)
+                    Some((min, max)) if value.is_finite() && (min..=max).contains(&value) => {
                         Ok(Some(What::Value(value)))
                     }
                     _ => Err(windows::Win32::Foundation::E_INVALIDARG.into()),

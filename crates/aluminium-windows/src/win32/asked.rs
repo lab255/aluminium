@@ -15,8 +15,8 @@
 //! * another widget has the window by then;
 //! * the user may not change it now, or a dialog came since, gone again or not;
 //! * what was accepted is not offered any more, or by a role whose object has
-//!   no such thing. A press that was withdrawn is no click, though the surface
-//!   is clickable.
+//!   no such thing; or the choice has not that option any more, or is disabled.
+//!   A press that was withdrawn is no click, though the surface is clickable.
 //!
 //! A number that nothing was accepted under does nothing: any program may
 //! send the message.
@@ -30,6 +30,7 @@ use super::modals::Began;
 use super::set_aside::may_change;
 use super::state::WidgetData;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
+use super::uia_choice::Chosen;
 use super::uia_provider::gone;
 use super::util::key;
 use super::window::asked_message;
@@ -93,6 +94,9 @@ pub(super) enum What {
     Action(AccessibilityAction),
     /// The press of a clickable surface that offers none: its click.
     Click,
+    /// The click of the surface that an option of a choice is drawn in
+    /// (`uia_choice.rs`).
+    Choose(Chosen),
     /// The value of a range (`uia_provider.rs`).
     Value(f64),
 }
@@ -228,6 +232,7 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
                     w.a11y.actions.offers(action) && super::uia_actions::served(w)
                 }
                 What::Click => w.clickable,
+                What::Choose(option) => w.clickable && option.is_still(shared, &st, id),
                 What::Value(_) => super::uia_provider::settable(w),
             })
     };
@@ -238,7 +243,7 @@ pub(super) fn arrived(shared: &Rc<Win32Content>, hwnd: HWND, number: usize) {
         What::Action(action) => shared
             .shell
             .deliver_now(Event::AccessibilityAction { id, action }),
-        What::Click => shared.shell.deliver_now(Event::Clicked { id }),
+        What::Click | What::Choose(_) => shared.shell.deliver_now(Event::Clicked { id }),
         What::Value(value) => super::uia_provider::set_value(shared, hwnd, value),
     }
 }

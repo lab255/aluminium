@@ -18,7 +18,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{AccessibilityRole, NativeParent, WidgetId, WidgetKind};
 
 use super::a11y::effectively_hidden;
-use super::asked::Bound;
+use super::asked::{refused, Bound, What};
 use super::state::ContentState;
 use super::util::{key, text_variant as text};
 use super::Win32Content;
@@ -104,6 +104,34 @@ fn is_choice(st: &ContentState, id: WidgetId) -> bool {
 /// The error for an element whose widget or option is gone.
 fn gone() -> windows::core::Error {
     windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into()
+}
+
+/// An option that a client chose, on its way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Chosen {
+    group: WidgetId,
+    index: usize,
+    /// Of the options as they were ([`Choice::generation`]).
+    generation: u32,
+}
+
+impl Chosen {
+    /// Whether the group is a choice still, enabled, and has the option, drawn
+    /// in surface `part`.
+    pub(super) fn is_still(
+        &self,
+        shared: &Win32Content,
+        st: &ContentState,
+        part: WidgetId,
+    ) -> bool {
+        let group = st.widgets.get(&self.group.0);
+        let choice = group.and_then(|group| read_choice(shared, group.hwnd));
+        choice.is_some_and(|c| {
+            c.enabled
+                && c.generation() == self.generation
+                && c.parts.get(self.index).is_some_and(|(id, _)| *id == part)
+        })
+    }
 }
 
 /// Read choice `hwnd` of `shared` (on the UI thread).
@@ -458,19 +486,28 @@ impl ISelectionItemProvider_Impl for Item_Impl {
     fn Select(&self) -> Result<()> {
         let (index, generation) = (self.index, self.generation);
         // Checked and posted on the UI thread, against the options as they
-        // are when the click is posted.
-        self.group.with(move |shared, _, c| {
+        // are now, and again as the message comes.
+        self.group.of.with(move |shared, hwnd, group| {
+            let c = read_choice(shared, hwnd).ok_or_else(gone)?;
             if c.generation() != generation || index >= c.items.len() {
                 return Err(gone());
             }
             if !c.enabled {
-                return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
+                return Err(refused(UIA_E_ELEMENTNOTENABLED));
             }
             let (id, part) = *c.parts.get(index).ok_or_else(gone)?;
+            let option = Chosen {
+                group,
+                index,
+                generation,
+            };
             // As invoking a clickable surface does: one click, from the
             // part's own message handling.
-            super::asked::press(shared, HWND(part as *mut _), id)
-        })?
+            super::asked::ask(shared, HWND(part as *mut _), id, |w| match w.clickable {
+                true => Ok(Some(What::Choose(option))),
+                false => Err(refused(UIA_E_INVALIDOPERATION)),
+            })
+        })
     }
 
     fn AddToSelection(&self) -> Result<()> {

@@ -1142,6 +1142,79 @@ fn a_changed_role_ends_what_was_accepted() {
     }
 }
 
+/// An option that was chosen is one still as its message comes: of a group that
+/// is a choice, is enabled, and has that option there.
+#[test]
+fn an_option_is_chosen_while_it_is_one() {
+    let _serial = serial();
+    let items = |all: [&str; 2]| Prop::Items(all.map(String::from).to_vec());
+    for (change, stays) in [
+        (None, true),
+        (Some(Prop::AccessibilityHelp("Help".into())), true),
+        (
+            Some(Prop::AccessibilityRole(AccessibilityRole::Group)),
+            false,
+        ),
+        (Some(Prop::Enabled(false)), false),
+        (Some(items(["B", "A"])), false),
+    ] {
+        let mut on = kept_of("choice");
+        done(&mut on.driver);
+        (on.act)().expect("it is taken");
+        let what = format!("{change:?}");
+        if let Some(prop) = change {
+            set(&mut on.driver, on.one, prop);
+        }
+        assert_eq!(!done(&mut on.driver).is_empty(), stays, "{what}");
+    }
+    // Or another surface is where the option's was, or none.
+    for gone in [false, true] {
+        let mut on = kept_of("choice");
+        let [first, second] = {
+            let st = on.driver.session().shared.state.borrow();
+            let group = aluminium_core::protocol::NativeParent::SurfaceContent(on.one);
+            let parts = super::order::document_children(&st, group);
+            [parts[0], parts[1]]
+        };
+        done(&mut on.driver);
+        (on.act)().expect("it is taken");
+        let change = match gone {
+            true => Mutation::SetProp {
+                id: first,
+                prop: Prop::Hidden(true),
+            },
+            false => Mutation::Reorder {
+                id: second,
+                before: Some(first),
+            },
+        };
+        on.driver.apply_mutations(vec![change]).expect("applied");
+        assert_eq!(done(&mut on.driver), [], "gone: {gone}");
+    }
+}
+
+/// A range may have no end, and a value that is no number is none of it.
+#[test]
+fn a_range_without_an_end_takes_numbers() {
+    use windows::Win32::Foundation::E_INVALIDARG;
+    let _serial = serial();
+    let mut on = kept_of("number");
+    let range = AccessibilityRange::new(2.0, f64::NEG_INFINITY, f64::INFINITY, 1.0);
+    let range = Prop::AccessibilityRange(Some(Box::new(range)));
+    set(&mut on.driver, on.one, range);
+    let shared = on.driver.session().shared.clone();
+    done(&mut on.driver);
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let refused = super::uia_provider::set_range_value(&shared, on.hwnd, value);
+        assert_eq!(refusal(refused), Some(E_INVALIDARG.0 as u32), "{value}");
+        assert_eq!(done(&mut on.driver), [], "{value}");
+    }
+    super::uia_provider::set_range_value(&shared, on.hwnd, 1e6).expect("it is taken");
+    let (id, value) = (on.one, 1e6);
+    let adjusted = Event::AccessibilityAdjusted { id, value };
+    assert_eq!(done(&mut on.driver), [adjusted]);
+}
+
 /// A request goes with its message: also with one that comes while nothing can
 /// be told, or that cannot be sent as the queue is full.
 #[test]
