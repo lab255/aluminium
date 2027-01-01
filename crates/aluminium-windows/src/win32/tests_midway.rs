@@ -414,15 +414,26 @@ fn a_drag_is_cancelled_as_the_dialog_comes() {
     });
     let hwnd = on.hwnd(WidgetKind::CellGrid, 0);
     send(hwnd, WM_LBUTTONDOWN, 1, at(20, 10));
-    let pointer = |heard: &RefCell<Vec<CellInput>>| {
+    // (Of the moves only that they are no part of this: the runner's own
+    // pointer may have moved.)
+    let pointer = |heard: &RefCell<Vec<CellInput>>| -> Vec<_> {
         let heard = heard.borrow();
-        let pointer = |input: &&CellInput| matches!(input, CellInput::Pointer(e) if !matches!(e.action, CellPointerAction::Move { .. }));
-        heard.iter().filter(pointer).count()
+        let pointer = |input: &CellInput| match input {
+            CellInput::Pointer(e) if !matches!(e.action, CellPointerAction::Move { .. }) => {
+                Some(e.action)
+            }
+            _ => None,
+        };
+        heard.iter().filter_map(pointer).collect()
     };
-    assert_eq!(pointer(&heard), 1, "{heard:?}");
+    let press = CellPointerAction::Press(PointerButton::Primary);
+    assert_eq!(pointer(&heard), [press], "{heard:?}");
     let told = ends(&mut on, hwnd, "a grid", |_| String::new());
     assert_eq!(ending(&told), [PointerPhase::Cancel]);
-    assert_eq!(pointer(&heard), 1, "{heard:?}");
+    // The program in the grid hears that as a release, once: it would stay in
+    // its drag.
+    let release = CellPointerAction::Release(PointerButton::Primary);
+    assert_eq!(pointer(&heard), [press, release], "{heard:?}");
 }
 
 /// The middle of a native slider's thumb.
