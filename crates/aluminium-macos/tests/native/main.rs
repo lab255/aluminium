@@ -34,6 +34,7 @@ mod macos {
     mod conformance;
     mod context_menu;
     mod date_picker;
+    mod dialog_focus;
     mod dialogs;
     mod focus;
     mod fonts;
@@ -154,6 +155,7 @@ mod macos {
         tests.extend_from_slice(assist::TESTS);
         tests.extend_from_slice(behind::TESTS);
         tests.extend_from_slice(behind_again::TESTS);
+        tests.extend_from_slice(dialog_focus::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);

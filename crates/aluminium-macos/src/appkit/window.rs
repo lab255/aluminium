@@ -738,11 +738,15 @@ define_class!(
                     self.dismiss_calendar_before_focus(target);
                 }
             }
+            let shared = self.ivars().shared.upgrade();
+            let shared = shared.filter(|_| depth.get() == 1);
+            let before = shared.as_ref().and_then(|shared| shared.field_before(self));
             // SAFETY: the superclass implementation, same arguments.
             let made: bool = unsafe { msg_send![super(self), makeFirstResponder: responder] };
             depth.set(depth.get() - 1);
             if depth.get() == 0 {
-                if let Some(shared) = self.ivars().shared.upgrade() {
+                if let Some(shared) = shared {
+                    shared.focus_moved(self, before);
                     shared.sync_focus();
                 }
             }
