@@ -4,16 +4,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::Prop;
 use aluminium_core::view::OverlayPlacement;
 use aluminium_core::{Insets, Length, WidgetId};
 
 /// A driver, and its pointer.
-pub trait Pointer {
+pub trait Pointer: BackendTestDriver {
     /// Whether a hover comes back as what covered the surface goes, or the
     /// surface is hoverable and shown again. Otherwise the next move brings it.
     /// As a modal surface goes it comes back at once everywhere.
@@ -22,7 +24,7 @@ pub trait Pointer {
     /// The pointer goes to a place in widget `id`, which may be beside it.
     fn go(&mut self, id: WidgetId, x: f32, y: f32);
     fn set(&mut self, id: WidgetId, prop: Prop);
-    /// Time passes until everything is told.
+    /// Time passes until everything is told, however slow the machine is.
     fn settle(&mut self);
 }
 
@@ -112,6 +114,16 @@ fn app(cover: Cover) -> App {
     App::new().window(Window::new("Hover", content).size(500.0, 420.0))
 }
 
+fn wait_for<P: Pointer>(pointer: &mut P, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        let told = || TOLD.with(|told| told.borrow().clone());
+        let waited = start.elapsed();
+        assert!(waited < Duration::from_secs(10), "told: {:?}", told());
+        pointer.pump(Duration::from_millis(10));
+    }
+}
+
 struct Scene<P> {
     pointer: P,
     headless: HeadlessUi,
@@ -164,6 +176,8 @@ impl<P: Pointer> Scene<P> {
 
     fn cover(&mut self, comes: bool) -> Told {
         COVER.set(Some(comes));
+        // The app's turn, which may be late.
+        wait_for(&mut self.pointer, || COVER.get().is_none());
         self.told()
     }
 
@@ -295,11 +309,11 @@ pub fn a_dialog_while_hovered<P: Pointer>() {
     pointer.settle();
     TOLD.with(|told| told.take());
     pointer.go(card, 20.0, 20.0);
-    pointer.settle();
+    // Round once, and again. It is never over while the pointer is there.
+    wait_for(&mut pointer, || TOLD.with(|told| told.borrow().len() >= 4));
     pointer.go(card, 480.0, 400.0);
     pointer.settle();
     let told = TOLD.with(|told| told.take());
-    assert!(told.len() >= 2, "{told:?}");
     let turns = told.iter().enumerate();
     let in_turn = turns
         .into_iter()
