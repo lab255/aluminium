@@ -36,6 +36,7 @@
 //                         // them as a close would, sending nothing
 //     held(): object;     // how much of the app is still held, by what it is
 //                         // (tests: all zero once the app has stopped)
+//     ofTheGone(error): boolean; // a signal threw it that was gone when used
 //   }
 //
 // Plain modern JavaScript with no TS syntax: hosts load it unchanged.
@@ -361,6 +362,8 @@ function modifierBits(mods) {
 // it afterwards is an error that says why.
 
 let buildDepth = 0;
+/** The errors of a signal that was used when it was gone, for the host to know them. */
+const ofTheGone = new WeakSet();
 
 class Signal {
   constructor(initial, options) {
@@ -370,11 +373,13 @@ class Signal {
   }
   _check() {
     if (!this._alive) {
-      throw new Error(
+      const error = new Error(
         'this aluminium signal is no longer alive: it was created inside a Dyn/Show/List ' +
           'subtree that has since been rebuilt (or a window that closed); create app state ' +
           'outside the builder instead',
       );
+      ofTheGone.add(error);
+      throw error;
     }
   }
   /** Read the value; inside an effect, computed value or reactive prop this subscribes it. */
@@ -4059,7 +4064,7 @@ function held() {
   return { nodes: nodes.size, alerts: requests, windows: windows.size, callbacks, cells: heldCells(), scopes: __liveScopes() };
 }
 
-host().attach({ loaded, start, dispatch, stop, held, capabilities: setCapabilities });
+host().attach({ loaded, start, dispatch, stop, held, capabilities: setCapabilities, ofTheGone: (error) => ofTheGone.has(error) });
 
 function guard(context, f) {
   try {
