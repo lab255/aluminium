@@ -41,14 +41,14 @@ use super::widget_focus::{can_take_focus, focus_owner, focus_window};
 use super::widget_keys::{behind_modal, topmost_modal};
 use super::Win32Content;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetFocus,
+    GetCapture, GetFocus, IsWindowEnabled, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, IsWindowVisible, SendMessageW, GA_ROOT,
-    GUITHREADINFO, GUI_INMENUMODE, WM_CANCELMODE,
+    EndMenu, GetAncestor, GetGUIThreadInfo, IsChild, IsWindowVisible, GA_ROOT, GUITHREADINFO,
+    GUI_INMENUMODE,
 };
 
 /// What had the focus of a window when a modal surface came over it.
@@ -167,16 +167,7 @@ pub(super) fn dialog_came(shared: &Rc<Win32Content>) {
         leave(shared, focus);
     }
     if !held.0.is_null() && !in_reach(shared, held) {
-        // As the system takes the pointer away: a control ends its drag, a
-        // surface or a grid reports `Cancel`.
-        // SAFETY: a message to a live window of this thread; the capture is
-        // this thread's.
-        unsafe {
-            SendMessageW(held, WM_CANCELMODE, Some(WPARAM(0)), Some(LPARAM(0)));
-            if GetCapture() == held {
-                let _ = ReleaseCapture();
-            }
-        }
+        super::window::take_pointer(held);
     }
 }
 

@@ -170,6 +170,7 @@ fn show_queued(shared: &Rc<Shared>) {
         // while the dialog shows; a sheet is modal to its owner only.
         // A window opened meanwhile is disabled too.
         let modal = dialog.options.presentation == DialogPresentation::Modal;
+        super::alerts::end_press(owner);
         if modal {
             super::alerts::begin_app_block(shared, Some(owner), None);
         }
