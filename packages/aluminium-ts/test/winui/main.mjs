@@ -20,8 +20,8 @@ const app = async (title) => {
 let code = await app('Probe One');
 if (what === 'two') code += await app('Probe Two');
 if (what === 'broken') code += await app('Probe Broken');
-// What the exit code is when nobody ends WinUI: the driver has to see that.
-if (what === 'left-up') process.removeAllListeners('exit');
+// The control: the driver has to tell this run from the others.
+if (what === 'no-listener') process.removeAllListeners('exit');
 if (what === 'main-exit') process.exit(5);
 if (what === 'main-throws') throw new Error('meant: the program throws');
 process.exitCode = code;

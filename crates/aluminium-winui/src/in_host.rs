@@ -9,7 +9,7 @@
 //!
 //! WinUI starts once in a process and stays up between its apps: [`prepare`]
 //! before the first, [`run`] for each, [`end`] as the last thing the process
-//! does. Left up, WinUI ends the process itself, with an exit code of its own.
+//! does. Only after that call is the process's exit code the host's.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

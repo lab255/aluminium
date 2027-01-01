@@ -126,6 +126,9 @@ you when it is installed.
 processor, and `--languages de-DE,fr-FR` limits WinUI's own texts. If there is no
 folder `winui` yet, the command makes it with a `.gitignore`, so that the runtime
 does not get into your repository; a folder that is there stays as you have it.
+npm goes by that file too: if your app is itself an npm package, `npm pack` leaves
+the runtime out, even with `winui` under `files`. Put an empty `.npmignore` beside
+the `.gitignore` and it is in; `npm pack --dry-run` lists what is.
 The command runs on Windows only: for a release that is made elsewhere, run it in
 a Windows job of your CI and copy the folder.
 
@@ -136,7 +139,7 @@ Linux, and none on a run without windows (`headless`).
 | | |
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
-| Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. It is not an address to download from |
+| Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
 | Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
@@ -154,7 +157,8 @@ Until then your app's exit code is not touched. What that means for the end:
   process ends all the same with its exit code, and says so on stderr.
 - A process that is killed, or ended by Ctrl+C with no handler of yours, has no
   `exit` event. Then nothing is ended in order, as without WinUI.
-- Do not remove the process's `exit` listeners: the exit code may then be another.
+- Do not remove the process's `exit` listeners: the exit code is yours only when
+  ours has run.
 
 ## Before WinUI starts
 
