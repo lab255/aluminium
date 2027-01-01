@@ -22,6 +22,7 @@ fn main() {
 #[cfg(target_os = "windows")]
 #[path = "support"]
 mod probe {
+    mod area_cases;
     mod ends_cases;
     mod field_cases;
     mod kept_cases;
@@ -120,6 +121,14 @@ mod probe {
             "fields-asked" => field_cases::asked(),
             "fields-kept" => field_cases::kept(),
             "fields-windows" => field_cases::windows(),
+            "area-text" => area_cases::text(),
+            "area-keys" => area_cases::keys(),
+            "area-tab" => area_cases::tab(),
+            "area-writes" => area_cases::writes(),
+            "area-dialog" => area_cases::dialog(),
+            "area-kept" => area_cases::kept(),
+            "area-scroll" => area_cases::scroll(),
+            "area-looks" => area_cases::looks(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -161,7 +170,7 @@ mod probe {
             "menu-keys-plain" => menu_cases::keys_plain(),
             "menu-outside-plain" => menu_cases::outside_plain(),
             _ => {
-                panic!("content_probe first|rows|looks|twice|refused|panic|nothing|behind|handles|kept|late|kinds|drop|open|rows-change|rows-keys|rows-stay|close-open|kinds-looks|slider-grid|slider-tie|slider-outside|slider-held|slider-range|slider-queue|image-gone|label-middle|label-copy|surface|surface-ends|surface-up|surface-clip|surface-touch|surface-late|surface-stays|surface-value|surface-off|surface-keys|surface-ring|surface-states|surface-told|surface-pickers|surface-split|surface-scroll|surface-through|surface-fade|surface-gone|surface-looks|shape-looks|surface-tree|menu-outside|menu-outside-plain|menu-asked|menu-asked-plain|menu-keys|menu-keys-plain")
+                panic!("no such case: {case:?}")
             }
         }
         let wrong = WRONG.load(Ordering::SeqCst);
@@ -570,10 +579,11 @@ mod probe {
     }
 
     fn refused() {
+        // A log has figures of one width, which a label has not got yet.
         let ui = || {
             Column::new()
                 .child(plain("one"))
-                .child(TextArea::new())
+                .child(LogView::new(&LogHandle::new()))
                 .into()
         };
         let window = Window::new("Refused", ui);
@@ -581,7 +591,7 @@ mod probe {
             .window(window)
             .run_with(WinUiBackend::new().in_shell())
             .map_err(|error| error.to_string());
-        let named = matches!(&done, Err(error) if error.contains("TextArea"));
+        let named = matches!(&done, Err(error) if error.contains("FontFamily"));
         check("what is not there is named", named, done);
     }
 

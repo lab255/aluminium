@@ -190,9 +190,10 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 ```
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
-`Select`, `ProgressBar`, `Image`, `TextInput`, `SecureInput`, `NumberInput`, `Scroll`, `Divider`, `Surface` (a background,
-a border, round corners, a shadow, a click of its own) and `Shape`, with rows and
-columns around them. They take the pointer, the keyboard and UI Automation, and do
+`Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
+`NumberInput`, `Scroll`, `Divider`, `Surface` (a background, a border, round
+corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
+They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
 waits for its turn when the app asks for the dialog is not told either.
 
@@ -204,9 +205,10 @@ between them, which the user cannot drag.
 **What it has not got yet.** An app that uses any of this ends with an error
 that names it ("not supported yet: …"), it does not run without:
 
-- `TextArea`;
-- web views, log views, tables and cell grids;
+- log views, tables and cell grids;
 - fonts of the app's own and fixed-width figures in a `Text`.
+
+A web view is left out, and a line on stderr says so.
 
 **What is different, and stays so for now:**
 
@@ -229,7 +231,10 @@ that names it ("not supported yet: …"), it does not run without:
 - No input method works in a `SecureInput`, as on the other platforms. If one cannot
   be kept out, the field takes no typed text and says so by name on stderr. This
   was tried with text contexts of our tests' own, and not yet with a real input method.
-- Scroll bars always lie over the content, also with `ScrollBars::Classic`.
+- Scroll bars always lie over the content, in a `Scroll` and in a `TextArea`, also
+  with `ScrollBars::Classic`: `Capabilities::honours_scroll_bars` says so. A
+  `TextArea` follows a change of its `scroll_bars`, which shows the same bar.
+- A disabled `TextArea` cannot be scrolled, as on the rest of Windows.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

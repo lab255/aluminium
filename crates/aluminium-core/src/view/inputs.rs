@@ -250,8 +250,8 @@ impl TextArea {
     /// take no room); `Classic` for a bar in a gutter of its own beside the
     /// content.
     ///
-    /// On Windows a text area's bars are fixed when it is created: a native
-    /// `EDIT` reads its scroll bar style once, so a later change is ignored
+    /// With the controls of Win32 a text area's bars are fixed when it is
+    /// created: an `EDIT` reads its scroll bar style once, so a later change is ignored
     /// (a scroll view follows changes). Query it with
     /// [`Capabilities::text_area_scroll_bars_after_creation`](crate::Capabilities::text_area_scroll_bars_after_creation),
     /// and which presentations show as asked with

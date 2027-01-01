@@ -46,8 +46,8 @@ pub struct NumberInput {
     events: RefCell<Vec<EventRevoker>>,
     /// An input method composes: what it has is no number yet.
     composing: Cell<bool>,
-    /// The text before the composition, and without what was selected then.
-    before: RefCell<[String; 2]>,
+    /// The text before the composition, and as a cancelled one may leave it.
+    before: RefCell<[String; 3]>,
     /// The core wrote during it, and that does not show yet.
     held: Cell<bool>,
     /// The app gave it a menu, which goes before the field's own.
