@@ -1115,6 +1115,12 @@ changes nothing: the one before runs on, and the error is printed with its
 place and the lines around it. The title says ` — dev`, and ` — error` while
 there is one to look at.
 
+**An import means what it means without dev mode.** What `run` takes on a host,
+`dev` takes there, and no more. So on Node an import names the whole file
+(`./row.ts`), in `alu` the ending may be left out, and Bun also finds
+`./row.js` for a `row.ts`, and `./row/index.ts` for `./row`. The one form that
+all three and `tsc` take is the whole name.
+
 What is run again is all of the app's own code: every module under the
 entry file's directory (`--root` for another one). The window's nodes are then
 patched with what the new code draws, as a `Dyn` does.
