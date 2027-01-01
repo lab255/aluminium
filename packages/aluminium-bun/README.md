@@ -5,10 +5,10 @@ windows and controls (AppKit, GTK 4, Win32) for an app in TypeScript, without a
 browser. The windows are on the main thread and the app's code is in a worker, so
 a busy app does not freeze its windows.
 
-> Not on npm yet. Until then use it from [the repository](https://github.com/lab255/aluminium).
+> A pre-release: `@next` takes the newest one.
 
 ```sh
-bun add @able.online/aluminium @able.online/aluminium-bun
+bun add @able.online/aluminium@next @able.online/aluminium-bun@next
 ```
 
 `app.ts`:

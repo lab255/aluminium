@@ -159,6 +159,17 @@ test('a package comes after those it depends on', () => {
   }
 });
 
+test('the docs install the newest pre-release of our packages, and do not say that there is none', () => {
+  const docs = ['packages/aluminium-ts/README.md', 'packages/aluminium-node/README.md', 'packages/aluminium-bun/README.md', 'packages/aluminium-react/README.md', 'docs/TYPESCRIPT.md', 'docs/REACT.md'];
+  for (const doc of docs) {
+    const text = readFileSync(new URL(`../../../${doc}`, import.meta.url), 'utf8');
+    const ours = [...text.matchAll(/^(?:npm install|bun add) .*$/gm)].flatMap(([line]) => line.match(/@able\.online\/\S+/g) ?? []);
+    assert.ok(ours.length >= 2, `${doc} installs ${ours.join(' ')}`);
+    for (const name of ours) assert.match(name, /@next$/, doc); // Nobody knows what a plain name gives before there is a `latest`.
+    assert.ok(!/not (?:on npm|published) yet/i.test(text), doc);
+  }
+});
+
 test('an installed host without its library says why, and what to do', () => {
   const root = mkdtempSync(join(tmpdir(), 'alu-stage-'));
   checkouts.push(root);
