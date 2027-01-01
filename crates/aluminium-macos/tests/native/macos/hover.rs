@@ -16,7 +16,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::NSPoint;
 
-use super::common::{driver, make_key};
+use super::common::{driver, make_key, wait_for};
 
 #[path = "../../../../../tests/native/hover.rs"]
 mod shared;
@@ -109,6 +109,9 @@ impl shared::Pointer for MacosTestDriver {
 
     fn settle(&mut self) {
         self.run_for(Duration::from_millis(150));
+        wait_for(self, "the look after a modal surface", |driver| {
+            !driver.hovers_may_begin()
+        });
     }
 }
 
@@ -315,6 +318,20 @@ impl Silent {
         self.told.take()
     }
 
+    /// What a timer tells, however late, and all that comes after it.
+    fn tells(&mut self) -> Vec<bool> {
+        let told = self.told.clone();
+        wait_for(&mut self.driver, "a hover", |_| !told.borrow().is_empty());
+        self.later()
+    }
+
+    /// The app has its turn.
+    fn app_does(&mut self, what: &'static str) {
+        self.next.set(Some(what));
+        let next = self.next.clone();
+        wait_for(&mut self.driver, what, |_| next.get().is_none());
+    }
+
     fn later(&mut self) -> Vec<bool> {
         self.driver.run_for(Duration::from_millis(250));
         self.told.take()
@@ -357,7 +374,7 @@ fn a_hover_appkit_says_nothing_of_ends() {
         assert_eq!(on.moved(ON), [true], "onto it");
         on.put(window, at);
         assert_eq!(
-            on.later(),
+            on.tells(),
             [false],
             "the pointer is at {at:?} of {window:?}"
         );
@@ -375,15 +392,15 @@ fn a_hover_appkit_says_nothing_of_ends() {
         on.told.take();
     }
     assert_eq!(on.moved(ON), [true], "onto it");
-    on.next.set(Some("gone"));
+    on.app_does("gone");
     assert_eq!(on.later(), [], "a surface that is gone hears nothing");
     assert!(on.driver.view(on.card).is_none(), "it is gone");
     assert_eq!(on.moved(BESIDE), [], "nor later");
     drop(on);
     let mut on = Silent::new();
     assert_eq!(on.moved(ON), [true], "onto it");
-    on.next.set(Some("dialog"));
-    assert_eq!(on.later(), [false], "under a dialog");
+    on.app_does("dialog");
+    assert_eq!(on.tells(), [false], "under a dialog");
     assert_eq!(on.moved(ON), [], "a move over that");
 }
 
@@ -395,7 +412,7 @@ fn a_hover_goes_on_when_its_enter_or_an_old_exit_comes_late() {
     assert_eq!(on.later(), [], "it goes on");
     // No other exit comes.
     on.put(OTHER, (10.0, 10.0));
-    assert_eq!(on.later(), [false], "away");
+    assert_eq!(on.tells(), [false], "away");
     assert_eq!(on.moved(ON), [true], "onto it");
     assert_eq!(on.crossing(NSEventType::MouseExited), [], "an old exit");
     on.put(OTHER, (10.0, 10.0));

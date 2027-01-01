@@ -142,6 +142,8 @@ jobs:
         run: .github/scripts/test-apt-install.sh
       - name: side-by-side self-test
         run: .github/scripts/test-side-by-side.sh
+      - name: appkit-beside self-test
+        run: .github/scripts/test-appkit-beside.sh
       - name: Plan the run
         id: plan
         env:
@@ -543,7 +545,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.tests) }}
     runs-on: ${{ matrix.os }}
-    # About 45 minutes on macOS and Windows, 26 on Linux.
+    # About 35 minutes on macOS, 45 on Windows, 40 on Linux.
     timeout-minutes: 75
     env:
       # Our slow crates optimised, with debug assertions and overflow checks
@@ -608,6 +610,9 @@ jobs:
           read -r -a packages <<<"$PACKAGES"
           if [[ "$RUNNER_OS" == Linux ]]; then
             dbus-run-session -- cargo test --config "$OPTIMISED" "${packages[@]}" --locked
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            # The AppKit tests, which mostly wait, beside the other programs.
+            .github/scripts/appkit-beside.sh --config "$OPTIMISED" "${packages[@]}" --locked
           else
             cargo test --config "$OPTIMISED" "${packages[@]}" --locked
           fi

@@ -24,6 +24,7 @@ use super::{focus, ime, keys, number, Shared};
 use aluminium_core::protocol::{ModalToolbar, WidgetId, WidgetKind, WindowId};
 use gtk4::prelude::*;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter::successors;
 use std::rc::Rc;
 
@@ -34,7 +35,7 @@ pub(super) struct SetAside {
     modal: WidgetId,
     /// `None`: nothing behind it had the focus, or it is the core's to give
     /// back, since something in the dialog has had it.
-    view: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+    view: Option<Kept>,
     /// The widget it is, or is in; `None` for a control of the toolbar.
     widget: Option<WidgetId>,
 }
@@ -48,6 +49,166 @@ impl SetAside {
             widget: None,
         }
     }
+}
+
+/// A control that had the focus and is to have it back as it was. GTK selects
+/// all of a field that gets the focus, and nothing of a text once another has
+/// something selected (the primary selection is one for all); either way the
+/// next letter would not go where the user left off, or replace all of it.
+pub(super) struct Kept {
+    view: gtk4::glib::WeakRef<gtk4::Widget>,
+    selected: Option<Selected>,
+}
+
+/// What was selected in a text: from where, the caret, and a hash of all of the
+/// text, which may be long, or a password.
+#[derive(Clone, Copy)]
+struct Selected(i32, i32, u64);
+
+/// The selection of `view`, if it is a text: from where, and the caret.
+fn selection(view: &gtk4::Widget) -> Option<(i32, i32)> {
+    if let Some(text) = view.downcast_ref::<gtk4::Text>() {
+        return Some((text.property("selection-bound"), text.position()));
+    }
+    let buffer = view.downcast_ref::<gtk4::TextView>()?.buffer();
+    let at = |mark| buffer.iter_at_mark(&mark).offset();
+    Some((at(buffer.selection_bound()), at(buffer.get_insert())))
+}
+
+fn hash(view: &gtk4::Widget) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    if let Some(text) = view.downcast_ref::<gtk4::Text>() {
+        text.text().hash(&mut hasher);
+    } else if let Some(view) = view.downcast_ref::<gtk4::TextView>() {
+        let (start, end) = view.buffer().bounds();
+        view.buffer().text(&start, &end, true).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+impl Selected {
+    fn of(view: &gtk4::Widget) -> Option<Self> {
+        let (anchor, caret) = selection(view).filter(|(anchor, caret)| anchor != caret)?;
+        Some(Selected(anchor, caret, hash(view)))
+    }
+
+    /// Select it in `view` again if that lost it and is the same otherwise.
+    fn again(self, view: &gtk4::Widget) {
+        let left = selection(view);
+        if left.is_none_or(|(anchor, caret)| anchor != caret) {
+            return;
+        }
+        // The display may still have to tell that the dialog's text gave up the
+        // primary selection, which would end a new one: after that.
+        view.display().sync();
+        let weak = view.downgrade();
+        gtk4::glib::idle_add_local_once(move || {
+            let Some(view) = weak.upgrade() else { return };
+            let Selected(anchor, caret, text) = self;
+            if selection(&view) != left || hash(&view) != text {
+                return;
+            }
+            if let Some(text) = view.downcast_ref::<gtk4::Text>() {
+                text.select_region(anchor, caret);
+            } else if let Some(view) = view.downcast_ref::<gtk4::TextView>() {
+                let buffer = view.buffer();
+                let at = |offset| buffer.iter_at_offset(offset);
+                buffer.select_range(&at(caret), &at(anchor));
+            }
+        });
+    }
+}
+
+impl Kept {
+    pub(super) fn of(view: &gtk4::Widget) -> Self {
+        Kept {
+            view: view.downgrade(),
+            selected: Selected::of(view),
+        }
+    }
+
+    fn view(&self) -> Option<gtk4::Widget> {
+        self.view.upgrade()
+    }
+
+    /// Give it the focus again.
+    pub(super) fn give_back(&self) {
+        let Some(view) = self.view() else { return };
+        give_back(&view);
+        if let Some(selected) = self.selected {
+            selected.again(&view);
+        }
+    }
+}
+
+/// What lost the focus to something else of its window, as it was.
+pub(super) struct Lent {
+    window: WindowId,
+    kept: Kept,
+    /// What took it: a popover's panel, which has the focus first. Once that
+    /// has gone, the other has it back as it was. `None` for a dialog, which
+    /// covers what is behind it.
+    taker: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+}
+
+impl Lent {
+    /// The popover is there still.
+    fn is_open(&self) -> bool {
+        let taker = self.taker.as_ref().and_then(|taker| taker.upgrade());
+        taker.is_some_and(|taker| taker.root().is_some())
+    }
+}
+
+/// Something else of `target`'s window is about to have the focus: what has it
+/// now has it back later as it was ([`repay`]), if that is a dialog's, or gone
+/// by then.
+pub(super) fn lend(shared: &Shared, target: &gtk4::Widget) {
+    let window = target.root().and_downcast::<gtk4::ApplicationWindow>();
+    let Some(window) = window else { return };
+    let Some(focus) = gtk4::prelude::RootExt::focus(&window) else {
+        return;
+    };
+    let id = {
+        let state = shared.state.borrow();
+        let mut windows = state.windows.iter();
+        windows.find(|(_, w)| w.window == window).map(|(id, _)| *id)
+    };
+    let Some(id) = id else { return };
+    let taker = match has_modals(shared) && keys::is_behind_modal(shared, id, &focus) {
+        true => None,
+        false if focus.is::<gtk4::Text>() || focus.is::<gtk4::TextView>() => {
+            Some(target.downgrade())
+        }
+        false => return,
+    };
+    let kept = Kept::of(&focus);
+    let mut lent = shared.lent.borrow_mut();
+    lent.retain(|lent| lent.kept.view().as_ref() != Some(&focus));
+    lent.push(Lent {
+        window: id,
+        kept,
+        taker,
+    });
+}
+
+/// Give the focus to `target` as it had it, if a dialog or a popover, now
+/// closed, took it from there. Whether one did.
+pub(super) fn repay(shared: &Shared, target: &gtk4::Widget) -> bool {
+    let view = inner(target);
+    let kept = {
+        let mut lent = shared.lent.borrow_mut();
+        let ours = |lent: &Lent| lent.kept.view().as_ref() == Some(&view);
+        let Some(at) = lent.iter().position(ours) else {
+            return false;
+        };
+        let lent = lent.remove(at);
+        if lent.is_open() {
+            return false;
+        }
+        lent.kept
+    };
+    kept.give_back();
+    true
 }
 
 /// Whether a modal surface may be shown.
@@ -110,6 +271,10 @@ pub(super) fn is_ended(shared: &Shared, widget: &gtk4::Widget) -> bool {
 /// Set aside the focus widget of each window when it is behind a modal
 /// surface, or give the focus back to what was, when it no longer is.
 pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
+    shared.lent.borrow_mut().retain(|lent| match lent.taker {
+        Some(_) => lent.is_open(),
+        None => keys::topmost_modal(shared, lent.window).is_some(),
+    });
     if !has_modals(shared) && shared.set_aside.borrow().is_empty() {
         return;
     }
@@ -139,7 +304,7 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
                         SetAside { modal, ..was }
                     }
                     _ => SetAside {
-                        view: Some(view.downgrade()),
+                        view: Some(Kept::of(&view)),
                         widget: focus::widget_for(&shared.state.borrow(), &focus),
                         ..SetAside::nothing(id, modal)
                     },
@@ -147,7 +312,16 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
                 leave(shared, &window, &view);
                 Some(first)
             }
-            (Some(modal), Some(_)) => Some(SetAside::nothing(id, modal)),
+            (Some(modal), Some(_)) => {
+                let kept = was.and_then(|was| was.view);
+                let mut lent = shared.lent.borrow_mut();
+                lent.extend(kept.map(|kept| Lent {
+                    window: id,
+                    kept,
+                    taker: None,
+                }));
+                Some(SetAside::nothing(id, modal))
+            }
             (modal, None) => {
                 let view = was.as_ref().and_then(|was| usable(shared, &window, was));
                 match (view, modal) {
@@ -155,8 +329,9 @@ pub(super) fn keep_in_reach(shared: &Rc<Shared>) {
                         was.map(|was| SetAside { modal, ..was })
                     }
                     (view, modal) => {
-                        if let Some(view) = view {
-                            give_back(&view);
+                        let kept = was.and_then(|was| was.view);
+                        if let Some(kept) = kept.filter(|_| view.is_some()) {
+                            kept.give_back();
                         }
                         modal.map(|modal| SetAside::nothing(id, modal))
                     }
@@ -201,7 +376,7 @@ pub(super) fn ask(shared: &Shared, id: WidgetId, target: &gtk4::Widget) -> bool 
     let now = was
         .filter(|was| was.widget == Some(id))
         .unwrap_or(SetAside {
-            view: Some(inner(target).downgrade()),
+            view: Some(Kept::of(&inner(target))),
             widget: Some(id),
             ..SetAside::nothing(window, modal)
         });
@@ -226,7 +401,7 @@ fn take(shared: &Shared, window: WindowId) -> Option<SetAside> {
 /// The control `aside` keeps, unless it was disabled or hidden meanwhile, or
 /// is gone: then it has lost the focus.
 fn usable(shared: &Shared, window: &gtk4::Window, aside: &SetAside) -> Option<gtk4::Widget> {
-    let view = aside.view.as_ref()?.upgrade()?;
+    let view = aside.view.as_ref()?.view()?;
     let usable = view.root().is_some_and(|root| root == *window)
         && match aside.widget {
             Some(id) => view.is_sensitive() && may_keep_focus(shared, id),
@@ -281,7 +456,9 @@ fn end_composition(shared: &Shared, view: &gtk4::Widget) {
     }
 }
 
-fn give_back(view: &gtk4::Widget) {
+/// Give the focus to `view`, which had it: nothing scrolls, and a field's
+/// selection stays.
+pub(super) fn give_back(view: &gtk4::Widget) {
     let still = focus::followed_by(view);
     for viewport in &still {
         viewport.set_scroll_to_focus(false);

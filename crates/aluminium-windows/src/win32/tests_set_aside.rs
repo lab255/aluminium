@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, Key, Modifiers, Mutation, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AlertButton, AlertOptions, AlertPresentation, ButtonRole, Event, Key, Modifiers, Mutation,
+    WidgetId, WidgetKind,
+};
+use aluminium_core::show_alert;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
@@ -48,6 +52,12 @@ pub(super) enum Order {
     OpenInMenu,
     /// Close the last one.
     Close,
+    /// A popover, with a field that has a text if asked for.
+    Panel {
+        field: bool,
+    },
+    /// An alert, drawn in the window or the system's own.
+    Ask(AlertPresentation),
     /// Enable the field, or disable it.
     Switch,
     AskField,
@@ -155,6 +165,19 @@ pub(super) fn covered_app(kind: WidgetKind) -> (App, impl FnOnce(Win32TestDriver
                             ticks.set(1);
                         }
                         Order::Close => shown.borrow_mut().pop().expect("a dialog").close(),
+                        Order::Panel { field } => {
+                            let content = move || match field {
+                                true => TextInput::new().bind(signal("a name".into())).into(),
+                                false => Text::new("Notice").into(),
+                            };
+                            shown.borrow_mut().push(Popover::new(content).show());
+                        }
+                        Order::Ask(how) => {
+                            let alert = AlertOptions::new("Sure?").presentation(how);
+                            let alert = alert.button(AlertButton::new("Ok"));
+                            let cancel = AlertButton::new("Cancel").role(ButtonRole::Cancel);
+                            show_alert(alert.button(cancel), |_| ());
+                        }
                         Order::Switch => enabled.update(|on| *on = !*on),
                         Order::AskField => of_field.focus(),
                         Order::AskButton => button.focus(),
@@ -302,6 +325,63 @@ fn the_focus_comes_back_with_its_selection() {
             assert_eq!(on.text(), expected, "{what}");
             assert_eq!(on.value.get_untracked(), expected, "{what}");
             assert!(on.driver.take_error().is_none(), "{what}");
+        }
+    }
+}
+
+/// So too where something in the dialog has had the focus, and after an alert.
+#[test]
+fn a_field_has_its_selection_after_a_dialog() {
+    let _serial = serial();
+    for kind in KINDS {
+        for (from, to) in [(2, 6), (4, 4)] {
+            for how in [
+                "dialog",
+                "two",
+                "drawn",
+                "drawn, Escape",
+                "own",
+                "panel",
+                "panel with a field",
+            ] {
+                let what = format!("{kind:?} {from}..{to} {how}");
+                let mut on = covered(kind);
+                on.select(from, to);
+                let button = Order::Open { button: true };
+                match how {
+                    "dialog" | "two" => {
+                        let times = if how == "two" { 2 } else { 1 };
+                        for _ in 0..times {
+                            on.order(button);
+                            assert_ne!(on.driver.focused(), Some(on.field), "{what}");
+                        }
+                        for _ in 0..times {
+                            on.order(Order::Close);
+                        }
+                    }
+                    "panel" | "panel with a field" => {
+                        on.order(Order::Panel {
+                            field: how != "panel",
+                        });
+                        assert_ne!(focus(), on.hwnd(), "{what}");
+                        on.order(Order::Close);
+                    }
+                    alert => {
+                        on.driver.respond_to_next_alert(match alert {
+                            "drawn, Escape" => None,
+                            _ => Some(0),
+                        });
+                        on.order(Order::Ask(match alert {
+                            "own" => AlertPresentation::Native,
+                            _ => AlertPresentation::InWindow,
+                        }));
+                    }
+                }
+                on.driver.run_for(Duration::from_millis(100));
+                assert_eq!(focus(), on.hwnd(), "{what}");
+                assert_eq!(on.selection(), (from, to), "{what}");
+                assert!(on.driver.take_error().is_none(), "{what}");
+            }
         }
     }
 }

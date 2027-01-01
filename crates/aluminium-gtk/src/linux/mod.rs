@@ -193,6 +193,9 @@ pub(crate) struct Shared {
     syncing_focus: Cell<bool>,
     /// What lost GTK's focus to a modal surface over it, by window.
     set_aside: RefCell<Vec<behind::SetAside>>,
+    /// What had the focus until something in a dialog or a popover took it
+    /// (`behind.rs`).
+    lent: RefCell<Vec<behind::Lent>>,
     /// The pointer button, or finger, that is down.
     held: pointer::Held,
     modal_changes: aluminium_core::modals::ModalChanges,
@@ -661,6 +664,7 @@ impl Shared {
             ring_searches: Cell::new(0),
             syncing_focus: Cell::new(false),
             set_aside: RefCell::default(),
+            lent: RefCell::default(),
             held: pointer::Held::default(),
             modal_changes: Default::default(),
             fingers: RefCell::default(),
@@ -1444,7 +1448,7 @@ fn create_window(
     window.set_deletable(controls.closable);
     window_chrome.set_controls(controls);
     chrome::enforce_controls(&window, &window_chrome.header(), controls);
-    let window_menu = menu::WindowMenu::new(&window);
+    let window_menu = menu::WindowMenu::new(shared, id, &window);
     let weak = Rc::downgrade(shared);
     // The content size asked for, until the first allocation: client-side
     // decorations (always, with libadwaita) take their frame out of the

@@ -833,6 +833,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
      it when the dialog opened, in the dialog beneath too; if that is gone
      or cannot take it, to the nearest widget that can, the next in Tab
      order first. What the app focuses in the same batch wins.
+     A field has the focus back **with its selection and caret**, or the
+     next letter replaces all the user wrote. Some platforms select all of
+     a field that gets the focus: so answer a `Focus` for what a dialog
+     took the focus from as if it had never left. After an alert and a
+     popover too, which covers nothing but takes the focus. Where the
+     user or the app moves the focus, a field selects as on the platform.
      What the app asks for behind an open dialog, or as it opens it, does
      not take the focus from the dialog, but has it when that closes; so
      too a toolbar's search field. The last request counts, whether or not
@@ -1511,13 +1517,14 @@ A role item behaves like the platform's own standard item:
   always `false`. AppKit sends the standard selector (`undo:`, `copy:`,
   `performClose:`, `hide:`, ...) to a nil target, so the responder chain
   validates and performs it. GTK and Win32 perform the equivalent on the
-  focused widget or key window. On Windows `Copy`, `Paste` and `SelectAll`
-  reach a cell grid as Ctrl-Shift-C, -V and -A. A web page with the focus
-  has the commands in its own focused element, a frame's too. The page sees
-  one `keydown` with an empty `key` and `code` first, and no command if it
-  cancels that; then its own `copy`, `cut` or `paste`, which it may refuse.
-  One that is loading, or is not there, has none. `CloseWindow` must go through the normal
-  close path, so the core sees `WindowCloseRequested` and decides.
+  focused widget or key window. On both, `Copy`, `Paste` and `SelectAll`
+  reach a cell grid as Ctrl-Shift-C, -V and -A, and a web page with the
+  focus has the commands in its own focused element, a frame's too. The page
+  sees its own `copy`, `cut` or `paste`, which it may refuse. One that is
+  loading, or is not there, has none. They differ in what comes before: on
+  Windows one `keydown` with an empty `key` and `code`, and no command if
+  the page cancels that; on GTK no key event, but `beforeinput`.
+  `CloseWindow` must go through the normal close path, so the core sees `WindowCloseRequested` and decides.
 * **About, Settings, Quit** report `MenuAction` when the app gave them a
   handler (`action: true`). Without one:
   * `Quit` performs the standard quit: send `WindowCloseRequested` for every
@@ -1592,6 +1599,14 @@ A role item behaves like the platform's own standard item:
 * **Windows.** The bar belongs to the app, not to a window. GTK and Win32,
   which draw menus inside windows, show the same bar in every window,
   rebuilding each when it changes. Closing a window does not affect it.
+* **The focus.** A menu borrows it. Once a menu has closed, however it
+  closed, the focus is where it was as the menu opened, a text's selection
+  too, and the next key goes there, without another click. A context menu
+  does the same. What the chosen item does comes after that, so a command,
+  a role or a dialog that moves the focus has the last word. AppKit's and
+  Win32's menus never take it. GTK's do, and leave it in a menu no longer
+  on screen or give it to another widget: there the backend gives it back,
+  before the next frame.
 
 `Mutation::SetMenuItemState { item, enabled, checked }` updates one item of
 the bar, of a status item's menu, or of a context menu not yet on screen,
