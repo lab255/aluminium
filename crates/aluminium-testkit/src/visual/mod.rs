@@ -1253,7 +1253,6 @@ mod tests {
         );
     }
 
-    /// A 10×10 white image with a black bar: not blank.
     #[test]
     fn a_run_stops_at_the_third_scene_in_a_row_that_hangs() {
         let mut hung = HungInARow::default();
@@ -1363,6 +1362,7 @@ mod tests {
         assert!(!dir.exists(), "nothing was blessed");
     }
 
+    /// A 10×10 white image with a black bar: not blank.
     fn content() -> Image {
         let mut image = Image::filled(10, 10, [255, 255, 255, 255]);
         image.fill_rect(0, 0, 3, 10, [0, 0, 0, 255]);
