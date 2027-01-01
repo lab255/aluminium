@@ -54,7 +54,7 @@ impl Win32TestDriver {
     /// How many times web view `id`'s controller was told its window
     /// moved (`NotifyParentWindowPositionChanged`).
     pub fn web_view_position_notices(&self, id: WidgetId) -> Option<usize> {
-        super::web_view::position_notices(self.shared(), id)
+        super::web_host::position_notices(self.shared(), id)
     }
 
     /// The messages web view `id`'s page received (`PostWebMessage`), in

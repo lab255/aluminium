@@ -190,8 +190,8 @@ pub(super) fn create_widget(
         WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
         // WS-5E: a host for the WebView2 controller (`web_view.rs`), and a
         // read-only EDIT (`log_view.rs`).
-        WidgetKind::WebView if super::web_view::register_class(shared.kit.hinstance) => {
-            (super::web_view::HOST_CLASS, super::web_view::style())
+        WidgetKind::WebView if super::web_host::register_class(shared.kit.hinstance) => {
+            (super::web_host::HOST_CLASS, super::web_host::style())
         }
         WidgetKind::LogView => (
             WC_EDIT,
@@ -257,9 +257,9 @@ pub(super) fn create_widget(
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
     // The web view host keeps the shared state as the containers do.
-    let web_host = kind == WidgetKind::WebView && class == super::web_view::HOST_CLASS;
+    let web_host = kind == WidgetKind::WebView && class == super::web_host::HOST_CLASS;
     let create_params =
-        create_params.or_else(|| web_host.then(|| super::web_view::create_params(shared)));
+        create_params.or_else(|| web_host.then(|| super::web_host::create_params(shared)));
     // Containers are control parents, so the dialog manager's Tab and
     // arrow-key navigation descends into them. A cell grid keeps the
     // shared state as they do but has no children: it is a tab stop.

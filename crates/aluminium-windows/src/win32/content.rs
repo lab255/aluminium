@@ -337,7 +337,7 @@ impl Content for Win32Content {
     /// Web views in the window learn their new screen position.
     fn moved(&self, window: WindowId) {
         if let Some(hwnd) = self.root(window) {
-            super::web_view::moved(&self.me(), hwnd);
+            super::web_host::moved(&self.me(), hwnd);
         }
     }
 
