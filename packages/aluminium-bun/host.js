@@ -20,7 +20,7 @@ export const { winuiArgument } = winui;
 
 /** The `winui` command. */
 export const winuiCli = () => (inRepository ? own('winui-stage.js') : import('@able.online/aluminium/host/winui-stage.js'));
-export const { findNativeLibrary, loadFailure, currentPlatform, cdylibName, PLATFORMS } = platform;
+export const { bunFault, findNativeLibrary, loadFailure, currentPlatform, cdylibName, PLATFORMS } = platform;
 
 /** The shared part of `dev.js`. */
 export const devShared = () => (inRepository ? own('dev-mode.js') : import('@able.online/aluminium/host/dev-mode.js'));

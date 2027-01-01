@@ -126,6 +126,20 @@ const LINUX_RELEASES = 'Ubuntu 24.04, Debian 13 and Fedora 40 are the oldest tha
 /** The oldest macOS that the packages are for. */
 export const OLDEST_MACOS = 14;
 
+/**
+ * The oldest Bun that the packages are for. Before it, bun:ffi hands a library
+ * a wrong address where that is a small number, as they are on Linux.
+ */
+export const OLDEST_BUN = '1.3.4';
+
+/** Why Bun `version` is too old for `what`, which needs `oldest`, or null. */
+export function bunFault(version, { oldest = OLDEST_BUN, what = 'Aluminium' } = {}) {
+  const [there, needed] = [version, oldest].map((v) => v.split('.').map((part) => parseInt(part, 10)));
+  const differs = needed.findIndex((part, i) => part !== there[i]);
+  if (differs < 0 || there[differs] > needed[differs]) return null;
+  return `${what} needs Bun ${oldest} or later, and this is Bun ${version}: run \`bun upgrade\``;
+}
+
 /** The error for a library that is there and does not load, from what the runtime threw. */
 export function loadFailure(error, path, musl = hasMusl(), kernel = release()) {
   const why = error?.message ?? String(error);

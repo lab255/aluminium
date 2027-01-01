@@ -300,7 +300,7 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
         // The normal look runs there, and the message says what WinUI needs.
         const { code, out } = await sh(dir, cli, ['run', 'app.ts', '--winui']);
         assert.equal(code, 1, out);
-        assert.match(out, /needs Bun 1\.4 or later, and this is Bun 1\./);
+        assert.match(out, /needs Bun 1\.4 or later, and this is Bun 1\..*bun upgrade/);
         return;
       }
       await ok(dir, cli, ['winui', 'stage', '--accept-microsoft-licence', '--languages', 'en-US'], 600_000);

@@ -140,7 +140,7 @@ Linux, and none on a run without windows (`headless`).
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
 | Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
-| Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Bun | 1.4 or later; the normal look runs from 1.3.4 on. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
 If a file is missing, or Bun is too old, the app does not start: nothing of
