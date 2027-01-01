@@ -421,13 +421,28 @@ thread_local! {
 
 /// XAML makes a peer of ours the parent of all that it says is in it. Those that none
 /// stands in for get the control's own one instead: now, if anything may go next.
-pub(crate) fn settle_parents() -> Result<()> {
+///
+/// One that XAML refuses keeps the parent it has, and the app goes on. Tests fail by
+/// [`refused_parents`].
+pub(crate) fn settle_parents() {
     for (own, inside) in SAID.take() {
         for peer in inside {
-            peer.cast::<IAutomationPeer>()?.SetParent(&own)?;
+            let peer = peer.cast::<IAutomationPeer>();
+            if let Err(why) = peer.and_then(|peer| peer.SetParent(&own)) {
+                if REFUSED.fetch_add(1, Ordering::SeqCst) == 0 {
+                    eprintln!("aluminium-winui: the parent of a peer is not set: {why}");
+                }
+            }
         }
     }
-    Ok(())
+}
+
+/// How many parents [`settle_parents`] could not set.
+static REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn refused_parents() -> usize {
+    REFUSED.load(Ordering::SeqCst)
 }
 
 /// A peer of ours, derived from the one that `make` makes.
@@ -1032,7 +1047,7 @@ impl IAutomationPeerOverrides_Impl for OurPeer_Impl {
             });
             // XAML makes this one their parent after this call.
             if is_first {
-                later(|| settle_parents().expect("the parents of peers"));
+                later(settle_parents);
             }
         }
         Ok(peers)
