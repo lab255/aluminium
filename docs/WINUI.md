@@ -230,6 +230,8 @@ that names it ("not supported yet: …"), it does not run without:
 - Scroll bars always lie over the content, also with `ScrollBars::Classic`.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
+- A press in the first fifth of a second after a window opens may not be heard, as a
+  program can send it. A person who waits to see the window does not meet this.
 - A key that comes in the same instant as the click into a text field, as a
   program can send it, may be lost. A person's keys come later.
 - An image file that is written again shows when its source is set again, if

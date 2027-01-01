@@ -1,15 +1,22 @@
 // A small app for main.mjs: a button, a field, a dialog. It says on stdout what
 // it hears.
 import { writeSync } from 'node:fs';
-import { Button, Column, Text, TextInput, run, showAlert } from '@able.online/aluminium';
+import { Button, Column, Surface, Text, TextInput, run, showAlert } from '@able.online/aluminium';
 
 const say = (line) => writeSync(1, `SAY ${line}\n`);
 const title = new URL(import.meta.url).searchParams.get('title') ?? 'Probe One';
 if (title === 'Probe Broken') throw new Error('meant: the code does not load');
 
+// Once: the driver presses nothing before the pointer is heard of at all.
+let over = false;
+const hovered = () => {
+  if (!over) say('over');
+  over = true;
+};
+
 run({ title, width: 420, height: 420 }, () =>
   Column(
-    Text(title),
+    Surface(Text('Come here')).onHover(hovered),
     Button('Press').onClick(() => say('pressed')),
     TextInput().placeholder('Type here').accessibilityLabel('Type here').onInput((text) => say(`typed ${text}`)),
     Button('Ask').onClick(async () => {

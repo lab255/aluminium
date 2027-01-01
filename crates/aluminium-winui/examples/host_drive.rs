@@ -301,7 +301,27 @@ mod drive {
             }
         }
 
+        /// Move the pointer over the app until it says so. A window is on the
+        /// screen for a moment before its content hears of the pointer, and
+        /// this driver is faster than that: about 0.15 s.
+        fn hover(&mut self) -> Outcome {
+            let POINT { x, y } = self.place("Come here")?;
+            let until = Instant::now() + PATIENCE;
+            for n in 0.. {
+                desk::move_to(POINT { x: x + n % 2, y });
+                match self.lines.recv_timeout(Duration::from_millis(20)) {
+                    Ok(line) if line == "SAY over" => return Ok(()),
+                    Ok(line) if line.starts_with("SAY ") => return Err(format!("{line:?}")),
+                    Ok(line) => println!("  | {line}"),
+                    Err(_) if Instant::now() > until => break,
+                    Err(_) => {}
+                }
+            }
+            Err("the app does not hear of the pointer".into())
+        }
+
         fn use_it(&mut self) -> Outcome {
+            self.hover()?;
             let at = self.place("Press")?;
             // SAFETY: plain queries.
             let around = || unsafe {
