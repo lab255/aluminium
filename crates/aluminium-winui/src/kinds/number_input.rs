@@ -206,6 +206,18 @@ impl Control for NumberInput {
         self.composing.get()
     }
 
+    /// As in a text field. What was typed before it stays, and counts when the
+    /// focus goes; if nothing was, what the core wrote meanwhile shows.
+    fn abandon(&self) -> Result<()> {
+        let (true, Some(field)) = (self.composing.replace(false), self.field.get()) else {
+            return Ok(());
+        };
+        let [before, ..] = self.before.borrow().clone();
+        self.writes(|| field.cast::<ITextBox>()?.SetText(&before))?;
+        self.settle();
+        Ok(())
+    }
+
     fn edit(&self, command: Edit) -> Result<()> {
         match self.field.get() {
             Some(field) => edit(&field.cast()?, command),

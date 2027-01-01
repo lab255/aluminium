@@ -139,6 +139,7 @@ mod probe {
             "secure-refused" => field_cases::refused(),
             "number" => field_cases::number(),
             "number-drafts" => field_cases::number_drafts(),
+            "number-dialog" => field_cases::number_dialog(),
             "number-steps" => field_cases::steps(),
             "composed" => composed_cases::composed(),
             "calendar" => calendar_cases::choose(),
