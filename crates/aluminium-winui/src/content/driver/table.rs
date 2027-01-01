@@ -5,10 +5,13 @@ use std::rc::Rc;
 use aluminium_core::inspect::{PresentedFrame, TableRowSnapshot, TableSelectionSnapshot};
 use aluminium_core::protocol::{Modifiers, PointerButton, WidgetId};
 use aluminium_core::rows::TableState;
+use windows_core::Interface;
 
 use super::act::{pattern, peer};
 use super::{said, WinUiTestDriver};
-use crate::bindings::{IScrollProvider, PatternInterface};
+use crate::bindings::{
+    IAutomationPeerOverrides, IInvokeProvider, IScrollProvider, PatternInterface,
+};
 use crate::content::widgets::Widget;
 use crate::kinds::table::Table;
 
@@ -67,6 +70,19 @@ impl WinUiTestDriver {
         let button = PointerButton::Primary;
         self.press_pointer(window, at, button, modifiers)?;
         self.release_pointer(window, at, button, modifiers)
+    }
+
+    /// The press that another program makes, of the row's own pattern.
+    pub(super) fn press_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        let peer = self.table(id, |table| Some(table.peer_of_row(index)))?;
+        let peer = peer.and_then(|peer| peer.cast::<IAutomationPeerOverrides>());
+        let peer = peer.map_err(said)?;
+        let row = pattern::<IInvokeProvider>(&peer, PatternInterface::Invoke);
+        let row = row.ok_or_else(|| format!("row {index} of {id} offers no press"))?;
+        let done = row.Invoke().map_err(said);
+        done.map_err(|why| format!("row {index} of {id}: its press is refused: {why}"))?;
+        self.settle();
+        Ok(())
     }
 
     /// By the way of another program, which goes there at once: the wheel goes in many

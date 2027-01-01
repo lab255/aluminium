@@ -13,7 +13,6 @@ split-view: step 0 missing-hook drag_split_divider — `split_views` is not decl
 reopen: step 0 missing-hook simulate_reopen — the shell declares `reopen` off, as on Win32: Windows has no Dock icon to click (owner WS-5)
 web-download: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
 web-download-limit: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
-table-assistive-press: step 1 mismatch #1.text,#2.text — a row does not tell the core of its press yet (owner WS-5)
 
 # Where WinUI's controls differ.
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)

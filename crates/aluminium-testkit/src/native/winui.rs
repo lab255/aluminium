@@ -153,6 +153,9 @@ impl BackendTestDriver for NativeDriver {
     ) -> Result<(), String> {
         self.driver.click_table_row(id, index, modifiers)
     }
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        self.driver.press_table_row(id, index)
+    }
     fn presented(&mut self, id: WidgetId) -> Result<Vec<PresentedFrame>, String> {
         self.driver.presented(id)
     }

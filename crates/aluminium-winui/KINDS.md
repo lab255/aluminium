@@ -798,7 +798,7 @@ the core for rows. Tested by `content_probe table`, `table-heights`, `table-list
 `table-touch`, `table-through`, `table-rings`, `table-header`, `table-header-more`, `table-header-keys`,
 `table-sideways`, `table-header-looks`, `table-cells`, `table-cells-touch`, `table-cells-tab`,
 `table-cells-kept`, `table-cells-slider`, `table-cells-looks`, `table-assist`, `table-assist-cells`,
-`table-assist-far`, `table-assist-asks`, `table-assist-list` and `going-table`. Nine of them are there with `-plain` too: the same with
+`table-assist-press`, `table-assist-far`, `table-assist-asks`, `table-assist-list` and `going-table`. Ten of them are there with `-plain` too: the same with
 the drawn table of Windows, which has to answer alike.
 
 - **Why not a list control.** The core knows the rows, which are chosen, and how high
@@ -860,6 +860,11 @@ the drawn table of Windows, which has to answer alike.
   a dialog or other rows, comes with the answer, and the call goes on with what is there then. In
   the middle of a turn, or if XAML asks by itself, the row's last words are the answer, and the row
   comes in a turn.
+- **The press of a row** is offered if the app opens rows (`AccessibilityActions` with `PRESS`).
+  The answer does not wait for the app. The press is queued as a click is, and at its turn the
+  core is told (`RowPressed`) of the row where it is then, unless it is gone or disabled, or a
+  dialog came. The core does the rest: the focus, the selection, and the app's `on_activate`.
+  A control in a cell has its own press, which is none of the row.
 - **The controls in a cell** are found in it, by their place, by a search and by the way up from
   them. The cell's `Canvas` is in a panel whose peer hands on to that of the cell, or in a list to
   that of the row.

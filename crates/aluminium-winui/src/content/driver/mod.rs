@@ -386,6 +386,10 @@ impl BackendTestDriver for WinUiTestDriver {
         self.click_row(id, index, modifiers)
     }
 
+    fn press_table_row(&mut self, id: WidgetId, index: u32) -> DriverResult {
+        self.press_row(id, index)
+    }
+
     /// Of a table. A cell grid counts no frames.
     fn presented(&mut self, id: WidgetId) -> DriverResult<Vec<PresentedFrame>> {
         self.frames_of(id)

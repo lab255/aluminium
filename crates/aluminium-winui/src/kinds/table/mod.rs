@@ -48,8 +48,8 @@ mod windows_only {
     use std::time::Instant;
 
     use aluminium_core::protocol::{
-        AccessibilityRole, ColumnId, CornerRadii, Mutation, PointerMask, Prop, TableModel,
-        TableSemantics, WidgetId,
+        AccessibilityAction, AccessibilityActions, AccessibilityRole, ColumnId, CornerRadii,
+        Mutation, PointerMask, Prop, TableModel, TableSemantics, WidgetId,
     };
     use aluminium_core::rows::{TablePolicy, TableState};
     use aluminium_windows::table_rules;
@@ -172,6 +172,8 @@ mod windows_only {
         face: RefCell<Option<Rc<Shown>>>,
         size: Cell<(f64, f64)>,
         pub(super) is_enabled: Cell<bool>,
+        /// What assistive technology may ask of its rows.
+        actions: Cell<AccessibilityActions>,
         /// It has the keyboard.
         pub(super) is_focused: Cell<bool>,
         /// Where the pointer is over it.
@@ -295,6 +297,7 @@ mod windows_only {
             face: RefCell::default(),
             size: Cell::default(),
             is_enabled: Cell::new(true),
+            actions: Cell::default(),
             is_focused: Cell::default(),
             over: Cell::default(),
             press: Cell::default(),
@@ -388,9 +391,11 @@ mod windows_only {
                     self.panel.cast::<IUIElement>()?.SetIsTabStop(on)?;
                     self.scroll.view.cast::<IControl>()?.SetIsEnabled(on)?;
                 }
-                // For the rows' peers, which are still to come: nothing is offered
-                // until then.
-                Prop::AccessibilityActions(_) => return Ok(None),
+                // For the rows' peers, which ask each time. Nothing shows it.
+                Prop::AccessibilityActions(actions) => {
+                    self.actions.set(actions);
+                    return Ok(None);
+                }
                 other => return Ok(Some(other)),
             }
             self.is_stale.set(true);
@@ -406,6 +411,10 @@ mod windows_only {
 
         fn read(&self) -> Result<Read> {
             Ok(Read::default())
+        }
+
+        fn offers(&self, action: AccessibilityAction) -> bool {
+            self.actions.get().offers(action)
         }
 
         fn cancel(&self, hidden: bool) {

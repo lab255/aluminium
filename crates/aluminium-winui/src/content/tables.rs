@@ -252,6 +252,7 @@ pub(super) fn telling(
         Event::RowSelectionChanged { id, .. }
         | Event::RowsActivated { id, .. }
         | Event::RowSelectIntent { id, .. }
+        | Event::RowPressed { id, .. }
         | Event::TableTypeSelect { id, .. }
         | Event::RowMenuRequested { id, .. }
         | Event::SortRequested { id, .. }
