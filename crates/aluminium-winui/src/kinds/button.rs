@@ -64,6 +64,7 @@ impl Control for Button {
         let text = content.cast::<windows_reference::IReference<windows_core::HSTRING>>()?;
         Ok(Read {
             text: Some(text.Value()?.to_string_lossy()),
+            style: Some(self.style.get()),
             ..Read::default()
         })
     }

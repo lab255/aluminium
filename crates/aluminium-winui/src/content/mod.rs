@@ -6,6 +6,7 @@
 //! * `windows`: one island for each window, and where the focus is in it.
 //! * `pointer`: whose a press is; `ring`: a surface's focus ring.
 //! * `widgets`: the widgets and their order; what every kind has.
+//! * `driver`: the test driver, for the test kit.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
 //! **When what runs.** XAML calls handlers of ours from inside its own code.
@@ -23,6 +24,7 @@
 mod asks;
 mod colors;
 mod drawn;
+pub(crate) mod driver;
 mod menu_keys;
 mod pointer;
 mod ring;
@@ -188,6 +190,10 @@ impl Drop for InHandler {
 
 impl WinUiContent {
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring)?)
+    }
+
+    fn make(shell: Shell, measuring: Measuring) -> Result<Rc<WinUiContent>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;

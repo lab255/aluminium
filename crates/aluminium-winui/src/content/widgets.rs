@@ -174,7 +174,10 @@ fn changed(content: &WinUiContent, id: WidgetId) -> Option<Rc<Widget>> {
 }
 
 /// XAML's list of the widgets in `parent`.
-fn children(content: &WinUiContent, parent: NativeParent) -> Result<Option<UIElementCollection>> {
+pub(super) fn children(
+    content: &WinUiContent,
+    parent: NativeParent,
+) -> Result<Option<UIElementCollection>> {
     match parent {
         NativeParent::Window(id) => content.window(id).map(|w| w.children()).transpose(),
         NativeParent::SurfaceContent(id) | NativeParent::ScrollContent(id) => {

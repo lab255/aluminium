@@ -663,6 +663,23 @@ impl AutomationProperties {
             .ok()
         })
     }
+    pub fn GetName<P0>(element: P0) -> windows_core::Result<String>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IAutomationPropertiesStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetName)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        })
+    }
     pub fn SetName<P0>(element: P0, value: &str) -> windows_core::Result<()>
     where
         P0: windows_core::Param<DependencyObject>,
@@ -771,6 +788,20 @@ impl AutomationProperties {
                 core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
             )
             .ok()
+        })
+    }
+    pub fn GetAutomationControlType<P0>(element: P0) -> windows_core::Result<AutomationControlType>
+    where
+        P0: windows_core::Param<UIElement>,
+    {
+        Self::IAutomationPropertiesStatics2(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAutomationControlType)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
         })
     }
     pub fn SetAutomationControlType<P0>(
@@ -7202,7 +7233,11 @@ pub struct IAutomationPropertiesStatics_Vtbl {
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
     NameProperty: usize,
-    GetName: usize,
+    pub GetName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub SetName: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -7283,7 +7318,11 @@ windows_core::imp::define_winrt_interface!(
 pub struct IAutomationPropertiesStatics2_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
     AutomationControlTypeProperty: usize,
-    GetAutomationControlType: usize,
+    pub GetAutomationControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut AutomationControlType,
+    ) -> windows_core::HRESULT,
     pub SetAutomationControlType: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -23946,7 +23985,11 @@ pub struct IToolTipServiceStatics_Vtbl {
     GetPlacementTarget: usize,
     SetPlacementTarget: usize,
     ToolTipProperty: usize,
-    GetToolTip: usize,
+    pub GetToolTip: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub SetToolTip: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -33053,6 +33096,20 @@ windows_core::imp::interface_hierarchy!(
     windows_core::IInspectable
 );
 impl ToolTipService {
+    pub fn GetToolTip<P0>(element: P0) -> windows_core::Result<windows_core::IInspectable>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IToolTipServiceStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetToolTip)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
     pub fn SetToolTip<P0, P1>(element: P0, value: P1) -> windows_core::Result<()>
     where
         P0: windows_core::Param<DependencyObject>,

@@ -20,6 +20,10 @@
 //!   (`tests/conformance/ios/run-simulator.sh` builds and installs it, and
 //!   sets the variables this mode needs). Judged as `native` is, against
 //!   `expected-fail/ios.txt`.
+//! * `winui`: the WinUI content, on Windows, in a build with the feature
+//!   `winui`, run from a folder with WinUI's files and with their manifest
+//!   (docs/TESTING.md). Judged as `native` is, against `expected-fail/winui.txt`,
+//!   which may also list an app that the content refuses, with the message.
 //! * unset: `headless`, saying so. A native run opens windows and moves the
 //!   pointer of whoever is at the machine: it has to be asked for.
 //!
@@ -29,7 +33,8 @@
 //! fails that scenario only.
 //!
 //! A child reports its outcome on stdout after a marker line: `passed`,
-//! `step <n> <kind>` and the message, or `process <what>` and the message.
+//! `step <n> <kind>` and the message, `start` and the message of a backend that
+//! refuses the app, or `process <what>` and the message.
 //! The parent trusts a step failure only from a child that then exits with
 //! status 1: any other exit (a crash, a signal, `exit(42)`), a missing
 //! outcome or a timeout is a process failure, which no expected-failure
@@ -43,7 +48,8 @@
 //! scenarios whose child fails on purpose in each way (the listed failure,
 //! a pass, a crash, an earlier step, another cause at the listed step, a
 //! panic, a hang, a broken layout at the step of a listed missing hook, a
-//! mismatch on another widget, a helper that outlives the child) against a
+//! mismatch on another widget, a helper that outlives the child, an app that
+//! is refused in the listed words and in others) against a
 //! list that expects exactly the listed ones, and requires the verdict to
 //! accept only those, each in bounded time. `--self-test` runs only this
 //! check.
@@ -297,14 +303,27 @@ enum Mode {
     Headless,
     /// The UIKit backend in an iOS simulator, driven from this Mac.
     Simulator,
+    /// The WinUI content on Windows.
+    WinUi,
 }
 
 impl Mode {
+    /// The platform whose list a run is judged by: none for the reference.
+    fn platform(self) -> Option<&'static str> {
+        match self {
+            Mode::Native => conformance::current_platform(),
+            Mode::Headless => None,
+            Mode::Simulator => Some("ios"),
+            Mode::WinUi => Some(conformance::WINUI),
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Mode::Native => "native",
             Mode::Headless => "headless",
             Mode::Simulator => "ios-simulator",
+            Mode::WinUi => "winui",
         }
     }
 }
@@ -463,6 +482,16 @@ fn mode() -> Result<Mode, String> {
         }
         return Ok(Mode::Simulator);
     }
+    if std::env::var("ALUMINIUM_CONFORMANCE").as_deref() == Ok(Mode::WinUi.name()) {
+        return match cfg!(all(target_os = "windows", feature = "winui")) {
+            true => Ok(Mode::WinUi),
+            false => Err(
+                "ALUMINIUM_CONFORMANCE=winui needs Windows, and a build with \
+                 `--features winui`"
+                    .into(),
+            ),
+        };
+    }
     if !aluminium_testkit::native::conformance_asked_for()? {
         if std::env::var_os("ALUMINIUM_CONFORMANCE").is_none() {
             println!(
@@ -589,11 +618,13 @@ fn run_all() -> i32 {
             Mode::Native => conformance::current_platform().unwrap_or("native"),
             Mode::Headless => "headless loopback",
             Mode::Simulator => "ios, in the simulator",
+            Mode::WinUi => "winui",
         }
     );
     let mut outcomes = Vec::new();
     for scenario in selected {
-        if mode == Mode::Native && scenario.composes() && !may_compose() {
+        let on_this_desktop = matches!(mode, Mode::Native | Mode::WinUi);
+        if on_this_desktop && scenario.composes() && !may_compose() {
             println!(
                 "{} ... skipped: a composition makes Windows write to the user's registry; \
                  set ALUMINIUM_TEST_COMPOSITION=1 to compose",
@@ -661,11 +692,8 @@ fn run_all() -> i32 {
             }
             i32::from(failed > 0 || bad_lists > 0)
         }
-        Mode::Native | Mode::Simulator => {
-            let platform = match mode {
-                Mode::Simulator => "ios",
-                _ => conformance::current_platform().expect("native mode has a platform"),
-            };
+        Mode::Native | Mode::Simulator | Mode::WinUi => {
+            let platform = mode.platform().expect("a native mode has a platform");
             let list = match conformance::expected_failures(platform) {
                 Ok(list) => list,
                 Err(e) => {
@@ -964,8 +992,11 @@ fn launch(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Option<Out
     })
 }
 
-/// A child's failure line: `step <n> <kind>` or `process <what>`.
+/// A child's failure line: `step <n> <kind>`, `start` or `process <what>`.
 fn parse_failure(head: &str, message: &str) -> Option<Failure> {
+    if head == "start" {
+        return Some(Failure::start(message));
+    }
     if let Some(what) = head.strip_prefix("process ") {
         return Some(Failure::process(what, message));
     }
@@ -1018,7 +1049,7 @@ fn child(name: &str) -> i32 {
             std::thread::sleep(Duration::from_secs(3600));
         }
     }
-    let scenario = if name == SELF_TEST {
+    let scenario = if name == SELF_TEST || name == SELF_TEST_START {
         Some(self_test_scenario())
     } else if name == SELF_TEST_WIDGETS {
         Some(self_test_widgets_scenario())
@@ -1066,6 +1097,7 @@ fn child(name: &str) -> i32 {
         Ok(Err(failure)) => {
             let head = match &failure.cause {
                 Cause::Step { step, kind } => format!("step {step} {kind}"),
+                Cause::Start(_) => "start".to_string(),
                 Cause::Process(what) => format!("process {what}"),
             };
             report(&format!("{OUTCOME}\n{head}\n{}", failure.message));
@@ -1092,7 +1124,22 @@ fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
         }
         // A child in the simulator is told `native`.
         Mode::Native | Mode::Simulator => run_native(scenario),
+        Mode::WinUi => run_winui(scenario),
     }
+}
+
+#[cfg(all(target_os = "windows", feature = "winui"))]
+fn run_winui(scenario: &Scenario) -> Result<(), Failure> {
+    let driver = aluminium_testkit::native::winui::launch(scenario.app());
+    let mut target = DriverTarget::new(driver.map_err(Failure::start)?, scenario.app());
+    target.settle = NATIVE_SETTLE;
+    let result = run(scenario, &mut target);
+    result.map(drop).map_err(|e| Failure::of_error(&e))
+}
+
+#[cfg(not(all(target_os = "windows", feature = "winui")))]
+fn run_winui(_: &Scenario) -> Result<(), Failure> {
+    Err(Failure::process("no backend", "this build has no WinUI"))
 }
 
 #[cfg(any(
@@ -1102,8 +1149,7 @@ fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
     target_os = "ios"
 ))]
 fn run_native(scenario: &Scenario) -> Result<(), Failure> {
-    let driver = aluminium_testkit::native::launch(scenario.app())
-        .map_err(|e| Failure::process("the driver could not start", e))?;
+    let driver = aluminium_testkit::native::launch(scenario.app()).map_err(Failure::start)?;
     #[cfg(target_os = "ios")]
     let mut driver = driver;
     #[cfg(target_os = "ios")]
@@ -1221,6 +1267,8 @@ fn run_native(_: &Scenario) -> Result<(), Failure> {
 
 const SELF_TEST: &str = "self-test";
 const SELF_TEST_WIDGETS: &str = "self-test-widgets";
+/// Its app is listed as refused.
+const SELF_TEST_START: &str = "self-test-start";
 /// Only in the simulator, on the UIKit backend.
 const SELF_TEST_BUTTON: &str = "self-test-button";
 /// Its fault: it expects what the app does not show.
@@ -1305,10 +1353,11 @@ fn first_launch() -> Result<(), String> {
 const SELF_TEST_LIST: &str = "\
 self-test: step 1 missing-hook a11y_tree — the self-test's listed failure (owner WS-7)
 self-test-widgets: step 0 mismatch #1.text — the self-test's listed mismatch (owner WS-7)
+self-test-start: start \"no tree yet\" — the self-test's listed refusal (owner WS-7)
 ";
 
 /// Each scenario and fault, and the judgement the verdict must give.
-const SELF_TEST_CASES: [(&str, &str, &str); 12] = [
+const SELF_TEST_CASES: [(&str, &str, &str); 18] = [
     (SELF_TEST, "listed", "expected failure"),
     (SELF_TEST, "pass", "unexpected pass"),
     (SELF_TEST, "crash", "failed"),
@@ -1325,6 +1374,15 @@ const SELF_TEST_CASES: [(&str, &str, &str); 12] = [
     (SELF_TEST_WIDGETS, "first-label", "expected failure"),
     // The same field, on the other widget.
     (SELF_TEST_WIDGETS, "second-label", "failed"),
+    // An app that the backend is listed to refuse: in these words only, and
+    // only as long as it does.
+    (SELF_TEST_START, "refused", "expected failure"),
+    (SELF_TEST_START, "refused-otherwise", "failed"),
+    (SELF_TEST_START, "pass", "unexpected pass"),
+    (SELF_TEST_START, "crash", "failed"),
+    (SELF_TEST_START, "hang", "failed"),
+    // A refusal is no failure of the step that is listed.
+    (SELF_TEST, "refused", "failed"),
 ];
 
 /// The cases in the simulator, where a launch takes a second or more.
@@ -1439,8 +1497,14 @@ fn self_test(mode: Mode) -> Result<(), String> {
     if mode == Mode::Simulator {
         first_launch()?;
     }
-    let list = ExpectedFailures::parse(SELF_TEST_LIST)?;
-    let names = [SELF_TEST, SELF_TEST_WIDGETS, SELF_TEST_BUTTON].map(String::from);
+    let list = ExpectedFailures::parse_with_starts(SELF_TEST_LIST)?;
+    let names = [
+        SELF_TEST,
+        SELF_TEST_WIDGETS,
+        SELF_TEST_START,
+        SELF_TEST_BUTTON,
+    ]
+    .map(String::from);
     let (cases, mode, hang_limit, case_limit): (&[_], _, _, _) = match mode {
         Mode::Simulator => (
             &SIMULATOR_CASES,
@@ -1592,6 +1656,11 @@ impl TestDriverExt for FaultyDriver {
 }
 
 fn run_self_test_child(scenario: &Scenario, fault: &str) -> Result<(), Failure> {
+    match fault {
+        "refused" => return Err(Failure::start("no tree yet")),
+        "refused-otherwise" => return Err(Failure::start("no tree yet; no label")),
+        _ => {}
+    }
     let driver = FaultyDriver {
         inner: HeadlessDriver::new(scenario.app()),
         fault: fault.to_string(),

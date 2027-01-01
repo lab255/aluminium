@@ -8,6 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The conformance scenarios on the WinUI content too (`native::winui`).
+winui = ["dep:aluminium-winui"]
+
 [dependencies]
 # `wire`: the theme-rs example compiled in here exports its kit as TOML.
 aluminium-core = { workspace = true, features = ["wire"] }
@@ -29,6 +33,7 @@ objc2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aluminium-windows = { workspace = true }
+aluminium-winui = { path = "../aluminium-winui", optional = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
