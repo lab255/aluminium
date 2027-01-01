@@ -71,7 +71,7 @@ pub fn adapter(name: &str) -> Option<&'static Adapter> {
 /// How each composite event reaches an app: the event, the handler prop's
 /// name, the [`EventMask`](aluminium_core::tree::EventMask) bit that asks
 /// for it, the handler's parameters in TypeScript, and when it runs.
-pub const HANDLERS: [(&str, &str, &str, &str, &str); 24] = [
+pub const HANDLERS: [(&str, &str, &str, &str, &str); 25] = [
     (
         "DownloadRequested",
         "onDownload",
@@ -186,6 +186,13 @@ pub const HANDLERS: [(&str, &str, &str, &str, &str); 24] = [
         "CONTENT",
         "failure: LoadFailure",
         "The page did not load.",
+    ),
+    (
+        "DownloadsMissed",
+        "onDownloadsMissed",
+        "DOWNLOADS_MISSED",
+        "missed: DownloadsMissed",
+        "Downloads that the page asked for will not come. Without a handler they are a line on stderr.",
     ),
     (
         "DateChanged",
@@ -348,7 +355,7 @@ pub fn ui_types() -> String {
          // also writes the user's change back to a signal. Children that are `null`,\n\
          // `undefined` or `false` are left out.\n\n\
          import type {{\n  Alignment,\n  Bound,\n  Dynamic,\n  Edges,\n  Handle,\n  InsetsValue,\n  LengthValue,\n  \
-         LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
+         DownloadsMissed,\n  LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
          export {{ ThemeScope }} from './index.js';\n\n"
     );
     icons(&mut out);

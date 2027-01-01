@@ -204,7 +204,7 @@ fn debug_z(driver: &Win32TestDriver, hwnd: HWND) -> String {
     // SAFETY: plain queries on live windows of this thread.
     unsafe {
         while let Ok(next) = GetWindow(at, GW_HWNDPREV) {
-            let of = st.content.widgets.iter().find(|(_, w)| w.hwnd == next);
+            let of = st.widgets.iter().find(|(_, w)| w.hwnd == next);
             above.push(of.map(|(id, w)| format!("{:?} #{id}", w.kind)));
             at = next;
         }
@@ -321,19 +321,13 @@ fn a_control_without_a_fill_shows_the_card_it_is_on() {
             let window = shot.at(2, 2);
             let st = driver.session().shared.state.borrow();
             let shown = |w: &&super::state::WidgetData| !w.hidden;
-            let cards: Vec<RECT> = (st.content.widgets.values().filter(shown))
+            let cards: Vec<RECT> = (st.widgets.values().filter(shown))
                 .filter(|w| w.backdrop)
                 .map(|w| shot.rect(w.hwnd))
                 .collect();
             assert!(!cards.is_empty(), "{what}: no card");
             let mut checked = 0;
-            for w in st
-                .content
-                .widgets
-                .values()
-                .filter(shown)
-                .filter(|w| !w.backdrop)
-            {
+            for w in st.widgets.values().filter(shown).filter(|w| !w.backdrop) {
                 let r = shot.rect(w.hwnd);
                 let on = |c: &&RECT| {
                     c.left < r.left && c.top < r.top && c.right > r.right && c.bottom > r.bottom
@@ -554,7 +548,7 @@ fn native_choices_have_readable_labels_in_light_and_dark() {
             let mut rows: Vec<HWND> = Vec::new();
             for id in driver.widgets() {
                 let st = driver.session().shared.state.borrow();
-                let w = &st.content.widgets[&id.0];
+                let w = &st.widgets[&id.0];
                 match w.kind {
                     WidgetKind::RadioGroup => rows.extend(&w.radio.as_ref().unwrap().buttons),
                     WidgetKind::Checkbox => rows.push(w.hwnd),
@@ -1075,7 +1069,7 @@ fn number_field_spin_buttons_are_flat() {
         let id = nth(driver, WidgetKind::NumberInput, 0);
         let updown = {
             let st = driver.session().shared.state.borrow();
-            st.content.widgets[&id.0].number.as_ref().unwrap().updown
+            st.widgets[&id.0].number.as_ref().unwrap().updown
         };
         let shot = Shot::take(driver);
         let r = shot.rect(updown);
@@ -1108,7 +1102,7 @@ fn number_field_spin_buttons_are_flat() {
 /// The overlay scroll bar of widget `id`, if it has one.
 fn indicator(driver: &Win32TestDriver, id: WidgetId) -> Option<HWND> {
     let st = driver.session().shared.state.borrow();
-    let hwnd = st.content.widgets[&id.0].indicator;
+    let hwnd = st.widgets[&id.0].indicator;
     (!hwnd.is_invalid()).then_some(hwnd)
 }
 
@@ -1558,15 +1552,11 @@ fn a_modal_dialog_dims_the_command_bar() {
     );
     let mut driver = start(app);
     let dimmed = |driver: &Win32TestDriver| {
-        let st = driver.session().shared.state.borrow();
-        st.shell.windows[&W.0]
-            .bar
-            .as_ref()
-            .expect("a command bar")
-            .dimmed
+        let st = driver.session().shared.shell_state();
+        st.windows[&W.0].bar.as_ref().expect("a command bar").dimmed
     };
     let bar_pixel = |driver: &Win32TestDriver| {
-        let hwnd = driver.session().shared.state.borrow().shell.windows[&W.0]
+        let hwnd = driver.session().shared.shell_state().windows[&W.0]
             .bar
             .as_ref()
             .unwrap()
@@ -1607,7 +1597,7 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
     let check = |driver: &Win32TestDriver, classic: bool| {
         let id = nth(driver, WidgetKind::Scroll, 0);
         let hwnd = driver.hwnd(id).unwrap();
-        let flag = driver.session().shared.state.borrow().content.widgets[&id.0].classic_bars;
+        let flag = driver.session().shared.state.borrow().widgets[&id.0].classic_bars;
         assert_eq!(flag, classic, "the backend's ScrollBars");
         assert_eq!(style(hwnd) & WS_VSCROLL.0 != 0, classic, "WS_VSCROLL");
         assert_eq!(

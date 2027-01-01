@@ -335,6 +335,7 @@ const components: View[] = [
       return q.trusted ? { path: 'report' } : 'ask';
     },
   }),
+  ui.WebView({ url: 'https://example.com', onDownloadsMissed: (m) => m.reason === 'dropped' && m.count > 1 }),
   ui.WebView({ url: 'https://example.com', handle: page, onLoadFailed: (f) => f.reason === 'timedOut' }),
   ui.SplitView({ onSplitChange: ({ sizes }) => sizes.length }, ui.Pane({ size: 100 }, 'left'), 'right'),
   ThemeScope({ theme: 'fluent' }, ui.Button({ label: 'b', onInvoke: () => {} })),

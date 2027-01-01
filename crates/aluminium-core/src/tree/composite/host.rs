@@ -2372,6 +2372,7 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         NodeEventKind::DownloadRequested(..) | NodeEventKind::DownloadChanged { .. } => {
             EventMask::DOWNLOADS
         }
+        NodeEventKind::DownloadsMissed(..) => EventMask::DOWNLOADS_MISSED,
         NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
 }

@@ -4,12 +4,12 @@
 // Windows' own names; and not each program asks for everything.
 #![allow(non_snake_case, dead_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aluminium_winui::xaml::local::OneThread;
 use windows::core::{IUnknown as IUnknown062, Interface, BOOL, HRESULT};
-use windows::Win32::Foundation::{E_FAIL, RECT};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, RECT};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::Ime::ImmGetContext;
@@ -45,6 +45,34 @@ interface_decl! {
 }
 
 interface_decl! {
+    unsafe trait IOwner(IOwner_Vtbl, IOwner_Impl): IUnknown
+        = 0xaa80e80c_2021_11d2_93e0_0060b067b86e
+    {
+        unsafe fn GetACPFromPoint(
+            &self,
+            point: *const core::ffi::c_void,
+            flags: u32,
+            at: *mut i32
+        ) -> windows_core::HRESULT;
+        unsafe fn GetTextExt(
+            &self,
+            start: i32,
+            end: i32,
+            rect: *mut core::ffi::c_void,
+            clipped: *mut i32
+        ) -> windows_core::HRESULT;
+        unsafe fn GetScreenExt(&self, rect: *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetStatus(&self, status: *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetWnd(&self, hwnd: *mut *mut core::ffi::c_void) -> windows_core::HRESULT;
+        unsafe fn GetAttribute(
+            &self,
+            what: *const core::ffi::c_void,
+            value: *mut core::ffi::c_void
+        ) -> windows_core::HRESULT;
+    }
+}
+
+interface_decl! {
     unsafe trait IFocus(IFocus_Vtbl, IFocus_Impl): IUnknown
         = 0xaa80e80e_2021_11d2_93e0_0060b067b86e
     {
@@ -60,8 +88,103 @@ interface_decl! {
     }
 }
 
+/// Says that the text of a context is in this window, and no more.
+struct Owner(usize);
+
+implement_decl! {
+    impl Owner as Owner_Impl: [IOwner]
+}
+
+impl IOwner_Impl for Owner_Impl {
+    unsafe fn GetACPFromPoint(
+        &self,
+        _: *const core::ffi::c_void,
+        _: u32,
+        _: *mut i32,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetTextExt(
+        &self,
+        _: i32,
+        _: i32,
+        _: *mut core::ffi::c_void,
+        _: *mut i32,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetScreenExt(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetStatus(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+    unsafe fn GetWnd(&self, hwnd: *mut *mut core::ffi::c_void) -> windows_core::HRESULT {
+        // SAFETY: the caller's own place for it.
+        unsafe { *hwnd = self.0 as *mut _ };
+        windows_core::HRESULT(0)
+    }
+    unsafe fn GetAttribute(
+        &self,
+        _: *const core::ffi::c_void,
+        _: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(E_NOTIMPL.0)
+    }
+}
+
 /// Told when the thread's text focus moves.
 struct Watcher(OneThread<Rc<dyn Fn()>>);
+
+/// Puts another context into a document that loses one.
+struct Again {
+    client: u32,
+    inside: OneThread<Cell<bool>>,
+}
+
+implement_decl! {
+    impl Again as Again_Impl: [IFocus]
+}
+
+impl IFocus_Impl for Again_Impl {
+    unsafe fn OnInitDocumentMgr(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    /// The last context of a document has gone.
+    unsafe fn OnUninitDocumentMgr(
+        &self,
+        document: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        if self.inside.get().replace(true) {
+            return windows_core::HRESULT(0);
+        }
+        let push = || -> windows::core::Result<()> {
+            // SAFETY: the document that is told of, alive for this call.
+            unsafe {
+                let document = ITfDocumentMgr::from_raw_borrowed(&document).ok_or(E_FAIL)?;
+                let (mut new, mut cookie) = (None, 0);
+                document.CreateContext(self.client, 0, None, &mut new, &mut cookie)?;
+                document.Push(new.as_ref().ok_or(E_FAIL)?)
+            }
+        };
+        println!("AGAIN {:?}", push());
+        self.inside.get().set(false);
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnSetFocus(
+        &self,
+        _: *mut core::ffi::c_void,
+        _: *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnPushContext(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+    unsafe fn OnPopContext(&self, _: *mut core::ffi::c_void) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
+    }
+}
 
 implement_decl! {
     impl Watcher as Watcher_Impl: [IFocus]
@@ -131,6 +254,12 @@ pub fn passed<T: Interface>(object: impl windows_core::Interface) -> T {
     unsafe { T::from_raw(windows_core::Interface::into_raw(object)) }
 }
 
+/// A composition that is not over.
+pub struct Draft {
+    context: ITfContext,
+    live: Rc<RefCell<Option<(ITfComposition, ITfRange)>>>,
+}
+
 pub struct Service {
     pub manager: ITfThreadMgr,
     pub client: u32,
@@ -189,36 +318,53 @@ impl Service {
         commit: bool,
         between: &dyn Fn(usize) -> bool,
     ) -> windows::core::Result<()> {
-        let live: Rc<RefCell<Option<(ITfComposition, ITfRange)>>> = Rc::default();
-        let context = self.context()?;
+        let draft = self.begin()?;
         for (i, step) in steps.iter().enumerate() {
-            let text: Vec<u16> = step.encode_utf16().collect();
-            let (slot, inside) = (live.clone(), context.clone());
-            self.edit_in(
-                &context,
-                true,
-                Box::new(move |cookie| {
-                    if let Some((_, range)) = slot.borrow().as_ref() {
-                        // SAFETY: inside an edit session with leave to write.
-                        return unsafe { range.SetText(cookie, 0, &text) };
-                    }
-                    // SAFETY: as above.
-                    unsafe {
-                        let insert: ITfInsertAtSelection = inside.cast()?;
-                        let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
-                        let compositions: ITfContextComposition = inside.cast()?;
-                        let sink: ITfCompositionSink = passed(IEnded::from(Sink));
-                        let composition = compositions.StartComposition(cookie, &range, &sink)?;
-                        range.SetText(cookie, 0, &text)?;
-                        *slot.borrow_mut() = Some((composition, range));
-                    }
-                    Ok(())
-                }),
-            )?;
+            self.draft(&draft, step)?;
             if !between(i) {
                 break;
             }
         }
+        self.end(draft, commit)
+    }
+
+    /// A composition in the field that has the focus now, with nothing in it.
+    pub fn begin(&self) -> windows::core::Result<Draft> {
+        let live = Rc::default();
+        let context = self.context()?;
+        Ok(Draft { context, live })
+    }
+
+    /// `text` in the place of what `draft` has.
+    pub fn draft(&self, draft: &Draft, text: &str) -> windows::core::Result<()> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let (slot, inside) = (draft.live.clone(), draft.context.clone());
+        self.edit_in(
+            &draft.context,
+            true,
+            Box::new(move |cookie| {
+                if let Some((_, range)) = slot.borrow().as_ref() {
+                    // SAFETY: inside an edit session with leave to write.
+                    return unsafe { range.SetText(cookie, 0, &text) };
+                }
+                // SAFETY: as above.
+                unsafe {
+                    let insert: ITfInsertAtSelection = inside.cast()?;
+                    let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
+                    let compositions: ITfContextComposition = inside.cast()?;
+                    let sink: ITfCompositionSink = passed(IEnded::from(Sink));
+                    let composition = compositions.StartComposition(cookie, &range, &sink)?;
+                    range.SetText(cookie, 0, &text)?;
+                    *slot.borrow_mut() = Some((composition, range));
+                }
+                Ok(())
+            }),
+        )
+    }
+
+    /// It is over: committed, or all taken back as on Escape.
+    pub fn end(&self, draft: Draft, commit: bool) -> windows::core::Result<()> {
+        let Draft { context, live } = draft;
         self.edit_in(
             &context,
             true,
@@ -404,6 +550,66 @@ impl Service {
         self.context().map_or(0, |c| c.as_raw() as usize)
     }
 
+    /// Whether an input method finds a context to write into: Windows has an
+    /// empty one of its own for a window without text.
+    pub fn is_open(&self) -> bool {
+        self.context().is_ok_and(|context| {
+            // SAFETY: plain calls on live objects.
+            let empty = unsafe {
+                context
+                    .cast::<ITfCompartmentMgr>()
+                    .and_then(|states| states.GetCompartment(&GUID_COMPARTMENT_EMPTYCONTEXT))
+                    .and_then(|state| state.GetValue())
+            };
+            !empty.is_ok_and(|value| i32::try_from(&value) == Ok(1))
+        })
+    }
+
+    /// A context more, in the document with the text focus.
+    pub fn push_now(&self) -> windows::core::Result<()> {
+        self.push(None)
+    }
+
+    /// The same with one whose text is in `hwnd`, as its view says.
+    pub fn push_of(&self, hwnd: HWND) -> windows::core::Result<()> {
+        self.push(Some(hwnd))
+    }
+
+    fn push(&self, hwnd: Option<HWND>) -> windows::core::Result<()> {
+        // SAFETY: plain calls on live objects; the out-values are valid, and
+        // the context keeps its owner.
+        unsafe {
+            let document = self.manager.GetFocus()?;
+            let (mut new, mut cookie) = (None, 0);
+            document.CreateContext(self.client, 0, None, &mut new, &mut cookie)?;
+            let context = new.ok_or(E_FAIL)?;
+            if let Some(hwnd) = hwnd {
+                let owner: IUnknown062 = passed(IOwner::from(Owner(hwnd.0 as usize)));
+                let source: ITfSource = context.cast()?;
+                source.AdviseSink(&ITfContextOwner::IID, &owner)?;
+                if context.GetActiveView()?.GetWnd()? != hwnd {
+                    return Err(E_FAIL.into());
+                }
+            }
+            document.Push(&context)
+        }
+    }
+
+    /// From now on a context that is taken away is followed by another.
+    pub fn push_again(&self) -> windows::core::Result<()> {
+        let again = Again {
+            client: self.client,
+            inside: OneThread::new(Cell::new(false)),
+        };
+        let sink: windows::core::IUnknown = passed(IFocus::from(again));
+        // SAFETY: plain calls; the manager keeps the sink to the thread's end.
+        unsafe {
+            let source: ITfSource = self.manager.cast()?;
+            source.AdviseSink(&ITfThreadMgrEventSink::IID, &sink)?;
+        }
+        Ok(())
+    }
+
     /// Take the input context away from the field with the focus: the thread's
     /// text focus goes to a document without one.
     pub fn take_away(&self) -> windows::core::Result<()> {
@@ -424,7 +630,7 @@ impl Service {
         // SAFETY: plain calls; the manager keeps the sink to the thread's end.
         unsafe {
             let empty = self.manager.CreateDocumentMgr()?;
-            let (manager, inside) = (self.manager.clone(), std::cell::Cell::new(false));
+            let (manager, inside) = (self.manager.clone(), Cell::new(false));
             let look: Rc<dyn Fn()> = Rc::new(move || {
                 // Our own change is told too.
                 if inside.get() || !secret() {

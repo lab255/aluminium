@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, WidgetId,
-    WidgetKind, WindowAppearance, WindowId,
+    Capabilities, Event, Key, ModalToolbar, Modifiers, Mutation, NativeParent, Prop, TextEdit,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::view::FocusHandle;
 use aluminium_core::{AluError, PlatformMetrics, UiCore};
@@ -174,6 +174,10 @@ impl Recorder {
 }
 
 impl Content for Recorder {
+    fn held(&self) -> Held {
+        Held::Free
+    }
+
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         note("capabilities");
         // As if it drew all that the Win32 content does.
@@ -296,7 +300,9 @@ impl Content for Recorder {
                         | Prop::DateValue(_)
                         | Prop::WellColor(_)
                 );
-                if is_value {
+                let is_text = matches!(prop, Prop::Text(_))
+                    && self.kinds.borrow().get(&id.0) == Some(&WidgetKind::TextInput);
+                if is_value || is_text {
                     self.writes.borrow_mut().push((id, prop));
                 }
             }
@@ -1034,7 +1040,7 @@ fn a_dark_window_has_a_dark_title_bar_and_toolbar_whatever_its_content() {
     let root = run.root();
     let field = {
         let st = shared.state.borrow();
-        let bar = st.shell.windows[&W.0].bar.as_ref().expect("a toolbar");
+        let bar = st.windows[&W.0].bar.as_ref().expect("a toolbar");
         bar.searches[0].edit
     };
     let mut themes = Vec::new();
@@ -1209,11 +1215,6 @@ fn a_dialog_counts_from_when_the_app_asks_for_it() {
         (&|| file(DialogPresentation::Sheet), [true, false]),
         (&|| file(DialogPresentation::Modal), [true, true]),
     ];
-    // Only for a content that wants it.
-    for (ask, _) in &every {
-        assert_eq!(over(*ask), [false; 2]);
-    }
-    shell.count_dialogs();
     for (n, (ask, want)) in every.iter().enumerate() {
         assert_eq!(over(*ask), *want, "{n}");
     }
@@ -1843,6 +1844,38 @@ fn a_write_that_was_held_back_comes_when_the_value_is_not_told() {
     assert_eq!(run.writes(), []);
     run.queue([clicked]);
     assert_eq!(run.writes(), [Prop::Value(30.0)]);
+}
+
+/// A write to a field is held behind the edit that is queued, and the core hears
+/// that it was discarded.
+#[test]
+fn a_queued_edit_wins_over_a_write_before_it() {
+    let _serial = serial();
+    let text = signal(String::new());
+    let view = move || {
+        let write = move || text.set("own".into());
+        let field = TextInput::new().bind(text);
+        let column = Column::new().child(Button::new("Go").on_click(write));
+        column.child(field).into()
+    };
+    let run = Run::quiet(native(App::new().window(Window::new("Text", view))));
+    let (go, id) = (
+        run.of_kind(WidgetKind::Button),
+        run.of_kind(WidgetKind::TextInput),
+    );
+    run.content.writes.take();
+    let clicked = Event::Clicked { id: go };
+
+    let edit = TextEdit::new(id, "typed");
+    run.queue([clicked.clone(), Event::TextEdited(edit.clone())]);
+    assert_eq!(run.writes(), []);
+    assert_eq!(text.get(), "typed");
+    let told = Event::TextEdited(edit.discarded_text(true));
+    assert_eq!(run.events(), [clicked.clone(), told]);
+
+    // Nothing is queued: the write is one.
+    run.queue([clicked]);
+    assert_eq!(run.writes(), [Prop::Text("own".into())]);
 }
 
 /// The queue is empty while a key does its work, and what was queued behind the

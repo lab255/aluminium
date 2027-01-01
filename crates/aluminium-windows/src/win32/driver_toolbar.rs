@@ -52,8 +52,8 @@ pub enum ToolbarFocus {
 
 impl Win32TestDriver {
     fn with_bar<R>(&self, window: WindowId, f: impl FnOnce(&CommandBar, u32) -> R) -> Option<R> {
-        let st = self.session().shared.state.borrow();
-        let w = st.shell.windows.get(&window.0)?;
+        let st = self.session().shared.shell_state();
+        let w = st.windows.get(&window.0)?;
         w.bar.as_ref().map(|bar| f(bar, w.dpi))
     }
 
@@ -151,8 +151,8 @@ impl Win32TestDriver {
     /// top, in points: the command bar's height under a standard title
     /// bar, else zero.
     pub fn content_top(&self, window: WindowId) -> f32 {
-        let st = self.session().shared.state.borrow();
-        let dpi = st.shell.windows.get(&window.0).map_or(96, |w| w.dpi);
+        let st = self.session().shared.shell_state();
+        let dpi = st.windows.get(&window.0).map_or(96, |w| w.dpi);
         to_pt(command_bar::content_top_px(&st, window), dpi)
     }
 

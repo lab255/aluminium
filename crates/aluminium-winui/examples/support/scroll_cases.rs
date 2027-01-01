@@ -121,7 +121,7 @@ fn view(at_start: bool) -> View {
 }
 
 impl Driver {
-    fn scale(&self) -> f64 {
+    pub(super) fn scale(&self) -> f64 {
         // SAFETY: a plain query.
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }) / 96.0
     }
@@ -152,7 +152,7 @@ impl Driver {
     }
 
     /// Wait for `id` to stand: it was in one place ten times.
-    fn is_still(&self, id: &str) {
+    pub(super) fn is_still(&self, id: &str) {
         let (mut last, mut same) = (self.rect(id), 0);
         let stands = wait(|| {
             let now = self.rect(id);
@@ -164,7 +164,7 @@ impl Driver {
     }
 
     /// Turn the wheel in the middle of `id`, `right` points from its right edge.
-    fn wheel(&self, id: &str, right: f64, notches: i32) {
+    pub(super) fn wheel(&self, id: &str, right: f64, notches: i32) {
         let r = self.rect(id);
         let x = r.right - (right * self.scale()) as i32;
         let y = (r.top + r.bottom) / 2;

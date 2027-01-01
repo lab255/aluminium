@@ -237,7 +237,6 @@ fn field_out_of_view(driver: &Win32TestDriver) -> (HWND, HWND, RECT) {
             .shared
             .state
             .borrow()
-            .content
             .widgets
             .values()
             .any(|w| w.hwnd == field && w.field_chrome),
