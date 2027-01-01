@@ -57,6 +57,9 @@ mod fonts;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/hover.rs"]
+mod hover;
+#[cfg(target_os = "linux")]
 #[path = "native/list_rows.rs"]
 mod list_rows;
 #[cfg(target_os = "linux")]
@@ -136,6 +139,7 @@ fn main() {
                 dates::CASES,
                 pickers::CASES,
                 status_popover::CASES,
+                hover::CASES,
                 list_rows::CASES,
                 fonts::CASES,
                 cell_grid::CASES,

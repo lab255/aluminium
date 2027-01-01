@@ -72,6 +72,7 @@ mod focus;
 mod font;
 mod font_copies;
 mod fonts;
+mod hover;
 mod icons;
 mod ime;
 mod keys;
@@ -149,6 +150,8 @@ pub(crate) struct Shared {
     /// True while a mutation batch is being applied: signal handlers must
     /// ignore everything (programmatic-set echoes, close requests).
     suppress: Cell<bool>,
+    /// The hoverable surfaces.
+    hovers: hover::Hovers,
     state: RefCell<State>,
     css: css::AppCss,
     /// The Pango measurer, refreshed when the font settings change.
@@ -360,6 +363,8 @@ pub(crate) struct WidgetState {
     modal: bool,
     /// What the toolbar does behind it (`Prop::ModalToolbar`).
     modal_toolbar: aluminium_core::protocol::ModalToolbar,
+    /// `Hoverable`.
+    hoverable: bool,
     /// Images: the semantic icon shown (`Prop::Icon`) and its tint.
     icon: Option<aluminium_core::protocol::Icon>,
     icon_tint: Option<aluminium_core::protocol::Rgba>,
@@ -631,6 +636,7 @@ impl Shared {
             app,
             hold: RefCell::new(hold),
             suppress: Cell::new(false),
+            hovers: hover::Hovers::default(),
             state: RefCell::new(State::default()),
             css,
             measurer,
@@ -910,6 +916,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
 
     run_after_batch(shared);
     pointer::end_covered(shared);
+    hover::sync(shared);
     table::after_batch(shared);
     number::measure_changed(shared);
     // Exactly one completion per request, even when its window closed.
@@ -1100,6 +1107,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             // end of a composition in it.
             focus::forget(shared, id);
             ime::forget(shared, id);
+            hover::forget(shared, id);
             // Its context menu closes with no report, its animations stop
             // and its pointer capture ends silently.
             menu::forget_widget(shared, id);
@@ -1555,8 +1563,12 @@ fn connect_row_step(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
                 shared.core.run_row_step();
                 // W6-I: the tables' row step, once GTK has bound the rows
                 // in view.
-                let frame = frames.upgrade().map_or(0, |c| c.frame_counter());
+                let clock = frames.upgrade();
+                let frame = clock.as_ref().map_or(0, |c| c.frame_counter());
                 table::step(&shared, frame);
+                if let Some(clock) = clock {
+                    hover::laid_out(&shared, &clock);
+                }
             }
             None
         });

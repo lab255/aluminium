@@ -59,6 +59,7 @@ mod driver;
 mod driver_kinds;
 mod environment;
 mod focus;
+mod hover;
 mod icons;
 mod image;
 mod keyboard;
