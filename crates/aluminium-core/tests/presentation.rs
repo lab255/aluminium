@@ -1680,14 +1680,12 @@ fn an_explicit_size_overrides_the_shapes_view_box() {
     assert_eq!((w.frame.width, w.frame.height), (40.0, 20.0));
 }
 
+type Hovered = Rc<RefCell<Vec<(&'static str, bool)>>>;
+
 /// Two cards, one in the other, and a surface beside them that covers neither:
 /// what the app is told of their hovers.
-fn hovered_cards() -> (
-    HeadlessUi,
-    [WidgetId; 3],
-    Rc<RefCell<Vec<(&'static str, bool)>>>,
-) {
-    let told: Rc<RefCell<Vec<_>>> = Rc::default();
+fn hovered_cards() -> (HeadlessUi, [WidgetId; 3], Hovered) {
+    let told = Hovered::default();
     let app = {
         let told = told.clone();
         App::new().window(Window::new("Hover", move || {
