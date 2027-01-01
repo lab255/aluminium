@@ -117,7 +117,7 @@ mod win32;
 #[cfg(target_os = "windows")]
 pub use win32::driver::Win32TestDriver;
 #[cfg(target_os = "windows")]
-pub use win32::driver_kinds::StatusItemReadback;
+pub use win32::driver_session::StatusItemReadback;
 #[cfg(target_os = "windows")]
 pub use win32::driver_toolbar::{ToolbarFocus, ToolbarItemReadback};
 #[cfg(target_os = "windows")]

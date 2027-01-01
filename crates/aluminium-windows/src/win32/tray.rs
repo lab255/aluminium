@@ -38,7 +38,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::dispatch_event;
 use super::drawn_menu::{self, End};
-use super::driver::MenuPick;
+use super::driver_menus::MenuPick;
 use super::procs::{guarded, panicked};
 use super::state::Shared;
 use crate::drawn_menu_logic::Anchor;
@@ -725,7 +725,7 @@ fn show_menu(
             // A test driver answers from another thread while the menu
             // runs its modal loop on this one.
             let response = answers.pop_front().flatten();
-            super::driver::answer_context_menu(response);
+            super::driver_menus::answer_context_menu(response);
         }
     }
     // SAFETY: the menu loop runs on this thread; the owner must be in the

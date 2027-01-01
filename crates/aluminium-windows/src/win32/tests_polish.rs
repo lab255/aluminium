@@ -316,7 +316,7 @@ fn the_wheel_and_the_thumb_move_a_ring_at_the_edge() {
         let (mut driver, id) = focused(kind, 60, 1.0);
         // The thumb goes where this test sends it: a move that Windows makes
         // of a pointer that went elsewhere (a runner's does) is no drag.
-        driver.driving_pointer = true;
+        driver.shell.driving_pointer = true;
         let view = match kind {
             Rows::Table => rows_window(&driver, id).0,
             Rows::List(_) => driver.hwnd(nth(&driver, WidgetKind::Scroll, 0)).unwrap(),

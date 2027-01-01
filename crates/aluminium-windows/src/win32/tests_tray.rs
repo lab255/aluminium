@@ -498,7 +498,7 @@ fn a_status_menu_item_disabled_while_the_menu_is_open_still_runs() {
     let set = driver.core().handle().setter(&on);
     let applied = Arc::new(AtomicBool::new(false));
     let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         set.set(false);
         let off = probe.wait(move |s| super::tray::menu_item_enabled(s, id, "Ping") == Some(false));
         seen.store(off, SeqCst);
@@ -538,7 +538,7 @@ fn a_status_menu_changed_while_open_runs_the_item_the_user_saw() {
     // the tray holds the new one.
     let applied = Arc::new(AtomicBool::new(false));
     let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         set.set(true);
         let new = probe.wait(move |s| super::tray::menu_titles(s, id) == ["Stop", "Copy URL"]);
         seen.store(new, SeqCst);
@@ -573,7 +573,7 @@ fn a_status_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
     let set = driver.session().shared.core.handle().setter(&jobs);
     let applied = Arc::new(AtomicBool::new(false));
     let (seen, probe, id) = (applied.clone(), UiProbe::new(&driver), only_item(&driver));
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         // One batch each: the next is sent once this one is in the tray.
         let all = (1..=REBUILDS).all(|n| {
             set.set(n);
@@ -604,13 +604,13 @@ fn a_choice_from_a_removed_status_items_menu_runs_nothing() {
     assert_eq!(ran.get(), 1, "the choice runs while the item is there");
     let removed = Arc::new(AtomicBool::new(false));
     let (seen, probe, id) = (removed.clone(), UiProbe::new(&driver), only_item(&driver));
-    super::driver::before_next_menu_answer(move || {
+    super::driver_menus::before_next_menu_answer(move || {
         // As `SetStatusItem` with no item does when its batch applies.
         let _ = probe.ask(move |s| super::tray::set_status_item(&s.shell.shared, id, None));
         let gone = probe.wait(|s| super::tray::ids(s).is_empty());
         let closed = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            super::driver::popup_menus().is_empty()
+            super::driver_menus::popup_menus().is_empty()
         });
         seen.store(gone && closed, SeqCst);
     });
@@ -1427,14 +1427,14 @@ fn a_status_items_popover_window_closes_when_it_loses_activation() {
             .unwrap();
         driver.pump(SETTLE);
         let (_, popover) = status_popover_window(&driver).expect("the popover's window");
-        super::driver::activate_root(popover);
+        super::driver_shell::activate_root(popover);
         driver.pump(SETTLE);
         assert!(
             status_popover_window(&driver).is_some(),
             "open while active"
         );
         // The app's other window takes the keyboard.
-        super::driver::activate_root(driver.window_hwnd(WINDOW).unwrap());
+        super::driver_shell::activate_root(driver.window_hwnd(WINDOW).unwrap());
         driver.pump(SETTLE);
         if explicit {
             assert!(status_popover_window(&driver).is_some(), "explicit: stays");
