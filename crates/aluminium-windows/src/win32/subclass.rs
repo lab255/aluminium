@@ -50,11 +50,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
     DLGC_HASSETSEL, DLGC_WANTALLKEYS, DLGC_WANTMESSAGE, DLGC_WANTTAB, ES_MULTILINE, GWL_STYLE,
     HTBORDER, HTCLIENT, HTNOWHERE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE,
-    WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT,
-    WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
+    SWP_NOZORDER, WM_CHAR, WM_CLEAR, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT,
+    WM_ENABLE, WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE,
+    WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
 
 /// Whether text field `hwnd` does nothing at `msg`, which is not the backend's
@@ -223,6 +223,16 @@ unsafe fn edit_subclass(
                     }
                 }
                 LRESULT(0)
+            }
+            // A number field with a menu of the app's shows that one, not the
+            // EDIT's. Text fields keep theirs.
+            WM_CONTEXTMENU
+                if (shared.as_ref()).is_some_and(|s| super::context_request::in_number(s, id)) =>
+            {
+                let shared = shared.as_ref();
+                shared
+                    .and_then(|s| super::context_request::on_context_request(s, wparam, lparam))
+                    .unwrap_or(LRESULT(0))
             }
             // Another program's text, or assistive technology's.
             WM_SETTEXT if shared.as_deref().is_some_and(|s| s.kit.suppress.get() == 0) => {
