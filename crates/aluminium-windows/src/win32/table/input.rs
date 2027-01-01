@@ -854,10 +854,10 @@ pub(in super::super) fn key(
 fn context_menu(shared: &Rc<Win32Content>, id: WidgetId, lparam: LPARAM) -> LRESULT {
     let keyboard = lparam.0 as i32 == -1 || (signed_x(lparam) == -1 && signed_y(lparam) == -1);
     let (menu, window) = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return LRESULT(0);
         };
-        match st.content.widgets.get(&id.0) {
+        match st.widgets.get(&id.0) {
             Some(w) => (w.context_menu, w.window),
             None => return LRESULT(0),
         }

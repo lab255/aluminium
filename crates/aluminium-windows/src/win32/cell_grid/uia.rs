@@ -948,14 +948,11 @@ pub(in super::super) fn announce(
     priority: AnnouncementPriority,
 ) {
     let target = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             return;
         };
-        let hwnd = window
-            .and_then(|w| st.shell.windows.get(&w.0))
-            .or_else(|| st.shell.windows.values().next())
-            .map(|w| w.hwnd);
-        hwnd
+        let hwnd = window.and_then(|w| st.shell.root(w));
+        hwnd.or_else(|| st.shell.roots().first().copied())
     };
     let focused_grid = super::ids(shared)
         .into_iter()

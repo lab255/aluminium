@@ -54,10 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// pressed, or its props give it a state.
 pub(super) fn serves(shared: &Win32Content, hwnd: HWND) -> bool {
     let st = shared.state.borrow();
-    st.content
-        .widget_ids
+    st.widget_ids
         .get(&key(hwnd))
-        .and_then(|id| st.content.widgets.get(&id.0))
+        .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| w.clickable || own_state(w) != 0)
 }
 
@@ -116,13 +115,12 @@ impl DrawnControl {
     fn own_state(&self) -> (u32, bool) {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let Ok(st) = shared.state.try_borrow() else {
+            let Ok(st) = shared.try_state() else {
                 return (0, false);
             };
-            st.content
-                .widget_ids
+            st.widget_ids
                 .get(&key(HWND(hwnd as *mut _)))
-                .and_then(|id| st.content.widgets.get(&id.0))
+                .and_then(|id| st.widgets.get(&id.0))
                 .map_or((0, false), |w| (own_state(w), w.reachable_disabled()))
         })
         .unwrap_or_default()
@@ -132,9 +130,9 @@ impl DrawnControl {
     fn clickable(&self) -> bool {
         let hwnd = self.hwnd;
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
-            let st = shared.state.try_borrow().ok()?;
-            let id = st.content.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
-            st.content.widgets.get(&id.0).map(|w| w.clickable)
+            let st = shared.try_state().ok()?;
+            let id = st.widget_ids.get(&key(HWND(hwnd as *mut _)))?;
+            st.widgets.get(&id.0).map(|w| w.clickable)
         })
         .flatten()
         .unwrap_or(false)
@@ -148,9 +146,9 @@ impl DrawnControl {
         super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
             let hwnd = HWND(hwnd as *mut _);
             let unnamed = {
-                let st = shared.state.try_borrow().ok()?;
-                let id = st.content.widget_ids.get(&key(hwnd))?;
-                let w = st.content.widgets.get(&id.0)?;
+                let st = shared.try_state().ok()?;
+                let id = st.widget_ids.get(&key(hwnd))?;
+                let w = st.widgets.get(&id.0)?;
                 super::a11y::content_names(w.kind, &w.a11y, w.clickable)
             };
             unnamed.then(|| text_inside(shared, hwnd))
@@ -173,14 +171,13 @@ fn collect_texts(shared: &Win32Content, parent: HWND, texts: &mut Vec<String>) {
     let mut next = unsafe { GetWindow(parent, GW_CHILD) }.ok();
     while let Some(child) = next {
         let label = {
-            let Ok(st) = shared.state.try_borrow() else {
+            let Ok(st) = shared.try_state() else {
                 return;
             };
             let widget = st
-                .content
                 .widget_ids
                 .get(&key(child))
-                .and_then(|id| st.content.widgets.get(&id.0));
+                .and_then(|id| st.widgets.get(&id.0));
             // A window that is no widget is part of a control.
             widget
                 .filter(|w| !w.a11y.hidden)
@@ -225,10 +222,7 @@ impl NameChanges {
             | Mutation::Destroy { id }
             | Mutation::Reorder { id, .. } => {
                 let st = shared.state.borrow();
-                st.content
-                    .widgets
-                    .get(&id.0)
-                    .and_then(|w| w.parent.container())
+                st.widgets.get(&id.0).and_then(|w| w.parent.container())
             }
             Mutation::Create { parent, .. } => parent.container(),
             _ => return,
@@ -242,7 +236,7 @@ impl NameChanges {
         while let Some(id) = at {
             let named = {
                 let st = shared.state.borrow();
-                let Some(w) = st.content.widgets.get(&id.0) else {
+                let Some(w) = st.widgets.get(&id.0) else {
                     return;
                 };
                 at = w.parent.container();
@@ -263,7 +257,7 @@ impl NameChanges {
         for (id, before) in self.before {
             let hwnd = {
                 let st = shared.state.borrow();
-                (st.content.widgets.get(&id.0))
+                (st.widgets.get(&id.0))
                     .filter(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable))
                     .map(|w| w.hwnd)
             };

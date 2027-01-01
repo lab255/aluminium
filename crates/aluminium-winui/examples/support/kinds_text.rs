@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Prop, TextEdit, WidgetId};
 use aluminium_winui::bindings::*;
-use aluminium_winui::kinds::{text_input, Control, Tell};
+use aluminium_winui::kinds::{number_input, text_input, Control, Tell};
 use windows_core::Interface;
 
 use super::desk;
@@ -17,6 +17,83 @@ use super::stage::{result, Stage};
 fn check(what: &str, ok: bool, saw: impl std::fmt::Debug) -> bool {
     result(what, format!("{} {saw:?}", if ok { "ok" } else { "WRONG" }));
     ok
+}
+
+/// What a step of a number field goes on from after the core changed its range.
+pub fn number() -> Result<(), Box<dyn std::error::Error>> {
+    let (stage, root) = tree_stage("<Canvas @ x:Name='root'/>")?;
+    let root: Canvas = named(&root, "root")?;
+    stage.show();
+    let id = WidgetId(1);
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let out = told.clone();
+    let made = number_input::make(id, Tell::new(move |event| out.borrow_mut().push(event)))?;
+    let control = made.kind.clone();
+    let element = control.element()?;
+    root.cast::<IPanel>()?.Children()?.Append(&element)?;
+    let mut good = true;
+    let range = |max: f64| Prop::Range { min: 0.0, max };
+    for (what, props, by, want) in [
+        (
+            "a new maximum",
+            vec![range(10.0), Prop::Value(9.0), range(5.0)],
+            -1.0,
+            4.0,
+        ),
+        (
+            "a value past it",
+            vec![range(5.0), Prop::Value(9.0)],
+            -1.0,
+            4.0,
+        ),
+        (
+            "a value below it",
+            vec![range(5.0), Prop::Value(-9.0)],
+            1.0,
+            1.0,
+        ),
+    ] {
+        for prop in props {
+            control.set(prop)?;
+        }
+        wait(100);
+        let step = control.stepped(by, None);
+        let is_it = step == Some(Event::ValueChanged { id, value: want });
+        good &= check(&format!("a step after {what}"), is_it, step);
+    }
+    let said = told.take();
+    good &= check("none of it is told", said.is_empty(), said);
+
+    // 40, 70, a step down and 7 wait in the queue, and the app answers the 40
+    // with a range up to 20. It hears each as the user gave it, and the step
+    // from inside the range.
+    control.set(range(100.0))?;
+    control.set(Prop::Value(5.0))?;
+    wait(100);
+    let number = element.cast::<INumberBox>()?;
+    let value = |value: f64| Event::ValueChanged { id, value };
+    for to in [40.0, 70.0, 7.0] {
+        number.SetValue(to)?;
+    }
+    let said = told.take();
+    let want = [40.0, 70.0, 7.0].map(value);
+    good &= check("three values are told", said == want, &said);
+    let [first, second, last] = want;
+    control.told(&first);
+    control.set(range(20.0))?;
+    control.told(&second);
+    let step = control.stepped(-1.0, None);
+    let is_it = step == Some(value(19.0));
+    good &= check("a step in the new range", is_it, step);
+    control.told(&last);
+    let step = control.stepped(1.0, None);
+    good &= check("and after the last value", step == Some(value(8.0)), step);
+    let said = told.take();
+    good &= check("no more is told", said.is_empty(), said);
+    match good {
+        true => Ok(()),
+        false => Err("something is wrong".into()),
+    }
 }
 
 pub fn text() -> Result<(), Box<dyn std::error::Error>> {

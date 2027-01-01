@@ -31,10 +31,10 @@ impl NativeGeometry for Win32Geometry {
         if let Some(offset) = super::table::geometry_offset(&shared, scroll) {
             return Some(offset);
         }
-        let st = shared.state.try_borrow().ok()?;
-        let w = st.content.widgets.get(&scroll.0)?;
+        let st = shared.try_state().ok()?;
+        let w = st.widgets.get(&scroll.0)?;
         let offset_px = w.scroll.as_ref()?.offset_px;
-        let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let dpi = st.shell.dpi(w.window);
         Some((0.0, to_pt(offset_px, dpi)))
     }
 }
@@ -44,7 +44,7 @@ impl NativeGeometry for Win32Geometry {
 /// batch changed.
 pub(super) fn apply_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) {
     let mut st = shared.state.borrow_mut();
-    let Some(w) = st.content.widgets.get_mut(&id.0) else {
+    let Some(w) = st.widgets.get_mut(&id.0) else {
         debug_assert!(false, "SetFrame for unknown widget {id}");
         return;
     };
@@ -52,8 +52,8 @@ pub(super) fn apply_frame(shared: &Rc<Win32Content>, id: WidgetId, frame: Rect) 
     w.framed = true;
     let parent = w.parent;
     super::order::touch(&mut st, parent);
-    if !st.content.pending_frames.contains(&id) {
-        st.content.pending_frames.push(id);
+    if !st.pending_frames.contains(&id) {
+        st.pending_frames.push(id);
     }
 }
 
@@ -104,7 +104,7 @@ fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
 /// then each moved widget gets its kind-specific follow-up (scroll metrics,
 /// image re-render, radio rows, divider orientation, up-down buddy).
 pub(super) fn flush_frames(shared: &Rc<Win32Content>) {
-    let ids = std::mem::take(&mut shared.state.borrow_mut().content.pending_frames);
+    let ids = std::mem::take(&mut shared.state.borrow_mut().pending_frames);
     if ids.is_empty() {
         return;
     }
@@ -112,25 +112,17 @@ pub(super) fn flush_frames(shared: &Rc<Win32Content>) {
         let st = shared.state.borrow();
         ids.iter()
             .filter_map(|&id| {
-                let w = st.content.widgets.get(&id.0)?;
-                let dpi = st
-                    .shell
-                    .windows
-                    .get(&w.window.0)
-                    .map(|d| d.dpi)
-                    .unwrap_or(96);
+                let w = st.widgets.get(&id.0)?;
+                let dpi = st.shell.dpi(w.window);
                 // Frames inside a scroll are relative to the (unscrolled)
                 // content origin; subtract the parent's current offset. A
                 // window's content starts below its command bar.
                 let mut x_px = 0;
                 let (parent, scroll_offset_px) = match w.parent {
-                    NativeParent::Window(win) => (
-                        st.shell.windows.get(&win.0)?.hwnd,
-                        -super::command_bar::content_top_px(&st, win),
-                    ),
-                    NativeParent::SurfaceContent(s) => (st.content.widgets.get(&s.0)?.hwnd, 0),
+                    NativeParent::Window(win) => (st.shell.root(win)?, -st.shell.top(win)),
+                    NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
                     NativeParent::ScrollContent(s) => {
-                        let p = st.content.widgets.get(&s.0)?;
+                        let p = st.widgets.get(&s.0)?;
                         (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
                     }
                     // A hosted cell: relative to its cell's place in the
@@ -206,7 +198,7 @@ pub(super) fn flush_frames(shared: &Rc<Win32Content>) {
 /// vertical padding, so the editor is as tall as the field). Anything
 /// else is unchanged.
 fn inside_field_chrome(
-    st: &super::state::State,
+    st: &super::state::ContentState,
     w: &super::state::WidgetData,
     y: i32,
     height: i32,
@@ -215,7 +207,7 @@ fn inside_field_chrome(
     let NativeParent::SurfaceContent(s) = w.parent else {
         return (y, height);
     };
-    let Some(chrome) = st.content.widgets.get(&s.0).filter(|c| c.field_chrome) else {
+    let Some(chrome) = st.widgets.get(&s.0).filter(|c| c.field_chrome) else {
         return (y, height);
     };
     let Some((_, border)) = super::behind::border(chrome, dpi) else {
@@ -267,19 +259,12 @@ fn defer_moves(group: &[&Move]) {
 /// Kind-specific work after a widget's native window moved.
 fn after_move(shared: &Rc<Win32Content>, m: &Move) {
     let (id, hwnd, was) = (m.id, m.hwnd, m.was);
-    super::draw::shadow_changed(&shared.state.borrow(), id.0);
+    super::behind::shadow_changed(&shared.state.borrow(), id.0);
     {
         let mut st = shared.state.borrow_mut();
         super::behind::changed(&mut st, Some(id));
     }
-    let Some(kind) = shared
-        .state
-        .borrow()
-        .content
-        .widgets
-        .get(&id.0)
-        .map(|w| w.kind)
-    else {
+    let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
     match kind {
@@ -307,7 +292,6 @@ fn after_move(shared: &Rc<Win32Content>, m: &Move) {
             let repaint = shared
                 .state
                 .borrow()
-                .content
                 .widgets
                 .get(&id.0)
                 .is_some_and(super::label_paint::paints_itself);
@@ -325,7 +309,6 @@ fn after_move(shared: &Rc<Win32Content>, m: &Move) {
             let updown = shared
                 .state
                 .borrow()
-                .content
                 .widgets
                 .get(&id.0)
                 .and_then(|w| w.number.as_ref().map(|n| n.updown));
@@ -348,12 +331,7 @@ pub(super) fn apply_scroll_content(
 ) {
     {
         let mut st = shared.state.borrow_mut();
-        let Some(sc) = st
-            .content
-            .widgets
-            .get_mut(&id.0)
-            .and_then(|w| w.scroll.as_mut())
-        else {
+        let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) else {
             debug_assert!(false, "SetScrollContentSize for non-scroll widget {id}");
             return;
         };
@@ -372,14 +350,9 @@ pub(super) fn snapshot_scroll(
     id: WidgetId,
 ) -> Option<(i32, i32, i32, i32)> {
     let st = shared.state.borrow();
-    let w = st.content.widgets.get(&id.0)?;
+    let w = st.widgets.get(&id.0)?;
     let sc = w.scroll.as_ref()?;
-    let dpi = st
-        .shell
-        .windows
-        .get(&w.window.0)
-        .map(|d| d.dpi)
-        .unwrap_or(96);
+    let dpi = st.shell.dpi(w.window);
     let viewport = to_px(w.frame.height, dpi);
     let content = to_px(sc.content.height, dpi);
     Some((
@@ -429,7 +402,7 @@ pub(super) fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, target_px: i32)
     };
     let hwnd = {
         let st = shared.state.borrow();
-        match st.content.widgets.get(&id.0) {
+        match st.widgets.get(&id.0) {
             Some(w) => w.hwnd,
             None => return,
         }
@@ -454,12 +427,7 @@ pub(super) fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, target_px: i32)
     }
     {
         let mut st = shared.state.borrow_mut();
-        if let Some(sc) = st
-            .content
-            .widgets
-            .get_mut(&id.0)
-            .and_then(|w| w.scroll.as_mut())
-        {
+        if let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) {
             sc.offset_px = new;
         }
     }
@@ -493,8 +461,7 @@ pub(super) fn scroll_to(shared: &Rc<Win32Content>, id: WidgetId, target_px: i32)
 /// (`ScrollBars::Classic`).
 fn classic_bar(shared: &Win32Content, id: WidgetId) -> Option<HWND> {
     let st = shared.state.borrow();
-    st.content
-        .widgets
+    st.widgets
         .get(&id.0)
         .filter(|w| w.classic_bars)
         .map(|w| w.hwnd)
@@ -507,8 +474,7 @@ fn classic_bar(shared: &Win32Content, id: WidgetId) -> Option<HWND> {
 pub(super) fn scroll_to_visible(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some((mut top, mut bottom, mut parent)) = ({
         let st = shared.state.borrow();
-        st.content
-            .widgets
+        st.widgets
             .get(&id.0)
             .map(|w| (w.frame.y, w.frame.y + w.frame.height, w.parent))
     }) else {
@@ -522,10 +488,10 @@ pub(super) fn scroll_to_visible(shared: &Rc<Win32Content>, id: WidgetId) {
                 };
                 let (dpi, frame, up) = {
                     let st = shared.state.borrow();
-                    let Some(w) = st.content.widgets.get(&scroll.0) else {
+                    let Some(w) = st.widgets.get(&scroll.0) else {
                         return;
                     };
-                    let dpi = st.shell.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+                    let dpi = st.shell.dpi(w.window);
                     (dpi, w.frame, w.parent)
                 };
                 let (top_px, bottom_px) = (to_px(top, dpi), to_px(bottom, dpi));
@@ -541,7 +507,7 @@ pub(super) fn scroll_to_visible(shared: &Rc<Win32Content>, id: WidgetId) {
             }
             NativeParent::SurfaceContent(surface) => {
                 let st = shared.state.borrow();
-                let Some(w) = st.content.widgets.get(&surface.0) else {
+                let Some(w) = st.widgets.get(&surface.0) else {
                     return;
                 };
                 if w.field_chrome {

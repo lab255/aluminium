@@ -53,7 +53,7 @@ const FRAME_MS: u32 = 16;
 /// Start or stop the clock of the animations, a timer on the session's
 /// broadcast window ([`Content::tick`](super::line::Content::tick)).
 pub(super) fn animation_clock(shared: &Shared, runs: bool) {
-    let hwnd = shared.state.borrow().shell.broadcast_hwnd;
+    let hwnd = shared.state.borrow().broadcast_hwnd;
     // SAFETY: a timer on the session's live broadcast window.
     unsafe {
         match runs {

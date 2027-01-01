@@ -30,3 +30,4 @@ split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `s
 reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
 
 web-download: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
+web-download-limit: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)

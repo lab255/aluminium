@@ -611,6 +611,7 @@ pub fn headless_capabilities() -> Capabilities {
         web_downloads: true,
         web_navigation_downloads: true,
         web_download_export: false,
+        native_controls_preferred: false,
         standard_menu_bar: true,
         slider_step: true,
         // Wave 5 phase 5b-7: recorded (`FakeWindow::placement`) and

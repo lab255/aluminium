@@ -125,11 +125,11 @@ unsafe extern "system" fn divider_proc(
         // `try_borrow`: a paint sent while the backend holds the state is
         // the stock control's.
         let fill = (!panicked(&shared))
-            .then(|| shared.state.try_borrow().ok())
+            .then(|| shared.try_state().ok())
             .flatten()
             .and_then(|st| {
-                let w = st.content.widgets.get(&id.0)?;
-                let palette = Palette::of(&st, w.window);
+                let w = st.widgets.get(&id.0)?;
+                let palette = st.shell.palette(w.window);
                 Some(color(palette, super::behind::color_behind(&st, id)))
             });
         let Some(fill) = fill else {

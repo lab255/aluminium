@@ -268,28 +268,27 @@ fn paint(shared: &Win32Content, hwnd: HWND, hdc: HDC) -> bool {
         _ => Pointer::Rest,
     };
     let (style, look, behind, palette, dpi) = {
-        let Ok(st) = shared.state.try_borrow() else {
+        let Ok(st) = shared.try_state() else {
             // A press sent while the backend changes the state: later.
             // SAFETY: a live window of this thread; nothing is sent.
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             return true;
         };
         let Some((id, w)) = st
-            .content
             .widget_ids
             .get(&super::util::key(hwnd))
-            .and_then(|id| Some((*id, st.content.widgets.get(&id.0)?)))
+            .and_then(|id| Some((*id, st.widgets.get(&id.0)?)))
         else {
             return false;
         };
-        let palette = Palette::of(&st, w.window);
+        let palette = st.shell.palette(w.window);
         let style = drawn_style(w.button_style, w.button_role);
         (
             style,
             look(style, pointer, palette),
             super::behind::behind(&st, id),
             palette,
-            st.shell.windows.get(&w.window.0).map_or(96, |w| w.dpi),
+            st.shell.dpi(w.window),
         )
     };
     let mut rect = RECT::default();
@@ -339,7 +338,6 @@ fn paint(shared: &Win32Content, hwnd: HWND, hdc: HDC) -> bool {
 pub(super) fn redraw(shared: &Win32Content, id: WidgetId) {
     let st = shared.state.borrow();
     if let Some(w) = st
-        .content
         .widgets
         .get(&id.0)
         .filter(|w| w.kind == WidgetKind::Button)

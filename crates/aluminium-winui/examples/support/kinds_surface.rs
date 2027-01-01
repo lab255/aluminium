@@ -1160,3 +1160,204 @@ pub fn cards(args: &[String]) -> Outcome {
     );
     Ok(())
 }
+
+/// A live picture of `source`, 10 larger on every side, shown in `host` at
+/// `opacity`.
+fn live(
+    source: &UIElement,
+    host: &UIElement,
+    (w, h): (f32, f32),
+    opacity: f32,
+) -> windows_core::Result<CompositionVisualSurface> {
+    let source = ElementCompositionPreview::GetElementVisual(source)?;
+    let compositor = source.cast::<ICompositionObject>()?.Compositor()?;
+    let size = Vector2 {
+        x: w + 20.0,
+        y: h + 20.0,
+    };
+    let picture = compositor
+        .cast::<ICompositorWithVisualSurface>()?
+        .CreateVisualSurface()?;
+    picture.SetSourceVisual(&source)?;
+    picture.SetSourceOffset(Vector2 { x: -10.0, y: -10.0 })?;
+    picture.SetSourceSize(size)?;
+    let brush =
+        compositor.CreateSurfaceBrushWithSurface(&picture.cast::<ICompositionSurface>()?)?;
+    let sprite = compositor.CreateSpriteVisual()?;
+    sprite.SetBrush(&brush.cast::<CompositionBrush>()?)?;
+    let visual = sprite.cast::<IVisual>()?;
+    visual.SetSize(size)?;
+    visual.SetOffset(Vector3 {
+        x: -10.0,
+        y: -10.0,
+        z: 0.0,
+    })?;
+    visual.SetOpacity(opacity)?;
+    ElementCompositionPreview::SetElementChildVisual(host, &sprite.cast::<Visual>()?)?;
+    Ok(picture)
+}
+
+/// Which opacity fades an element with what is in it as one: a child hides
+/// what it covers before it lets the ground through. Each box is red with a
+/// blue child on its left half, a green one outside of it and a text.
+pub fn group(_: &[String]) -> Outcome {
+    const WAYS: [(&str, &str, &str); 8] = [
+        ("Opacity", "Opacity='.5'", ""),
+        (
+            "Opacity and a cache",
+            "Opacity='.5' CacheMode='BitmapCache'",
+            "",
+        ),
+        (
+            "Opacity and a mode",
+            "Opacity='.5' CompositeMode='SourceOver'",
+            "",
+        ),
+        (
+            "Opacity round a mode",
+            "Opacity='.5'",
+            "CompositeMode='SourceOver'",
+        ),
+        ("a picture of the hidden one itself", "", ""),
+        ("a picture, hidden by the visual", "", ""),
+        ("a whole picture", "", ""),
+        ("no picture", "", ""),
+    ];
+    // In two columns, all of it in the capture at 150 % too.
+    let place = |i: usize| (20 + 190 * (i / 4), 20 + 60 * (i % 4));
+    for scale in [1.0, 1.5] {
+        let view = View::new(scale)?;
+        let one = |name: &str, (x, y): (usize, usize), outer: &str, inner: &str| {
+            format!(
+                "<Canvas x:Name='b{name}' Canvas.Left='{x}' Canvas.Top='{y}' Width='100' \
+                 Height='40' {outer}><Canvas x:Name='in{name}' Background='#DC0000' \
+                 Width='100' Height='40' {inner}><Canvas Background='#0000DC' Width='50' \
+                 Height='40'/><Canvas Canvas.Left='110' Background='#00A000' Width='40' \
+                 Height='40'/><TextBlock Canvas.Left='55' Foreground='White' Text='Text'/>\
+                 <Button x:Name='press{name}' Canvas.Left='112' Canvas.Top='4' Width='30' \
+                 Height='20' MinWidth='0' MinHeight='0'/></Canvas></Canvas>\
+                 <Canvas x:Name='host{name}' Canvas.Left='{x}' Canvas.Top='{y}'/>"
+            )
+        };
+        let boxes: String = (WAYS.iter().enumerate())
+            .map(|(i, (_, outer, inner))| one(&i.to_string(), place(i), outer, inner))
+            .collect();
+        // A picture in a picture.
+        let nested = format!(
+            "<Canvas x:Name='bn' Canvas.Left='20' Canvas.Top='260'><Canvas x:Name='inn'>{}\
+             </Canvas></Canvas><Canvas x:Name='hostn' Canvas.Left='20' Canvas.Top='260'/>",
+            one("m", (0, 0), "", "")
+        );
+        let root = view.put(&format!(
+            "<Canvas @ Background='White'>{boxes}{nested}</Canvas>"
+        ))?;
+        let get = |name: &str| named::<UIElement>(&root, name);
+        let mut kept = Vec::new();
+        for (n, opacity) in [("4", 0.5), ("5", 0.5), ("6", 1.0), ("m", 0.5), ("n", 0.5)] {
+            ElementCompositionPreview::GetElementVisual(&get(&format!("b{n}"))?)?
+                .SetOpacity(0.0)?;
+            // The picture of the box round it, which hides itself.
+            let of = if n == "4" { "b" } else { "in" };
+            kept.push(live(
+                &get(&format!("{of}{n}"))?,
+                &get(&format!("host{n}"))?,
+                (150.0, 40.0),
+                opacity,
+            )?);
+        }
+        let hit = Rc::new(RefCell::new(Vec::new()));
+        let mut keep = Vec::new();
+        for n in ["4", "5", "m"] {
+            for (part, what) in [("in", "box"), ("press", "button")] {
+                let hit = hit.clone();
+                let one = get(&format!("{part}{n}"))?;
+                keep.push(one.cast::<IUIElement>()?.PointerEntered(handler!(
+                    move |_args: PointerRoutedEventArgs| hit.borrow_mut().push(what)
+                ))?);
+            }
+        }
+        wait(500);
+        let shot = view.shot()?;
+        let pixels = |(x, y): (usize, usize)| {
+            move |dx: f64, dy: f64| {
+                let of = |v: usize, d: f64| ((v as f64 + d) * scale) as i32;
+                (of(x, dx), of(y, dy))
+            }
+        };
+        let colours = |name: &str, at: (usize, usize)| {
+            let at = pixels(at);
+            let [blue, red, green] = [20.0, 80.0, 130.0].map(|dx| {
+                let (x, y) = at(dx, 32.0);
+                shot.at(x, y)
+            });
+            result(
+                &format!("{name}, at {scale}"),
+                format!("blue {blue:?} red {red:?} green outside {green:?}"),
+            );
+        };
+        for (i, (name, ..)) in WAYS.iter().enumerate() {
+            colours(name, place(i));
+        }
+        colours("a picture in a picture", (20, 260));
+        // The text in the picture against the text itself.
+        let (a, b) = (pixels(place(6))(0.0, 0.0), pixels(place(7))(0.0, 0.0));
+        let (w, h) = ((150.0 * scale) as i32, (40.0 * scale) as i32);
+        let mut worst = 0.0f64;
+        let mut off = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let (p, q) = (shot.at(a.0 + x, a.1 + y), shot.at(b.0 + x, b.1 + y));
+                let by = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max);
+                worst = worst.max(by);
+                off += i32::from(by > 8.0);
+            }
+        }
+        result(
+            &format!("the picture against the real one, at {scale}"),
+            format!("{off} of {} pixels differ, at most by {worst}", w * h),
+        );
+        let _ = desk::capture_screen(&format!("group-{scale}.bmp"));
+        for (n, (x, y)) in [("4", place(4)), ("5", place(5)), ("m", (20, 260))] {
+            hit.borrow_mut().clear();
+            for dx in [80.0, 126.0] {
+                desk::move_to(view.point(x as f64 + dx, y as f64 + 14.0));
+                wait(150);
+            }
+            result(
+                &format!("the pointer on {n}, at {scale}"),
+                format!("{:?}", hit.borrow()),
+            );
+        }
+    }
+    // What they cost: 30 of 360 x 80 with a line of text.
+    for fades in [false, true] {
+        let view = View::new(1.0)?;
+        view.put("<Canvas @ Background='White'/>")?;
+        let before = desk::private_mb();
+        let cards: String = (0..30)
+            .map(|i| {
+                format!(
+                    "<Canvas x:Name='b{i}' Canvas.Top='{0}'><Canvas x:Name='in{i}' Width='360' \
+                     Height='80' Background='#DDDDDD'><TextBlock Text='Card {i}'/></Canvas>\
+                     </Canvas><Canvas x:Name='host{i}' Canvas.Top='{0}'/>",
+                    i * 14
+                )
+            })
+            .collect();
+        let root = view.put(&format!("<Canvas @ Background='White'>{cards}</Canvas>"))?;
+        let mut kept = Vec::new();
+        if fades {
+            for i in 0..30 {
+                let get = |name: &str| named::<UIElement>(&root, &format!("{name}{i}"));
+                ElementCompositionPreview::GetElementVisual(&get("b")?)?.SetOpacity(0.0)?;
+                kept.push(live(&get("in")?, &get("host")?, (360.0, 80.0), 0.5)?);
+            }
+        }
+        wait(1500);
+        result(
+            &format!("30 cards, fading {fades}"),
+            format!("{} MB more", desk::private_mb() as i64 - before as i64),
+        );
+    }
+    Ok(())
+}
