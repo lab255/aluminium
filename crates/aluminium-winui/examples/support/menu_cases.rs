@@ -3,11 +3,17 @@
 //! finger, and another window; and a press while the keyboard is in the bar)
 //! and `menu-asked` (whose context menu opens, by the mouse, the keyboard and a
 //! finger, and where). `menu-outside-plain` and `menu-asked-plain` are the
-//! same with the controls of Windows, whose answers count.
+//! same with the controls of Windows, whose answers count. `menu-keys` and
+//! `menu-keys-plain`: Alt, F10 and Alt with a letter reach the menu bar,
+//! and Alt+F4 and Alt+Space the window, once each.
+
+use std::sync::atomic::AtomicBool;
 
 use aluminium_windows::WindowsBackend;
 use windows::core::{w, PCWSTR};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_APPS, VK_DOWN, VK_F10, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_APPS, VK_DOWN, VK_F, VK_F10, VK_F4, VK_MENU, VK_SHIFT, VK_SPACE, VK_X,
+};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
     POINTER_FLAG_UP, POINTER_FLAG_UPDATE, TOUCH_FEEDBACK_NONE,
@@ -475,5 +481,184 @@ pub fn asked_in_content() {
 
 pub fn asked_plain() {
     let done = run_by(asks(), WindowsBackend::new(), asked);
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// The window stays open when it is asked to close.
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+/// A native button and text field, and a surface, in a window with a menu bar.
+fn typed_from() -> View {
+    on_close_requested(|| {
+        say("asked to close");
+        match KEEP.load(Ordering::SeqCst) {
+            true => CloseDecision::Cancel,
+            false => CloseDecision::Close,
+        }
+    });
+    Column::new()
+        .padding(20.0)
+        .gap(10.0)
+        .child(Surface::new().height(200.0))
+        .child(plain("one"))
+        .child(
+            TextInput::new()
+                .control_style(ControlStyle::Native)
+                .on_input(|text| say(format!("typed {text}")))
+                .test_id("field"),
+        )
+        .child(
+            Surface::new()
+                .width(200.0)
+                .height(50.0)
+                .background(RED)
+                .on_click(|| say("clicked pad"))
+                .test_id("pad"),
+        )
+        .into()
+}
+
+/// What Alt and a key ask of the window itself: once for each press.
+fn commands(d: &Driver) {
+    // A driver that gives up must not leave the app standing.
+    struct Kept;
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            KEEP.store(false, Ordering::SeqCst);
+        }
+    }
+    KEEP.store(true, Ordering::SeqCst);
+    let _kept = Kept;
+    let system = || shown(None, w!("#32768")).is_some();
+    for on in ["one", "field", "pad"] {
+        d.click(on);
+        d.until("the click gives the focus", || d.focused() == on);
+        d.settle();
+        for press in ["Alt+F4", "Alt+F4 again"] {
+            let at = d.mark();
+            d.key_with(VK_F4, VK_MENU);
+            d.until("the window is asked", || !d.since(at).is_empty());
+            // A second one would come behind it.
+            beat();
+            d.settle();
+            let said = d.since(at);
+            let once = said == ["asked to close"];
+            check(&format!("{on}: {press} asks once"), once, said);
+        }
+        let at = d.mark();
+        d.key_with(VK_SPACE, VK_MENU);
+        check(
+            &format!("{on}: Alt+Space, the window's menu"),
+            wait(system),
+            (),
+        );
+        d.key(VK_ESCAPE);
+        check("Escape", wait(|| !system()), ());
+        beat();
+        d.settle();
+        check(&format!("{on}: it came once"), !system() && !is_open(), ());
+        let said = d.since(at);
+        let quiet = said.iter().all(|line| line.starts_with("focus"));
+        check(&format!("{on}: the app hears nothing"), quiet, said);
+        d.key(VK_ESCAPE);
+        d.settle();
+    }
+}
+
+fn bar_keys(d: &Driver) {
+    for on in ["one", "field", "pad"] {
+        d.click(on);
+        d.until("the click gives the focus", || d.focused() == on);
+        d.settle();
+        let start = d.mark();
+        // In the bar, the arrow opens the menu the keyboard is on.
+        let in_bar = |what: &str, is: bool| {
+            d.settle();
+            d.key(VK_DOWN);
+            let open = match is {
+                true => wait(is_open),
+                false => {
+                    beat();
+                    is_open()
+                }
+            };
+            check(&format!("{on}: {what}"), open == is, open);
+            if open {
+                d.key(VK_ESCAPE);
+                check("Escape", wait(|| !is_open()), ());
+                d.key(VK_ESCAPE);
+            }
+            d.settle();
+        };
+        in_bar("no key yet", false);
+        d.click(on);
+        d.key(VK_MENU);
+        d.settle();
+        d.key(VK_MENU);
+        in_bar("Alt again", false);
+        d.click(on);
+        d.key_with(VK_X, VK_MENU);
+        in_bar("Alt, and a key no menu has", false);
+        // With the controls of Windows the arrow has moved the focus.
+        d.click(on);
+        d.until("it has the focus", || d.focused() == on);
+        d.key(VK_F10);
+        in_bar("F10", true);
+        d.key(VK_MENU);
+        in_bar("Alt", true);
+        d.key_with(VK_F, VK_MENU);
+        check(&format!("{on}: Alt+F"), wait(is_open), ());
+        d.key(VK_ESCAPE);
+        check("Escape", wait(|| !is_open()), ());
+        d.key(VK_ESCAPE);
+        d.settle();
+        let said = d.since(start);
+        let has = d.focused();
+        check(&format!("{on}: it keeps the focus"), has == on, has);
+        let typed = said.iter().any(|line| line.starts_with("typed"));
+        check(&format!("{on}: nothing is typed"), !typed, said);
+    }
+    commands(d);
+    // A press while Alt is down.
+    d.click("one");
+    d.settle();
+    desk::key_half(VK_MENU, false);
+    beat();
+    d.click("one");
+    d.settle();
+    desk::key_half(VK_MENU, true);
+    d.settle();
+    d.key(VK_DOWN);
+    beat();
+    check("Alt, and a press with it", !is_open(), ());
+    // Alt goes down here and up elsewhere.
+    desk::key_half(VK_MENU, false);
+    beat();
+    d.leave();
+    desk::key_half(VK_MENU, true);
+    d.come_back();
+    desk::key_half(VK_MENU, true);
+    d.settle();
+    d.key(VK_DOWN);
+    beat();
+    check("Alt, and another window", !is_open(), ());
+}
+
+fn with_bar() -> App {
+    let bar = || {
+        let items = Menu::new("File").item(MenuItem::new("New", || say("menu New")));
+        MenuBar::new().menu(items)
+    };
+    let window = Window::new("Content", typed_from).size(420.0, 460.0);
+    App::new().menu_bar(bar).window(window)
+}
+
+pub fn keys() {
+    let done = run(with_bar(), WinUiBackend::new(), bar_keys);
+    check("the app ends well", done.is_ok(), done);
+}
+
+pub fn keys_plain() {
+    let done = run_by(with_bar(), WindowsBackend::new(), bar_keys);
     check("the app ends well", done.is_ok(), done);
 }

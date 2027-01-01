@@ -164,8 +164,6 @@ that names it ("not supported yet: …"), it does not run without:
 - While a menu of the window is open, WinUI's own controls still light up under the
   pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
   controls of Win32.
-- Alt alone does not reach the window's menu bar from the content, and F10 and Alt
-  with a letter do so only from a surface, not from one of WinUI's own controls.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - After your app writes a text into a `SecureInput` that the user is in, the caret is

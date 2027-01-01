@@ -13,15 +13,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
 use windows_core::{EventRevoker, Interface};
 
-use super::{asks, pointer, ring, WinUiContent};
+use super::{asks, menu_keys, pointer, ring, WinUiContent};
 use crate::bindings::{
     Canvas, ContextRequestedEventArgs, DependencyObject,
     DesktopWindowXamlSourceTakeFocusRequestedEventArgs, ElementTheme, FindNextElementOptions,
     FocusManager, FocusNavigationDirection, FocusState, IContextRequestedEventArgs,
     IFrameworkElement, IPanel, IPointerPoint, IPointerRoutedEventArgs, IRightTappedRoutedEventArgs,
-    IUIElement, IXamlRoot4, InputPointerSource, Panel, Point, PointerRoutedEventArgs,
-    RightTappedRoutedEventArgs, UIElement, UIElementCollection, VisualTreeHelper, XamlReader,
-    XamlSourceFocusNavigationReason,
+    IUIElement, IXamlRoot4, InputPointerSource, KeyRoutedEventArgs, Panel, Point,
+    PointerRoutedEventArgs, RightTappedRoutedEventArgs, UIElement, UIElementCollection,
+    VisualTreeHelper, XamlReader, XamlSourceFocusNavigationReason,
 };
 use crate::handler;
 use crate::xaml::host::{navigate, Island};
@@ -31,6 +31,7 @@ pub(super) struct Window {
     // In the order they end.
     _take_focus: EventRevoker,
     _pointer: [EventRevoker; 5],
+    _key: EventRevoker,
     _any_press: EventRevoker,
     pub(super) id: WindowId,
     root: Panel,
@@ -106,6 +107,7 @@ impl Window {
         let of = content.clone();
         let any_press = source.PointerPressed(handler!(move || {
             if let Some(of) = of.upgrade() {
+                of.menu_keys.pressed();
                 of.shell.pressed(id);
             }
         }))?;
@@ -119,6 +121,16 @@ impl Window {
         let tapped = ui.RightTapped(handler!(move |args: RightTappedRoutedEventArgs| {
             if let Some(of) = of.upgrade() {
                 let _ = asks::tapped(&of, id, args);
+            }
+        }))?;
+        let of = content.clone();
+        let key = ui.KeyDown(handler!(move |args: KeyRoutedEventArgs| {
+            let (Some(of), Ok(key)) = (of.upgrade(), args.Key()) else {
+                return;
+            };
+            let unused = of.menu_keys.unused(key.0);
+            if let (Some((key, with)), Some(window)) = (unused, of.window(id)) {
+                menu_keys::command(window.hwnd, key, with);
             }
         }))?;
         // Tab left the last control, or the first one backwards: on at the
@@ -136,6 +148,7 @@ impl Window {
         Ok(Window {
             _take_focus: take_focus,
             _pointer: [pressed, moved, exited, asked, tapped],
+            _key: key,
             _any_press: any_press,
             id,
             root,
