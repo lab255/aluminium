@@ -282,6 +282,9 @@ pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
             "respond_to_next_context_menu(&mut self, Option<&[&str]>)"
         }
         Input::AdjustAccessibility { .. } => "adjust_accessibility(&mut self, WidgetId, f64)",
+        Input::PerformAccessibility { .. } => {
+            "perform_accessibility(&mut self, WidgetId, AccessibilityAction)"
+        }
         Input::SecondaryClick { .. } => "secondary_click(&mut self, WidgetId, f32, f32)",
         Input::RespondToNextAlert(_) => "respond_to_next_alert(&mut self, AlertResponse)",
         Input::PointerDown { .. } => "pointer_down(&mut self, WindowId, f32, f32, PointerPress)",
@@ -320,6 +323,7 @@ pub fn forward_phase_d<D: aluminium_core::inspect::BackendTestDriver + ?Sized>(
 ) -> Option<Result<(), String>> {
     Some(match input {
         Input::AdjustAccessibility { id, value } => driver.adjust_accessibility(*id, *value),
+        Input::PerformAccessibility { id, action } => driver.perform_accessibility(*id, *action),
         Input::ClickToolbarItem { window, item, .. } => match item {
             Some(item) => driver.click_toolbar_item(*window, *item),
             None => refuse_unified(input),

@@ -110,7 +110,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
 /// and `AccessibilityRequired` on any widget, and on a surface the themed
 /// control state (`Enabled`, `Checked`, `Value`, `Range`,
 /// `AccessibilityRange`, `Items`, `Selected`), which a native widget shows
-/// itself.
+/// itself, and what may be done with it (`AccessibilityActions`).
 pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
     match prop {
         Prop::AccessibilitySelected(_) | Prop::AccessibilityRequired(_) => true,
@@ -119,6 +119,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
         | Prop::Value(_)
         | Prop::Range { .. }
         | Prop::AccessibilityRange(_)
+        | Prop::AccessibilityActions(_)
         | Prop::Items(_)
         | Prop::Selected(_)
         | Prop::Text(_) => kind == WidgetKind::Surface,
@@ -130,7 +131,7 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
     let selection = matches!(prop, Prop::Selected(_));
     let mut was = None;
-    let mut options = false;
+    let (mut options, mut chosen) = (false, false);
     {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
@@ -138,7 +139,17 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         };
         let a = &mut w.a11y;
         match prop {
-            Prop::AccessibilitySelected(on) => a.selected = on,
+            Prop::AccessibilitySelected(on) => {
+                chosen = std::mem::replace(&mut a.selected, on) != on
+            }
+            // Read when it is asked for (`uia_actions.rs`), but one that
+            // offers something is not presentational.
+            Prop::AccessibilityActions(actions) => {
+                let was = std::mem::replace(&mut a.actions, actions);
+                if was.is_empty() == actions.is_empty() {
+                    return;
+                }
+            }
             Prop::AccessibilityRequired(on) => a.required = on,
             Prop::Enabled(on) => a.themed.enabled = on,
             Prop::Checked(on) => a.themed.checked = on,
@@ -157,6 +168,9 @@ pub(super) fn apply_state(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
         }
     }
     refresh(shared, id);
+    if chosen {
+        super::uia_actions::selected_changed(shared, id);
+    }
     if options {
         super::uia_choice::options_changed(shared, id);
     }
@@ -291,7 +305,7 @@ enum PropKind {
 
 /// The container widgets (Surface and Scroll contents) above `parent`,
 /// nearest first.
-fn ancestors<'a>(
+pub(super) fn ancestors<'a>(
     st: &'a ContentState,
     parent: NativeParent,
 ) -> impl Iterator<Item = WidgetId> + 'a {
@@ -358,10 +372,11 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
         && !w.clickable
         && !w.focusable
         && w.pointer_mask.is_empty()
+        && w.a11y.actions.is_empty()
 }
 
 /// Re-annotate widget `id` from its stored props (also after `Clickable`,
-/// `Focusable` or `PointerEvents` changes, which decide a surface's
+/// `Focusable`, `PointerEvents` or `AccessibilityActions` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Win32Content>, id: WidgetId) {
     let (hwnd, kind, a, clickable, updown, hidden, presentational) = {

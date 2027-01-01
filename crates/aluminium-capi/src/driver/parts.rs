@@ -4,7 +4,7 @@
 use super::{field, number, reachable, text, unblocked, widget, window};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, ToolbarItemKind};
-use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind};
+use aluminium_core::{AccessibilityAction, Modifiers, PointerButton, WidgetId, WidgetKind};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
@@ -36,6 +36,10 @@ const CONTROL: Takes = Takes {
 const RANGE: Takes = Takes {
     what: "range",
     test: |w| w.wave6.range.is_some(),
+};
+const ASSISTED: Takes = Takes {
+    what: "row, or surface with assistive actions,",
+    test: |w| !w.wave6.actions.is_empty(),
 };
 const TABLE: Takes = Takes {
     what: "table",
@@ -345,6 +349,17 @@ pub(super) fn run(ui: &mut HeadlessUi, name: &str, command: &Value) -> Result<Va
         "adjust" => {
             let id = named(ui, command, RANGE)?;
             ui.adjust_accessibility(id, number(command, "value")?);
+        }
+        "assist" => {
+            let id = named(ui, command, ASSISTED)?;
+            let action = match text(command, "action")? {
+                "press" => AccessibilityAction::Press,
+                "select" => AccessibilityAction::Select,
+                "add" => AccessibilityAction::AddToSelection,
+                "remove" => AccessibilityAction::RemoveFromSelection,
+                other => return Err(format!("unknown action `{other}`")),
+            };
+            ui.perform_accessibility(id, action)?;
         }
         other => return Err(format!("unknown driver command `{other}`")),
     }

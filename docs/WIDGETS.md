@@ -1535,7 +1535,8 @@ surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
 which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with
-the value an assistive client sets. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+the value an assistive client sets. `.a11y_actions(..)` lets assistive
+technology press or select a row you draw yourself. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
 
 ## Presentation primitives
 

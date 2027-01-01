@@ -429,6 +429,7 @@ pub(crate) fn effectively_hidden(entry: &WidgetEntry) -> bool {
 /// `tests/native/themed_d.rs` checks that the two agree.
 fn is_presentational(entry: &WidgetEntry) -> bool {
     let state = &entry.state;
+    let offers = matches!(&entry.native, Native::Surface { canvas, .. } if canvas.offers_actions());
     entry.kind == WidgetKind::Surface
         && state.a11y_role == Some(AccessibilityRole::Group)
         && state.a11y_label.is_none()
@@ -437,6 +438,7 @@ fn is_presentational(entry: &WidgetEntry) -> bool {
         && !state.clickable
         && !state.focusable
         && state.pointer_mask.is_empty()
+        && !offers
         && state.control.text.is_empty()
 }
 

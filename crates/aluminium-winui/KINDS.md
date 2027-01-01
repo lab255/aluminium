@@ -399,6 +399,8 @@ input: `kinds_probe first`, `second` and `third`.
   `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
   list a row belongs to (`SelectionContainer` is empty), and that a control of
   XAML's or a label is selected (`AccessibilitySelected`).
+- `AccessibilityActions` is not there yet (`accessibility_actions` is off, so the
+  core sends none): a row of a drawn list is not pressed or selected from there.
 - `Material` has no effect: the background is all there is.
 
 ## 5. `TextInput` and `Scroll`

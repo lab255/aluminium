@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
-    Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    AccessibilityAction, FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry,
+    NativeParent, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::{Fills, Style};
 use crate::view::ElementKind;
@@ -693,7 +693,8 @@ fn shown_line_height(
 
 /// `prop` as a backend with `caps` receives it: a numeric weight becomes
 /// `Bold` without `font_weights`, and a line height is dropped without
-/// `line_height`, as an accessible range is without `accessibility_range`.
+/// `line_height`, as an accessible range is without `accessibility_range` and
+/// accessible actions are without `accessibility_actions`.
 /// An ops client sends them whatever the backend, and its ops may run
 /// before the backend declares its capabilities, so this is applied as each
 /// batch's mutations leave the tree.
@@ -703,6 +704,7 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
         Prop::LineHeight(_) if !caps.line_height => None,
         Prop::MaxRestarts(_) if !caps.web_view_failures => None,
         Prop::AccessibilityRange(_) if !caps.accessibility_range => None,
+        Prop::AccessibilityActions(_) if !caps.accessibility_actions => None,
         prop => Some(prop),
     }
 }
@@ -2991,6 +2993,22 @@ impl Tree {
             Some(range) => range.clamp(value),
             None => (!value.is_nan()).then_some(value),
         }
+    }
+
+    /// Whether widget `id` offers assistive technology `action` now.
+    pub(crate) fn offers(&self, id: WidgetId, action: AccessibilityAction) -> bool {
+        let node = self.widget_lookup.get(&id).map(|key| &self.nodes[*key]);
+        node.is_some_and(|n| {
+            let mut offers = false;
+            for prop in &n.applied_props {
+                match prop {
+                    Prop::Enabled(false) => return false,
+                    Prop::AccessibilityActions(actions) => offers = actions.offers(action),
+                    _ => {}
+                }
+            }
+            offers
+        })
     }
 
     /// The value the app gets for `value` from widget `id`: on a step,

@@ -185,6 +185,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.hidden = true;
     capabilities.accessibility = true;
     capabilities.accessibility_range = true;
+    capabilities.accessibility_actions = true;
     capabilities.focus = true;
     capabilities.key_events = true;
     capabilities.key_equivalents = true;

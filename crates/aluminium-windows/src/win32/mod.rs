@@ -55,6 +55,7 @@ mod alerts;
 mod annotate;
 mod appearance;
 mod appliance;
+mod asked;
 mod batch;
 mod behind;
 mod buffer;
@@ -141,6 +142,8 @@ mod tests_annotations;
 mod tests_announcements;
 #[cfg(test)]
 mod tests_appearance;
+#[cfg(test)]
+mod tests_assist;
 #[cfg(test)]
 mod tests_buttons;
 #[cfg(test)]
@@ -237,6 +240,7 @@ mod transactions;
 mod tray;
 mod ui_thread;
 mod uia;
+mod uia_actions;
 mod uia_choice;
 mod uia_provider;
 mod uia_scroll;

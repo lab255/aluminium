@@ -646,6 +646,13 @@ impl Composite {
         super::host::listens(&self.core, self.state.id, mask)
     }
 
+    /// Whether the client listens for `Activated` now, for what a row offers
+    /// assistive technology: it may listen, or stop, with the list shown.
+    pub(crate) fn hears_activation(&self) -> Rc<dyn Fn() -> bool> {
+        let hears = self.keep(|| HearsActivation(signal(self.listens(EventMask::ACTIVATED))));
+        Rc::new(move || hears.0.get())
+    }
+
     /// Whether the client listened for any of `mask` when the node was first
     /// shown, for a kind that is something else for a listener (a button, a
     /// grid that takes keys). It stays what it is from then on, as a native
@@ -673,6 +680,10 @@ impl Composite {
     }
 }
 
+/// What [`Composite::hears_activation`] reads, kept with the node.
+#[derive(Clone, Copy)]
+struct HearsActivation(Signal<bool>);
+
 /// What [`Composite::mounted_listening`] found, kept with the node.
 #[derive(Clone)]
 struct MountedListening {
@@ -697,6 +708,15 @@ pub(crate) enum Listened {
 }
 
 impl CompositeState {
+    /// The signal of [`Composite::hears_activation`], if `events` change it.
+    pub(crate) fn activation_heard(&self, events: EventMask) -> Option<(Signal<bool>, bool)> {
+        let kept = self.kept.borrow();
+        let hears = kept.get(&std::any::TypeId::of::<HearsActivation>())?;
+        let HearsActivation(signal) = *hears.downcast_ref()?;
+        let now = events.contains(EventMask::ACTIVATED);
+        (untrack(|| signal.get()) != now).then_some((signal, now))
+    }
+
     /// The client now listens for `events`, in `batch`.
     pub(crate) fn listened(&self, events: crate::runtime::tree::EventMask, batch: u64) -> Listened {
         let kept = self.kept.borrow();

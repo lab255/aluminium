@@ -71,6 +71,8 @@ pub struct MirrorWidget {
     pub a11y_label: Option<String>,
     /// `Prop::AccessibilityRole`, to tell a themed drop-down.
     pub a11y_role: Option<aluminium_core::AccessibilityRole>,
+    /// `Prop::AccessibilityActions`.
+    pub a11y_actions: aluminium_core::AccessibilityActions,
     /// The messages that reached a web view's pages.
     pub posted_messages: Vec<String>,
     /// Those waiting for the page the batch loads.
@@ -372,6 +374,7 @@ impl Mirror {
                         test_id: None,
                         a11y_label: None,
                         a11y_role: None,
+                        a11y_actions: Default::default(),
                         posted_messages: Vec::new(),
                         messages: WebMessages::default(),
                         failed_url: None,
@@ -1265,6 +1268,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
         Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
         Prop::AccessibilityRole(role) => w.a11y_role = Some(*role),
+        Prop::AccessibilityActions(actions) => w.a11y_actions = *actions,
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Modal(on) => w.modal = *on,
@@ -2709,6 +2713,16 @@ impl ScenarioTarget for RecordingTarget {
             Input::SecondaryClick { id, x, y } => {
                 self.widget(*id)?;
                 self.request_context_menu(*id, *x, *y);
+            }
+            Input::PerformAccessibility { id, action } => {
+                let w = self.widget(*id)?;
+                if !w.enabled || !w.a11y_actions.offers(*action) {
+                    return Err(format!("{id} does not offer {action:?}"));
+                }
+                self.event(Event::AccessibilityAction {
+                    id: *id,
+                    action: *action,
+                });
             }
             Input::AdjustAccessibility { id, value } => {
                 if !self.widget(*id)?.enabled {
