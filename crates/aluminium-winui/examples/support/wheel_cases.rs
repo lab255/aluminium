@@ -2,6 +2,8 @@
 //! nothing then, and the same as before once the menu is closed.
 //! No page is in the window: the wheel turns one under a menu too.
 
+use std::sync::atomic::AtomicBool;
+
 use aluminium::prelude::{CellGrid, CellGridHandle, CellGridSender, LogHandle};
 use windows::core::w;
 
@@ -9,6 +11,9 @@ use super::menu_cases::{in_strip, is_open};
 use super::surface_cases::beat;
 use super::table_cases::rows;
 use super::*;
+
+/// Whether the app has its controls disabled.
+static OFF: AtomicBool = AtomicBool::new(false);
 
 static GRID: Mutex<Option<CellGridSender>> = Mutex::new(None);
 
@@ -33,6 +38,14 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
     let native = ControlStyle::Native;
     let (number, chosen) = (signal(5.0), signal(1));
     let day = signal(Date::new(2026, 5, 15).unwrap());
+    let on = signal(true);
+    interval(10, move || {
+        if on.get() == OFF.load(Ordering::SeqCst) {
+            on.set(!on.get());
+            say(format!("enabled {}", on.get()));
+        }
+    })
+    .detach();
     let text = (0..60).map(|n| format!("line {n}\n")).collect::<String>();
     let text = signal(text);
     let band = |n: u8| {
@@ -60,6 +73,7 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
             Select::new(["One", "Two", "Three", "Four"])
                 .control_style(native)
                 .selected(move || chosen.get())
+                .enabled(move || on.get())
                 .on_select(move |to| {
                     say(format!("drop {to}"));
                     chosen.set(to);
@@ -69,7 +83,13 @@ fn view(log: &LogHandle, grid: &CellGridHandle) -> View {
     let middle = Column::new()
         .gap(10.0)
         .width(260.0)
-        .child(TextArea::new().bind(text).height(100.0).test_id("area"))
+        .child(
+            TextArea::new()
+                .enabled(move || on.get())
+                .bind(text)
+                .height(100.0)
+                .test_id("area"),
+        )
         .child(boxed("log", 100.0, LogView::new(log)))
         .child(boxed("cells", 100.0, CellGrid::new(grid)))
         .child(boxed("rows", 130.0, rows()));
@@ -119,8 +139,29 @@ fn cases(d: &Driver) {
         });
     }
     d.settle();
+    turns(d, "", &ALL);
+    // What the controls are made of can be another thing now.
+    let some = [ALL[0], ALL[1], ALL[7]];
+    for on in [true, false] {
+        let set = desk::high_contrast(on);
+        check(&format!("contrast {on}"), set.is_ok(), set);
+        std::thread::sleep(Duration::from_millis(1500));
+        d.settle();
+        turns(d, &format!("contrast {on}, "), &some);
+    }
+    for off in [true, false] {
+        OFF.store(off, Ordering::SeqCst);
+        let line = format!("enabled {}", !off);
+        let done = wait(|| d.since(0).last() == Some(&line));
+        check(&line, done, ());
+        d.settle();
+    }
+    turns(d, "enabled again, ", &some);
+}
+
+fn turns(d: &Driver, when: &str, all: &[(&str, i32, bool)]) {
     let bar = in_strip(d, w!("AluminiumMenuBar"), 20);
-    for (id, way, shows) in ALL {
+    for &(id, way, shows) in all {
         let r = d.rect(id);
         let over = POINT {
             x: (r.left + r.right) / 2,
@@ -142,7 +183,11 @@ fn cases(d: &Driver) {
         if !shows {
             // SAFETY: a UI Automation client.
             let moved = unsafe { d.element(id).SetFocus() };
-            check(&format!("{id}: it gets the keyboard"), moved.is_ok(), moved);
+            check(
+                &format!("{when}{id}: it gets the keyboard"),
+                moved.is_ok(),
+                moved,
+            );
             d.settle();
         }
         let turned = |(other, said): &(bool, Vec<String>)| match shows {
@@ -150,23 +195,35 @@ fn cases(d: &Driver) {
             false => said.iter().any(|line| line.starts_with(id)),
         };
         let free = turn(way);
-        check(&format!("{id}: the wheel turns it"), turned(&free), free);
+        check(
+            &format!("{when}{id}: the wheel turns it"),
+            turned(&free),
+            free,
+        );
 
         desk::click(bar);
-        check(&format!("{id}: a menu is open"), wait(is_open), ());
+        check(&format!("{when}{id}: a menu is open"), wait(is_open), ());
         for way in [way, -way] {
             let under = turn(way);
             let still = !under.0 && under.1.iter().all(|line| line.starts_with("hover"));
-            let what = format!("{id}: not under the menu, {way}");
+            let what = format!("{when}{id}: not under the menu, {way}");
             check(&what, still, under);
         }
-        check(&format!("{id}: the menu stays"), is_open(), ());
+        check(&format!("{when}{id}: the menu stays"), is_open(), ());
         d.key(VK_ESCAPE);
         d.key(VK_ESCAPE);
-        check(&format!("{id}: it is closed"), wait(|| !is_open()), ());
+        check(
+            &format!("{when}{id}: it is closed"),
+            wait(|| !is_open()),
+            (),
+        );
 
         let again = turn(-way);
-        check(&format!("{id}: and turns it then"), turned(&again), again);
+        check(
+            &format!("{when}{id}: and turns it then"),
+            turned(&again),
+            again,
+        );
     }
 }
 

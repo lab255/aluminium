@@ -6,7 +6,7 @@
 //! inside it hears first: so the outermost part of its template takes the
 //! turn there, and that of each `ScrollViewer` inside.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use aluminium_core::protocol::WidgetKind;
 use windows_core::{EventRevoker, Interface};
@@ -33,6 +33,12 @@ fn turns(kind: WidgetKind) -> bool {
     )
 }
 
+/// A part that takes the turn.
+struct Held {
+    part: IUIElement,
+    _turn: EventRevoker,
+}
+
 /// Keep the wheel from `element`, a widget of `kind`, while a menu is open.
 pub(super) fn keep_still(
     kind: WidgetKind,
@@ -42,53 +48,83 @@ pub(super) fn keep_still(
     if !turns(kind) {
         return Ok(None);
     }
-    let parts = RefCell::new(Vec::new());
+    let held = RefCell::new(Vec::<Held>::new());
+    let warned = Cell::new(false);
     let widget = element.downgrade()?;
-    // Its template is there by then, also where it was hidden at first.
+    // Its template is there by then, also where it was hidden at first. It can be
+    // another one each time.
     let entered = element
         .cast::<IUIElement>()?
         .PointerEntered(handler!(move || {
-            let Some(widget) = widget.upgrade().filter(|_| parts.borrow().is_empty()) else {
+            let Some(widget) = widget.upgrade() else {
                 return;
             };
-            let found = || -> Result<Vec<EventRevoker>> {
-                let (object, mut found) = (widget.cast()?, Vec::new());
-                if widget.cast::<IControl>().is_ok() {
-                    hold(&object, &tell, &mut found)?;
+            let now = || -> Result<Option<Vec<Held>>> {
+                let parts = parts_of(&widget)?;
+                let same = {
+                    let held = held.borrow();
+                    let mut both = held.iter().zip(&parts);
+                    held.len() == parts.len() && both.all(|(held, part)| held.part == *part)
+                };
+                match same {
+                    true => Ok(None),
+                    false => (parts.into_iter().map(|part| hold(part, &tell)))
+                        .collect::<Result<_>>()
+                        .map(Some),
                 }
-                views(&object, &tell, &mut found)?;
-                Ok(found)
             };
-            let found = found().expect("the parts that the wheel turns");
-            parts.replace(found);
+            match now() {
+                Ok(None) => {}
+                Ok(Some(now)) => _ = held.replace(now),
+                // The next time it is tried again.
+                Err(why) => {
+                    held.take();
+                    if !warned.replace(true) {
+                        eprintln!("aluminium-winui: the wheel under a menu, {kind:?}: {why}");
+                    }
+                }
+            }
         }))?;
     Ok(Some(entered))
 }
 
-/// Hold the outermost part of `control`, if it has one yet.
-fn hold(control: &DependencyObject, tell: &Tell, held: &mut Vec<EventRevoker>) -> Result<()> {
-    if VisualTreeHelper::GetChildrenCount(control)? == 0 {
-        return Ok(());
-    }
-    let inside = VisualTreeHelper::GetChild(control, 0)?.cast::<IUIElement>()?;
+fn hold(part: IUIElement, tell: &Tell) -> Result<Held> {
     let tell = tell.clone();
-    held.push(
-        inside.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
-            if !tell.is_pointer_free() {
-                let _ = args.SetHandled(true);
-            }
-        }))?,
-    );
-    Ok(())
+    let turn = part.PointerWheelChanged(handler!(move |args: PointerRoutedEventArgs| {
+        if !tell.is_pointer_free() {
+            let _ = args.SetHandled(true);
+        }
+    }))?;
+    Ok(Held { part, _turn: turn })
 }
 
-/// Each `ScrollViewer` in `element`. What is in one is held with it.
-fn views(element: &DependencyObject, tell: &Tell, held: &mut Vec<EventRevoker>) -> Result<()> {
+/// The outermost part inside `widget`, if it is a control, and inside each
+/// `ScrollViewer` in it.
+fn parts_of(widget: &UIElement) -> Result<Vec<IUIElement>> {
+    let (object, mut parts) = (widget.cast()?, Vec::new());
+    if widget.cast::<IControl>().is_ok() {
+        parts.extend(inside(&object)?);
+    }
+    views(&object, &mut parts)?;
+    Ok(parts)
+}
+
+/// None before its template is there.
+fn inside(control: &DependencyObject) -> Result<Option<IUIElement>> {
+    match VisualTreeHelper::GetChildrenCount(control)? {
+        0 => Ok(None),
+        _ => VisualTreeHelper::GetChild(control, 0)?.cast().map(Some),
+    }
+}
+
+/// What is in a `ScrollViewer` is held with it.
+fn views(element: &DependencyObject, parts: &mut Vec<IUIElement>) -> Result<()> {
     if element.cast::<ScrollViewer>().is_ok() {
-        return hold(element, tell, held);
+        parts.extend(inside(element)?);
+        return Ok(());
     }
     for i in 0..VisualTreeHelper::GetChildrenCount(element)? {
-        views(&VisualTreeHelper::GetChild(element, i)?, tell, held)?;
+        views(&VisualTreeHelper::GetChild(element, i)?, parts)?;
     }
     Ok(())
 }
