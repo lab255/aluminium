@@ -204,7 +204,10 @@ impl PlatformMetrics for Metrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         let base = DefaultMetrics.control_metrics(kind, size);
         let fluent = |m: ControlMetrics| {
+            // Without one a layout that is short of room makes it as low as its text.
+            let least = m.min_size.map_or(0.0, |least| least.width);
             m.with_default_size(m.default_width, Some(CONTROL_HEIGHT))
+                .with_min_size(least, CONTROL_HEIGHT)
                 .with_content_placement(ContentPlacement::Center)
         };
         match kind {
@@ -277,5 +280,28 @@ impl PlatformMetrics for Metrics {
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
         DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_control_is_made_lower_than_winui_draws_it() {
+        for kind in [
+            WidgetKind::Button,
+            WidgetKind::Checkbox,
+            WidgetKind::Select,
+            WidgetKind::Slider,
+            WidgetKind::TextInput,
+            WidgetKind::SecureInput,
+            WidgetKind::NumberInput,
+        ] {
+            let least = Metrics
+                .control_metrics(kind, ControlSize::default())
+                .min_size;
+            assert_eq!(least.map(|least| least.height), Some(32.0), "{kind:?}");
+        }
     }
 }
