@@ -539,16 +539,20 @@ impl Shell {
     }
 
     /// Whether a test driver holds the timers: nothing blinks then.
-    pub(super) fn timers_held(&self) -> bool {
+    pub fn timers_held(&self) -> bool {
         self.shared().timers_held.get()
     }
 
-    /// The text of the clipboard that a test driver has in place of the
-    /// system's; `None` without one.
-    pub(super) fn stubbed_clipboard(&self) -> Option<String> {
+    /// The clipboard's text, for `owner`, a window of this thread: the system's, or
+    /// what a test driver has in its place. Empty if there is none.
+    pub fn clipboard_text(&self, owner: HWND) -> String {
         let services = self.shared().appliance.services.borrow();
-        let stub = services.stub.as_ref()?;
-        Some(stub.clipboard.clone().unwrap_or_default())
+        if let Some(stub) = services.stub.as_ref() {
+            return stub.clipboard.clone().unwrap_or_default();
+        }
+        drop(services);
+        let text = super::clipboard::read_system_clipboard(owner);
+        text.ok().flatten().unwrap_or_default()
     }
 
     /// The core, to ask it. Events go by [`Shell::emit`] and the others only,
@@ -671,6 +675,17 @@ impl Shell {
     /// whose first one comes after it, the shell's too (`annotate.rs`).
     pub fn before_a_web_view(&self) {
         let _ = super::annotate::services(&self.shared().kit);
+    }
+
+    /// Run the body of a callback of WebView2's with its panics contained as in
+    /// a window procedure: the session ends with the first.
+    pub(super) fn protect(&self, body: impl FnOnce()) {
+        super::procs::guarded(Some(self.shared()), || {
+            if !super::procs::panicked(self.shared()) {
+                body();
+            }
+            LRESULT(0)
+        });
     }
 
     /// Window `window`, if it is there and can be looked at now. To be asked at

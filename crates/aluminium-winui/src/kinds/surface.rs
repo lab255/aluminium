@@ -217,7 +217,10 @@ impl Control for Surface {
     }
 
     fn read(&self) -> Result<Read> {
-        Ok(Read::default())
+        Ok(Read {
+            opacity: Some(self.fading.shown()?),
+            ..Read::default()
+        })
     }
 
     fn children(&self) -> Result<Option<UIElementCollection>> {

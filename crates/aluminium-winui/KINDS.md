@@ -353,6 +353,19 @@ input: `kinds_probe first`, `second` and `third`.
   the content takes the pointer from whatever holds it when another window is
   active.
 
+**Behind a dialog that the core draws** in the window (`Prop::Modal`; `content_probe
+modal`, `content/modals.rs`):
+
+- **The window itself has the keyboard** while what had it is behind: XAML keeps its
+  focused element, and would give it what an input method or a program types. For the
+  core that widget has the focus still, and it has it again afterwards, with its
+  selection, if nothing in the dialog had it.
+- **Nothing behind it does anything,** by a key, the pointer, a menu or UI Automation:
+  the peers say that it is disabled, and it does not turn grey. Tab goes round in
+  the dialog.
+- **As it comes,** a press and a drag end, an open list closes, and a draft in a
+  `TextInput` or a `TextArea` is cancelled. One in a `NumberInput` is not yet.
+
 **In the shell's windows** (`content_probe kinds`, `drop`, `open`, `rows-change`,
 `rows-keys`, `rows-stay`, `close-open`, `kinds-looks`):
 
@@ -662,7 +675,70 @@ whether the day that is marked as today changes at midnight or with the zone. Be
 dialog UI Automation can still open a month or a year in the overview, as those have no
 peer of ours. That shows other days and chooses none.
 
-## 12. `Table` and `List`
+## 12. `WebView`
+
+WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
+shown, `content/web.rs` goes between it and the rules, which are
+`aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
+`web-place` and `web-keys`, with pages in files and no network.
+
+- **One set of rules.** What starts when, who decides about a navigation, which page may
+  send messages, how often a page is loaded again: Win32's code does that here too. It
+  knows a page's host by two traits, `PageHost` and `Controller`. Win32's own window for
+  a page is `web_host.rs`.
+- **The rules listen to the page's own object** and not to the control's events: its calls
+  come from the message loop, so the core can be asked at once while the page waits.
+- **Starting.** The control is in the tree before it is asked for its page. All web
+  views of a process share one environment, in the same folder as on Win32.
+- **When the browser ends** there is a new control in the panel, as a control goes with
+  one page. The panel holds the focus until the new page is there and then gives it
+  back, so the next key does not go to another widget, and the app hears of no change.
+  `WebPlace` follows `GotFocus` and `LostFocus` for that: the focus can have left before
+  the rules hear of the end, but the event comes a turn later.
+- **Keys.** The window sees each key before the page does (`offer`). `page_owns` says
+  what stays the page's: what a `TextArea` would use, Space and Return. The others go to
+  the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
+  letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
+- **Tab** goes through the page and out at its end, in both directions.
+- **Screen readers.** The role is `WebArea`, on the panel. `Window::input_first` keeps
+  XAML's window before the page's, each time a document begins and ends its loading.
+  The case `web` lets another program walk through the whole window, which has to come
+  to an end. It finds the page's field twice.
+- **Hidden** pages rest: the control is told, and not only the panel.
+- **Not there yet:** the Edit menu's commands for a page, as on Win32.
+
+## 13. `CellGrid`
+
+Ours: `kinds/cell_grid.rs` is the view, `content/cells.rs` its place in the window, and
+`xaml/composing.rs` the text that input methods write into. Tested by `content_probe
+cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-flood`.
+
+- **The rows are Win32's.** `aluminium_windows::cell_rows` draws them, into memory and not
+  into a window, so a cell looks the same with both backends. Each row of the screen is an
+  `Image` whose picture has a pixel for each pixel. A patch draws and hands over only the
+  rows it changed, and a shift moves the pictures of the others.
+- **Scrolling** is the one of `LogView` (`kinds/roller.rs`): a `ScrollViewer` over the view
+  that scrolls an empty `Canvas`. The place is kept as a line and a part of one. The core's
+  first line is obeyed, unless the view is on a part of that line, or the user scrolled and
+  the core has not heard of it yet. At most one `CellScrolled` waits in the queue, and says
+  where the view is when its turn comes.
+- **Typed text** comes from the keyboard layout, asked before XAML sees the key
+  (`aluminium_windows::typed`). What is no text goes to the core as a key. An accent that
+  waits for its letter is drawn at the cursor.
+- **Input methods** write into a document of the Text Services Framework that is the
+  grid's own, as XAML has none for a panel. It has the text focus while the grid has the
+  keyboard and takes text, and each turn sees to that. What is finished is told as the edit
+  ends, so a key that follows comes after it, and is taken out of the document later. What
+  is being composed is drawn at the cursor. It is dropped when the focus leaves, a dialog
+  comes, or the grid takes no text any more.
+- **No focus ring:** the cursor says where the keyboard is, filled or hollow.
+- **The pointer** is told from the first line's edge, as the core counts. A finger only
+  scrolls. The right button brings the focus, and the menu if there is one.
+- **Screen readers** get a `Document` with the patterns of a `LogView`
+  (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
+- **Not there yet:** the Edit menu's commands for a grid, as on Win32.
+
+## 14. `Table` and `List`
 
 Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
 data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
@@ -682,7 +758,7 @@ keyboard, the header's own actions, controls in cells and UI Automation are stil
 - **Parts.** Only rows in view have any. A part that is free is taken for the next row,
   and one is written only where it is another than before. In a trial
   on a runner 28 rows of 4 texts took 0.3 ms in the middle and 3.1 ms at most.
-- **Scrolling** is `kinds/scroller.rs`, as in the log: WinUI's `ScrollViewer` scrolls
+- **Scrolling** is `kinds/roller.rs`, as in the log and the cell grid: WinUI's `ScrollViewer` scrolls
   nothing, and the view is put where the state says.
 - **No row without its texts.** When the user scrolls to rows that are not there yet, the
   table shows them in the turn that brings them, which follows at once. `table-fling`

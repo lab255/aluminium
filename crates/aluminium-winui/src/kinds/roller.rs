@@ -1,13 +1,16 @@
-//! WinUI's `ScrollViewer` for a view that places what it shows itself: for the
-//! wheel, a finger, and the bars. What it scrolls is empty, and has the size of
-//! the whole.
+//! Scrolling for a view of ours that draws only what shows: WinUI's `ScrollViewer`,
+//! for the wheel, a finger, and the bars. It lies over the view, and what it scrolls
+//! is empty and has the size of the whole content.
 //!
-//! **Where the view is** is what the view knows, and the `ScrollViewer` follows:
-//! after each change it is put to the place that the content has by then. What the
-//! user scrolls comes the other way, as the distance from where it was last: so it
-//! counts from what they see, also when something is added or cut while they scroll.
+//! **Where the view is** is what the view itself knows, and the `ScrollViewer`
+//! follows: after each change it is [`put`](Roller::put) to the place that the content
+//! has by then. What the user scrolls comes the other way, as the distance from where
+//! it was last ([`hear`](Roller::hear)): so it counts from what they see, also when
+//! the content grows or is cut while they scroll. And a place far down in a long
+//! content is never one of XAML's, in which there would be no single pixels any more.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use windows_core::Interface;
 
@@ -24,13 +27,16 @@ const CLEAR: Color = Color {
 };
 
 /// The places of the `ScrollViewer` are no more exact than this, in points.
-pub(super) const NEAR: f64 = 1.0;
+const NEAR: f64 = 1.0;
 
-pub(super) struct Scroller {
+/// What one turn of the wheel began is done after this.
+const REST: Duration = Duration::from_millis(500);
+
+pub(super) struct Roller {
     pub view: ScrollViewer,
-    /// What is scrolled. It takes the pointer.
+    /// What is scrolled.
     pub empty: Canvas,
-    /// The size of what is scrolled.
+    /// The size of that.
     whole: Cell<(f64, f64)>,
     /// Where the `ScrollViewer` was when it was last looked at.
     at: Cell<f64>,
@@ -40,21 +46,23 @@ pub(super) struct Scroller {
     end: Cell<f64>,
     /// The user is scrolling.
     is_moving: Cell<bool>,
-    /// We change the view now: what XAML says of it is nothing the user did.
+    /// Since when the way it goes counts for nothing.
+    over: Cell<Option<Instant>>,
+    /// It is being put somewhere now: what XAML says of it is nothing the user did.
     is_busy: Cell<bool>,
 }
 
-/// What the user scrolled down or up.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Heard {
-    /// To the start, or the end: the content's own, also if it is not where the
-    /// `ScrollViewer` has it.
+/// What the user scrolled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Rolled {
+    /// To an end of the content, also if the `ScrollViewer` is not where the view is.
     Start,
     End,
+    /// Down by so many points, or up.
     By(f64),
 }
 
-impl Scroller {
+impl Roller {
     pub fn new(tell: &Tell) -> Result<Self> {
         let view = tell.control::<ScrollViewer>()?;
         let empty = Canvas::new()?;
@@ -63,9 +71,8 @@ impl Scroller {
         let place = empty.cast::<IFrameworkElement>()?;
         place.SetHorizontalAlignment(HorizontalAlignment::Left)?;
         place.SetVerticalAlignment(VerticalAlignment::Top)?;
-        // The view has the focus and the name; this is a part of it.
-        let ui = view.cast::<IUIElement>()?;
-        ui.SetIsTabStop(false)?;
+        // The panel has the focus and the name; this is a part of it.
+        view.cast::<IUIElement>()?.SetIsTabStop(false)?;
         let object = view.cast::<DependencyObject>()?;
         AutomationProperties::SetAccessibilityView(&object, AccessibilityView::Raw)?;
         view.cast::<IScrollViewer>()?
@@ -79,45 +86,63 @@ impl Scroller {
             sent: Cell::default(),
             end: Cell::default(),
             is_moving: Cell::default(),
+            over: Cell::default(),
             is_busy: Cell::default(),
         })
     }
 
-    pub fn bars(&self) -> Result<IScrollViewer> {
-        self.view.cast()
+    /// It says that its view changed.
+    pub fn saw(&self, args: &ScrollViewerViewChangedEventArgs) {
+        self.is_moving.set(args.IsIntermediate().unwrap_or(false));
     }
 
-    /// Whether the content can be scrolled sideways.
-    pub fn set_sideways(&self, on: bool) -> Result<()> {
-        let (bar, mode) = match on {
-            false => (ScrollBarVisibility::Disabled, ScrollMode::Disabled),
-            true => (ScrollBarVisibility::Auto, ScrollMode::Auto),
-        };
-        let bars = self.bars()?;
-        bars.SetHorizontalScrollBarVisibility(bar)?;
-        bars.SetHorizontalScrollMode(mode)
-    }
-
-    /// Whether a handler is called from inside a change of ours.
     pub fn is_busy(&self) -> bool {
         self.is_busy.get()
     }
 
+    /// The user has it in hand.
     pub fn is_moving(&self) -> bool {
         self.is_moving.get()
     }
 
-    /// From `ViewChanged`: whether more of what the user does is to come.
-    pub fn set_moving(&self, moving: bool) {
-        self.is_moving.set(moving);
+    /// Something else scrolls now: what the wheel began is over.
+    pub fn take_over(&self) {
+        self.is_moving.set(false);
+    }
+
+    /// What the wheel began is over for the view, which something else scrolls now. The
+    /// `ScrollViewer` goes its way to the end and is put to the view's place then. Ask
+    /// [`hear`](Self::hear) first.
+    pub fn stop(&self) {
+        if self.is_moving.get() {
+            self.over.set(Some(Instant::now()));
+        }
+    }
+
+    /// The user turns the wheel: that counts.
+    pub fn wheel(&self) {
+        self.over.set(None);
+    }
+
+    /// Whether it still goes the way that is over.
+    fn is_over(&self) -> bool {
+        let over = (self.over.get()).is_some_and(|since| since.elapsed() < REST);
+        if !over || !self.is_moving.get() {
+            self.over.set(None);
+        }
+        over
     }
 
     /// What the user has scrolled since the last look.
-    pub fn hear(&self) -> Result<Option<Heard>> {
-        let scroll = self.bars()?;
+    pub fn hear(&self) -> Result<Option<Rolled>> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
         let (now, was) = (scroll.VerticalOffset()?, self.at.get());
         if self.sent.get().is_some_and(|to| (to - now).abs() <= NEAR) {
             self.sent.set(None);
+            self.at.set(now);
+            return Ok(None);
+        }
+        if self.is_over() {
             self.at.set(now);
             return Ok(None);
         }
@@ -126,8 +151,8 @@ impl Scroller {
         }
         self.at.set(now);
         let end = scroll.ScrollableHeight()?;
-        // What came while they were on the way down does not keep them from the
-        // end, as long as it is near.
+        // What came at the end while they were on the way down does not keep them from
+        // it, as long as it is near.
         let was_end = self.end.get() - NEAR;
         let at_end =
             now >= end - NEAR || (now >= was_end && end - now <= scroll.ViewportHeight()?);
@@ -135,17 +160,18 @@ impl Scroller {
             self.end.set(end);
         }
         Ok(Some(if now <= NEAR && now < was {
-            Heard::Start
+            Rolled::Start
         } else if at_end && now > was {
-            Heard::End
+            Rolled::End
         } else {
-            Heard::By(now - was)
+            Rolled::By(now - was)
         }))
     }
 
-    /// Put the `ScrollViewer` where the content is: `whole` is its size, and `top`
-    /// what of it is at the top of the view. `None`: the user has it in hand.
-    pub fn follow(&self, whole: (f64, f64), top: Option<f64>) -> Result<()> {
+    /// The content has the size `whole`, and the view is at `top` of it. `None`: the
+    /// user has it in hand. What is heard next is how far they go from here, and the
+    /// last of it brings the two together.
+    pub fn put(&self, whole: (f64, f64), top: Option<f64>) -> Result<()> {
         let resized = self.whole.replace(whole) != whole;
         if !resized && top.is_none_or(|top| (top - self.at.get()).abs() <= NEAR) {
             return Ok(());
@@ -153,13 +179,13 @@ impl Scroller {
         if self.is_busy.replace(true) {
             return Ok(());
         }
-        let done = self.follow_now(whole, top, resized);
+        let done = self.put_now(whole, top, resized);
         self.is_busy.set(false);
         done
     }
 
-    fn follow_now(&self, whole: (f64, f64), top: Option<f64>, resized: bool) -> Result<()> {
-        let scroll = self.bars()?;
+    fn put_now(&self, whole: (f64, f64), top: Option<f64>, resized: bool) -> Result<()> {
+        let scroll = self.view.cast::<IScrollViewer>()?;
         let ui = self.view.cast::<IUIElement>()?;
         if resized {
             let empty = self.empty.cast::<IFrameworkElement>()?;
@@ -179,13 +205,5 @@ impl Scroller {
         }
         self.sent.set(top.filter(|top| (now - top).abs() > NEAR));
         Ok(())
-    }
-
-    pub fn go_sideways(&self, to: f64) -> Result<()> {
-        let scroll = self.bars()?;
-        let to = to.clamp(0.0, scroll.ScrollableWidth()?);
-        scroll.ChangeViewWithOptionalAnimation(Some(to), None, None, true)?;
-        // Else the next step goes on from where this one did.
-        self.view.cast::<IUIElement>()?.UpdateLayout()
     }
 }

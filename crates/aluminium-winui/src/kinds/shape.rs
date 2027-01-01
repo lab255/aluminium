@@ -148,7 +148,10 @@ impl Control for Shape {
     }
 
     fn read(&self) -> Result<Read> {
-        Ok(Read::default())
+        Ok(Read {
+            opacity: Some(self.fading.shown()?),
+            ..Read::default()
+        })
     }
 
     fn pointer(&self) -> Option<&Pointer> {

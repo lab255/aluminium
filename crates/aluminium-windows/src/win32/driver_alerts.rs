@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use aluminium_core::protocol::WindowId;
+use aluminium_core::inspect::{AlertResponse, DriverResult};
+use aluminium_core::protocol::{Key, WindowId};
 
 use super::alerts::{self, ArmedAlert};
 use super::driver_fiber::PumpFiber;
@@ -13,8 +14,9 @@ use super::menus::{self, ArmedMenu};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
-/// How long a pump waits at most for a held `NonBlocking` alert to open.
-const HELD_OPENS: Duration = Duration::from_secs(5);
+/// How long a pump waits at most for a held `NonBlocking` alert to open, and for
+/// an answer to do what it does.
+const SETTLES: Duration = Duration::from_secs(5);
 
 impl ShellDriver {
     /// Arm the next alert to stay up, unanswered, so a test can read it
@@ -116,6 +118,24 @@ impl ShellDriver {
         super::drawn_menu::forget_titles(&self.session.shared);
     }
 
+    /// Arm the answer for the next alert, by a button or a key
+    /// ([`respond_to_next_alert`](Self::respond_to_next_alert) knows buttons
+    /// only).
+    ///
+    /// # Errors
+    ///
+    /// An answer that no alert of Windows takes: another key.
+    pub fn answer_next_alert(&mut self, response: AlertResponse) -> DriverResult {
+        let armed = match response {
+            AlertResponse::Button(index) => ArmedAlert::Button(index),
+            AlertResponse::Key(Key::Enter) => ArmedAlert::Return,
+            AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss => ArmedAlert::Escape,
+            other => return Err(format!("the driver cannot answer an alert with {other:?}")),
+        };
+        self.arm_alert(armed);
+        Ok(())
+    }
+
     pub(super) fn arm_alert(&mut self, armed: ArmedAlert) {
         let shared = &self.session.shared;
         shared
@@ -127,12 +147,13 @@ impl ShellDriver {
     }
 
     /// The pump, on a fiber while an alert may stay up in it, and on until
-    /// a held alert with a thread of its own is up.
+    /// a held alert with a thread of its own is up, and an answer given to one
+    /// that is drawn or has its own thread has closed it or not.
     pub(super) fn pump_under_alerts(&mut self, max: Duration) {
         self.pump_on_a_fiber(max);
         let shared = self.session.shared.clone();
-        let deadline = Instant::now() + HELD_OPENS;
-        while alerts::held_one_is_opening(&shared)
+        let deadline = Instant::now() + SETTLES;
+        while (alerts::held_one_is_opening(&shared) || alerts::one_is_answering(&shared))
             && !shared.quit.get()
             && Instant::now() < deadline
         {

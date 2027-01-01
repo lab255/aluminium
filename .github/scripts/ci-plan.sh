@@ -18,6 +18,11 @@
 #                        preview, the line to it in aluminium-windows, what
 #                        Node and Bun have for it, the
 #                        job's scripts or ci.yml
+#   winui_conformance=true  run the conformance scenarios on the WinUI
+#                        preview: on every push to main, and on a pull
+#                        request, a draft too, that changes the preview,
+#                        aluminium-windows, the scenarios or what runs them,
+#                        or ci.yml
 #   captures=true        only for a dispatch with CAPTURES_ONLY: `check` only
 #                        builds the visual runner, `native` only takes the
 #                        captures, and ci-ok fails, as nothing was tested
@@ -80,6 +85,7 @@ content_changed() { changes '^(crates/aluminium-winui/(src|examples|runtime)/|cr
 # examples and scenes that are drawn, and the job itself. A list that is too
 # short costs no more than finding it out on the ready pull request.
 gtk_changed() { changes '^(crates/aluminium-(gtk|core|testkit)/(src/|tests/|build\.rs$|Cargo\.toml$)|vendor/taffy/|examples/|tests/(conformance|visual)/|\.github/workflows/ci\.yml$)'; }
+conformance_changed() { changes '^(crates/aluminium-winui/(src|runtime)/|crates/aluminium-winui-(sdk/src|setup/(src|pin))/|crates/aluminium-(winui|winui-sdk|windows|testkit)/Cargo\.toml$|crates/aluminium-windows/src/|crates/aluminium-testkit/(src/|tests/conformance\.rs$)|tests/conformance/expected-fail/winui\.txt$|\.github/scripts/(minimise-runner-windows|let-programs-come-to-front)\.ps1$|\.github/workflows/ci\.yml$)'; }
 docs_only() {
   [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
 }
@@ -97,6 +103,10 @@ fi
 if [[ ${EVENT:-} == push || ${EVENT:-} == pull_request ]] && content_changed; then
   echo "plan: WinUI content" >&2
   echo "winui_content=true"
+fi
+if [[ ${EVENT:-} == push ]] || { [[ ${EVENT:-} == pull_request ]] && conformance_changed; }; then
+  echo "plan: WinUI conformance" >&2
+  echo "winui_conformance=true"
 fi
 
 case ${EVENT:-} in

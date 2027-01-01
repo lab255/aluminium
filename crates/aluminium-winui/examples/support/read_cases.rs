@@ -122,7 +122,7 @@ impl Driver {
     }
 }
 
-fn text_of(range: &Range) -> String {
+pub(super) fn text_of(range: &Range) -> String {
     unsafe { range.GetText(-1) }.unwrap().to_string()
 }
 

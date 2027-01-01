@@ -8,7 +8,7 @@
 //!   round corners;
 //! - in it, the rows and over them the header (`parts.rs`), placed from the top of
 //!   the **view** as `plan.rs` works it out: nothing in them scrolls by itself;
-//! - WinUI's `ScrollViewer` under the header (`scroller.rs`), for the wheel, a
+//! - WinUI's `ScrollViewer` under the header (`kinds/roller.rs`), for the wheel, a
 //!   finger, and the bars, which scrolls nothing.
 //!
 //! **When it changes.** What the core tells only changes the state. The content
@@ -43,7 +43,7 @@ mod windows_only {
     use crate::bindings::*;
     use crate::handler;
     use crate::kinds::outline::drawn_radii;
-    use crate::kinds::scroller::{Heard, Scroller};
+    use crate::kinds::roller::{Rolled, Roller};
     use crate::kinds::surface::{all_round, brush, corners};
     use crate::kinds::{Control, Made, Read, Tell};
     use crate::xaml::panel::{self, Parts};
@@ -95,7 +95,7 @@ mod windows_only {
         id: WidgetId,
         panel: Panel,
         look: Rc<Look>,
-        scroller: Scroller,
+        scroll: Roller,
         state: RefCell<TableState>,
         dress: RefCell<Option<Dress>>,
         face: RefCell<Option<Rc<Shown>>>,
@@ -137,15 +137,14 @@ mod windows_only {
             is_table: Cell::new(false),
         });
         let panel = panel::make(look.clone())?;
-        let scroller = Scroller::new(&tell)?;
-        scroller.set_sideways(false)?;
+        let scroll = Roller::new(&tell)?;
         let parts = panel.cast::<IPanel>()?.Children()?;
-        parts.Append(&scroller.view.cast::<UIElement>()?)?;
+        parts.Append(&scroll.view.cast::<UIElement>()?)?;
         let kind = Rc::new(Table {
             id,
             panel,
             look,
-            scroller,
+            scroll,
             state: RefCell::new(TableState::new(TablePolicy {
                 backend: "aluminium-winui",
                 ..TablePolicy::WIN32
@@ -158,18 +157,17 @@ mod windows_only {
             host: OnceCell::new(),
         });
         let me = Rc::downgrade(&kind);
-        let scroll = kind.scroller.bars()?;
+        let scroll = kind.scroll.view.cast::<IScrollViewer>()?;
         let scrolled =
             scroll.ViewChanged(handler!(move |args: ScrollViewerViewChangedEventArgs| {
-                let moving = args.IsIntermediate().unwrap_or(false);
                 if let Some(me) = me.upgrade() {
-                    me.scroller.set_moving(moving);
+                    me.scroll.saw(args);
                 }
                 on(&me, Table::scrolled);
             }))?;
         // Before it is there and has a size, nobody can scroll it.
         let me = Rc::downgrade(&kind);
-        let frame = kind.scroller.view.cast::<IFrameworkElement>()?;
+        let frame = kind.scroll.view.cast::<IFrameworkElement>()?;
         let sized = frame.SizeChanged(handler!(move || on(&me, Table::follow)))?;
         Ok(Made {
             events: vec![scrolled, sized],
@@ -180,7 +178,7 @@ mod windows_only {
     /// Do `act` for a handler, unless the view is being changed just now. Refused,
     /// the next change shows it.
     fn on(me: &Weak<Table>, act: impl FnOnce(&Table) -> Result<()>) {
-        if let Some(me) = me.upgrade().filter(|me| !me.scroller.is_busy()) {
+        if let Some(me) = me.upgrade().filter(|me| !me.scroll.is_busy()) {
             let _ = act(&me);
         }
     }
@@ -205,7 +203,7 @@ mod windows_only {
                 Prop::Enabled(on) => {
                     self.is_enabled.set(on);
                     self.look.is_enabled.set(on);
-                    self.scroller.view.cast::<IControl>()?.SetIsEnabled(on)?;
+                    self.scroll.view.cast::<IControl>()?.SetIsEnabled(on)?;
                 }
                 // For the rows' peers, which are still to come: nothing is offered
                 // until then.
@@ -300,12 +298,12 @@ mod windows_only {
 
         /// What the user has scrolled since the last look.
         fn hear(&self) -> Result<()> {
-            if let Some(heard) = self.scroller.hear()? {
+            if let Some(heard) = self.scroll.hear()? {
                 let mut state = self.state.borrow_mut();
                 let to = match heard {
-                    Heard::Start => 0.0,
-                    Heard::End => f64::MAX,
-                    Heard::By(way) => state.offset() + way,
+                    Rolled::Start => 0.0,
+                    Rolled::End => f64::MAX,
+                    Rolled::By(way) => state.offset() + way,
                 };
                 if state.scroll_to_offset(to) {
                     self.is_stale.set(true);
@@ -324,8 +322,8 @@ mod windows_only {
                 let whole = (width, state.content_height().max(height));
                 (whole, state.offset())
             };
-            let top = (!self.scroller.is_moving()).then_some(top);
-            self.scroller.follow(whole, top)
+            let top = (!self.scroll.is_moving()).then_some(top);
+            self.scroll.put(whole, top)
         }
 
         /// Show it as it is now, if that is another than before.
@@ -378,7 +376,7 @@ mod windows_only {
                 width: width as f32,
                 height: (height - under).max(0.0) as f32,
             })?;
-            self.scroller
+            self.scroll
                 .view
                 .cast::<IFrameworkElement>()?
                 .SetMargin(Thickness {

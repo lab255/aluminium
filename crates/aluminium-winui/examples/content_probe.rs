@@ -24,8 +24,10 @@ fn main() {
 mod probe {
     mod area_cases;
     mod calendar_cases;
+    mod cell_cases;
     mod chrome_cases;
     mod composed_cases;
+    mod driver_cases;
     mod ends_cases;
     mod field_cases;
     mod font_cases;
@@ -34,6 +36,7 @@ mod probe {
     mod late_cases;
     mod log_cases;
     mod menu_cases;
+    mod modal_cases;
     mod press_cases;
     mod read_cases;
     mod review_cases;
@@ -43,6 +46,7 @@ mod probe {
     mod surface_cases;
     mod table_cases;
     mod text_cases;
+    mod web_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -98,6 +102,12 @@ mod probe {
         // No case of its own: the other process of `surface-told`.
         if case == "listen" {
             return state_cases::listen();
+        }
+        // Nor this one: that of the web views.
+        if case == "tree" {
+            let window: isize = std::env::args().nth(2).unwrap().parse().unwrap();
+            let _ = desk::print_tree(HWND(window as *mut c_void), &[]);
+            std::process::exit(0);
         }
         match case.as_str() {
             "first" => first(),
@@ -162,6 +172,17 @@ mod probe {
             "log-read" => read_cases::read(),
             "log-read-wide" => read_cases::wide(),
             "log-million" => log_cases::million(),
+            "cells" => cell_cases::cells(),
+            "cells-keys" => cell_cases::keys(),
+            "cells-compose" => cell_cases::compose(),
+            "cells-read" => cell_cases::read(),
+            "cells-dialog" => cell_cases::dialog(),
+            "cells-flood" => cell_cases::flood(),
+            "web" => web_cases::web_view(),
+            "web-ask" => web_cases::asks(),
+            "web-fails" => web_cases::fails(),
+            "web-place" => web_cases::place(),
+            "web-keys" => web_cases::keys(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -201,6 +222,8 @@ mod probe {
             "table-list" => table_cases::list_case(),
             "table-fling" => table_cases::fling(),
             "table-looks" => table_cases::looks(),
+            "driver" => driver_cases::driver(),
+            "modal" => modal_cases::modal(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

@@ -31,6 +31,8 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId};
 
+use super::super::cell_rows::char_cells;
+use super::super::typed::{forget_dead_key, layout_text, LayoutText};
 use super::{read, send, with};
 use crate::win32::Win32Content;
 
@@ -41,14 +43,7 @@ use windows::Win32::UI::Input::Ime::{
     COMPOSITIONFORM, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT,
     IME_COMPOSITION_STRING,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VK_SPACE,
-};
 use windows::Win32::UI::WindowsAndMessaging::MSG;
-
-/// `ToUnicodeEx`'s flag: do not change the keyboard's state (a pending
-/// dead key stays pending for `TranslateMessage`).
-const NO_STATE_CHANGE: u32 = 0x4;
 
 /// A grid's input method state.
 #[derive(Default)]
@@ -91,78 +86,6 @@ pub(super) fn enable_ime(hwnd: HWND, on: bool) {
     }
 }
 
-/// How many cells a character of marked text takes: two for the wide
-/// ranges of East Asian scripts and emoji, one otherwise. Only for placing
-/// marked text and the candidate window; the grid's own cells come from
-/// the core.
-pub(super) fn char_cells(c: char) -> u16 {
-    let code = c as u32;
-    let wide = matches!(code,
-        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD);
-    if wide {
-        2
-    } else {
-        1
-    }
-}
-
-/// What the keyboard layout makes of a key message.
-enum LayoutText {
-    None,
-    Text(String),
-    Dead,
-}
-
-fn layout_text(msg: &MSG) -> LayoutText {
-    let vk = msg.wParam.0 as u32;
-    let scan = ((msg.lParam.0 >> 16) & 0xFF) as u32;
-    let mut state = [0u8; 256];
-    let mut buf = [0u16; 8];
-    // SAFETY: plain queries with valid buffers; the call does not change
-    // the keyboard's state (NO_STATE_CHANGE).
-    let n = unsafe {
-        if GetKeyboardState(&mut state).is_err() {
-            return LayoutText::None;
-        }
-        ToUnicodeEx(
-            vk,
-            scan,
-            &state,
-            &mut buf,
-            NO_STATE_CHANGE,
-            Some(GetKeyboardLayout(0)),
-        )
-    };
-    match n {
-        n if n < 0 => LayoutText::Dead,
-        0 => LayoutText::None,
-        n => LayoutText::Text(String::from_utf16_lossy(
-            &buf[..(n as usize).min(buf.len())],
-        )),
-    }
-}
-
-/// Clear a dead key the layout holds, as a key that is no text does.
-fn forget_dead_key() {
-    let state = [0u8; 256];
-    let mut buf = [0u16; 8];
-    // SAFETY: a destructive translation of Space with nothing held, which
-    // consumes the pending dead key; the output is dropped.
-    unsafe {
-        // SAFETY: valid buffers; the layout is this thread's.
-        let _ = ToUnicodeEx(
-            u32::from(VK_SPACE.0),
-            0x39,
-            &state,
-            &mut buf,
-            0,
-            Some(GetKeyboardLayout(0)),
-        );
-    }
-}
-
 /// Step 1 for a key press in grid `id`: whether the layout or the IME
 /// takes it (it goes on to `TranslateMessage` and the grid, never to the
 /// core); if not it goes to the core as `KeyDown` ([`to_core`]).
@@ -191,7 +114,7 @@ pub(in super::super) fn step_one(
     let alt = modifiers.contains(Modifiers::ALT);
     if input && ctrl == alt {
         match layout_text(msg) {
-            LayoutText::Dead => return true,
+            LayoutText::Dead(_) | LayoutText::Half(_) => return true,
             LayoutText::Text(text) if !text.chars().any(char::is_control) => {
                 return true;
             }

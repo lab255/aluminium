@@ -30,6 +30,12 @@ mod limit;
 #[cfg(target_os = "windows")]
 pub mod xaml;
 
+/// The widgets in the shell's windows, driven for tests: the test kit's
+/// conformance scenarios run on it.
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub use content::driver::WinUiTestDriver;
+
 /// The WinUI backend: `App::run_with(WinUiBackend::new())`.
 ///
 /// WinUI and the thread's dispatcher queue end with the app, and that has to be

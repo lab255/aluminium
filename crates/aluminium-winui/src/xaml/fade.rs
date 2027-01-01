@@ -63,6 +63,15 @@ impl Fading {
         fade.sprite.SetOpacity(opacity)
     }
 
+    /// How much there is of it on the screen.
+    pub fn shown(&self) -> Result<f32> {
+        let fade = self.fade.borrow().clone();
+        match fade {
+            Some(fade) => fade.sprite.Opacity(),
+            None => Ok(self.panel.cast::<IUIElement>()?.Opacity()? as f32),
+        }
+    }
+
     fn end(&self, list: &UIElementCollection) -> Result<()> {
         match self.fade.take() {
             Some(fade) => {

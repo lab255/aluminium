@@ -140,7 +140,7 @@ Linux, and none on a run without windows (`headless`).
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
 | Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
-| Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Bun | 1.4 or later; the normal look runs from 1.3.4 on. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
 If a file is missing, or Bun is too old, the app does not start: nothing of
@@ -191,11 +191,14 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `DatePicker` as a calendar in the page, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
-corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
+`NumberInput`, `DatePicker` as a calendar in the page, `LogView`, `CellGrid`, `WebView`,
+`Scroll`, `Divider`, `Surface` (a background, a border, round corners, a shadow, a click of
+its own) and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
-waits for its turn when the app asks for the dialog is not told either.
+waits for its turn when the app asks for the dialog is not told either. A dialog
+that is drawn in the window (`show_modal_overlay`) closes off what is behind it in
+the same way, the window's toolbar too.
 
 **Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
 `ControlStyle::Themed` those that Aluminium draws. A `DatePicker` or a
@@ -207,11 +210,8 @@ typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn t
 WinUI's own is not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
-**What it has not got yet.** Tables and cell grids have no widget of their own: the
-core makes them of others, as on every backend without one. Such a cell grid shows its
-text in one colour and takes no input.
-
-A web view is left out, and a line on stderr says so.
+**What it has not got yet.** A table has no widget of its own: the core makes it of
+others, as on every backend without one.
 
 **What is different, and stays so for now:**
 
@@ -252,6 +252,19 @@ A web view is left out, and a line on stderr says so.
 - In a `LogView` characters of scripts that are joined or read from right to left may
   take another width than is counted for them: such a line can end early in its row or
   be cut at the edge.
+- A `CellGrid` is drawn by Aluminium, with the same cells as on Win32. A finger scrolls
+  it, and neither selects in it nor reaches the program inside. Screen readers read all
+  of its text, the history too.
+- Input methods write into a `CellGrid`. This was tried with one of our tests' own, and
+  not yet with a real one.
+- A `WebView` follows the same rules as on Win32, with the same WebView2 runtime. Here
+  the page is a part of the window's content: other widgets can lie over it, and a
+  `Scroll` or round corners cut it.
+- While a page has the keyboard, what one types and edits with goes to the page, and
+  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
+  The commands of the Edit menu do not reach a page when they are picked with the mouse.
+- A screen reader may find a page twice in its window: at its place in the content and
+  once more beside it.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

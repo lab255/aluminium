@@ -23,7 +23,6 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{AluError, App, UiCore};
 
-use super::alerts::ArmedAlert;
 use super::comctl::comctl32;
 use super::content::Win32Content;
 use super::driver_shell::{
@@ -121,7 +120,7 @@ impl Win32TestDriver {
         // Pages report what they receive (`page_messages`). Web views get
         // their page API once WebView2's controller is ready, through the
         // message loop, which has not run yet.
-        session.shared.web.borrow_mut().log_received = true;
+        super::web_view::log_received(&session.shared);
         Ok(Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -482,18 +481,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn respond_to_next_alert(&mut self, response: AlertResponse) -> DriverResult {
-        let armed = match response {
-            AlertResponse::Button(index) => ArmedAlert::Button(index),
-            AlertResponse::Key(Key::Enter) => ArmedAlert::Return,
-            AlertResponse::Key(Key::Escape) | AlertResponse::Dismiss => ArmedAlert::Escape,
-            other => {
-                return Err(format!(
-                    "Win32TestDriver cannot answer an alert with {other:?}"
-                ))
-            }
-        };
-        self.shell.arm_alert(armed);
-        Ok(())
+        self.shell.answer_next_alert(response)
     }
 
     fn respond_to_next_file_panel(&mut self, paths: Option<Vec<PathBuf>>) -> DriverResult {
@@ -519,7 +507,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
-        self.shell.click_toolbar(window, item)
+        self.shell.click_toolbar_item(window, item)
     }
 
     fn simulate_quit_request(&mut self) -> DriverResult<bool> {

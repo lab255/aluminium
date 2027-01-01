@@ -377,6 +377,32 @@ A missing compatible simulator, a timeout or a test failure fails the
 native job and `ci-ok`. Download the `ios-simulator` artifact for the
 failure log.
 
+**WinUI.** The optional WinUI content runs the same scenarios, on Windows
+beside the common controls, as a platform of its own, `winui`:
+`ALUMINIUM_CONFORMANCE=winui` in a build with the feature `winui` of
+`aluminium-testkit`. The program needs WinUI's files beside it and their
+manifest in it, so `cargo test` alone cannot start it; the steps are those of
+the job `WinUI conformance` in `ci.yml`.
+
+`WinUiTestDriver` (`crates/aluminium-winui/src/content/driver/`) has the
+shell's half in common with `Win32TestDriver`: windows, menus, alerts, file
+dialogs, and keys as messages to the window with the focus. XAML takes no
+messages for the mouse's, so the rest is done in one of these ways:
+
+| Action | How |
+|---|---|
+| pointer presses, moves and drags, `hover`, `secondary_click`, `wheel` | real input (`SendInput`): the window comes to the front, and the step fails if something else is at that point |
+| `click` on a surface whose automation peer has nothing to press | the same, in its middle |
+| `click`, `toggle`, `set_text`, `set_value`, a radio group's `select`, `adjust_accessibility` | the widget's automation peer, as assistive technology does it |
+| `submit`, `step` | the focus, then the key, as a message |
+| a select's `select`, the text of a number field | the control's own property: no list is opened, nothing is typed |
+| composition | an input method of the driver's own in the process, through the Text Services Framework |
+
+Each is refused where the user could not do it either, for a widget that is
+disabled, hidden or behind a dialog, and the step then fails. What a peer or a
+property does says nothing about a real click: `content_probe` tests those
+(`WinUI content`).
+
 **What is compared.** `DriverTarget` (with `compare` on, the default)
 compares every tree it reads with its headless shadow, widget by widget:
 kind, frame, enabled, effective visibility, and the kind's own state (text,
@@ -437,9 +463,18 @@ the results do not depend on the desktop's appearance.
 the desktop had that appearance (on macOS through the process's argument
 domain), to check that.
 
+`winui.txt`, and no other list, has a second form, for an app that the content
+refuses because it asks for what is not there yet:
+
+```text
+<scenario>: start "<message>" — <reason> (owner WS-<n>[, WS-<m>...])
+```
+
+The message is the whole of what the backend says.
+
 Only that failure matches the entry. Failing at another step, with another
-kind, or by a process failure (a crash, a panic, a hang, a driver that
-cannot start) fails the run, and so does a pass ("UNEXPECTED PASS: remove
+kind or message, or by a process failure (a crash, a panic, a hang, in
+`winui.txt` too; elsewhere a driver that cannot start) fails the run, and so does a pass ("UNEXPECTED PASS: remove
 it from ...") or a line naming no scenario. `other` (a malformed
 accessibility dump, a locator that matches nothing) cannot be listed. Each
 backend's PR deletes its own entries as it implements the features.
@@ -455,7 +490,8 @@ The harness checks itself before every run: self-test scenarios whose
 child fails on purpose in each way (the listed failure, a pass, a crash,
 an earlier step, another cause at the listed step, a panic, a hang, a
 broken layout at the step of a listed missing hook, the listed field
-differing on another widget, a helper process that outlives the child)
+differing on another widget, a helper process that outlives the child, an app
+refused in the listed words, in others, and not at all)
 must be judged an expected failure only in the listed cases, each within
 4.5 s (`cargo test -p aluminium-testkit --test conformance -- --self-test`).
 For iOS the same faults go through the app in the simulator, except the helper
@@ -1224,6 +1260,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | `rebaseline rule` | Ubuntu | yes | on a pull request, `.github/scripts/rebaseline-check.sh` on its labels and description as they are now (a re-run sees an edit): a native golden changes only with the `rebaseline` label and a `## Rebaseline` section that links a run holding the visual reports and names every changed scene ("Changing a native golden"); its table tests run in `check (ubuntu)` (`test-rebaseline-check.sh`) |
 | `WinUI packaging` | Windows | yes | on every push to main, and on a pull request that changes `alu`, the WinUI crates or scripts, or `ci.yml`: the stage of `aluminium-winui-setup` against MSBuild's output of a reference project, two apps that share one Cargo profile, then a launch with the network off and no Windows App Runtime installed, and launches with a file missing ([WINUI.md](WINUI.md)). Microsoft's files are deleted at its end and never uploaded or cached. `winui-pin.yml` compares the pinned version with nuget.org every week and only reports |
 | `WinUI content` | Windows | yes | on a pull request or a push to main that changes the WinUI preview (`crates/aluminium-winui`, `aluminium-winui-sdk`), the line to it in `aluminium-windows`, the job's scripts or `ci.yml`: every case of `content_probe` and the nine checking cases of `kinds_probe`, one program after the other, with real input and UI Automation (`.github/scripts/run-winui-content.sh`; a failing case's output is in the log). The preview's lints, unit tests and docs are in `check` and `test`. Microsoft's files are deleted at its end and never uploaded or cached |
+| `WinUI conformance` | Windows | yes | on every push to main, and on a pull request that changes the WinUI preview, `aluminium-windows`, the test kit's sources, `expected-fail/winui.txt` or `ci.yml`: every conformance scenario and example scenario on the WinUI content (see "Native conformance"). Microsoft's files are deleted at its end and never uploaded or cached |
 | `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except for those `plan` left out (`.github/scripts/ci-ok.sh`), and never for a `captures_only` dispatch; the single check to require in branch protection |
 
 Exceptions in blocking checks, and what removes each:

@@ -123,6 +123,13 @@ impl ShellDriver {
         self.pump_under_alerts(max);
     }
 
+    /// Whether the time of the last [`pump`](Self::pump) was up before the app
+    /// had heard of all that was done: no alert or menu holds it.
+    pub fn has_untold(&self) -> bool {
+        let shared = &self.session.shared;
+        self.fiber.is_none() && !shared.quit.get() && !shared.pending.borrow().is_empty()
+    }
+
     /// The windows the backend has open, in id order.
     pub fn windows(&self) -> Vec<WindowId> {
         let mut ids: Vec<WindowId> = self
@@ -655,6 +662,39 @@ impl ShellDriver {
         Ok((point, root))
     }
 
+    /// Where `at`, in the content of `window`, is on the screen, in pixels:
+    /// for a content's driver that sends the mouse's input itself. With
+    /// `in_front` the window is raised over every other first and has the
+    /// foreground, and the point has to be on it. From then on the pump
+    /// delivers the system's own moves again.
+    ///
+    /// # Errors
+    ///
+    /// The window is not open; or another is at that point, which the error
+    /// names.
+    pub fn on_screen(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        in_front: bool,
+    ) -> Result<(i32, i32), String> {
+        let (point, root) = self.screen_point(window, at)?;
+        if in_front {
+            self.driving_pointer = false;
+            super::driver_front::bring_to_front(root);
+            // SAFETY: plain hit-test queries.
+            let there = unsafe { WindowFromPoint(point) };
+            // SAFETY: as above.
+            if unsafe { GetAncestor(there, GA_ROOT) } != root {
+                let what = super::driver_front::describe_window(there);
+                return Err(format!(
+                    "the point {at:?} is not over {window:?}: {what} is there"
+                ));
+            }
+        }
+        Ok((point.x, point.y))
+    }
+
     fn mouse(
         &mut self,
         window: WindowId,
@@ -970,6 +1010,7 @@ fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
         Key::Space => 0x20,
         Key::Escape => 0x1B,
         Key::Backspace => 0x08,
+        Key::Insert => 0x2D,
         Key::Delete => 0x2E,
         Key::ArrowLeft => 0x25,
         Key::ArrowRight => 0x27,

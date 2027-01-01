@@ -23,6 +23,8 @@ pub mod button;
 #[cfg(target_os = "windows")]
 pub mod calendar;
 #[cfg(target_os = "windows")]
+pub mod cell_grid;
+#[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
@@ -46,9 +48,10 @@ pub mod radio_group;
 #[cfg(target_os = "windows")]
 pub mod ring;
 #[cfg(target_os = "windows")]
+mod roller;
+#[cfg(target_os = "windows")]
 pub mod scroll;
 #[cfg(target_os = "windows")]
-mod scroller;
 #[cfg(target_os = "windows")]
 pub mod secure_input;
 #[cfg(target_os = "windows")]
@@ -66,6 +69,8 @@ pub mod switch;
 pub mod table;
 #[cfg(target_os = "windows")]
 pub mod text_input;
+#[cfg(target_os = "windows")]
+pub mod web_view;
 
 use aluminium_core::protocol::{next_step, snap_to_step};
 
@@ -79,7 +84,8 @@ mod windows_only {
     use std::rc::Rc;
 
     use aluminium_core::protocol::{
-        Event, Key, Modifiers, Prop, TextEdit, TextTabPress, WidgetId, WidgetKind,
+        ButtonStyle, Event, Key, Modifiers, Prop, TextEdit, TextTabPress, Truncation, WidgetId,
+        WidgetKind,
     };
     use aluminium_windows::line::{Edit, FocusedKey};
     use windows::Win32::Foundation::HWND;
@@ -88,9 +94,9 @@ mod windows_only {
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
-        radio_group, scroll, secure_input, select, shape, slider, surface, switch, table,
-        text_input,
+        button, calendar, cell_grid, checkbox, divider, image, label, log_view, number_input,
+        progress_bar, radio_group, scroll, secure_input, select, shape, slider, surface, switch,
+        table, text_input, web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -183,6 +189,17 @@ mod windows_only {
                 covered: Rc::new(|_| false),
                 drawn: Rc::new(Alone),
             }
+        }
+
+        /// `what`: what is told in the place of an event, if anything.
+        pub(super) fn through(mut self, what: impl Fn(Event) -> Option<Event> + 'static) -> Self {
+            let event = self.event.clone();
+            self.event = Rc::new(move |told| {
+                if let Some(told) = what(told) {
+                    event(told);
+                }
+            });
+            self
         }
 
         /// Whether nothing blocks the widget now.
@@ -429,6 +446,12 @@ mod windows_only {
         fn as_table(&self) -> Option<&table::Table> {
             None
         }
+        fn as_web(&self) -> Option<&web_view::WebPlace> {
+            None
+        }
+        fn as_cells(&self) -> Option<&cell_grid::CellGrid> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -446,6 +469,10 @@ mod windows_only {
         /// is `hidden`. It keeps the focus if it has it. Nothing happens where
         /// there is none.
         fn cancel(&self, _hidden: bool) {}
+        /// A dialog came over it: what is being composed in it is cancelled.
+        fn abandon(&self) -> Result<()> {
+            Ok(())
+        }
         /// Where the pointer's events go, of a surface or a shape. `None`: a
         /// control of XAML's, which has them itself, or nothing takes them.
         fn pointer(&self) -> Option<&Pointer> {
@@ -506,8 +533,10 @@ mod windows_only {
             WidgetKind::Surface => surface::make(id, tell)?.into(),
             WidgetKind::Shape => shape::make(id, tell)?.into(),
             WidgetKind::LogView => log_view::make(tell)?.into(),
+            WidgetKind::WebView => web_view::make(tell)?.into(),
             WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
             WidgetKind::Table => table::make(id, tell)?.into(),
+            WidgetKind::CellGrid => cell_grid::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }
@@ -521,6 +550,11 @@ mod windows_only {
         pub value: Option<f64>,
         pub selected: Option<usize>,
         pub indeterminate: Option<bool>,
+        /// Where a label cuts a text that is too long for it.
+        pub truncation: Option<Truncation>,
+        pub style: Option<ButtonStyle>,
+        /// How much there is of a surface or a shape, from 0 to 1.
+        pub opacity: Option<f32>,
     }
 }
 

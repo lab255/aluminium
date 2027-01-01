@@ -51,20 +51,20 @@ pub(super) mod uia;
 pub(super) mod tests;
 
 use crate::win32::Win32Content;
-pub(super) use paint::cell_metrics;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aluminium_core::cells::patch::{CellGridState, CellViewport, PatchError, Received};
+use aluminium_core::cells::patch::{CellGridState, PatchError, Received};
 use aluminium_core::inspect::{CellsSnapshot, FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
     CellMetrics, CellPatch, Event, FontFamily, Modifiers, Mutation, PointerButton, PointerEvent,
     PointerPhase, Prop, WidgetId, WindowId,
 };
 
+use super::cell_rows::{blink_period, Before, CellRows};
 use super::modals::Began;
 use super::procs::class_proc;
 use super::util::{key, signed_x, signed_y, wheel_delta};
@@ -81,14 +81,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCaretBlinkTime, GetClientRect, GetCursorPos, GetMessageTime, GetSystemMetrics,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, DLGC_WANTALLKEYS,
-    DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_IBEAM, SM_CXDOUBLECLK,
-    SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CHAR, WM_DEADCHAR, WM_ERASEBKGND, WM_GETDLGCODE,
-    WM_GETOBJECT, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+    GetClientRect, GetCursorPos, GetMessageTime, GetSystemMetrics, GetWindowRect, IsWindowVisible,
+    KillTimer, LoadCursorW, SetCursor, SetTimer, DLGC_WANTALLKEYS, DLGC_WANTARROWS, DLGC_WANTCHARS,
+    HTCLIENT, IDC_ARROW, IDC_IBEAM, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CHAR,
+    WM_DEADCHAR, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETOBJECT, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
 };
 
 /// The grid window's class.
@@ -102,11 +101,6 @@ const PRESENTED_KEPT: usize = 4096;
 
 /// How many frame times are kept for `frame_times`.
 const FRAME_TIMES_KEPT: usize = 8192;
-
-/// The blink phase when the system gives none (`GetCaretBlinkTime` is
-/// `INFINITE` when the user turned blinking off, which `CursorBlink`'s
-/// `Platform` cannot tell from `Always` here: see the PR's gaps).
-const DEFAULT_BLINK: u32 = 530;
 
 /// `MK_SHIFT` and `MK_CONTROL` in a mouse message's `wParam`.
 const MK_SHIFT: usize = 0x4;
@@ -156,7 +150,7 @@ pub(super) struct Grid {
     blink_on: bool,
     blink_running: bool,
     /// The drawing caches (`paint.rs`).
-    paint: paint::PaintState,
+    paint: CellRows,
     /// Frames drawn, kept while the test driver reads them.
     presented: Vec<PresentedFrame>,
     /// The UI-thread time spent taking the patches not yet drawn.
@@ -205,7 +199,7 @@ impl Grid {
             page: 0.0,
             blink_on: true,
             blink_running: false,
-            paint: paint::PaintState::default(),
+            paint: CellRows::default(),
             presented: Vec::new(),
             pending_work: None,
             recorded: None,
@@ -443,28 +437,6 @@ pub(super) fn mutation(shared: &Rc<Win32Content>, m: &Mutation) -> bool {
     }
 }
 
-/// The viewport's state before a patch, for invalidation and the
-/// accessibility events.
-struct Before {
-    size: (u16, u16),
-    cursor: Option<u16>,
-    caret: Option<(u16, u16)>,
-    selection: Vec<u16>,
-    spans: usize,
-}
-
-impl Before {
-    fn of(v: &CellViewport) -> Self {
-        Self {
-            size: v.size,
-            cursor: v.cursor.map(|c| c.row),
-            caret: v.cursor.map(|c| (c.row, c.column)),
-            selection: v.selection.iter().map(|s| s.row).collect(),
-            spans: v.selection.len(),
-        }
-    }
-}
-
 /// Take a patch from the core.
 fn receive(shared: &Rc<Win32Content>, id: WidgetId, patch: &CellPatch) {
     let started = Instant::now();
@@ -535,7 +507,10 @@ pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
             let reached = read(shared, id, |g| g.hwnd)
                 .is_some_and(|hwnd| super::set_aside::may_change(shared, hwnd));
             let text = match reached {
-                true => clipboard_text(shared, id),
+                true => {
+                    let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
+                    shared.shell.clipboard_text(owner)
+                }
                 false => String::new(),
             };
             out.push((id, Event::CellPaste { id, text }));
@@ -547,18 +522,6 @@ pub(super) fn take_requests(shared: &Rc<Win32Content>) -> Vec<Event> {
             event
         })
         .collect()
-}
-
-/// The clipboard's text for a paste: the driver's stub, or the system's.
-fn clipboard_text(shared: &Win32Content, id: WidgetId) -> String {
-    if let Some(text) = shared.shell.stubbed_clipboard() {
-        return text;
-    }
-    let owner = read(shared, id, |g| g.hwnd).unwrap_or_default();
-    super::clipboard::read_system_clipboard(owner)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -740,16 +703,6 @@ pub(super) fn invalidate(shared: &Win32Content, id: WidgetId) {
 pub(super) fn invalidate_all(shared: &Win32Content, id: WidgetId) {
     let _ = with(shared, id, |g| g.paint.dirty_all());
     invalidate(shared, id);
-}
-
-fn blink_period() -> u32 {
-    // SAFETY: plain query.
-    let ms = unsafe { GetCaretBlinkTime() };
-    if ms == 0 || ms == u32::MAX {
-        DEFAULT_BLINK
-    } else {
-        ms.max(100)
-    }
 }
 
 /// Start or stop the blink timer as the cursor asks for it.
@@ -1313,19 +1266,7 @@ fn send_pointer(
 
 /// What grid `id` holds, as the driver's `cells` reads it.
 pub(super) fn snapshot_cells(shared: &Win32Content, id: WidgetId) -> Option<CellsSnapshot> {
-    read(shared, id, |g| {
-        let v = &g.grid.viewport;
-        let mut snapshot = CellsSnapshot::default();
-        snapshot.revision = v.revision;
-        snapshot.size = v.size;
-        snapshot.top_line = v.top_line;
-        snapshot.rows = v.rows_text();
-        snapshot.paints = v.rows_paints();
-        snapshot.paint_table = v.paints_in_use();
-        snapshot.cursor = v.cursor;
-        snapshot.selection = v.selection.clone();
-        snapshot
-    })
+    read(shared, id, |g| super::cell_rows::snapshot(&g.grid.viewport))
 }
 
 /// The published text of grid `id`, cached until it changes. Read from the

@@ -6,22 +6,23 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ButtonRole, ColorValue, Event, Key, Modifiers, Mutation, NativeParent, Prop,
-    Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
+    NativeParent, Prop, Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
+use aluminium_windows::line::{focused_key, Bounds, Focused, FocusedKey, KeyButton, Shell};
 use aluminium_windows::table_rules::table_of;
+use aluminium_windows::web_view;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows_core::{EventRevoker, Interface};
 
 use super::colors::{self, Named};
 use super::drawn::Around;
-use super::WinUiContent;
+use super::{modals, WinUiContent};
 use crate::bindings::{
     AccessibilityView, AutomationProperties, Canvas, DependencyObject, FocusState, IControl,
-    IFrameworkElement, IUIElement, IUIElementCollection, ToolTipService, UIElement,
-    UIElementCollection, Visibility,
+    IFrameworkElement, IUIElement, IUIElementCollection, KeyboardNavigationMode, ToolTipService,
+    UIElement, UIElementCollection, Visibility,
 };
 use crate::handler;
 use crate::kinds::{self, Control, Own, Tell};
@@ -48,6 +49,10 @@ pub(super) struct Widget {
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
     pub(super) a11y_selected: Cell<bool>,
     pub(super) fill: Cell<Rgba>,
+    /// Whether it is one, of a surface that is modal, and what it leaves of the
+    /// toolbar.
+    modal: Cell<bool>,
+    pub(super) modal_toolbar: Cell<ModalToolbar>,
     /// A surface that is the box of the field in it.
     chrome: Cell<bool>,
     named: RefCell<Named>,
@@ -144,12 +149,44 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
             }
             Ok(())
         }
+        Mutation::UpdateCells { id, patch } => {
+            if let Some(widget) = changed(content, id) {
+                if let Some(grid) = widget.control.as_cells() {
+                    grid.receive(&patch);
+                }
+                unsettle(content, &widget);
+            }
+            Ok(())
+        }
+        Mutation::PasteCells { id } => {
+            let widget = content.widget(id);
+            if let Some(grid) = widget.as_ref().and_then(|w| w.control.as_cells()) {
+                grid.paste();
+            }
+            Ok(())
+        }
         // With the frames that the whole batch gives.
         Mutation::ScrollToVisible { id } => {
             content.batch.borrow_mut().show.push(id);
             Ok(())
         }
         Mutation::Destroy { id } => destroy(content, id),
+        Mutation::DecideNavigation {
+            id,
+            navigation,
+            allow,
+        } => {
+            web_view::decide(&content.me(), id, navigation, allow);
+            Ok(())
+        }
+        Mutation::PostWebMessage { id, message } => {
+            web_view::post_message(&content.me(), id, message);
+            Ok(())
+        }
+        Mutation::ReloadWebView { id } => {
+            web_view::reload(&content.me(), id);
+            Ok(())
+        }
         other => {
             let text = format!("{other:?}");
             let name = text.split([' ', '{', '(']).next().unwrap_or_default();
@@ -162,7 +199,8 @@ pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
 /// It shows what the batch has for it when that is all there.
 fn unsettle(content: &WinUiContent, widget: &Widget) {
     let waiting = &mut content.batch.borrow_mut().unsettled;
-    if widget.kind == WidgetKind::LogView && !waiting.contains(&widget.id) {
+    let waits = matches!(widget.kind, WidgetKind::LogView | WidgetKind::CellGrid);
+    if waits && !waiting.contains(&widget.id) {
         waiting.push(widget.id);
     }
 }
@@ -184,7 +222,10 @@ fn changed(content: &WinUiContent, id: WidgetId) -> Option<Rc<Widget>> {
 }
 
 /// XAML's list of the widgets in `parent`.
-fn children(content: &WinUiContent, parent: NativeParent) -> Result<Option<UIElementCollection>> {
+pub(super) fn children(
+    content: &WinUiContent,
+    parent: NativeParent,
+) -> Result<Option<UIElementCollection>> {
     match parent {
         NativeParent::Window(id) => content.window(id).map(|w| w.children()).transpose(),
         NativeParent::SurfaceContent(id) | NativeParent::ScrollContent(id) => {
@@ -218,7 +259,10 @@ fn create(
         missing(content, format!("{kind:?} in {parent:?}"));
         return Ok(());
     };
-    let tell = tongue(content, window);
+    if kind == WidgetKind::WebView {
+        content.shell.before_a_web_view();
+    }
+    let tell = tongue(content, window, id);
     let front = content.me.clone();
     let held = content.me.clone();
     let covered = content.me.clone();
@@ -309,6 +353,8 @@ fn create(
         a11y_role: Cell::new(None),
         a11y_selected: Cell::new(false),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
+        modal: Cell::new(false),
+        modal_toolbar: Cell::default(),
         chrome: Cell::new(false),
         named: RefCell::default(),
         role: Cell::new(ButtonRole::Normal),
@@ -324,10 +370,15 @@ fn create(
     if let Some(table) = widget.control.as_table() {
         super::tables::add(content, id, table);
     }
+    if let Some(grid) = widget.control.as_cells() {
+        super::cells::created(content, window, id, grid);
+    }
     touch(content, window);
     unsettle(content, &widget);
     // Before it is in the tree: a control takes its template there, with what
     // it has been told by then.
+    let (page, props): (Vec<_>, Vec<_>) =
+        (props.into_iter()).partition(|prop| matches!(prop, Prop::Url(_) | Prop::MaxRestarts(_)));
     for prop in props {
         set_prop(content, &widget, prop)?;
     }
@@ -347,18 +398,32 @@ fn create(
         (at, at + 1 == siblings.len())
     };
     match last {
-        true => list.Append(&widget.element),
-        false => list.InsertAt(at as u32, &widget.element),
+        true => list.Append(&widget.element)?,
+        false => list.InsertAt(at as u32, &widget.element)?,
     }
+    if kind == WidgetKind::WebView {
+        super::web::created(&content.me(), &widget);
+    }
+    for prop in page {
+        set_prop(content, &widget, prop)?;
+    }
+    Ok(())
 }
 
 /// How a control tells.
-fn tongue(content: &WinUiContent, window: WindowId) -> Tell {
+fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
     let (me, shell) = (content.me.clone(), content.shell.clone());
     let event = move |event| shell.emit(event);
     Tell::with(event, move || {
-        let window = me.upgrade().and_then(|content| content.window(window));
-        window.is_some_and(|window| window.is_usable())
+        let Some(content) = me.upgrade() else {
+            return false;
+        };
+        match content.widget(id) {
+            Some(widget) => is_unblocked(&content, &widget),
+            None => content
+                .window(window)
+                .is_some_and(|window| window.is_usable()),
+        }
     })
 }
 
@@ -426,6 +491,7 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 false => Visibility::Visible,
             };
             widget.element.cast::<IUIElement>()?.SetVisibility(shown)?;
+            widget.control.set(Prop::Hidden(hidden))?;
             if hidden {
                 content.shell.hidden();
             }
@@ -461,6 +527,12 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
             cursor::set(&widget.element, kind)?;
             widget.control.set(Prop::Cursor(kind))?;
         }
+        Prop::Url(url) if widget.kind == WidgetKind::WebView => {
+            web_view::set_url(&content.me(), widget.id, url);
+        }
+        Prop::MaxRestarts(max) if widget.kind == WidgetKind::WebView => {
+            web_view::set_max_restarts(&content.me(), widget.id, max);
+        }
         // A text field keeps its own, as the contract says.
         Prop::ContextMenu(_)
             if matches!(
@@ -472,6 +544,20 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
             // What has one of its own, a label or a number field, leaves it.
             widget.control.set(Prop::ContextMenu(on))?;
         }
+        Prop::Modal(on) => {
+            widget.modal.set(on);
+            let mut all = content.modals.borrow_mut();
+            all.retain(|id| *id != widget.id);
+            all.extend(on.then_some(widget.id));
+            drop(all);
+            // Tab goes round in it.
+            let ui = widget.element.cast::<IUIElement>()?;
+            ui.SetTabFocusNavigation(match on {
+                true => KeyboardNavigationMode::Cycle,
+                false => KeyboardNavigationMode::Local,
+            })?;
+        }
+        Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
             match prop {
@@ -549,11 +635,16 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
         return Ok(());
     };
     touch(content, widget.window);
+    if widget.kind == WidgetKind::WebView {
+        web_view::destroyed(&content.me(), id);
+    }
     widget.control.cancel(true);
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
     content.tables.remove(id);
+    content.modals.borrow_mut().retain(|modal| *modal != id);
+    content.grids.borrow_mut().retain(|grid| *grid != id);
     content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();
@@ -593,10 +684,13 @@ pub(super) fn is_shown(content: &WinUiContent, widget: &Widget) -> bool {
 /// Whether the user can do something with `widget`: it shows, is enabled, and
 /// no dialog blocks its window.
 pub(super) fn is_usable(content: &WinUiContent, widget: &Widget) -> bool {
+    widget.enabled.get() && is_shown(content, widget) && is_unblocked(content, widget)
+}
+
+/// Whether no dialog is over `widget`.
+pub(super) fn is_unblocked(content: &WinUiContent, widget: &Widget) -> bool {
     let window = content.window(widget.window);
-    widget.enabled.get()
-        && is_shown(content, widget)
-        && window.is_some_and(|window| window.is_usable())
+    !modals::is_behind(content, widget) && window.is_some_and(|window| window.is_usable())
 }
 
 /// The app asks to see a widget.
@@ -682,6 +776,14 @@ pub(super) fn owns_return(kind: WidgetKind, key: Key, modifiers: Modifiers) -> b
         && modifiers.is_empty()
 }
 
+/// Whether the page with the focus has `key` before the window does: what one
+/// types and edits with, Space and Return. It does not say whether it used them.
+pub(super) fn page_owns(key: Key, modifiers: Modifiers) -> bool {
+    let edits = focused_key(WidgetKind::TextArea, key, modifiers) == FocusedKey::Consumed;
+    let presses = matches!(key, Key::Enter | Key::Space);
+    edits || (presses && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT)
+}
+
 /// The buttons of `window` that a key can click, in document order: a surface
 /// that can be clicked is one too.
 pub(super) fn key_buttons(content: &WinUiContent, window: WindowId) -> Vec<KeyButton> {
@@ -696,10 +798,11 @@ fn add_key_buttons(content: &WinUiContent, parent: NativeParent, found: &mut Vec
         let Some(w) = content.widget(id).filter(|w| !w.hidden.get()) else {
             continue;
         };
-        let clicks = match w.control.keys() {
-            Some(keys) => keys.click,
-            None => w.kind == WidgetKind::Button && w.enabled.get(),
-        };
+        let clicks = !modals::is_behind(content, &w)
+            && match w.control.keys() {
+                Some(keys) => keys.click,
+                None => w.kind == WidgetKind::Button && w.enabled.get(),
+            };
         if clicks {
             found.push(KeyButton {
                 id,
@@ -747,6 +850,6 @@ pub(super) fn bounds(content: &WinUiContent, id: WidgetId) -> Option<Bounds> {
             right: origin.x + pixels(frame.x + frame.width),
             bottom: origin.y + pixels(frame.y + frame.height),
         },
-        shows: is_shown(content, &widget),
+        shows: is_shown(content, &widget) && !modals::is_behind(content, &widget),
     })
 }

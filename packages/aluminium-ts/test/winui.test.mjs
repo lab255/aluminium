@@ -130,7 +130,7 @@ await test('a runtime that is not whole is not loaded, and the error says what i
 await test('Bun before 1.4 is refused before anything else, with both versions', () => {
   for (const bun of ['1.3.14', '1.2.0', '0.9.9']) {
     const s = stage({ bun });
-    assert.throws(() => s.start(), (e) => e.message.includes('needs Bun 1.4 or later') && e.message.includes(`this is Bun ${bun}`));
+    assert.throws(() => s.start(), (e) => e.message.includes('needs Bun 1.4 or later') && e.message.includes(`this is Bun ${bun}: run \`bun upgrade\``));
     assert.deepEqual([s.calls, s.exits], [[], []]);
   }
   for (const bun of ['1.4.0', '1.10.2', '2.0.0', '1.4.0-canary.1']) assert.equal(stage({ bun }).start(), true);

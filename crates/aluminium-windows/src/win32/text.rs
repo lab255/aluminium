@@ -309,10 +309,10 @@ impl TextMeasurer for Win32Measurer {
     }
 
     /// A cell grid's cells (W6-J): the terminal face the grid draws in
-    /// (`cell_grid/paint.rs`), not the UI face the built-in families
+    /// (`cell_rows.rs`), not the UI face the built-in families
     /// measure in, in whole device pixels at `scale`.
     fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
-        super::cell_grid::cell_metrics(self.hdc, style, scale)
+        super::cell_rows::cell_metrics(self.hdc, style, scale)
     }
 
     fn scrollbar_inset(&self) -> f32 {

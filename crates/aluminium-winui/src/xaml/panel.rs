@@ -297,6 +297,7 @@ pub(crate) fn control_type(
         R::PopUpButton => (T::ComboBox, None),
         R::TextField | R::SecureTextField | R::TextArea => (T::Edit, None),
         R::Log => (T::Edit, Some("log")),
+        R::Terminal => (T::Document, Some("terminal")),
         R::SpinButton => (T::Spinner, None),
         R::Image => (T::Image, None),
         R::ScrollArea => (T::Pane, None),

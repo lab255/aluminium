@@ -28,7 +28,8 @@ needs() {
       typescript: { result: $ts, outputs: {} },
       rebaseline: { result: $rebaseline, outputs: {} },
       winui: { result: "skipped", outputs: {} },
-      "winui-content": { result: "skipped", outputs: {} } }'
+      "winui-content": { result: "skipped", outputs: {} },
+      "winui-conformance": { result: "skipped", outputs: {} } }'
 }
 
 # ok <name> <expected exit> <needs json>
@@ -90,6 +91,13 @@ ok "WinUI content planned, failed"        1 "$(content true failure)"
 ok "WinUI content planned, skipped"       1 "$(content true skipped)"
 ok "WinUI content not planned, failed"    1 "$(content '' failure)"
 ok "WinUI content missing"                1 "$(content '' skipped | jq 'del(."winui-content")')"
+conforms() { jq --arg planned "$1" --arg result "$2" '.plan.outputs.winui_conformance = $planned | ."winui-conformance".result = $result' \
+  <<<"$(needs success "$ALL" true true success success)"; }
+ok "WinUI conformance planned, succeeds"  0 "$(conforms true success)"
+ok "WinUI conformance planned, failed"    1 "$(conforms true failure)"
+ok "WinUI conformance planned, skipped"   1 "$(conforms true skipped)"
+ok "WinUI conformance not planned, failed" 1 "$(conforms '' failure)"
+ok "WinUI conformance missing"            1 "$(conforms '' skipped | jq 'del(."winui-conformance")')"
 ok "only packaging planned, both skipped" 1 "$(winui true skipped | jq '."winui-content".result = "skipped"')"
 # with_test <result>: a full run in which only `test` ended otherwise. A
 # matrix has one result: failure or cancelled as soon as one part has it.
@@ -143,7 +151,7 @@ core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
 backend=$'crates/aluminium-gtk/src/lib.rs'
 benches=$'crates/aluminium-testkit/benches/rows.rs'
 ci=$'.github/scripts/bench-check.sh'
-plan "push to main"                  "winui=true $ALL true true true"            push              ""    ""              "$docs"
+plan "push to main"                  "winui=true winui_conformance=true $ALL true true true"            push              ""    ""              "$docs"
 plan "dispatch, default"             "$ALL true false false"          workflow_dispatch ""    ""              ""
 plan "dispatch, all"                 "$ALL true false false"          workflow_dispatch ""    ""              ""   all
 plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
@@ -172,39 +180,50 @@ plan "draft, iPad"                   "$LINUX true false false" pull_request true
 plan "docs only, iPad"               "[] false false false" pull_request false ios-simulator "$docs"
 plan "draft, docs, full and iPad"    "[] false false false" pull_request true $'full-ci\nios-simulator' "$docs"
 winui=crates/aluminium-winui-setup/pin/packages.txt
-plan "draft, WinUI pin"              "winui=true winui_content=true $LINUX false false false" pull_request true "" "$winui"
+plan "draft, WinUI pin"              "winui=true winui_content=true winui_conformance=true $LINUX false false false" pull_request true "" "$winui"
 plan "ready, WinUI launch script"    "winui=true $ALL true true false" pull_request false "" .github/scripts/winui-launch.ps1
 for file in crates/alu/{src/main.rs,src/winui.rs,src/winui/windows.rs,Cargo.toml} \
   .github/scripts/winui-{apps.sh,reference.sh,launch.ps1} crates/aluminium-winui-launch/build.rs; do
   plan "draft, $file" "winui=true $LINUX false false false" pull_request true "" "$file"
 done
-plan "draft, ci.yml" "winui=true winui_content=true $LINUX true false false" pull_request true "" .github/workflows/ci.yml
-for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,examples/support/desk.rs,runtime/app.manifest,Cargo.toml} \
+plan "draft, ci.yml" "winui=true winui_content=true winui_conformance=true $LINUX true false false" pull_request true "" .github/workflows/ci.yml
+for file in crates/aluminium-winui/{src/lib.rs,src/kinds/slider.rs,runtime/app.manifest,Cargo.toml} \
   crates/aluminium-winui-sdk/{src/main.rs,Cargo.toml} crates/aluminium-windows/src/win32/{line,content}.rs \
+  .github/scripts/let-programs-come-to-front.ps1; do
+  plan "draft, $file" "winui_content=true winui_conformance=true $LINUX false false false" pull_request true "" "$file"
+done
+for file in crates/aluminium-windows/{src/win32/app.rs,Cargo.toml} .github/scripts/minimise-runner-windows.ps1; do
+  plan "draft, $file" "winui_conformance=true $LINUX false false false" pull_request true "" "$file"
+done
+# GTK runs these too.
+for file in crates/aluminium-testkit/{src/{conformance,examples/mod}.rs,tests/conformance.rs,Cargo.toml} tests/conformance/expected-fail/winui.txt; do
+  plan "draft, $file" "winui_conformance=true $LINUX true false false" pull_request true "" "$file"
+done
+for file in crates/aluminium-winui/examples/support/desk.rs \
   crates/aluminium-capi/src/platform.rs packages/aluminium-ts/{host/{winui,winui-stage,runner}.js,test/winui/app.mjs} \
   packages/aluminium-node/main-native.js packages/aluminium-bun/{main-native,ffi}.js \
-  .github/scripts/{run-winui-hosts.sh,{,test-}run-winui-content.sh,let-programs-come-to-front.ps1}; do
+  .github/scripts/{run-winui-hosts.sh,{,test-}run-winui-content.sh}; do
   plan "draft, $file" "winui_content=true $LINUX false false false" pull_request true "" "$file"
 done
-plan "draft, WinUI setup"            "winui=true winui_content=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/src/stage.rs
+plan "draft, WinUI setup"            "winui=true winui_content=true winui_conformance=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/src/stage.rs
 plan "draft, WinUI setup's notes"    "winui=true $LINUX false false false" pull_request true "" crates/aluminium-winui-setup/tests/reference/differences.txt
-plan "push, WinUI preview"           "winui=true winui_content=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs
-CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true $ALL true true true" push "" "" ""
-CHANGED_UNKNOWN=false plan "push, changes known" "winui=true $ALL true true true" push "" "" "$core"
+plan "push, WinUI preview"           "winui=true winui_content=true winui_conformance=true $ALL true true true" push "" "" crates/aluminium-winui/src/lib.rs
+CHANGED_UNKNOWN=true plan "push, changes unknown" "winui=true winui_content=true winui_conformance=true $ALL true true true" push "" "" ""
+CHANGED_UNKNOWN=false plan "push, changes known" "winui=true winui_conformance=true $ALL true true true" push "" "" "$core"
 plan "draft, the preview's notes"    "$LINUX false false false" pull_request true "" crates/aluminium-winui/README.md
-plan "draft, the rest of Win32"      "$LINUX false false false" pull_request true "" crates/aluminium-windows/src/win32/app.rs
+plan "draft, another list"           "$LINUX true false false" pull_request true "" tests/conformance/expected-fail/windows.txt
 plan "draft, not WinUI's"            "$LINUX true false false" pull_request true "" $'Cargo.lock\ncrates/aluminium-core/src/lib.rs'
 for file in crates/aluminium-gtk/{src/lib.rs,tests/native.rs,Cargo.toml} crates/aluminium-core/src/layout.rs \
-  crates/aluminium-testkit/{src/examples/mod.rs,tests/visual.rs,build.rs} vendor/taffy/src/lib.rs \
+  crates/aluminium-testkit/{tests/visual.rs,build.rs} vendor/taffy/src/lib.rs \
   examples/gallery-rs/src/main.rs tests/conformance/expected-fail/linux.txt tests/visual/scenes/x.scenes; do
   plan "draft, $file" "$LINUX true false false" pull_request true "" "$file"
 done
-for file in crates/aluminium-{macos,windows,ios,js}/src/lib.rs crates/aluminium-testkit/benches/rows.rs \
+for file in crates/aluminium-{macos,ios,js}/src/lib.rs crates/aluminium-testkit/benches/rows.rs \
   crates/aluminium-gtk/README.md packages/aluminium-ts/index.js Cargo.lock .github/scripts/ci-plan.sh; do
   plan "draft, $file" "$LINUX false false false" pull_request true "" "$file"
 done
 plan "dispatch ignores WinUI files"  "$ALL true false false" workflow_dispatch "" "" "$winui"
-plan "push ignores iPad label"       "winui=true $ALL true true true" push "" ios-simulator "$core"
+plan "push ignores iPad label"       "winui=true winui_conformance=true $ALL true true true" push "" ios-simulator "$core"
 plan "dispatch ignores iPad label"   "$ALL true false false" workflow_dispatch "" ios-simulator ""
 
 # Notices go to the log. Only the plan itself goes to GITHUB_OUTPUT.
@@ -249,7 +268,7 @@ fi
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, bench-selftest, msrv, deny, typescript, rebaseline, winui, winui-content]' <<<"$block" \
+grep -qxF '    needs: [plan, check, test, native, macos-oldest, bench, bench-selftest, msrv, deny, typescript, rebaseline, winui, winui-content, winui-conformance]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 # Every job of the workflow is needed, a new one too, and ci-ok.sh asks for
 # each.
