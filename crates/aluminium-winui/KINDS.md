@@ -418,8 +418,11 @@ modal`, `content/modals.rs`):
   mouse hovers something, as the Win32 backend does, and never otherwise: a hover ends
   at once then. It comes back with the next move.
 - XAML repeats the last event of the pointer as what it shows changes, also while the
-  window is blocked or covered. Nothing is hovered then: the cursor has to be on the
-  content itself. A finger is not where the cursor is, and is not looked for.
+  window is blocked or covered, and the one that the pointer came from may be late
+  with its last. So an event of the mouse only says that it is time to look: what is
+  hovered is what the cursor is on, in whichever of our windows (`hover-window`), and
+  nothing under another program's. A finger is not where the cursor is, and is not
+  looked for.
 - Nothing behind the topmost dialog that the core draws is hovered, wherever the
   pointer and the dialog are (`hover-modal`): what was ends as the dialog comes, and is
   back as it goes, with no move.
