@@ -224,12 +224,7 @@ pub(in super::super) fn pressable(
     id: WidgetId,
     key: RowKey,
 ) -> Option<(u64, RowRef)> {
-    let index = index_of(shared, id, key).ok()?;
-    read(shared, id, |t| {
-        let enabled = t.state.row(index).is_none_or(|row| row.enabled);
-        enabled.then(|| (t.state.revision, RowRef::new(index, key.id)))
-    })
-    .flatten()
+    read(shared, id, |t| table_reading::pressable(&t.state, key)).flatten()
 }
 
 /// The object of row `index` of table `id`.

@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aluminium_core::protocol::{
-    Event, Modifiers, RowId, RowQuery, TableSelection, TableSemantics, WidgetId,
+    Event, Modifiers, RowId, RowQuery, RowRef, TableSelection, TableSemantics, WidgetId,
 };
 use aluminium_core::rows::TableState;
 
@@ -124,6 +124,14 @@ pub fn changes(selected: bool, wanted: bool, multiple: bool) -> Option<bool> {
         true => Some(false),
         false => multiple.then_some(true),
     }
+}
+
+/// Row `key` where it is now, and the revision of that, if it is there and enabled:
+/// what a press of it tells the core.
+pub fn pressable(table: &TableState, key: RowKey) -> Option<(u64, RowRef)> {
+    let index = key.index_in(table)?;
+    let enabled = table.row(index).is_none_or(|row| row.enabled);
+    enabled.then(|| (table.revision, RowRef::new(index, key.id)))
 }
 
 /// The keyboard goes to row `index`. What is selected stays, where that can be more than
@@ -315,6 +323,8 @@ mod tests {
         assert_eq!(RowKey::at(&t, 10), None);
         edit(&mut t, 2, 0, 3);
         assert_eq!(held.index_in(&t), Some(4));
+        let pressed = Some((2, RowRef::new(4, held.id)));
+        assert_eq!(pressable(&t, held), pressed);
         // Nobody knows yet which row that was.
         assert_eq!(other.index_in(&t), Some(5));
         // One that was found, and another one is in its place.
@@ -324,6 +334,7 @@ mod tests {
         };
         assert_eq!(found(8).index_in(&t), Some(8));
         assert_eq!(found(4).index_in(&t), None);
+        assert_eq!(pressable(&t, found(4)), None);
         assert_eq!(found(13).index_in(&t), None);
     }
 
