@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aluminium_core::fonts::generation;
 use aluminium_core::metrics::{CalendarLocale, ContentPlacement, ScrollMetrics};
 use aluminium_core::protocol::{
-    Appearance, ControlSize, DateParts, DateStyle, DateTime, FontFamily, FontMetrics,
+    Appearance, CellMetrics, ControlSize, DateParts, DateStyle, DateTime, FontFamily, FontMetrics,
     HeuristicMeasurer, Rgba, Size, SystemColor, TextMeasurer, TextStyle, WidgetKind,
 };
 use aluminium_core::{ControlMetrics, DefaultMetrics, Edges, PlatformMetrics};
@@ -171,6 +171,12 @@ impl Measurer {
 }
 
 impl TextMeasurer for Measurer {
+    /// Of the font that a cell grid is drawn in.
+    fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
+        let drawn = aluminium_windows::cell_rows::measure(style, scale);
+        drawn.unwrap_or_else(|| HeuristicMeasurer.cell_metrics(style, scale))
+    }
+
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         self.read(text, style, max_width).0
     }

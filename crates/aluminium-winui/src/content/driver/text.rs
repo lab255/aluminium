@@ -215,7 +215,10 @@ impl WinUiTestDriver {
     fn takes_text(&self, id: WidgetId) -> Result<(), String> {
         let widget = self.widget(id)?;
         match widget.kind {
-            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => {}
+            WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::CellGrid => {}
             other => return Err(format!("{id} is a {other:?}, not a text input")),
         }
         match widgets::is_usable(&self.content, &widget) {
@@ -225,14 +228,19 @@ impl WinUiTestDriver {
     }
 
     /// Begin one that makes the field's text `text`: after the text there is, if
-    /// that is how it begins, else in the place of it.
+    /// that is how it begins, else in the place of it. In a cell grid it is
+    /// at the cursor: what is there is the program's.
     fn begin(&mut self, id: WidgetId, text: &str) -> Result<Composing, String> {
         self.focus(id)?;
         let widget = self.widget(id)?;
-        let before = widget.control.read().map_err(said)?.text;
+        let before = match widget.kind {
+            WidgetKind::CellGrid => None,
+            _ => widget.control.read().map_err(said)?.text,
+        };
         let before = before.unwrap_or_default();
         let goes_on = text.starts_with(&before);
         let select = || match widget.element.cast::<ITextBox>() {
+            _ if widget.kind == WidgetKind::CellGrid => Ok(()),
             Ok(field) => {
                 let all = field.Text()?.encode_utf16().count() as i32;
                 field.SetSelectionStart(if goes_on { all } else { 0 })?;

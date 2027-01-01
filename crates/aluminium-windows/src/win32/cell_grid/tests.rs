@@ -47,8 +47,8 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::Ime::ImmGetContext;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ActivateKeyboardLayout, GetKeyboardLayout, LoadKeyboardLayoutW, UnloadKeyboardLayout,
-    ACTIVATE_KEYBOARD_LAYOUT_FLAGS, HKL, KLF_ACTIVATE, VK_DOWN, VK_ESCAPE, VK_OEM_7, VK_RETURN,
-    VK_TAB, VK_UP,
+    ACTIVATE_KEYBOARD_LAYOUT_FLAGS, HKL, KLF_ACTIVATE, VK_DOWN, VK_ESCAPE, VK_INSERT, VK_OEM_7,
+    VK_RETURN, VK_TAB, VK_UP,
 };
 
 const W: WindowId = WindowId(1);
@@ -755,6 +755,9 @@ fn keys_ctrl_shift_keys_are_the_grids_and_ctrl_letters_the_programs() {
     driver.pump(SHORT);
     assert_eq!(heard.program(), ["paste:$"], "the grid pasted");
     assert_eq!(heard.window(), "", "the window's shortcut did not fire");
+    press(&mut driver, id, with_mods(VK_INSERT.0, true, false, false));
+    driver.pump(SHORT);
+    assert_eq!(heard.program(), ["paste:$"], "Shift-Insert pastes too");
     press(
         &mut driver,
         id,

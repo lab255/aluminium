@@ -52,6 +52,8 @@ pub struct Pointer {
     focusable: Cell<bool>,
     enabled: Cell<bool>,
     hoverable: Cell<bool>,
+    /// A finger does something else with it: it scrolls.
+    leaves_fingers: Cell<bool>,
     held: Cell<Option<Held>>,
     hovered: Cell<bool>,
     clicks: Cell<Clicks>,
@@ -115,6 +117,7 @@ struct Now {
     pressed: Option<PointerButton>,
     /// Any button, those the core has no name for among them.
     any_down: bool,
+    is_finger: bool,
 }
 
 impl Pointer {
@@ -130,6 +133,7 @@ impl Pointer {
             focusable: Cell::default(),
             enabled: Cell::new(true),
             hoverable: Cell::default(),
+            leaves_fingers: Cell::default(),
             held: Cell::default(),
             hovered: Cell::default(),
             clicks: Cell::default(),
@@ -160,6 +164,11 @@ impl Pointer {
     pub fn set_focusable(&self, on: bool) -> Result<()> {
         self.focusable.set(on);
         self.listen()
+    }
+
+    /// The press of a finger is not told.
+    pub fn leave_fingers(&self) {
+        self.leaves_fingers.set(true);
     }
 
     /// A disabled one takes a press as any other, and nothing comes of it.
@@ -323,6 +332,7 @@ impl Pointer {
             pointer: point.PointerId()?,
             at: (at.x, at.y),
             time: point.Timestamp()?,
+            is_finger: point.PointerDeviceType()? == PointerDeviceType::Touch,
             any_down: !down.is_empty()
                 || props.IsXButton1Pressed()?
                 || props.IsXButton2Pressed()?,
@@ -353,6 +363,9 @@ impl Pointer {
         let Some(button) = now.pressed.filter(|_| self.enabled.get()) else {
             return Ok(());
         };
+        if self.leaves_fingers.get() && now.is_finger {
+            return Ok(());
+        }
         let told = self.mask.get().contains(PointerMask::PRESS);
         let clicks = self.clickable.get() && button == PointerButton::Primary;
         if !told && !clicks {

@@ -1010,6 +1010,7 @@ fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
         Key::Space => 0x20,
         Key::Escape => 0x1B,
         Key::Backspace => 0x08,
+        Key::Insert => 0x2D,
         Key::Delete => 0x2E,
         Key::ArrowLeft => 0x25,
         Key::ArrowRight => 0x27,

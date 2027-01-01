@@ -719,3 +719,34 @@ shown, `content/web.rs` goes between it and the rules, which are
   to an end. It finds the page's field twice.
 - **Hidden** pages rest: the control is told, and not only the panel.
 - **Not there yet:** the Edit menu's commands for a page, as on Win32.
+
+## 13. `CellGrid`
+
+Ours: `kinds/cell_grid.rs` is the view, `content/cells.rs` its place in the window, and
+`xaml/composing.rs` the text that input methods write into. Tested by `content_probe
+cells`, `cells-keys`, `cells-compose`, `cells-read`, `cells-dialog` and `cells-flood`.
+
+- **The rows are Win32's.** `aluminium_windows::cell_rows` draws them, into memory and not
+  into a window, so a cell looks the same with both backends. Each row of the screen is an
+  `Image` whose picture has a pixel for each pixel. A patch draws and hands over only the
+  rows it changed, and a shift moves the pictures of the others.
+- **Scrolling** is the one of `LogView` (`kinds/roller.rs`): a `ScrollViewer` over the view
+  that scrolls an empty `Canvas`. The place is kept as a line and a part of one. The core's
+  first line is obeyed, unless the view is on a part of that line, or the user scrolled and
+  the core has not heard of it yet. At most one `CellScrolled` waits in the queue, and says
+  where the view is when its turn comes.
+- **Typed text** comes from the keyboard layout, asked before XAML sees the key
+  (`aluminium_windows::typed`). What is no text goes to the core as a key. An accent that
+  waits for its letter is drawn at the cursor.
+- **Input methods** write into a document of the Text Services Framework that is the
+  grid's own, as XAML has none for a panel. It has the text focus while the grid has the
+  keyboard and takes text, and each turn sees to that. What is finished is told as the edit
+  ends, so a key that follows comes after it, and is taken out of the document later. What
+  is being composed is drawn at the cursor. It is dropped when the focus leaves, a dialog
+  comes, or the grid takes no text any more.
+- **No focus ring:** the cursor says where the keyboard is, filled or hollow.
+- **The pointer** is told from the first line's edge, as the core counts. A finger only
+  scrolls. The right button brings the focus, and the menu if there is one.
+- **Screen readers** get a `Document` with the patterns of a `LogView`
+  (`xaml/panel/reading.rs`). The rows' pictures are not in their tree.
+- **Not there yet:** the Edit menu's commands for a grid, as on Win32.

@@ -116,6 +116,11 @@ impl WinUiTestDriver {
                     .SetValue(text)
                     .map_err(said)
             }
+            // As an input method commits it, so that the program hears of one text.
+            (A::SetText(text), K::CellGrid) => {
+                self.compose_text(id, text)?;
+                self.commit_composition(id, text)
+            }
             // The text in its field is a draft until Return.
             (A::SetText(text), K::NumberInput) => {
                 let field = widget.control.focus_part().map_err(said)?;

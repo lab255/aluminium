@@ -31,6 +31,8 @@ use super::read;
 use super::text::{A11yText, Unit};
 use crate::win32::Win32Content;
 
+use super::super::cell_places::{character_of, lines_between, places_of};
+
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, Result, BOOL, BSTR};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
@@ -364,19 +366,7 @@ fn visible_points(shared: &Win32Content, id: WidgetId, t: &A11yText) -> (TextPoi
     let Some((first, last)) = lines else {
         return (t.point_at(0), t.point_at(t.len()));
     };
-    let clamp_line = |line: u64| -> usize {
-        let count = t.line_count();
-        if count == 0 {
-            return 0;
-        }
-        let firsts = t.line_number(0).unwrap_or(0);
-        let index = line.saturating_sub(firsts) as usize;
-        index.min(count - 1)
-    };
-    let (a, b) = (clamp_line(first), clamp_line(last));
-    let start = t.line_start(a);
-    let end = t.line_start(b) + t.line_len(b);
-    (t.point_at(start), t.point_at(end))
+    lines_between(t, first, last)
 }
 
 /// The point under screen pixel `(x, y)`.
@@ -409,48 +399,6 @@ fn point_from_screen(
     })
     .flatten();
     found.unwrap_or_else(|| t.point_at(t.caret_offset()))
-}
-
-/// The character index of column `column` in viewport row `row`: each
-/// cell's characters before it (a wide character's trail has none).
-fn character_of(v: &aluminium_core::cells::patch::CellViewport, row: u16, column: u16) -> u32 {
-    use aluminium_core::cells::patch::Cell as C;
-    let mut n = 0u32;
-    for (i, cell) in v.row(row).iter().enumerate() {
-        if i as u16 >= column {
-            break;
-        }
-        n += match cell {
-            C::Text { text, .. } | C::Wide { text, .. } => text.chars().count() as u32,
-            C::Trail { .. } => 0,
-            _ => 1,
-        };
-    }
-    n
-}
-
-/// The column of character `character` in viewport row `row`, and whether
-/// it is a wide character.
-fn column_of(
-    v: &aluminium_core::cells::patch::CellViewport,
-    row: u16,
-    character: u32,
-) -> (u16, u16) {
-    use aluminium_core::cells::patch::Cell as C;
-    let mut n = 0u32;
-    for (i, cell) in v.row(row).iter().enumerate() {
-        let (chars, span) = match cell {
-            C::Text { text, .. } => (text.chars().count() as u32, 1),
-            C::Wide { text, .. } => (text.chars().count() as u32, 2),
-            C::Trail { .. } => continue,
-            _ => (1, 1),
-        };
-        if n + chars > character {
-            return (i as u16, span);
-        }
-        n += chars;
-    }
-    (v.size.0, 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -703,36 +651,16 @@ fn bounding_rects(
             let _ = ClientToScreen(g.hwnd, &mut origin);
         }
         let mut out = Vec::new();
-        let (first, last) = (t.line_for(a), t.line_for(b));
-        for index in first..=last {
-            let Some(line) = t.line_number(index) else {
-                break;
-            };
-            let Some(row) = line
-                .checked_sub(v.top_line)
-                .filter(|r| *r < u64::from(v.size.1))
-            else {
-                continue;
-            };
-            let y = g.row_y(row as u16, ch);
+        for place in places_of(v, t, (a, b)) {
+            let y = g.row_y(place.row, ch);
             if y + f64::from(ch) <= 0.0 || y >= g.page {
                 continue;
             }
-            let start = t.line_start(index);
-            let len = t.line_len(index);
-            let from = a.saturating_sub(start).min(len) as u32;
-            let to = (b.saturating_sub(start)).min(len) as u32;
-            let (c0, _) = column_of(v, row as u16, from);
-            let right = if to > from {
-                let (c1, span) = column_of(v, row as u16, to - 1);
-                c1 + span
-            } else {
-                c0
-            };
+            let (left, right) = (i32::from(place.columns.start), i32::from(place.columns.end));
             out.extend([
-                f64::from(origin.x) + f64::from(i32::from(c0) * cw),
+                f64::from(origin.x) + f64::from(left * cw),
                 f64::from(origin.y) + y,
-                f64::from((i32::from(right) - i32::from(c0)) * cw),
+                f64::from((right - left) * cw),
                 f64::from(ch),
             ]);
         }

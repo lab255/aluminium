@@ -25,6 +25,7 @@ mod probe {
     mod area_cases;
     mod assist_cases;
     mod calendar_cases;
+    mod cell_cases;
     mod chrome_cases;
     mod composed_cases;
     mod driver_cases;
@@ -173,6 +174,12 @@ mod probe {
             "log-read" => read_cases::read(),
             "log-read-wide" => read_cases::wide(),
             "log-million" => log_cases::million(),
+            "cells" => cell_cases::cells(),
+            "cells-keys" => cell_cases::keys(),
+            "cells-compose" => cell_cases::compose(),
+            "cells-read" => cell_cases::read(),
+            "cells-dialog" => cell_cases::dialog(),
+            "cells-flood" => cell_cases::flood(),
             "web" => web_cases::web_view(),
             "web-ask" => web_cases::asks(),
             "web-fails" => web_cases::fails(),

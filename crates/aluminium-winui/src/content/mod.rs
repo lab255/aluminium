@@ -23,6 +23,7 @@
 //! [`start`]: WinUiContent::start
 
 mod asks;
+mod cells;
 mod colors;
 mod drawn;
 pub(crate) mod driver;
@@ -114,6 +115,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     c.calendar = true;
     c.calendar_limits = true;
     c.modal_surfaces = true;
+    c.cell_grid = true;
     // One that changes shows what it would have been made with. `Classic`
     // is `Auto`, there as in a scroll view.
     c.text_area_scroll_bars_after_creation = true;
@@ -137,6 +139,7 @@ struct WinUiContent {
     aside: RefCell<HashMap<u32, modals::Aside>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
+    grids: RefCell<Vec<WidgetId>>,
     /// The surfaces the pointer is over that XAML does not tell so: something
     /// before them lets it through.
     behind: RefCell<Vec<WidgetId>>,
@@ -231,6 +234,7 @@ impl WinUiContent {
             modals_shown: Default::default(),
             aside: Default::default(),
             texts: Default::default(),
+            grids: Default::default(),
             behind: Default::default(),
             presses: Default::default(),
             unshown: Default::default(),
@@ -400,6 +404,7 @@ impl Content for WinUiContent {
     fn place(&self, window: WindowId, place: Place) {
         if let Some(window) = self.window(window) {
             self.report(window.place(place));
+            self.report(cells::restyle(self, window.id));
         }
     }
 
@@ -411,6 +416,7 @@ impl Content for WinUiContent {
         if let (Some(window), Some(dark)) = (self.window(id), dark) {
             self.report(window.set_dark(dark));
             self.report(widgets::recolor(self, id));
+            self.report(cells::restyle(self, id));
         }
     }
 
@@ -508,6 +514,16 @@ impl Content for WinUiContent {
         for widget in unsettled.iter().filter_map(|id| self.widget(*id)) {
             widget.control.settle().map_err(error)?;
         }
+        // What is behind a grid may be another.
+        cells::each(self, |widget, _| {
+            let waits = touched.contains(&widget.window.0) && !unsettled.contains(&widget.id);
+            if waits {
+                widget.control.settle()
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(error)?;
         for id in show {
             let moved = Vec::new();
             self.show(Wish { id, moved }).map_err(error)?;
@@ -557,12 +573,17 @@ impl Content for WinUiContent {
                 !late(id) && widgets::is_usable(self, &widget) && widget.control.offers(action);
             return goes.then_some(event);
         }
+        if let Event::CellScrolled { id, .. } = event {
+            return self.widget(id)?.control.as_cells()?.scrolled();
+        }
         let event = pointer::telling(self, late, event)?;
         match &event {
             // Of a surface: nothing shows it yet, so nothing is to be put back.
             Event::KeyDown { id, .. }
             | Event::AccessibilityAdjusted { id, .. }
             | Event::ContextMenuRequested { id, .. }
+            | Event::CellText { id, .. }
+            | Event::CellSelectRequested { id, .. }
                 if late(*id) =>
             {
                 return None;
@@ -596,7 +617,7 @@ impl Content for WinUiContent {
         }
         ring::answered(self);
         ring::update(self);
-        Vec::new()
+        cells::idle(self)
     }
 
     fn tick(&self) {}
@@ -629,6 +650,10 @@ impl Content for WinUiContent {
             self.menu_keys.pressed();
         }
         let alt_alone = self.menu_keys.see(msg, key);
+        if cells::types(self, window, msg, key.is_some()) {
+            self.by_own_key.set(true);
+            return Offered::Used;
+        }
         let (Some(window), Some((key, modifiers))) = (window, key) else {
             if let Some(window) = window.filter(|_| alt_alone) {
                 // In an open drop-down it is that one's, and elsewhere it is

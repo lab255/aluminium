@@ -7,12 +7,13 @@
 //! it would for the page's own code; text typed into a page goes through
 //! `SendInput`; scrolling a log is a wheel message to its control.
 
-use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::protocol::WidgetId;
+
+use aluminium_web_bridge::js_string;
 
 use super::driver::Win32TestDriver;
 use super::log_view::LogStats;
@@ -29,24 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL,
 };
 
+crate::drives_pages!(Win32TestDriver, shared);
+
 impl Win32TestDriver {
     fn shared(&self) -> &Rc<Win32Content> {
         &self.session().shared
-    }
-
-    /// Pump until `done` holds or `timeout` passes; returns whether it
-    /// held.
-    pub fn pump_until(&mut self, timeout: Duration, mut done: impl FnMut(&Self) -> bool) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if done(self) {
-                return true;
-            }
-            if Instant::now() >= deadline || self.is_stopped() {
-                return done(self);
-            }
-            self.pump(Duration::from_millis(20));
-        }
     }
 
     // ---- web views ---------------------------------------------------------
@@ -55,110 +43,6 @@ impl Win32TestDriver {
     /// moved (`NotifyParentWindowPositionChanged`).
     pub fn web_view_position_notices(&self, id: WidgetId) -> Option<usize> {
         super::web_host::position_notices(self.shared(), id)
-    }
-
-    /// The messages web view `id`'s page received (`PostWebMessage`), in
-    /// order, as its page API took them, before `onmessage` (one queued
-    /// while a page loads counts once that page has it). `None` for a
-    /// widget that is not a web view.
-    pub fn page_messages(&self, id: WidgetId) -> Option<Vec<String>> {
-        super::web_view::page_messages(self.shared(), id)
-    }
-
-    /// Whether the session's WebView2 environment failed to start.
-    pub fn web_view_unavailable(&self) -> bool {
-        super::web_view::unavailable(self.shared())
-    }
-
-    /// Whether web view `id` has loaded its page with no navigation
-    /// pending.
-    pub fn web_view_idle(&self, id: WidgetId) -> bool {
-        super::web_view::is_idle(self.shared(), id)
-    }
-
-    /// The longest a web view takes to show its first page, giving up
-    /// included: every start WebView2 may need, each missing its
-    /// deadlines, then the page's load. A wait this long ends because the
-    /// page loaded or the view gave up and said why.
-    pub const WEB_PAGE_WAIT: Duration = super::web_view::PAGE_WITHIN;
-
-    /// Wait until web view `id` has loaded its page; an error says how far
-    /// it had come, and what WebView2 refused, which ends the wait early.
-    pub fn wait_for_web_page(&mut self, id: WidgetId, timeout: Duration) -> Result<(), String> {
-        let start = Instant::now();
-        self.pump_until(timeout, |driver| {
-            driver.web_view_idle(id) || super::web_view::refusal(driver.shared(), id).is_some()
-        });
-        if self.web_view_idle(id) {
-            return Ok(());
-        }
-        let refused = super::web_view::refusal(self.shared(), id)
-            .map(|what| format!(" ({what})"))
-            .unwrap_or_default();
-        Err(format!(
-            "the web view has no page after {:.1} s of at most {} s: {}{refused}",
-            start.elapsed().as_secs_f32(),
-            timeout.as_secs(),
-            super::web_view::stage(self.shared(), id),
-        ))
-    }
-
-    /// How many navigations of web view `id`'s page the core refused.
-    pub fn web_view_navigations_refused(&self, id: WidgetId) -> u32 {
-        super::web_view::navigations_refused(self.shared(), id)
-    }
-
-    /// How many load failures web view `id` has reported.
-    pub fn web_view_failures_reported(&self, id: WidgetId) -> u32 {
-        super::web_view::failures_reported(self.shared(), id)
-    }
-
-    /// The URL web view `id` shows, as WebView2 reports it.
-    pub fn web_view_url(&self, id: WidgetId) -> Option<String> {
-        super::web_view::url(self.shared(), id)
-    }
-
-    /// Run `script` in web view `id`'s page and return its result as
-    /// WebView2's JSON, pumping until it answers or `timeout` passes.
-    pub fn evaluate_js(
-        &mut self,
-        id: WidgetId,
-        script: &str,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        let slot: Rc<RefCell<Option<Result<String, String>>>> = Rc::default();
-        let fill = slot.clone();
-        super::web_view::execute(self.shared(), id, script, move |result| {
-            *fill.borrow_mut() = Some(result);
-        })?;
-        self.pump_until(timeout, |_| slot.borrow().is_some());
-        let result = slot.borrow_mut().take();
-        result.unwrap_or_else(|| Err(format!("no answer to {script:?} in {timeout:?}")))
-    }
-
-    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
-        self.evaluate_js(id, script, Duration::from_secs(10))
-            .map(drop)
-    }
-
-    /// The page in web view `id` navigates to `url` itself (a script
-    /// setting `location`), so the core is asked.
-    pub fn web_navigate(&mut self, id: WidgetId, url: &str) -> Result<(), String> {
-        let script = format!("location.href = {}; null", js_string(url));
-        self.run_in_page(id, &script)
-    }
-
-    /// The page in web view `id` sets its title.
-    pub fn web_set_page_title(&mut self, id: WidgetId, title: &str) -> Result<(), String> {
-        let script = format!("document.title = {}; null", js_string(title));
-        self.run_in_page(id, &script)
-    }
-
-    /// The page in web view `id` posts `message` to the host through
-    /// `window.aluminium`.
-    pub fn web_post_from_page(&mut self, id: WidgetId, message: &str) -> Result<(), String> {
-        let script = format!("window.aluminium.postMessage({}); null", js_string(message));
-        self.run_in_page(id, &script)
     }
 
     /// Type `text` as keyboard input with `SendInput` (Unicode key
@@ -310,37 +194,5 @@ impl Win32TestDriver {
         }
         self.pump(Duration::from_millis(50));
         Ok(())
-    }
-}
-
-/// `text` as a JavaScript string literal.
-fn js_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '<' => out.push_str("\\u003c"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
-                out.push_str(&format!("\\u{:04x}", c as u32))
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::js_string;
-
-    #[test]
-    fn strings_are_quoted_for_javascript() {
-        assert_eq!(js_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
-        assert_eq!(js_string("</script>"), "\"\\u003c/script>\"");
     }
 }

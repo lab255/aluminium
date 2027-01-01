@@ -4,6 +4,7 @@ pub mod activation;
 pub(crate) mod app;
 pub(crate) mod cast;
 pub mod compose;
+pub(crate) mod composing;
 pub(crate) mod cursor;
 mod dialog;
 pub(crate) mod fade;

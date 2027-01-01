@@ -23,6 +23,8 @@ pub mod button;
 #[cfg(target_os = "windows")]
 pub mod calendar;
 #[cfg(target_os = "windows")]
+pub mod cell_grid;
+#[cfg(target_os = "windows")]
 pub mod checkbox;
 #[cfg(target_os = "windows")]
 pub mod divider;
@@ -45,6 +47,8 @@ pub mod progress_bar;
 pub mod radio_group;
 #[cfg(target_os = "windows")]
 pub mod ring;
+#[cfg(target_os = "windows")]
+mod roller;
 #[cfg(target_os = "windows")]
 pub mod scroll;
 #[cfg(target_os = "windows")]
@@ -88,9 +92,9 @@ mod windows_only {
     use super::pointer::Pointer;
     use super::ring::Ring;
     use super::{
-        button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
-        radio_group, scroll, secure_input, select, shape, slider, surface, switch, text_input,
-        web_view,
+        button, calendar, cell_grid, checkbox, divider, image, label, log_view, number_input,
+        progress_bar, radio_group, scroll, secure_input, select, shape, slider, surface, switch,
+        text_input, web_view,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -191,6 +195,17 @@ mod windows_only {
                 drawn: Rc::new(Alone),
                 selected: Rc::default(),
             }
+        }
+
+        /// `what`: what is told in the place of an event, if anything.
+        pub(super) fn through(mut self, what: impl Fn(Event) -> Option<Event> + 'static) -> Self {
+            let event = self.event.clone();
+            self.event = Rc::new(move |told| {
+                if let Some(told) = what(told) {
+                    event(told);
+                }
+            });
+            self
         }
 
         /// Whether nothing blocks the widget now.
@@ -460,6 +475,9 @@ mod windows_only {
         fn as_web(&self) -> Option<&web_view::WebPlace> {
             None
         }
+        fn as_cells(&self) -> Option<&cell_grid::CellGrid> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -543,6 +561,7 @@ mod windows_only {
             WidgetKind::LogView => log_view::make(tell)?.into(),
             WidgetKind::WebView => web_view::make(tell)?.into(),
             WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
+            WidgetKind::CellGrid => cell_grid::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }

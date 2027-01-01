@@ -262,7 +262,8 @@ pub fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> FocusedK
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 /// Keys a focused text-entry control consumes, off Apple platforms: plain
 /// or shifted characters and Space; caret movement and deletion with any
-/// modifiers; Control+A, C, V, X, Z and Y, with or without Shift.
+/// modifiers; Control+A, C, V, X, Z and Y, with or without Shift; Control+Insert and
+/// Shift+Insert, which copy and paste.
 fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
     match key {
@@ -272,6 +273,7 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
             (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
                 && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y')
         }
+        Key::Insert => modifiers == Modifiers::CONTROL || modifiers == Modifiers::SHIFT,
         Key::Space => shift_only,
         Key::Backspace
         | Key::Delete
@@ -471,6 +473,7 @@ pub(crate) fn key_from_vk(vk: u16, mapped: Option<char>) -> Option<Key> {
         0x20 => Key::Space,
         0x1B => Key::Escape,
         0x08 => Key::Backspace,
+        0x2D => Key::Insert,
         0x2E => Key::Delete,
         0x25 => Key::ArrowLeft,
         0x27 => Key::ArrowRight,
@@ -1210,6 +1213,7 @@ mod tests {
 
     #[test]
     fn virtual_keys_map_to_protocol_keys() {
+        assert_eq!(key_from_vk(0x2D, None), Some(Key::Insert));
         assert_eq!(key_from_vk(0x41, Some('a')), Some(Key::Character('a')));
         assert_eq!(key_from_vk(0x53, None), Some(Key::Character('s')));
         assert_eq!(key_from_vk(0x37, Some('7')), Some(Key::Character('7')));

@@ -279,6 +279,7 @@ fn role(widget: &Widget, peer: &IAutomationPeerOverrides) -> Result<Option<Role>
                 false => Role::TextField,
             }
         }
+        T::Document if named("terminal")? => Role::Terminal,
         T::Document => Role::WebArea,
         T::Spinner => Role::SpinButton,
         T::Slider => Role::Slider,

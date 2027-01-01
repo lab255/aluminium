@@ -141,7 +141,7 @@ pub fn select() {
         });
         let goes = wait(|| {
             let first = d.drawn().into_iter().next();
-            let number = first.and_then(|row| row.text[5..].parse::<u32>().ok());
+            let number = first.and_then(|row| row.text.get(5..)?.parse::<u32>().ok());
             number.is_some_and(|number| number <= 60)
         });
         check(

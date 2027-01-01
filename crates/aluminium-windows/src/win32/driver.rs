@@ -120,7 +120,7 @@ impl Win32TestDriver {
         // Pages report what they receive (`page_messages`). Web views get
         // their page API once WebView2's controller is ready, through the
         // message loop, which has not run yet.
-        session.shared.web.borrow_mut().log_received = true;
+        super::web_view::log_received(&session.shared);
         Ok(Win32TestDriver {
             session,
             composition_base: HashMap::new(),
