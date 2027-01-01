@@ -2848,6 +2848,25 @@ windows_core::imp::interface_hierarchy!(
     windows_core::IInspectable
 );
 windows_core::imp::required_hierarchy!(Control, FrameworkElement, UIElement, DependencyObject);
+impl Control {
+    pub fn FontFamilyProperty() -> windows_core::Result<DependencyProperty> {
+        Self::IControlStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FontFamilyProperty)(
+                windows_core::Interface::as_raw(this),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn IControlStatics<R, F: FnOnce(&IControlStatics) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<Control, IControlStatics> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
 impl windows_core::RuntimeType for Control {
     const SIGNATURE: windows_core::imp::ConstBuffer =
         windows_core::imp::ConstBuffer::for_class::<Self, IControl>();
@@ -11247,6 +11266,23 @@ pub struct IControl_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, CornerRadius) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
+    IControlStatics,
+    IControlStatics_Vtbl,
+    0xc3ae388d_aa36_5e10_acac_98415f47bcc7
+);
+#[repr(C)]
+pub struct IControlStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    IsFocusEngagementEnabledProperty: usize,
+    IsFocusEngagedProperty: usize,
+    RequiresPointerProperty: usize,
+    FontSizeProperty: usize,
+    pub FontFamilyProperty: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     ICoreWebView2,
     ICoreWebView2_Vtbl,
     0x3a3f559a_e5e9_5338_bb67_4eb0504a4f14
@@ -17162,6 +17198,31 @@ pub struct IProgressBar_Vtbl {
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
     pub SetIsIndeterminate:
         unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IProgressBarAutomationPeer,
+    IProgressBarAutomationPeer_Vtbl,
+    0x8565ead9_b877_52c7_a147_6fe1fee767af
+);
+#[repr(C)]
+pub struct IProgressBarAutomationPeer_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    IProgressBarAutomationPeerFactory,
+    IProgressBarAutomationPeerFactory_Vtbl,
+    0xcea28c0d_c4b3_5d18_aef6_958031395878
+);
+#[repr(C)]
+pub struct IProgressBarAutomationPeerFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstance: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IProgressBarFactory,
@@ -29713,6 +29774,75 @@ impl windows_core::RuntimeName for ProgressBar {
 }
 unsafe impl Send for ProgressBar {}
 unsafe impl Sync for ProgressBar {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProgressBarAutomationPeer(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    ProgressBarAutomationPeer,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    ProgressBarAutomationPeer,
+    RangeBaseAutomationPeer,
+    FrameworkElementAutomationPeer,
+    AutomationPeer,
+    DependencyObject
+);
+impl ProgressBarAutomationPeer {
+    pub fn CreateInstance_compose<P0, T>(owner: P0, compose: T) -> windows_core::Result<Self>
+    where
+        P0: windows_core::Param<ProgressBar>,
+        T: windows_core::Compose,
+    {
+        Self::IProgressBarAutomationPeerFactory(|this| unsafe {
+            let (derived__, base__) = windows_core::Compose::compose(compose);
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstance)(
+                windows_core::Interface::as_raw(this),
+                owner.param().abi(),
+                core::mem::transmute_copy(&derived__),
+                base__ as *mut _ as _,
+                &mut result__,
+            )
+            .ok()?;
+            let _ = &derived__;
+            windows_core::imp::from_abi(result__)
+        })
+    }
+    fn IProgressBarAutomationPeerFactory<
+        R,
+        F: FnOnce(&IProgressBarAutomationPeerFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            ProgressBarAutomationPeer,
+            IProgressBarAutomationPeerFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for ProgressBarAutomationPeer {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, IProgressBarAutomationPeer>();
+}
+unsafe impl windows_core::Interface for ProgressBarAutomationPeer {
+    type Vtable = <IProgressBarAutomationPeer as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <IProgressBarAutomationPeer as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for ProgressBarAutomationPeer {
+    type Target = IProgressBarAutomationPeer;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for ProgressBarAutomationPeer {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Automation.Peers.ProgressBarAutomationPeer";
+}
+unsafe impl Send for ProgressBarAutomationPeer {}
+unsafe impl Sync for ProgressBarAutomationPeer {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RadioButton(windows_core::IUnknown);

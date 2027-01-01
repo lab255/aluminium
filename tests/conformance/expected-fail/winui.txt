@@ -35,12 +35,7 @@ cells-resize: step 1 expectation — no cell grid yet: the composed one tells of
 assistive-rows: step 1 missing-hook perform_accessibility — the content does not declare `accessibility_actions` yet (owner WS-5)
 table-assistive-press: step 1 missing-hook perform_accessibility — as assistive-rows (owner WS-5)
 
-# Props the content does not have yet.
-text-styles: start "backend error: aluminium-winui: not supported yet: FontFamily(Mono) of SecureInput" — the scenario has a password field with a fixed-pitch font (owner WS-5)
-
 # Where WinUI's controls differ.
-accessibility-states: step 0 a11y-mismatch 0a75fd8d750f5512 — a button does not tell that it is selected: `window "Accessibility states" > button "Row" #0: flags are [], expected [selected]` (owner WS-5)
-gallery-accessibility: step 0 a11y-mismatch b413ceee9bb2640a — WinUI puts its word for busy before the name of a bar without a value: `window "Controls" > scroll-area #2 > group "Selection and range" #6 > progress "Progress, Small" #29: name is Some("BusyProgress, Small"), expected Some("Progress, Small")` (owner WS-5)
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
 scroll-bars: step 0 mismatch #2.frame — WinUI's text field is 32 points high at least, and the scenario's text area is lower (owner WS-5)
 color-picker-flyout: step 7 expectation — the scenario presses where controls 24 points high have the hue, and WinUI's are 32 (owner WS-5, WS-7)

@@ -322,6 +322,11 @@ input: `kinds_probe first`, `second` and `third`.
   `CopyingToClipboard`, unlike `TextBox`, so Ctrl+C, Ctrl+Insert and the menu
   are ours as long as the label is cut, and the selection's bar for touch is off.
   A selection that another program makes behind a dialog is put back at once.
+- `FontFamily` and `Figures` of a control of XAML's (`content_probe kinds-fonts`) are set
+  on the control, and its texts have them from there. A kind that draws its own text
+  keeps its font (`LogView`: the one with fixed width): no app fails for a font.
+  A field of XAML's does not heed the figures. It may keep a font's file open until
+  the program ends.
 - Fonts of a `Label` (`xaml/fonts.rs`; the measurer uses the same): a face of the
   app's own is asked for by an address among XAML's resources that nobody has. The
   resource manager then asks us, and gets the path of a file with the registered
@@ -419,8 +424,13 @@ modal`, `content/modals.rs`):
   drawn radio group are elements of their own in a `Selection`. A value that a
   client sets on a drawn slider reaches the core as a press on the track, or as
   `AccessibilityAdjusted` where there is an `AccessibilityRange`. Not told: which
-  list a row belongs to (`SelectionContainer` is empty), and that a control of
-  XAML's or a label is selected (`AccessibilitySelected`).
+  list a row belongs to (`SelectionContainer` is empty).
+- **A control of XAML's that is one of several** (`AccessibilitySelected`; `content_probe
+  kinds-says`) has `SelectionItem` from its peer of ours, and the client hears a change.
+  To select a button is to press it; of another control it is refused. What has no
+  peer of ours does not say so: a label, an image, a group of radio buttons.
+- **The name of a `ProgressBar` is the app's.** WinUI puts its word for busy before it
+  while the bar has no value. Without a name from the app that word is the name.
 - `AccessibilityActions` is not there yet (`accessibility_actions` is off, so the
   core sends none): a row of a drawn list is not pressed or selected from there.
 - `Material` has no effect: the background is all there is.

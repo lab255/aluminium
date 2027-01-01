@@ -13,7 +13,7 @@ use crate::kinds::states::{Said, Toggle};
 use crate::xaml::{boxed, Result};
 
 /// `UIA_E_INVALIDOPERATION`.
-pub(super) const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
+pub(crate) const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
 pub(super) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 
 /// The option of a group that a panel draws: an element of its own, as a
@@ -237,7 +237,7 @@ fn toggle_state(toggle: Option<Toggle>) -> ToggleState {
 }
 
 /// The peer that assistive technology has asked `element` for, if it has.
-pub(super) fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
+pub(crate) fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
     FrameworkElementAutomationPeer::FromElement(element).ok()
 }
 
@@ -291,7 +291,8 @@ pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) -> Result<()> {
     Ok(())
 }
 
-fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
+/// It is the chosen one now, or no more.
+pub(crate) fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
     peer.RaisePropertyChangedEvent(
         &SelectionItemPatternIdentifiers::IsSelectedProperty()?,
         &IReference::from(!on),

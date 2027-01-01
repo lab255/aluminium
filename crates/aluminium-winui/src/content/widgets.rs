@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use aluminium_core::protocol::{
     AccessibilityRole, ButtonRole, ColorValue, Event, Key, ModalToolbar, Modifiers, Mutation,
@@ -25,7 +26,8 @@ use crate::bindings::{
 };
 use crate::handler;
 use crate::kinds::{self, Control, Own, Tell};
-use crate::xaml::{boxed, cursor, Result};
+use crate::xaml::fonts::{Font, Installed};
+use crate::xaml::{boxed, cursor, usable, Result};
 
 pub(super) struct Widget {
     // Before the element they listen to.
@@ -46,7 +48,11 @@ pub(super) struct Widget {
     pub(super) has_menu: Cell<bool>,
     /// What a surface says of itself, and paints.
     pub(super) a11y_role: Cell<Option<AccessibilityRole>>,
-    pub(super) a11y_selected: Cell<bool>,
+    pub(super) a11y_selected: Rc<Cell<Option<bool>>>,
+    /// Of a control of XAML's. A label has its own.
+    font: Cell<Font>,
+    /// A font of the app's own, as long as the control draws in it.
+    face: RefCell<Option<Arc<Installed>>>,
     pub(super) fill: Cell<Rgba>,
     /// Whether it is one, of a surface that is modal, and what it leaves of the
     /// toolbar.
@@ -247,7 +253,9 @@ fn create(
     // Another one may have its number later.
     let made: Rc<OnceCell<Weak<Widget>>> = Rc::default();
     let own = made.clone();
+    let selected: Rc<Cell<Option<bool>>> = Rc::default();
     let tell = tell
+        .chosen_by(selected.clone())
         .when_in_front(move |args| {
             let front = front.upgrade().and_then(|content| {
                 super::pointer::passed(&content, window, args);
@@ -319,7 +327,9 @@ fn create(
         enabled: Cell::new(true),
         has_menu: Cell::new(false),
         a11y_role: Cell::new(None),
-        a11y_selected: Cell::new(false),
+        a11y_selected: selected,
+        font: Cell::new(Font::PLAIN),
+        face: RefCell::default(),
         fill: Cell::new(Rgba::new(0, 0, 0, 0)),
         modal: Cell::new(false),
         modal_toolbar: Cell::default(),
@@ -522,21 +532,49 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
         Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {
+            let mut selected = None;
             match prop {
                 Prop::ButtonRole(role) => widget.role.set(role),
                 Prop::AccessibilityRole(role) => widget.a11y_role.set(Some(role)),
-                Prop::AccessibilitySelected(on) => widget.a11y_selected.set(on),
+                Prop::AccessibilitySelected(on) => {
+                    selected = Some((widget.a11y_selected.replace(Some(on)), on))
+                }
                 Prop::Background(ColorValue::Rgba(color)) => widget.fill.set(color),
                 Prop::FieldChrome(on) => widget.chrome.set(on),
                 _ => {}
             }
             let other = widget.control.set(prop)?;
-            // The controls of XAML's cannot be told that they are selected.
-            let other = other.filter(|prop| !matches!(prop, Prop::AccessibilitySelected(_)));
-            if let Some(prop) = other {
-                missing(content, format!("{prop:?} of {:?}", widget.kind));
+            match other {
+                None => {}
+                // Of a control of XAML's, whose peer asks for it.
+                Some(Prop::AccessibilitySelected(_)) => {
+                    if let Some((was, now)) = selected {
+                        if (was == Some(true)) != now {
+                            usable::tell_chosen(&widget.element, now)?;
+                        }
+                    }
+                }
+                Some(Prop::FontFamily(family)) => {
+                    dress(widget, |font| font.family = family)?;
+                }
+                Some(Prop::Figures(figures)) => dress(widget, |font| font.figures = figures)?,
+                Some(prop) => missing(content, format!("{prop:?} of {:?}", widget.kind)),
             }
         }
+    }
+    Ok(())
+}
+
+/// Another font for a control of XAML's. What is none has the one that it draws in:
+/// no app fails for a font.
+fn dress(widget: &Widget, change: impl FnOnce(&mut Font)) -> Result<()> {
+    let mut font = widget.font.get();
+    change(&mut font);
+    widget.font.set(font);
+    if let Ok(control) = widget.element.cast::<IControl>() {
+        // The one before is in use until here.
+        let face = font.put_on(&control)?;
+        drop(widget.face.replace(face));
     }
     Ok(())
 }

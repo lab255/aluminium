@@ -3,7 +3,7 @@
 //! `surface-told` (what it is told as the state changes), `surface-pickers`
 //! (the drawn calendar, date field and colour panel) and `surface-scroll` (rows
 //! in a scroll view: whose a press is, and where the ring is). `surface-split` is
-//! a split view.
+//! a split view. `kinds-says` is what XAML's own controls say beside their own.
 
 use aluminium::protocol::{AccessibilityRange, AccessibilityRole, Date, PointerMask, PointerPhase};
 use aluminium_core::{DatePicker, DatePickerStyle};
@@ -998,6 +998,90 @@ pub fn split() {
             d.told("a click", at, &[&format!("clicked {id}")]);
         }
         d.look("split");
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// Two buttons as tabs, the first one chosen, and a bar that only runs.
+fn tabs() -> View {
+    let native = ControlStyle::Native;
+    let chosen = signal(0usize);
+    let tab = move |i: usize, id: &'static str| {
+        Button::new(id)
+            .control_style(native)
+            .a11y_selected(move || chosen.get() == i)
+            .on_click(move || {
+                say(format!("tab {i}"));
+                chosen.set(i);
+            })
+            .test_id(id)
+    };
+    let field = TextInput::new()
+        .control_style(native)
+        .a11y_label("Chosen")
+        .a11y_selected(|| true);
+    Column::new()
+        .padding(10.0)
+        .gap(6.0)
+        .child(tab(0, "first"))
+        .child(tab(1, "second"))
+        .child(tab(2, "off").enabled(false))
+        .child(Button::new("none").control_style(native).test_id("none"))
+        .child(field.test_id("field"))
+        .child(
+            ProgressBar::new()
+                .control_style(native)
+                .indeterminate(|| true)
+                .a11y_label("Copying")
+                .width(200.0)
+                .test_id("busy"),
+        )
+        .into()
+}
+
+pub fn of_kinds() {
+    let app = App::new().window(Window::new("Content", tabs).size(420.0, 420.0));
+    let done = run(app, WinUiBackend::new(), |d| {
+        d.settle();
+        let item = |id: &str| Driver::item_of(&d.element(id));
+        check("the first is selected", is_selected(&item("first")), ());
+        check("the second is not", !is_selected(&item("second")), ());
+        check("a field can be", is_selected(&item("field")), ());
+        let is = d.has("none", UIA_SelectionItemPatternId);
+        check("a button that is no tab", !is, ());
+        // SAFETY: a plain read.
+        let name = unsafe { d.element("busy").CurrentName() };
+        let good = name.as_ref().is_ok_and(|name| *name == "Copying");
+        check("the bar has the app's name", good, name);
+        let has = d.has("busy", UIA_RangeValuePatternId);
+        check("that it has no value says it is busy", !has, ());
+
+        let mut client = listener(d.hwnd);
+        let at = d.mark();
+        // SAFETY: a UI Automation client.
+        let done = unsafe { item("second").Select() };
+        check("select the second", done.is_ok(), done);
+        d.told("a click", at, &["tab 1"]);
+        check("it is selected", is_selected(&item("second")), ());
+        check("the first no more", !is_selected(&item("first")), ());
+        for id in ["first", "second"] {
+            once(&format!("{id} says so"), &format!("{id} {}", SELECTED.0));
+        }
+        let at = d.mark();
+        // SAFETY: a UI Automation client.
+        let done = unsafe {
+            [
+                item("off").Select(),
+                item("field").Select(),
+                item("first").AddToSelection(),
+                item("second").RemoveFromSelection(),
+            ]
+        };
+        check("what it cannot do", done.iter().all(Result::is_err), done);
+        d.told("and nothing is heard", at, &[]);
+        drop(client.stdin.take());
+        let done = client.wait();
+        check("the listener ends", done.is_ok(), done);
     });
     check("the app ends well", done.is_ok(), done);
 }

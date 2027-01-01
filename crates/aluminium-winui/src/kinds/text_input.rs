@@ -123,7 +123,7 @@ pub fn make_area(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
 fn make_with(id: WidgetId, tell: Tell, area: Option<Area>) -> Result<Made<TextInput>> {
     let me: Rc<OnceCell<Weak<TextInput>>> = Rc::default();
     let its = me.clone();
-    let field = usable::text_box(tell.usable(), move || {
+    let field = usable::text_box(tell.says(), move || {
         if let Some(kind) = its.get().and_then(Weak::upgrade) {
             kind.close_end();
         }

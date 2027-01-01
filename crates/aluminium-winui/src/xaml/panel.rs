@@ -20,7 +20,9 @@ use super::Result;
 use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
 
-pub(crate) use patterns::{tell, tell_chosen, tell_options, Part};
+pub(crate) use patterns::{
+    known_peer, tell, tell_chosen, tell_options, tell_selected, Part, INVALID_OPERATION,
+};
 pub(crate) use reading::{tell_text, Ends, Go, Reads, Text, Way};
 
 /// `UIA_E_ELEMENTNOTENABLED`.
