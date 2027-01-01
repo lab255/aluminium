@@ -26,9 +26,10 @@
 //! process, and is not refused.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aluminium_core::protocol::{
-    Event, Key, ModalToolbar, Modifiers, PointerButton, WidgetId, WidgetKind, WindowId,
+    Event, Key, ModalToolbar, Modifiers, PointerButton, SurfaceRole, WidgetId, WidgetKind, WindowId,
 };
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
@@ -40,6 +41,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSRange;
 
 use super::app::Shared;
+use super::surface::SurfaceView;
 use super::widget::NativeWidget;
 
 /// What had the focus of a window when a modal surface came over it.
@@ -50,7 +52,41 @@ pub(super) struct SetAside {
     widget: Option<WidgetId>,
     /// What was selected in a field: AppKit selects all as it gets the
     /// focus.
-    selected: Option<NSRange>,
+    selected: Option<Selected>,
+}
+
+/// What was selected in a field, and a hash of its text, which may be a
+/// password.
+#[derive(Clone, Copy)]
+struct Selected(NSRange, u64);
+
+impl Selected {
+    fn of(editor: &NSTextView) -> Self {
+        Selected(editor.selectedRange(), hash(editor))
+    }
+
+    /// Select it again; in another text, which the app has set since, nothing.
+    fn again(self, editor: &NSTextView) {
+        let same = hash(editor) == self.1;
+        let end = NSRange::new(editor.string().length(), 0);
+        editor.setSelectedRange(if same { self.0 } else { end });
+    }
+}
+
+fn hash(editor: &NSTextView) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    editor.string().to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A field that lost the focus to something in a surface the core shows over
+/// it. The core asks for the focus back as that closes, and the field has it
+/// as it was; a field the user or the app moves to is AppKit's to select.
+pub(super) struct Lent {
+    view: Weak<NSView>,
+    selected: Selected,
+    /// The popover; `None` for a dialog, which covers all behind it.
+    popover: Option<Weak<NSView>>,
 }
 
 /// What the user does with a button of the pointer: from its press, before
@@ -126,6 +162,35 @@ fn field_editor(window: &NSWindow) -> Option<Retained<NSTextView>> {
     let editor = window.firstResponder()?.downcast::<NSTextView>().ok()?;
     editor.isFieldEditor().then_some(editor)
 }
+
+/// The field `editor` works for.
+fn edited_by(editor: &NSTextView) -> Option<Retained<NSView>> {
+    // SAFETY: `delegate` returns the text's delegate or nil.
+    let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![editor, delegate] };
+    delegate?.downcast::<NSView>().ok()
+}
+
+/// Whether `weak` is `view`.
+fn is(weak: &Weak<NSView>, view: &NSView) -> bool {
+    weak.load().is_some_and(|its| std::ptr::eq(&*its, view))
+}
+
+/// The popover `view` is, or is in.
+fn popover_around(view: &NSView) -> Option<Retained<NSView>> {
+    let mut next = Some(view.retain());
+    while let Some(view) = next {
+        let surface = view.downcast_ref::<SurfaceView>();
+        if surface.is_some_and(|s| s.surface_role() == Some(SurfaceRole::Popover)) {
+            return Some(view);
+        }
+        // SAFETY: a plain property read on the main thread.
+        next = unsafe { view.superview() };
+    }
+    None
+}
+
+/// A field the focus is about to leave.
+pub(super) struct Leaving(Retained<NSView>, Selected);
 
 /// Whether a key press writes something: a character, or a dead key or an
 /// input method's, which has none yet.
@@ -564,17 +629,18 @@ impl Shared {
         };
         let widget = self.widget_for_responder(&responder);
         // It has the focus now, whatever had it before.
-        take_aside();
+        let was = take_aside();
         if reached(widget) {
+            let was = was.filter(|was| !reached(was.widget));
+            let was = was.and_then(|was| Some((was.view.load()?, was.selected?)));
+            if let Some((view, selected)) = was {
+                self.lend(&view, selected, None);
+            }
             return;
         }
         let editor = field_editor(window);
         let view = match &editor {
-            // SAFETY: `delegate` returns the text's delegate or nil.
-            Some(editor) => unsafe {
-                let delegate: Option<Retained<AnyObject>> = msg_send![&**editor, delegate];
-                delegate.and_then(|delegate| delegate.downcast::<NSView>().ok())
-            },
+            Some(editor) => edited_by(editor),
             None => responder.downcast::<NSView>().ok(),
         };
         if let Some(picker) = widget.and_then(|id| self.date_picker(id)) {
@@ -585,7 +651,7 @@ impl Shared {
                 window: id,
                 view: Weak::from_retained(&view),
                 widget,
-                selected: editor.map(|editor| editor.selectedRange()),
+                selected: editor.map(|editor| Selected::of(&editor)),
             });
         }
         self.setting_aside.set(true);
@@ -602,9 +668,79 @@ impl Shared {
         let Some(view) = view else { return };
         window.makeFirstResponder(Some(&view));
         if let (Some(selected), Some(editor)) = (aside.selected, field_editor(window)) {
-            let length = editor.string().length();
-            if selected.location + selected.length <= length {
-                editor.setSelectedRange(selected);
+            selected.again(&editor);
+        }
+    }
+
+    fn lend(&self, view: &NSView, selected: Selected, popover: Option<&NSView>) {
+        let mut lent = self.lent.borrow_mut();
+        lent.retain(|lent| !is(&lent.view, view));
+        lent.push(Lent {
+            view: Weak::from(view),
+            selected,
+            popover: popover.map(Weak::from),
+        });
+    }
+
+    /// The core asks for the focus for `view`: give it back as it was, if
+    /// something shown over it had taken it. Whether that is so.
+    pub(super) fn repay(&self, window: &NSWindow, view: &NSView) -> bool {
+        let selected = {
+            let mut lent = self.lent.borrow_mut();
+            let at = lent.iter().position(|lent| is(&lent.view, view));
+            at.map(|at| lent.remove(at).selected)
+        };
+        let Some(selected) = selected else {
+            return false;
+        };
+        window.makeFirstResponder(Some(view));
+        if let Some(editor) = field_editor(window) {
+            selected.again(&editor);
+        }
+        true
+    }
+
+    /// A batch is applied, its focus too: what was lent to a surface that has
+    /// closed is a field like another.
+    pub(super) fn forget_lent(&self) {
+        if self.lent.borrow().is_empty() {
+            return;
+        }
+        let open = |popover: &Weak<NSView>| {
+            let popover = popover.load();
+            popover.is_some_and(|p| p.window().is_some() && !p.isHiddenOrHasHiddenAncestor())
+        };
+        let covered = |lent: &Lent| {
+            let view = lent.view.load()?;
+            let window = view.window()?;
+            let id = self.widget_for_responder(&view);
+            Some(self.has_modal(&window) && id.is_none_or(|id| self.is_behind(&window, id)))
+        };
+        self.lent.borrow_mut().retain(|lent| {
+            lent.popover.as_ref().is_some_and(open) || covered(lent).unwrap_or(false)
+        });
+    }
+
+    /// The field `window`'s field editor works for, before the focus moves.
+    pub(super) fn field_before(&self, window: &NSWindow) -> Option<Leaving> {
+        let editor = field_editor(window)?;
+        Some(Leaving(edited_by(&editor)?, Selected::of(&editor)))
+    }
+
+    /// The focus of `window` has moved from `before`, perhaps into a popover.
+    pub(super) fn focus_moved(&self, window: &NSWindow, before: Option<Leaving>) {
+        let Some(responder) = window.firstResponder() else {
+            return;
+        };
+        let now = match field_editor(window) {
+            Some(editor) => edited_by(&editor),
+            None => responder.downcast::<NSView>().ok(),
+        };
+        let Some(now) = now else { return };
+        self.lent.borrow_mut().retain(|lent| !is(&lent.view, &now));
+        if let (Some(Leaving(view, selected)), Some(over)) = (before, popover_around(&now)) {
+            if !view.isDescendantOf(&over) {
+                self.lend(&view, selected, Some(&over));
             }
         }
     }
