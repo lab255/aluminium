@@ -810,11 +810,7 @@ impl Peer {
 
     /// The title of `column`, and whether the rows can be in its order.
     fn title(&self, column: ColumnId) -> Result<(String, bool)> {
-        let title = self.table()?.reading(|state| {
-            let column = state.column_at(column)?;
-            let column = state.model.as_ref()?.columns.get(column)?;
-            Some((column.title.clone(), column.sortable))
-        })?;
+        let title = (self.table()?).reading(|state| table_reading::title(state, column))?;
         title.ok_or_else(gone)
     }
 }

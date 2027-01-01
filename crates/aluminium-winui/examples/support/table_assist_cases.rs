@@ -88,6 +88,17 @@ fn is_selected(of: &Element) -> bool {
     pattern.is_some_and(|p| unsafe { p.CurrentIsSelected() }.is_ok_and(|is| is.as_bool()))
 }
 
+fn names_in(all: windows::core::Result<IUIAutomationElementArray>) -> Vec<String> {
+    let count = |all: &IUIAutomationElementArray| unsafe { all.Length() }.unwrap_or(0);
+    let names = |all: IUIAutomationElementArray| {
+        (0..count(&all))
+            .filter_map(|n| unsafe { all.GetElement(n) }.ok())
+            .map(|one| name(&one))
+            .collect()
+    };
+    all.map(names).unwrap_or_default()
+}
+
 /// What is the matter with it, by its number.
 fn refusal<T>(done: &windows::core::Result<T>) -> u32 {
     done.as_ref().err().map_or(0, |why| why.code().0 as u32)
@@ -231,6 +242,15 @@ fn reads(d: &Driver) {
     );
     let found = d.at_point(middle(row));
     check("found at its place", found.1 == "Row 1", found);
+
+    // The titles, for a cell and as a part of the table.
+    let of: IUIAutomationTableItemPattern = has(&cells[1], UIA_TableItemPatternId).unwrap();
+    let own = names_in(unsafe { of.GetCurrentColumnHeaderItems() });
+    check("a cell's title", own == ["Size"], own);
+    let header = d.parts(&grid).swap_remove(0);
+    let titles: Vec<_> = d.parts(&header).iter().map(name).collect();
+    let good = kind(&header) == UIA_HeaderControlTypeId.0 && titles == ["Name", "Size"];
+    check("the header", good, titles);
 
     // Any of them, by its number.
     let items: IUIAutomationGridPattern = has(&grid, UIA_GridPatternId).unwrap();
@@ -409,8 +429,16 @@ pub fn assist() {
     with_winui(app(rows), reads);
 }
 
+/// A program gets all the titles at once, too.
+fn reads_plain(d: &Driver) {
+    reads(d);
+    let of: IUIAutomationTablePattern = has(&d.rows_grid(), UIA_TablePatternId).unwrap();
+    let all = names_in(unsafe { of.GetCurrentColumnHeaders() });
+    check("all titles", all == ["Name", "Size"], all);
+}
+
 pub fn assist_plain() {
-    with_windows(app(rows), reads);
+    with_windows(app(rows), reads_plain);
 }
 
 fn one_list() -> View {
