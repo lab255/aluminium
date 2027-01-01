@@ -661,3 +661,40 @@ from right to left, so there the cases' own arrow keys go the other way.
 whether the day that is marked as today changes at midnight or with the zone. Behind a
 dialog UI Automation can still open a month or a year in the overview, as those have no
 peer of ours. That shows other days and chooses none.
+
+## 12. `Table` and `List`
+
+Ours: `kinds/table/mod.rs` is the view, `kinds/table/plan.rs` what it shows where (plain
+data, tested on every host), `kinds/table/parts.rs` the XAML parts that are used again and
+again, and `content/tables.rs` asks the core for rows. Tested by `content_probe table`,
+`table-heights`, `table-list`, `table-fling` and `table-looks`.
+
+**Not finished, so the core does not get it yet** (`Capabilities::tables` is off): apps
+have the composed table. Only the probe turns ours on (`WinUiBackend::with_tables`).
+So far there are the rows, the header's picture, and scrolling up and down. The pointer, the
+keyboard, the header's own actions, controls in cells and UI Automation are still to come.
+
+- **Why not a list control.** The core knows the rows, which are chosen, and how high
+  each is; it gives the rows in view and a few around them, and keeps the topmost one in
+  place when something above it changes. That is `aluminium_core::rows::TableState`, which
+  the drawn table of Windows has too. What both do alike is in
+  `aluminium_windows::table_rules`.
+- **Parts.** Only rows in view have any. A part that is free is taken for the next row,
+  and one is written only where it is another than before. In a trial
+  on a runner 28 rows of 4 texts took 0.3 ms in the middle and 3.1 ms at most.
+- **Scrolling** is `kinds/scroller.rs`, as in the log: WinUI's `ScrollViewer` scrolls
+  nothing, and the view is put where the state says.
+- **No row without its texts.** When the user scrolls to rows that are not there yet, the
+  table shows them in the turn that brings them, which follows at once. `table-fling`
+  counts the frames: 50 notches of the wheel at once, a wheel turned fast, a finger that
+  flings, and jumps by the app and by another program have no blank row, and are never
+  more than one frame behind.
+- **The look.** With the Windows theme it has WinUI's own colours: the card, and those of
+  a `ListView`'s rows, through `{ThemeResource}`, so they change with the system's. The core
+  says so by sending no `TableLook`, as `PlatformMetrics::own_table_look` asks for. If the app
+  has another theme, changed a table's colours, or asks for `ControlStyle::Themed`, the
+  core sends one, and all of it is used.
+- **High contrast** has WinUI's colours for it. `HighContrastAdjustment` is off, as in
+  WinUI's own rows: with it there would be a plate behind each text.
+- **The columns** end 13 before the edge, where the scroll bar begins at its widest, also
+  while there is none.

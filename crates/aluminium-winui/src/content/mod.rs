@@ -5,6 +5,7 @@
 //!
 //! * `windows`: one island for each window, and where the focus is in it.
 //! * `pointer`: whose a press is; `ring`: a surface's focus ring.
+//! * `tables`: what the tables show, and the rows they ask for.
 //! * `widgets`: the widgets and their order; what every kind has.
 //! * The kinds themselves are `crate::kinds`, a file each.
 //!
@@ -26,6 +27,7 @@ mod drawn;
 mod menu_keys;
 mod pointer;
 mod ring;
+mod tables;
 mod widgets;
 pub(crate) mod windows;
 
@@ -61,8 +63,11 @@ use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
-pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
-    aluminium_windows::run_with(core, WinUiContent::start)
+/// `with_tables`: also with what is not declared yet.
+pub(crate) fn run(core: UiCore, with_tables: bool) -> Result<(), AluError> {
+    aluminium_windows::run_with(core, move |shell, measuring| {
+        WinUiContent::start(shell, measuring, with_tables)
+    })
 }
 
 fn error(what: impl std::fmt::Display) -> AluError {
@@ -123,6 +128,7 @@ struct WinUiContent {
     windows: RefCell<HashMap<u32, Rc<Window>>>,
     /// The widgets the user can type into.
     texts: RefCell<Vec<WidgetId>>,
+    tables: tables::Tables,
     /// The surfaces the pointer is over that XAML does not tell so: something
     /// before them lets it through.
     behind: RefCell<Vec<WidgetId>>,
@@ -187,7 +193,11 @@ impl Drop for InHandler {
 }
 
 impl WinUiContent {
-    fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+    fn start(
+        shell: Shell,
+        measuring: Measuring,
+        with_tables: bool,
+    ) -> Result<Rc<dyn Content>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
@@ -209,6 +219,7 @@ impl WinUiContent {
             order: Default::default(),
             windows: Default::default(),
             texts: Default::default(),
+            tables: tables::Tables::new(with_tables),
             behind: Default::default(),
             presses: Default::default(),
             unshown: Default::default(),
@@ -357,7 +368,9 @@ impl Content for WinUiContent {
     }
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
-        declared(offered)
+        let mut c = declared(offered);
+        c.tables = self.tables.are_on;
+        c
     }
 
     fn open(&self, id: WindowId, parent: HWND) -> Result<(), AluError> {
@@ -545,7 +558,8 @@ impl Content for WinUiContent {
         None
     }
 
-    fn idle(&self, _turn: &Turn) -> Vec<Event> {
+    fn idle(&self, turn: &Turn) -> Vec<Event> {
+        self.report(tables::step(self, turn));
         for wish in self.unshown.take() {
             // One that fails now is no more than a wish that is not met.
             let _ = self.show(wish);

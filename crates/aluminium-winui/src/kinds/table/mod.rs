@@ -1,0 +1,512 @@
+//! `Table`: a view of ours that draws only the rows that show, from the core's
+//! own state of a table (`aluminium_core::rows::TableState`), by the rules that
+//! every drawn table on Windows has (`aluminium_windows::table_rules`).
+//!
+//! From back to front there are:
+//!
+//! - the face: the background and the border, which cuts all that is in it to its
+//!   round corners;
+//! - in it, the rows and over them the header (`parts.rs`), placed from the top of
+//!   the **view** as `plan.rs` works it out: nothing in them scrolls by itself;
+//! - WinUI's `ScrollViewer` under the header (`scroller.rs`), for the wheel, a
+//!   finger, and the bars, which scrolls nothing.
+//!
+//! **When it changes.** What the core tells only changes the state. The content
+//! shows all tables in the turn in which there is nothing left to tell, after it
+//! asked the core for the rows that came into view (`table_rules::row_step`). What
+//! the user scrolls shows at once if all of its rows are there, and in such a turn,
+//! which is asked for, if not: so they never see a row without what is in it.
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod plan;
+
+#[cfg(target_os = "windows")]
+mod parts;
+
+#[cfg(target_os = "windows")]
+pub use windows_only::*;
+
+#[cfg(target_os = "windows")]
+mod windows_only {
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::rc::{Rc, Weak};
+
+    use aluminium_core::protocol::{
+        AccessibilityRole, CornerRadii, Mutation, Prop, TableModel, TableSemantics, WidgetId,
+    };
+    use aluminium_core::rows::{TablePolicy, TableState};
+    use aluminium_windows::table_rules;
+    use windows_core::Interface;
+
+    use super::parts::{layers, Layer};
+    use super::plan::{self, Dress, Face};
+    use crate::bindings::*;
+    use crate::handler;
+    use crate::kinds::outline::drawn_radii;
+    use crate::kinds::scroller::{Heard, Scroller};
+    use crate::kinds::surface::{all_round, brush, corners};
+    use crate::kinds::{Control, Made, Read, Tell};
+    use crate::xaml::panel::{self, Parts};
+    use crate::xaml::text::Measurer;
+    use crate::xaml::usable::Usable;
+    use crate::xaml::Result;
+
+    thread_local! {
+        static BLANK: Cell<usize> = const { Cell::new(0) };
+        static LATE: Cell<bool> = const { Cell::new(false) };
+        static DRAWN: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many rows the table that was drawn last shows without what is in them:
+    /// for what measures that.
+    #[doc(hidden)]
+    pub fn blank() -> usize {
+        BLANK.get()
+    }
+
+    /// Whether the user has scrolled a table further than it shows, as the rows
+    /// there are still to come.
+    #[doc(hidden)]
+    pub fn is_late() -> bool {
+        LATE.get()
+    }
+
+    /// How often a table was drawn so far. For the probe.
+    #[doc(hidden)]
+    pub fn drawn() -> usize {
+        DRAWN.get()
+    }
+
+    /// WinUI's own look of a table: a card.
+    const CARD: &str = r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"/>"#;
+    /// Of a list, which has its rows in a box of the core's.
+    const PLAIN: &str =
+        r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"/>"#;
+
+    /// Whose the face is that the table has.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Kept {
+        Card,
+        Plain,
+        App(Face),
+    }
+
+    pub struct Table {
+        id: WidgetId,
+        panel: Panel,
+        look: Rc<Look>,
+        scroller: Scroller,
+        state: RefCell<TableState>,
+        dress: RefCell<Option<Dress>>,
+        face: RefCell<Option<Rc<Shown>>>,
+        size: Cell<(f64, f64)>,
+        is_enabled: Cell<bool>,
+        /// Something of it is another than what it shows.
+        is_stale: Cell<bool>,
+        host: OnceCell<Host>,
+    }
+
+    /// What a table needs of the content.
+    pub(crate) struct Host {
+        /// The core's own: what it measured is as high here.
+        pub measure: Measurer,
+        /// Asks for a turn in which the content shows the tables.
+        pub later: Box<dyn Fn()>,
+    }
+
+    /// The face, and what is in it. Another look gets another one: see `parts.rs`.
+    struct Shown {
+        kept: Cell<Kept>,
+        border: Border,
+        rows: Layer,
+        header: Layer,
+        /// Cuts the rows that are under the header, or below the view.
+        cut: RectangleGeometry,
+    }
+
+    struct Look {
+        usable: Usable,
+        is_enabled: Cell<bool>,
+        is_table: Cell<bool>,
+    }
+
+    pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Table>> {
+        let look = Rc::new(Look {
+            usable: tell.usable(),
+            is_enabled: Cell::new(true),
+            is_table: Cell::new(false),
+        });
+        let panel = panel::make(look.clone())?;
+        let scroller = Scroller::new(&tell)?;
+        scroller.set_sideways(false)?;
+        let parts = panel.cast::<IPanel>()?.Children()?;
+        parts.Append(&scroller.view.cast::<UIElement>()?)?;
+        let kind = Rc::new(Table {
+            id,
+            panel,
+            look,
+            scroller,
+            state: RefCell::new(TableState::new(TablePolicy {
+                backend: "aluminium-winui",
+                ..TablePolicy::WIN32
+            })),
+            dress: RefCell::default(),
+            face: RefCell::default(),
+            size: Cell::default(),
+            is_enabled: Cell::new(true),
+            is_stale: Cell::new(true),
+            host: OnceCell::new(),
+        });
+        let me = Rc::downgrade(&kind);
+        let scroll = kind.scroller.bars()?;
+        let scrolled =
+            scroll.ViewChanged(handler!(move |args: ScrollViewerViewChangedEventArgs| {
+                let moving = args.IsIntermediate().unwrap_or(false);
+                if let Some(me) = me.upgrade() {
+                    me.scroller.set_moving(moving);
+                }
+                on(&me, Table::scrolled);
+            }))?;
+        // Before it is there and has a size, nobody can scroll it.
+        let me = Rc::downgrade(&kind);
+        let frame = kind.scroller.view.cast::<IFrameworkElement>()?;
+        let sized = frame.SizeChanged(handler!(move || on(&me, Table::follow)))?;
+        Ok(Made {
+            events: vec![scrolled, sized],
+            kind,
+        })
+    }
+
+    /// Do `act` for a handler, unless the view is being changed just now. Refused,
+    /// the next change shows it.
+    fn on(me: &Weak<Table>, act: impl FnOnce(&Table) -> Result<()>) {
+        if let Some(me) = me.upgrade().filter(|me| !me.scroller.is_busy()) {
+            let _ = act(&me);
+        }
+    }
+
+    impl Control for Table {
+        fn element(&self) -> Result<UIElement> {
+            self.panel.cast()
+        }
+
+        fn set(&self, prop: Prop) -> Result<Option<Prop>> {
+            match prop {
+                Prop::TableModel(model) => {
+                    let is_table = model.semantics == TableSemantics::Table;
+                    self.look.is_table.set(is_table);
+                    self.state.borrow_mut().set_model(self.id, *model);
+                }
+                Prop::TableActivates(on) => self.state.borrow_mut().activates = on,
+                Prop::TableLook(look) => {
+                    let look = look.as_deref().cloned();
+                    self.state.borrow_mut().set_look(look);
+                }
+                Prop::Enabled(on) => {
+                    self.is_enabled.set(on);
+                    self.look.is_enabled.set(on);
+                    self.scroller.view.cast::<IControl>()?.SetIsEnabled(on)?;
+                }
+                other => return Ok(Some(other)),
+            }
+            self.is_stale.set(true);
+            Ok(None)
+        }
+
+        fn framed(&self) -> Result<()> {
+            let element = self.panel.cast::<IFrameworkElement>()?;
+            self.size.set((element.Width()?, element.Height()?));
+            self.fit();
+            Ok(())
+        }
+
+        fn read(&self) -> Result<Read> {
+            Ok(Read::default())
+        }
+
+        fn as_table(&self) -> Option<&Table> {
+            Some(self)
+        }
+    }
+
+    impl Table {
+        /// Before it shows anything.
+        pub(crate) fn in_content(&self, host: Host) {
+            let _ = self.host.set(host);
+        }
+
+        /// What the core tells of its rows.
+        pub(crate) fn apply(&self, mutation: &Mutation) {
+            table_rules::apply(&mut self.state.borrow_mut(), mutation);
+            self.is_stale.set(true);
+        }
+
+        /// The state, for the row step. `None`: it is in use.
+        pub(crate) fn with<R>(&self, act: impl FnOnce(&mut TableState) -> R) -> Option<R> {
+            self.state
+                .try_borrow_mut()
+                .ok()
+                .map(|mut state| act(&mut state))
+        }
+
+        pub(crate) fn model(&self) -> Option<TableModel> {
+            self.state.borrow().model.clone()
+        }
+
+        /// Its fonts, sizes and colours, as its theme has them now.
+        pub(crate) fn dress(&self, dress: Dress) {
+            if self.dress.borrow().as_ref() != Some(&dress) {
+                *self.dress.borrow_mut() = Some(dress);
+                self.fit();
+            }
+        }
+
+        /// The rows have what the header leaves of the frame.
+        fn fit(&self) {
+            self.is_stale.set(true);
+            let (width, height) = self.size.get();
+            let header = self.header();
+            let mut state = self.state.borrow_mut();
+            state.set_viewport(width.max(0.0), (height - header).max(0.0));
+        }
+
+        fn header(&self) -> f64 {
+            let dress = self.dress.borrow();
+            dress.as_ref().map_or(0.0, |d| d.sizes.header.into())
+        }
+
+        /// From `ViewChanged`.
+        fn scrolled(&self) -> Result<()> {
+            self.hear()?;
+            let (waits, whole) = {
+                let state = self.state.borrow();
+                let rows = state.rows_in_view();
+                let whole = rows.iter().all(|row| state.row(*row).is_some());
+                (state.has_pending(), whole)
+            };
+            // What is asked for shows it.
+            match whole || !waits {
+                true => self.show()?,
+                false => LATE.set(true),
+            }
+            if let Some(host) = self.host.get().filter(|_| waits) {
+                (host.later)();
+            }
+            Ok(())
+        }
+
+        /// What the user has scrolled since the last look.
+        fn hear(&self) -> Result<()> {
+            if let Some(heard) = self.scroller.hear()? {
+                let mut state = self.state.borrow_mut();
+                let to = match heard {
+                    Heard::Start => 0.0,
+                    Heard::End => f64::MAX,
+                    Heard::By(way) => state.offset() + way,
+                };
+                if state.scroll_to_offset(to) {
+                    self.is_stale.set(true);
+                }
+            }
+            Ok(())
+        }
+
+        /// Put the `ScrollViewer` where the rows are. The user may have it in hand:
+        /// what is heard next is how far they go from here, and the last of it brings
+        /// the two together.
+        fn follow(&self) -> Result<()> {
+            let (whole, top) = {
+                let state = self.state.borrow();
+                let (width, height) = state.viewport();
+                let whole = (width, state.content_height().max(height));
+                (whole, state.offset())
+            };
+            let top = (!self.scroller.is_moving()).then_some(top);
+            self.scroller.follow(whole, top)
+        }
+
+        /// Show it as it is now, if that is another than before.
+        pub(crate) fn show(&self) -> Result<()> {
+            // What the user scrolled and nobody has looked at yet counts from what
+            // they saw.
+            self.hear()?;
+            if !self.is_stale.get() {
+                return Ok(());
+            }
+            self.draw()?;
+            self.follow()
+        }
+
+        fn draw(&self) -> Result<()> {
+            let (width, height) = self.size.get();
+            let dress = self.dress.borrow().clone();
+            let (Some(dress), Some(host)) = (dress, self.host.get()) else {
+                return Ok(());
+            };
+            let measure = &host.measure;
+            if !(width > 0.0 && height > 0.0) {
+                return Ok(());
+            }
+            let (kept, header, rows) = {
+                let mut state = self.state.borrow_mut();
+                if state.model.is_none() {
+                    return Ok(());
+                }
+                let kept = match &state.look {
+                    Some(look) => Kept::App(Face::of(look)),
+                    None if self.look.is_table.get() => Kept::Card,
+                    None => Kept::Plain,
+                };
+                let header = plan::header(&state, &dress, measure);
+                let rows = plan::rows(&state, &dress, self.is_enabled.get(), false, measure);
+                state.presented();
+                state.dirty = false;
+                (kept, header, rows)
+            };
+            self.is_stale.set(false);
+            BLANK.set(rows.blank);
+            LATE.set(false);
+            DRAWN.set(DRAWN.get() + 1);
+            let shown = self.face(kept)?;
+            let under = f64::from(dress.sizes.header);
+            shown.cut.cast::<IRectangleGeometry>()?.SetRect(Rect {
+                x: 0.0,
+                y: under as f32,
+                width: width as f32,
+                height: (height - under).max(0.0) as f32,
+            })?;
+            self.scroller
+                .view
+                .cast::<IFrameworkElement>()?
+                .SetMargin(Thickness {
+                    left: 0.0,
+                    top: under,
+                    right: 0.0,
+                    bottom: 0.0,
+                })?;
+            shown.header.show(header)?;
+            shown.rows.show(rows)
+        }
+
+        fn face(&self, kept: Kept) -> Result<Rc<Shown>> {
+            let now = self.face.borrow().clone();
+            let now = match now {
+                Some(now) if now.takes(kept) => now,
+                before => {
+                    let new = Rc::new(Shown::new(kept)?);
+                    let parts = self.panel.cast::<IPanel>()?.Children()?;
+                    if before.is_some() {
+                        parts.RemoveAt(0)?;
+                        *self.face.borrow_mut() = None;
+                    }
+                    parts.InsertAt(0, &new.border.cast::<UIElement>()?)?;
+                    *self.face.borrow_mut() = Some(new.clone());
+                    new
+                }
+            };
+            now.wear(kept)?;
+            Ok(now)
+        }
+    }
+
+    impl Shown {
+        fn new(kept: Kept) -> Result<Self> {
+            let text = match kept {
+                Kept::Card => CARD,
+                _ => PLAIN,
+            };
+            let border: Border = XamlReader::Load(text)?.cast()?;
+            let ui = border.cast::<IUIElement>()?;
+            ui.SetIsHitTestVisible(false)?;
+            // As in WinUI's own rows: XAML would put a plate behind each text.
+            ui.SetHighContrastAdjustment(ElementHighContrastAdjustment::None)?;
+            let [rows, header] = layers()?;
+            let inside = Canvas::new()?;
+            let all = inside.cast::<IPanel>()?.Children()?;
+            all.Append(&rows.canvas.cast::<UIElement>()?)?;
+            all.Append(&header.canvas.cast::<UIElement>()?)?;
+            let cut = RectangleGeometry::new()?;
+            rows.canvas.cast::<IUIElement>()?.SetClip(&cut)?;
+            border
+                .cast::<IBorder>()?
+                .SetChild(&inside.cast::<UIElement>()?)?;
+            let shown = Self {
+                kept: Cell::new(Kept::Plain),
+                border,
+                rows,
+                header,
+                cut,
+            };
+            // The rows are placed from the edge of the table, not of its border.
+            if kept == Kept::Card {
+                shown.start_at(-1.0)?;
+                shown.kept.set(kept);
+            }
+            Ok(shown)
+        }
+
+        /// Whether it can have the look `kept` too.
+        fn takes(&self, kept: Kept) -> bool {
+            match (self.kept.get(), kept) {
+                (Kept::App(_), Kept::App(_)) => true,
+                (is, kept) => is == kept,
+            }
+        }
+
+        fn start_at(&self, at: f32) -> Result<()> {
+            let inside = self.border.cast::<IBorder>()?.Child()?;
+            inside.cast::<IFrameworkElement>()?.SetMargin(all_round(at))
+        }
+
+        fn wear(&self, kept: Kept) -> Result<()> {
+            let Kept::App(face) = kept else {
+                return Ok(());
+            };
+            if self.kept.replace(kept) == kept {
+                return Ok(());
+            }
+            let look = self.border.cast::<IBorder>()?;
+            look.SetBackground(&brush(face.background)?)?;
+            look.SetBorderBrush(&brush(face.border)?)?;
+            look.SetBorderThickness(all_round(face.width))?;
+            let radii = drawn_radii(CornerRadii::all(face.radius), face.width);
+            look.SetCornerRadius(corners(radii))?;
+            self.start_at(-face.width)
+        }
+    }
+
+    impl Parts for Look {
+        fn arrange(&self, panel: &UIElementCollection, size: Size) -> Result<()> {
+            for part in &**panel {
+                part.cast::<IUIElement>()?.Arrange(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: size.width,
+                    height: size.height,
+                })?;
+            }
+            Ok(())
+        }
+
+        fn role(&self) -> AccessibilityRole {
+            match self.is_table.get() {
+                true => AccessibilityRole::Table,
+                false => AccessibilityRole::List,
+            }
+        }
+
+        fn is_exposed(&self, _name: &str) -> bool {
+            true
+        }
+
+        fn is_pressable(&self) -> bool {
+            false
+        }
+
+        fn is_enabled(&self) -> bool {
+            self.is_enabled.get() && (self.usable)()
+        }
+
+        fn press(&self) {}
+    }
+}

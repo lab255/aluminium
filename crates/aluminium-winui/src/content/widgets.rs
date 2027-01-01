@@ -10,6 +10,7 @@ use aluminium_core::protocol::{
     Rect, Rgba, Shortcut, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_windows::line::{Bounds, Focused, KeyButton, Shell};
+use aluminium_windows::table_rules::table_of;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows_core::{EventRevoker, Interface};
@@ -91,6 +92,15 @@ impl Widget {
 
 /// Apply `mutation`, one about a widget.
 pub(super) fn apply(content: &WinUiContent, mutation: Mutation) -> Result<()> {
+    if let Some(id) = table_of(&mutation) {
+        if let Some(table) = changed(content, id)
+            .as_ref()
+            .and_then(|w| w.control.as_table())
+        {
+            table.apply(&mutation);
+        }
+        return Ok(());
+    }
     match mutation {
         Mutation::Create {
             id,
@@ -305,6 +315,9 @@ fn create(
     content.widgets.borrow_mut().insert(id.0, widget.clone());
     if takes_text(kind) {
         content.texts.borrow_mut().push(id);
+    }
+    if let Some(table) = widget.control.as_table() {
+        super::tables::add(content, id, table);
     }
     touch(content, window);
     unsettle(content, &widget);
@@ -535,6 +548,7 @@ fn destroy(content: &WinUiContent, id: WidgetId) -> Result<()> {
     let key = widget.element.as_raw() as usize;
     content.elements.borrow_mut().remove(&key);
     content.texts.borrow_mut().retain(|text| *text != id);
+    content.tables.remove(id);
     content.presses.borrow_mut().forget(id);
     let at = {
         let mut order = content.order.borrow_mut();

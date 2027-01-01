@@ -54,6 +54,8 @@ pub struct WinUiBackend {
     /// In the windows of `aluminium-windows`, not in the proof's.
     #[cfg(target_os = "windows")]
     in_shell: bool,
+    #[cfg(target_os = "windows")]
+    with_tables: bool,
     /// On every system, so that a program that builds on one does on all.
     _of_its_thread: PhantomData<Rc<()>>,
 }
@@ -82,6 +84,18 @@ impl WinUiBackend {
         #[cfg(target_os = "windows")]
         {
             self.in_shell = true;
+        }
+        self
+    }
+
+    /// Show native tables and lists too, which this backend does not say that it
+    /// has before all of their contract is there: for its own tests.
+    #[doc(hidden)]
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    pub fn with_tables(mut self) -> Self {
+        #[cfg(target_os = "windows")]
+        {
+            self.with_tables = true;
         }
         self
     }
@@ -119,7 +133,7 @@ impl Backend for WinUiBackend {
             self.runtime = Some(xaml::app::prepare(None)?);
         }
         match self.in_shell {
-            true => content::run(core),
+            true => content::run(core, self.with_tables),
             false => xaml::app::run(core),
         }
     }

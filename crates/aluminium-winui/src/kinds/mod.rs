@@ -63,6 +63,7 @@ pub(crate) mod states;
 pub mod surface;
 #[cfg(target_os = "windows")]
 pub mod switch;
+pub mod table;
 #[cfg(target_os = "windows")]
 pub mod text_input;
 
@@ -88,7 +89,8 @@ mod windows_only {
     use super::ring::Ring;
     use super::{
         button, calendar, checkbox, divider, image, label, log_view, number_input, progress_bar,
-        radio_group, scroll, secure_input, select, shape, slider, surface, switch, text_input,
+        radio_group, scroll, secure_input, select, shape, slider, surface, switch, table,
+        text_input,
     };
     use crate::bindings::{PointerRoutedEventArgs, UIElement, UIElementCollection};
     use crate::xaml::panel::Part;
@@ -424,6 +426,9 @@ mod windows_only {
         fn as_scroll(&self) -> Option<&scroll::Scroll> {
             None
         }
+        fn as_table(&self) -> Option<&table::Table> {
+            None
+        }
         /// The core gave it another frame, which its element has by now. For
         /// what depends on it: `SizeChanged` does not come for each one.
         fn framed(&self) -> Result<()> {
@@ -502,6 +507,7 @@ mod windows_only {
             WidgetKind::Shape => shape::make(id, tell)?.into(),
             WidgetKind::LogView => log_view::make(tell)?.into(),
             WidgetKind::DatePicker => calendar::make(id, tell)?.into(),
+            WidgetKind::Table => table::make(id, tell)?.into(),
             _ => return Ok(None),
         }))
     }

@@ -82,7 +82,7 @@ impl Driver {
         SENDER.lock().unwrap().as_ref().unwrap().append(text);
     }
 
-    fn inside(&self, from: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+    pub(super) fn inside(&self, from: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
         // SAFETY: a UI Automation client.
         unsafe {
             let walker = self.automation.RawViewWalker().unwrap();
