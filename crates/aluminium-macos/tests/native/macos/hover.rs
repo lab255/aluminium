@@ -1,13 +1,14 @@
 //! What the pointer hovers (`tests/native/hover.rs`), with moves made for our
 //! own window: the real pointer stays where it is.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Mutation, Prop};
+use aluminium_core::protocol::{Mutation, PointerButton, Prop};
 use aluminium_core::view::OverlayPlacement;
 use aluminium_core::{WidgetId, WindowId};
 use aluminium_macos::MacosTestDriver;
@@ -56,6 +57,22 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "hover::an_enter_may_say_where_the_pointer_was",
         an_enter_may_say_where_the_pointer_was,
+    ),
+    (
+        "hover::a_move_begins_a_hover_appkit_says_nothing_of",
+        a_move_begins_a_hover_appkit_says_nothing_of,
+    ),
+    (
+        "hover::a_hover_appkit_says_nothing_of_ends",
+        a_hover_appkit_says_nothing_of_ends,
+    ),
+    (
+        "hover::a_hover_goes_on_when_its_enter_or_an_old_exit_comes_late",
+        a_hover_goes_on_when_its_enter_or_an_old_exit_comes_late,
+    ),
+    (
+        "hover::a_move_with_a_button_down_begins_no_hover",
+        a_move_with_a_button_down_begins_no_hover,
     ),
 ];
 
@@ -119,6 +136,8 @@ fn a_tracking_area_is_only_its_rectangle() {
         let [outer, inner] = ["outer", "inner"].map(|id| ids.find_by_test_id(id).unwrap());
         let mut driver = driver(app(told.clone(), covered));
         let window = make_key(&mut driver, WINDOW);
+        // Not over the cards, whatever the real one is over.
+        driver.put_pointer(WINDOW, 390.0, 290.0).unwrap();
         let [outer, inner] = [outer, inner].map(|id| driver.view(id).unwrap());
         let size = inner.bounds().size;
         let middle = NSPoint::new(size.width / 2.0, size.height / 2.0);
@@ -189,4 +208,205 @@ fn an_enter_may_say_where_the_pointer_was() {
     assert_eq!(told.take(), [], "nothing said that it is there");
     view.mouseEntered(&entered);
     assert_eq!(told.take(), [true], "it is there");
+}
+
+/// Two windows, a card in the first, and a pointer that AppKit says nothing
+/// of: only its moves come, or not even those.
+struct Silent {
+    driver: MacosTestDriver,
+    told: Rc<RefCell<Vec<bool>>>,
+    /// What the app does next: a dialog, or no card any more.
+    next: Rc<Cell<Option<&'static str>>>,
+    card: WidgetId,
+}
+
+/// On the card, and beside it.
+const ON: (f32, f32) = (50.0, 40.0);
+const BESIDE: (f32, f32) = (300.0, 200.0);
+const OTHER: WindowId = WindowId(2);
+
+impl Silent {
+    fn new() -> Self {
+        type Told = Rc<RefCell<Vec<bool>>>;
+        type Next = Rc<Cell<Option<&'static str>>>;
+        fn app(told: Told, next: Next) -> App {
+            let content = move || {
+                let is_gone = signal(false);
+                let next = next.clone();
+                let told = told.clone();
+                let card = move || {
+                    let told = told.clone();
+                    let card = Surface::new().width(100.0).height(80.0).test_id("card");
+                    card.on_hover(move |on| told.borrow_mut().push(on)).into()
+                };
+                let turn = move || match next.take() {
+                    Some("dialog") => {
+                        let dialog = Dialog::new("Sure", || Text::new("Really?"));
+                        dialog.action(AlertAction::cancel()).show();
+                    }
+                    Some(_) => is_gone.set(true),
+                    None => {}
+                };
+                interval(20, turn).detach();
+                Column::new()
+                    .align(Align::Start)
+                    .child(Dyn::new(move || match is_gone.get() {
+                        true => Spacer::new().into(),
+                        false => card(),
+                    }))
+                    .into()
+            };
+            App::new()
+                .window(Window::new("Silent", content).size(400.0, 300.0))
+                .window(Window::new("Other", || Text::new("Other").into()).size(200.0, 100.0))
+        }
+        let ids = HeadlessUi::new(app(Rc::default(), Rc::default()));
+        let card = ids.find_by_test_id("card").unwrap();
+        let (told, next) = (Told::default(), Next::default());
+        let mut driver = driver(app(told.clone(), next.clone()));
+        make_key(&mut driver, WINDOW);
+        let mut on = Silent {
+            driver,
+            told,
+            next,
+            card,
+        };
+        on.put(WINDOW, BESIDE);
+        // The real pointer may be over the window, and AppKit have said so.
+        on.crossing(NSEventType::MouseExited);
+        on.told.take();
+        on
+    }
+
+    /// The pointer goes there, and no event says so.
+    fn put(&mut self, window: WindowId, at: (f32, f32)) {
+        self.driver.put_pointer(window, at.0, at.1).unwrap();
+    }
+
+    fn at(&self, at: (f32, f32)) -> NSPoint {
+        NSPoint::new(f64::from(at.0), 300.0 - f64::from(at.1))
+    }
+
+    /// The pointer goes there, and only a move says so.
+    fn moved(&mut self, at: (f32, f32)) -> Vec<bool> {
+        self.put(WINDOW, at);
+        let window = self.driver.window(WINDOW).unwrap();
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::MouseMoved, self.at(at), NSEventModifierFlags::empty(), 0.0,
+            window.windowNumber(), None, 0, 0, 0.0,
+        );
+        window.sendEvent(&event.expect("an event"));
+        self.told.take()
+    }
+
+    /// AppKit says that the pointer came into the card's area, or left it.
+    fn crossing(&mut self, kind: NSEventType) -> Vec<bool> {
+        let window = self.driver.window(WINDOW).unwrap();
+        let event = crossing_event(kind, self.at(ON), window.windowNumber());
+        let view = self.driver.view(self.card).unwrap();
+        match kind {
+            NSEventType::MouseEntered => view.mouseEntered(&event),
+            _ => view.mouseExited(&event),
+        }
+        self.told.take()
+    }
+
+    fn later(&mut self) -> Vec<bool> {
+        self.driver.run_for(Duration::from_millis(250));
+        self.told.take()
+    }
+
+    fn set(&mut self, prop: Prop) -> Vec<bool> {
+        let id = self.card;
+        self.driver.apply(vec![Mutation::SetProp { id, prop }]);
+        self.told.take()
+    }
+}
+
+fn a_move_begins_a_hover_appkit_says_nothing_of() {
+    let mut on = Silent::new();
+    assert_eq!(on.moved(BESIDE), [], "beside it");
+    assert_eq!(on.moved(ON), [true], "onto it");
+    assert_eq!(on.moved((60.0, 50.0)), [], "on it");
+    assert_eq!(on.later(), [], "still on it");
+    assert_eq!(on.moved(BESIDE), [false], "beside it again");
+    assert_eq!(on.moved(ON), [true], "and back");
+    // A move that is late: the pointer is in another window by now.
+    on.moved(BESIDE);
+    let window = on.driver.window(WINDOW).unwrap();
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::MouseMoved, on.at(ON), NSEventModifierFlags::empty(), 0.0,
+        window.windowNumber(), None, 0, 0, 0.0,
+    );
+    on.put(OTHER, (10.0, 10.0));
+    on.told.take();
+    window.sendEvent(&event.expect("an event"));
+    assert_eq!(on.told.take(), [], "a late move");
+}
+
+/// What ends it, each time with no event for the card's window after the move
+/// that began it, unless it is said.
+fn a_hover_appkit_says_nothing_of_ends() {
+    let mut on = Silent::new();
+    // Beside the window, and onto another window that is over the card.
+    for (window, at) in [(WINDOW, (900.0, 700.0)), (OTHER, (10.0, 10.0))] {
+        assert_eq!(on.moved(ON), [true], "onto it");
+        on.put(window, at);
+        assert_eq!(
+            on.later(),
+            [false],
+            "the pointer is at {at:?} of {window:?}"
+        );
+        assert_eq!(on.later(), [], "once");
+    }
+    for [off, back] in [
+        [Prop::Hidden(true), Prop::Hidden(false)],
+        [Prop::Hoverable(false), Prop::Hoverable(true)],
+    ] {
+        assert_eq!(on.moved(ON), [true], "onto it");
+        assert_eq!(on.set(off.clone()), [false], "{off:?}");
+        assert_eq!(on.later(), [], "{off:?}: once");
+        on.set(back);
+        on.moved(BESIDE);
+        on.told.take();
+    }
+    assert_eq!(on.moved(ON), [true], "onto it");
+    on.next.set(Some("gone"));
+    assert_eq!(on.later(), [], "a surface that is gone hears nothing");
+    assert!(on.driver.view(on.card).is_none(), "it is gone");
+    assert_eq!(on.moved(BESIDE), [], "nor later");
+    drop(on);
+    let mut on = Silent::new();
+    assert_eq!(on.moved(ON), [true], "onto it");
+    on.next.set(Some("dialog"));
+    assert_eq!(on.later(), [false], "under a dialog");
+    assert_eq!(on.moved(ON), [], "a move over that");
+}
+
+fn a_hover_goes_on_when_its_enter_or_an_old_exit_comes_late() {
+    let mut on = Silent::new();
+    assert_eq!(on.moved(ON), [true], "onto it");
+    assert_eq!(on.crossing(NSEventType::MouseEntered), [], "its enter");
+    assert_eq!(on.crossing(NSEventType::MouseExited), [], "an old exit");
+    assert_eq!(on.later(), [], "it goes on");
+    // No other exit comes.
+    on.put(OTHER, (10.0, 10.0));
+    assert_eq!(on.later(), [false], "away");
+    assert_eq!(on.moved(ON), [true], "onto it");
+    assert_eq!(on.crossing(NSEventType::MouseExited), [], "an old exit");
+    on.put(OTHER, (10.0, 10.0));
+    assert_eq!(on.crossing(NSEventType::MouseExited), [false], "its exit");
+    assert_eq!(on.later(), [], "once");
+}
+
+fn a_move_with_a_button_down_begins_no_hover() {
+    let mut on = Silent::new();
+    let (x, y) = BESIDE;
+    let button = PointerButton::Primary;
+    on.driver.pointer_down(WINDOW, x, y, button).unwrap();
+    on.driver.pointer_move(WINDOW, ON.0, ON.1).unwrap();
+    assert_eq!(on.later(), [], "a drag onto it");
+    on.driver.pointer_up(WINDOW, ON.0, ON.1, button).unwrap();
+    assert_eq!(on.later(), [], "the release");
+    assert_eq!(on.moved(ON), [true], "a move after it");
 }

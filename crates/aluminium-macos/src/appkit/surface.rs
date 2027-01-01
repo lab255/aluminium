@@ -44,6 +44,7 @@ use objc2_foundation::{
 
 use super::app::Shared;
 use super::color::{ns_color, set_layer_color, LayerColor};
+use super::hover::Why;
 use super::image::backing_layer;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::window::FlippedView;
@@ -1354,9 +1355,14 @@ impl SurfaceView {
         self.ivars().hovered.get()
     }
 
-    /// Whether the surface is shown, hoverable, and the pointer in its area.
+    /// Whether the surface is shown and hoverable.
     pub(super) fn may_hover(&self) -> bool {
-        self.is_hoverable() && self.ivars().inside.get() && !self.isHiddenOrHasHiddenAncestor()
+        self.is_hoverable() && !self.isHiddenOrHasHiddenAncestor()
+    }
+
+    /// Whether AppKit says that the pointer is in its tracking area.
+    pub(super) fn is_inside(&self) -> bool {
+        self.ivars().inside.get()
     }
 
     /// The pointer came into the surface's tracking area, or left it.
@@ -1376,14 +1382,21 @@ impl SurfaceView {
         let (Some(shared), Some(window)) = (self.ivars().shared.upgrade(), self.window()) else {
             return;
         };
-        let mut point = event.locationInWindow();
+        let point = event.locationInWindow();
         if inside {
-            point = shared.hovers.entered_at(self, &window, point);
-            // It is in the areas of the surfaces around it too, which AppKit
-            // may say later: the outermost is hovered first.
-            shared.enter_around(self, point);
+            let point = shared.hovers.entered_at(self, &window, point);
+            return shared.hover_moved(&window, point, Why::Entered);
         }
-        shared.hover_moved(&window, point);
+        if self.is_hovered() && shared.is_over(&window, self) {
+            // It left an area that was there before, and is in this one: the
+            // hover goes on, and is watched.
+            return shared.watch_hovers();
+        }
+        shared.hover_moved(&window, point, Why::Left);
+        // Something else may have the pointer at the same place.
+        if self.is_hovered() && !shared.state.borrow().applying {
+            self.dispatch_hover(false);
+        }
     }
 
     /// The pointer came or went. Under an alert that blocks the window the

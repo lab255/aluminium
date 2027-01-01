@@ -50,6 +50,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect};
 
 use super::app::Shared;
 use super::context_menu::top_left_point;
+use super::hover::Why;
 use super::widget::{NativeWidget, WidgetEntry};
 
 /// The pointer capture: the widget a `PRESS` press started on.
@@ -130,7 +131,7 @@ impl Shared {
             }
             T::LeftMouseUp | T::RightMouseUp | T::OtherMouseUp => self.pointer_up(event),
             T::MouseMoved => {
-                self.hover_moved(window, event.locationInWindow());
+                self.hover_moved(window, event.locationInWindow(), Why::Moved);
                 self.pointer_hover(window, event)
             }
             _ => {}
