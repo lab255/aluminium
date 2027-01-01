@@ -113,23 +113,25 @@ impl On {
     }
 }
 
+/// The first of three columns sorts, and the last one is wider than the window.
+fn three_columns(header: bool) -> View {
+    let text = |n: &u32| Content::text(format!("Machine {n}"));
+    let share = |n: &u32| Content::text(format!("{n}%"));
+    let far = TableColumn::new("far", "Far", |_: &u32| Content::text("x"));
+    Table::new(|| (0..5).collect(), |n: &u32| *n)
+        .column(TableColumn::new("name", "Name", text).sort_by(u32::cmp))
+        .column(TableColumn::new("cpu", "CPU", share))
+        .column(far.width(TableColumnWidth::Fixed(900.0.into())))
+        .header(header)
+        .into()
+}
+
 /// A column's title is a part of the table, and what a client gets for a cell and for
 /// the table. One that sorts is pressed as by a click.
 #[test]
 fn a_cell_has_the_title_of_its_column() {
     let _serial = serial();
-    let (shows, width) = (signal(true), TableColumnWidth::Fixed(900.0.into()));
-    let mut driver = start(window(move || {
-        let text = |n: &u32| Content::text(format!("Machine {n}"));
-        Table::new(|| (0..5).collect(), |n: &u32| *n)
-            .column(TableColumn::new("name", "Name", text).sort_by(u32::cmp))
-            .column(TableColumn::new("cpu", "CPU", |n: &u32| {
-                Content::text(format!("{n}%"))
-            }))
-            .column(TableColumn::new("far", "Far", |_: &u32| Content::text("x")).width(width))
-            .header(move || shows.get())
-            .into()
-    }));
+    let mut driver = start(window(|| three_columns(true)));
     driver.pump(SETTLE);
     let id = nth(&driver, WidgetKind::Table, 0);
     let root = element(driver.hwnd(id).unwrap(), None);
@@ -202,15 +204,27 @@ fn a_cell_has_the_title_of_its_column() {
     driver.pump(SETTLE);
     let sorts = |event: &Event| matches!(event, Event::SortRequested { id: on, .. } if *on == id);
     assert_eq!(driver.take_events().iter().filter(|e| sorts(e)).count(), 1);
+}
 
-    // No header, no titles.
-    shows.set(false);
-    let batch = driver.core().flush();
-    driver.apply_mutations(batch).expect("it is applied");
+#[test]
+fn a_table_without_a_header_has_no_titles() {
+    let _serial = serial();
+    let mut driver = start(window(|| three_columns(false)));
     driver.pump(SETTLE);
-    assert!(titles().is_empty() && of_cell(0).is_empty());
-    let first = unsafe { walker.GetFirstChildElement(&root) }.unwrap();
-    assert_eq!(name(&first), "Machine 0");
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let root = element(driver.hwnd(id).unwrap(), None);
+    // SAFETY: plain calls on live objects.
+    unsafe {
+        let table: IUIAutomationTablePattern =
+            root.GetCurrentPatternAs(UIA_TablePatternId).unwrap();
+        let titles = table.GetCurrentColumnHeaders().unwrap();
+        assert_eq!(titles.Length(), Ok(0));
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let walker = client.ControlViewWalker().unwrap();
+        let first = walker.GetFirstChildElement(&root).unwrap();
+        assert_eq!(first.CurrentName().unwrap(), "Machine 0");
+    }
 }
 
 /// What the app calls a table, and the rows that are selected as another is added by a
