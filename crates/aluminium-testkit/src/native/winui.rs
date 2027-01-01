@@ -7,7 +7,10 @@ use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{AlertResponse as Answer, BackendTestDriver, NativeAction};
 use aluminium_core::inspect::{PointerPress, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, NativeParent, Platform, WidgetId, WindowId};
+use aluminium_core::inspect::{PresentedFrame, TableRowSnapshot, TableSelectionSnapshot};
+use aluminium_core::{
+    App, HeuristicMeasurer, Modifiers, NativeParent, Platform, WidgetId, WindowId,
+};
 use aluminium_winui::WinUiTestDriver;
 use std::time::{Duration, Instant};
 
@@ -129,6 +132,29 @@ impl BackendTestDriver for NativeDriver {
     }
     fn cell_text(&self, id: WidgetId) -> Result<String, String> {
         self.driver.cell_text(id)
+    }
+    fn table_rows(&self, id: WidgetId) -> Result<Vec<TableRowSnapshot>, String> {
+        self.driver.table_rows(id)
+    }
+    fn table_selection(&self, id: WidgetId) -> Result<TableSelectionSnapshot, String> {
+        self.driver.table_selection(id)
+    }
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        self.driver.table_rows_in_view(id)
+    }
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        self.driver.scroll_table(id, top)
+    }
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        self.driver.click_table_row(id, index, modifiers)
+    }
+    fn presented(&mut self, id: WidgetId) -> Result<Vec<PresentedFrame>, String> {
+        self.driver.presented(id)
     }
 }
 

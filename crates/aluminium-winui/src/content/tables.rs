@@ -20,8 +20,6 @@ use crate::xaml::Result;
 
 #[derive(Default)]
 pub(super) struct Tables {
-    /// The core may have them from here.
-    pub(super) are_on: bool,
     ids: RefCell<Vec<WidgetId>>,
     /// The sliders in cells that the user has in hand.
     drags: RefCell<SliderDrags>,
@@ -30,13 +28,6 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    pub(super) fn new(are_on: bool) -> Self {
-        Self {
-            are_on,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn remove(&self, id: WidgetId) {
         self.ids.borrow_mut().retain(|table| *table != id);
     }
@@ -46,10 +37,17 @@ impl Tables {
 pub(super) fn add(content: &WinUiContent, id: WidgetId, table: &Table) {
     content.tables.ids.borrow_mut().push(id);
     let shell = content.shell.clone();
-    let (of, me) = (content.me.clone(), content.me.clone());
+    let (of, me, asks) = (content.me.clone(), content.me.clone(), content.me.clone());
     table.in_content(Host {
         measure: content.measurer.clone(),
         later: Box::new(move || shell.later()),
+        ask_now: Box::new(move || {
+            if let Some(content) = asks.upgrade() {
+                content.shell.between_turns(|turn| {
+                    ask(&content, turn);
+                });
+            }
+        }),
         is_own: Box::new(move |at| {
             let Some((content, table)) =
                 of.upgrade().and_then(|c| Some((c.clone(), c.widget(id)?)))
@@ -195,12 +193,12 @@ impl Steps for Step<'_> {
     }
 }
 
-/// Ask for the rows that are in view, and show all tables. With nothing of the
-/// core's under way.
-pub(super) fn step(content: &WinUiContent, turn: &Turn) -> Result<()> {
+/// Ask for the rows that are in view, or that another program wants. Whether any were
+/// asked for; `None`: there is nothing to do.
+fn ask(content: &WinUiContent, turn: &Turn) -> Option<bool> {
     let tables = &content.tables;
     if tables.ids.borrow().is_empty() || tables.is_stepping.replace(true) {
-        return Ok(());
+        return None;
     }
     let step = Step(content, turn);
     let sent = || -> u64 {
@@ -210,8 +208,17 @@ pub(super) fn step(content: &WinUiContent, turn: &Turn) -> Result<()> {
     dress(content);
     let before = sent();
     row_step(&step);
-    let asked = sent() != before;
     tables.is_stepping.set(false);
+    Some(sent() != before)
+}
+
+/// Ask for the rows that are in view, and show all tables. With nothing of the
+/// core's under way.
+pub(super) fn step(content: &WinUiContent, turn: &Turn) -> Result<()> {
+    let Some(asked) = ask(content, turn) else {
+        return Ok(());
+    };
+    let step = Step(content, turn);
     // What it was told may have been another theme.
     dress(content);
     focus(content);

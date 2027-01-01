@@ -106,7 +106,7 @@ pub fn is_multiple(table: &TableState) -> bool {
     table.selects() == TableSelection::Multiple
 }
 
-/// The rows that are selected, the first [`SELECTION_LIMIT`] of them.
+/// The rows that are selected, the first `SELECTION_LIMIT` of them.
 pub fn selected(table: &TableState) -> Vec<RowKey> {
     let rows = table.selection.iter();
     rows.flat_map(|r| r.first..r.first + r.count)

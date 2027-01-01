@@ -1,11 +1,10 @@
-//! `content_probe table…`: the native table, which the backend does not say that it
-//! has yet (`WinUiBackend::with_tables`). `table` has rows that are alike and the
+//! `content_probe table…`: the native table. `table` has rows that are alike and the
 //! app that scrolls, adds and removes some, `table-heights` has rows of several
 //! heights, `table-list` is a list, `table-fling` counts the frames in which a row
 //! shows without its texts, and `table-looks` takes pictures.
 //!
-//! What shows is read from the blocks that draw it: they are in UI Automation's raw
-//! view only.
+//! What shows is read from the blocks that draw it, in the app's own thread: another
+//! program is told of rows and cells, not of them.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -17,8 +16,7 @@ use aluminium_core::protocol::{ColorValue, Icon, RowAlign};
 use aluminium_core::rows::RowStore;
 use aluminium_core::theme::Theme;
 use aluminium_winui::bindings::CompositionTarget;
-use aluminium_winui::kinds::table::{blank, drawn, is_late};
-use windows::Win32::System::Variant::VARIANT;
+use aluminium_winui::kinds::table::{blank, drawn, is_late, texts};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::Pointer::*;
 
@@ -128,12 +126,31 @@ pub(super) fn table(state: &State, heights: bool) -> Table<u32, u32> {
         .disabled(move |_| off.get())
 }
 
+/// The driver asks for the texts that are drawn, and has them.
+static WANTED: AtomicBool = AtomicBool::new(false);
+static TEXTS: Mutex<Option<Vec<Shown>>> = Mutex::new(None);
+
+fn show_texts() {
+    if WANTED.swap(false, Ordering::SeqCst) {
+        let all = texts()
+            .into_iter()
+            .map(|(text, [left, right, top, _])| Shown {
+                text,
+                top,
+                left,
+                right,
+            });
+        *TEXTS.lock().unwrap() = Some(all.collect());
+    }
+}
+
 /// A thousand rows, for the other cases.
 pub(super) fn rows() -> Table<u32, u32> {
     table(&State::new(1000), false)
 }
 
 pub(super) fn around(table: impl Into<View>) -> View {
+    interval(5, show_texts).detach();
     Column::new()
         .padding(20.0)
         .spacing(10.0)
@@ -176,7 +193,7 @@ fn count() {
 
 fn with(ui: fn() -> View, size: (f32, f32), drive: fn(&Driver)) {
     let window = Window::new("Content", ui).size(size.0, size.1);
-    let backend = WinUiBackend::new().with_tables();
+    let backend = WinUiBackend::new();
     let done = run(App::new().window(window), backend, drive);
     check("the app ends well", done.is_ok(), done);
 }
@@ -188,26 +205,9 @@ fn number(text: &str) -> Option<u32> {
 }
 
 impl Driver {
-    fn table(&self) -> IUIAutomationElement {
-        let find = || {
-            // SAFETY: a UI Automation client.
-            unsafe {
-                let named = (self.automation)
-                    .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from("Rows"))
-                    .ok()?;
-                let all = self.root.FindAll(TreeScope_Descendants, &named).ok()?;
-                (0..all.Length().ok()?)
-                    .filter_map(|i| all.GetElement(i).ok())
-                    .find(|element| scrolls(&self.inside(element)).is_some())
-            }
-        };
-        assert!(wait(|| find().is_some()), "no table");
-        find().unwrap()
-    }
-
     pub(super) fn table_place(&self) -> RECT {
         // SAFETY: a plain read.
-        unsafe { self.table().CurrentBoundingRectangle() }.unwrap_or_default()
+        unsafe { self.rows_grid().CurrentBoundingRectangle() }.unwrap_or_default()
     }
 
     fn table_middle(&self) -> POINT {
@@ -220,28 +220,13 @@ impl Driver {
 
     /// The texts that are drawn, from top to bottom.
     pub(super) fn texts_of_table(&self) -> Vec<Shown> {
-        let table = self.table();
-        let (r, scale) = (self.table_place(), self.scale());
-        let points = |x: i32, from: i32| f64::from(x - from) / scale;
-        let mut all: Vec<_> = (self.inside(&table).iter())
-            .filter_map(|element| {
-                // SAFETY: plain reads.
-                let (kind, text, at) = unsafe {
-                    (
-                        element.CurrentControlType().ok()?,
-                        element.CurrentName().ok()?.to_string(),
-                        element.CurrentBoundingRectangle().ok()?,
-                    )
-                };
-                let shows = kind == UIA_TextControlTypeId && !text.is_empty();
-                (shows && at.bottom > at.top).then(|| Shown {
-                    text,
-                    top: points(at.top, r.top),
-                    left: points(at.left, r.left),
-                    right: points(at.right, r.left),
-                })
-            })
-            .collect();
+        WANTED.store(true, Ordering::SeqCst);
+        let mut all = None;
+        wait(|| {
+            all = TEXTS.lock().unwrap().take();
+            all.is_some()
+        });
+        let mut all = all.expect("the app says what it draws");
         all.sort_by(|a, b| (a.top, a.left).partial_cmp(&(b.top, b.left)).unwrap());
         all
     }
@@ -301,20 +286,14 @@ impl Driver {
     }
 
     fn percent_of_table(&self) -> f64 {
-        scrolls(&self.inside(&self.table())).map_or(f64::NAN, |pattern| {
-            // SAFETY: a plain read.
-            unsafe { pattern.CurrentVerticalScrollPercent() }.unwrap_or(f64::NAN)
-        })
-    }
-}
-
-/// What has the bars.
-fn scrolls(all: &[IUIAutomationElement]) -> Option<IUIAutomationScrollPattern> {
-    all.iter().find_map(|element| {
         // SAFETY: a UI Automation client.
-        let pattern = unsafe { element.GetCurrentPattern(UIA_ScrollPatternId) }.ok()?;
-        pattern.cast().ok()
-    })
+        let percent = unsafe {
+            let pattern = self.rows_grid().GetCurrentPattern(UIA_ScrollPatternId);
+            let pattern = pattern.and_then(|p| p.cast::<IUIAutomationScrollPattern>());
+            pattern.and_then(|pattern| pattern.CurrentVerticalScrollPercent())
+        };
+        percent.unwrap_or(f64::NAN)
+    }
 }
 
 /// One after the other, each as far under the last as the others are, to the pixels
@@ -425,7 +404,7 @@ pub fn heights() {
     });
 }
 
-fn list(chosen: Signal<Option<u32>>, style: ListStyle) -> View {
+pub(super) fn list(chosen: Signal<Option<u32>>, style: ListStyle) -> View {
     let row = |n: &u32| {
         let row = ListRow::new(format!("Row {n}")).subtitle(format!("what {n} is"));
         let row = match n % 3 {
@@ -528,9 +507,12 @@ pub fn fling() {
         }
         counted(d, "the app jumps", || d.table_app("top 50000"));
         counted(d, "another program jumps", || {
-            let pattern = scrolls(&d.inside(&d.table())).unwrap();
             // SAFETY: a UI Automation client.
-            let done = unsafe { pattern.SetScrollPercent(UIA_ScrollPatternNoScroll, 10.0) };
+            let done = unsafe {
+                let pattern = d.rows_grid().GetCurrentPattern(UIA_ScrollPatternId);
+                let pattern = pattern.and_then(|p| p.cast::<IUIAutomationScrollPattern>());
+                pattern.and_then(|p| p.SetScrollPercent(UIA_ScrollPatternNoScroll, 10.0))
+            };
             check("it may", done.is_ok(), done);
         });
     });
@@ -611,9 +593,9 @@ pub fn looks() {
     let shot = |name: &'static str, app: App| {
         static NAME: Mutex<&str> = Mutex::new("");
         *NAME.lock().unwrap() = name;
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app, backend, |d| {
-            d.table();
+            d.rows_grid();
             std::thread::sleep(Duration::from_millis(500));
             let name = *NAME.lock().unwrap();
             let _ = desk::capture_screen(&format!("table-{name}.bmp"));

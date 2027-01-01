@@ -4,6 +4,7 @@
 //! that stays. The other program is there until after the window has closed.
 
 use aluminium::protocol::Date;
+use aluminium_core::components::content::{BuildRows, Cell, Table, TableColumn};
 use aluminium_core::{DatePicker, DatePickerStyle};
 use windows::Win32::UI::Accessibility::TreeScope_Subtree;
 
@@ -161,6 +162,42 @@ fn hides(step: Signal<u32>) -> View {
 
 pub fn of_hidden() {
     going(hides);
+}
+
+/// Rows with controls: others come, the table stays; then it goes too.
+fn rows(step: Signal<u32>) -> View {
+    let there = memo(move || step.get() % 4 != 3);
+    Dyn::new(move || match there.get() {
+        false => Text::new("gone").into(),
+        true => Column::new()
+            .height(300.0)
+            .child(
+                Table::new(
+                    move || {
+                        let first = step.get() % 4 * 5;
+                        (first..first + 100).collect()
+                    },
+                    |n: &u32| *n,
+                )
+                .label("Rows")
+                .build_rows(BuildRows::Visible)
+                .column(TableColumn::new("name", "Name", |n: &u32| {
+                    Cell::text(format!("Row {n}"))
+                }))
+                .column(TableColumn::new("act", "Act", |_: &u32| {
+                    Cell::view(|| Button::new("Act").control_style(NATIVE))
+                }))
+                .column(TableColumn::new("pick", "Pick", |_: &u32| {
+                    Cell::view(|| Checkbox::new("Pick").control_style(NATIVE))
+                })),
+            )
+            .into(),
+    })
+    .into()
+}
+
+pub fn of_table() {
+    going(rows);
 }
 
 /// What is around it stays, and a text beside it.

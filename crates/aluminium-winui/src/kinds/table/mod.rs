@@ -14,6 +14,7 @@
 //! - the focus ring, which stays whole over them.
 //!
 //! `input.rs` has what the user does with the rows, and `head.rs` with the header.
+//! `assist.rs` has what assistive technology is told of all that, and does with it.
 //!
 //! **When it changes.** What the core tells only changes the state. The content
 //! shows all tables in the turn in which there is nothing left to tell, after it
@@ -26,6 +27,8 @@ mod columns;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) mod plan;
 
+#[cfg(target_os = "windows")]
+mod assist;
 #[cfg(target_os = "windows")]
 mod head;
 #[cfg(target_os = "windows")]
@@ -52,6 +55,7 @@ mod windows_only {
     use aluminium_windows::table_rules;
     use windows_core::Interface;
 
+    use super::assist::{self, Peers};
     use super::head::Grab;
     use super::hosts::Hosts;
     use super::input::Press;
@@ -62,7 +66,7 @@ mod windows_only {
     use crate::kinds::outline::drawn_radii;
     use crate::kinds::pointer::Pointer;
     use crate::kinds::ring::{Ring, Strokes};
-    use crate::kinds::roller::{Rolled, Roller};
+    use crate::kinds::roller::{Rolled, Roller, CLEAR};
     use crate::kinds::surface::{all_round, brush, corners};
     use crate::kinds::{Control, Made, Read, Tell};
     use crate::xaml::panel::{self, Parts};
@@ -74,6 +78,7 @@ mod windows_only {
         static BLANK: Cell<usize> = const { Cell::new(0) };
         static LATE: Cell<bool> = const { Cell::new(false) };
         static DRAWN: Cell<usize> = const { Cell::new(0) };
+        static LAST: RefCell<Weak<Table>> = const { RefCell::new(Weak::new()) };
     }
 
     /// How many rows the table that was drawn last shows without what is in them:
@@ -96,6 +101,49 @@ mod windows_only {
         DRAWN.get()
     }
 
+    /// The texts in the table that was drawn last, with where each begins, where it
+    /// ends, its top and its bottom in the table. For the probe: nobody else can ask for
+    /// them, as assistive technology has rows and cells.
+    #[doc(hidden)]
+    pub fn texts() -> Vec<(String, [f64; 4])> {
+        fn walk(at: &DependencyObject, to: &UIElement, all: &mut Vec<(String, [f64; 4])>) {
+            for i in 0..VisualTreeHelper::GetChildrenCount(at).unwrap_or_default() {
+                let Ok(child) = VisualTreeHelper::GetChild(at, i) else {
+                    continue;
+                };
+                let read = || {
+                    let text = child.cast::<ITextBlock>()?.Text()?;
+                    let size = child.cast::<IFrameworkElement>()?;
+                    let way = child.cast::<IUIElement>()?.TransformToVisual(to)?;
+                    let at = way.TransformPoint(Point::default())?;
+                    let (x, y) = (f64::from(at.x), f64::from(at.y));
+                    let ends = (x + size.ActualWidth()?, y + size.ActualHeight()?);
+                    Result::Ok((text, [x, ends.0, y, ends.1]))
+                };
+                match read() {
+                    Ok(read) => all.push(read),
+                    Err(_) => walk(&child, to, all),
+                }
+            }
+        }
+        let (mut head, mut rows) = (Vec::new(), Vec::new());
+        let last = LAST.with(|last| last.borrow().upgrade());
+        let face = (last.as_ref())
+            .and_then(|table| Some((table, table.element().ok()?, table.face.borrow().clone()?)));
+        if let Some((table, element, face)) = face {
+            for (layer, all) in [(&face.header, &mut head), (&face.rows, &mut rows)] {
+                if let Ok(canvas) = layer.canvas.cast() {
+                    walk(&canvas, &element, all);
+                }
+            }
+            let (from, to) = (table.header(), table.size.get().1);
+            rows.retain(|(_, [_, _, top, bottom])| *bottom > from && *top < to);
+        }
+        head.extend(rows);
+        head.retain(|(text, _)| !text.is_empty());
+        head
+    }
+
     /// WinUI's own look of a table: a card.
     const CARD: &str = r#"<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"/>"#;
     /// Of a list, which has its rows in a box of the core's.
@@ -114,8 +162,9 @@ mod windows_only {
         pub(super) id: WidgetId,
         pub(super) tell: Tell,
         pub(super) panel: Panel,
-        look: Rc<Look>,
+        pub(super) look: Rc<Look>,
         pub(super) scroll: Roller,
+        pub(super) peers: Peers,
         pub(super) pointer: Rc<Pointer>,
         pub(super) state: RefCell<TableState>,
         pub(super) dress: RefCell<Option<Dress>>,
@@ -154,6 +203,8 @@ mod windows_only {
         pub measure: Measurer,
         /// Asks for a turn in which the content shows the tables.
         pub later: Box<dyn Fn()>,
+        /// Asks the core at once for the rows that are wanted, if that can be now.
+        pub ask_now: Box<dyn Fn()>,
         /// Whether a press at this place of the table is for the rows, and for no
         /// control in a cell.
         pub is_own: Box<dyn Fn((f32, f32)) -> bool>,
@@ -171,10 +222,18 @@ mod windows_only {
         cut: RectangleGeometry,
     }
 
-    struct Look {
+    pub(super) struct Look {
         usable: Usable,
         is_enabled: Cell<bool>,
         is_table: Cell<bool>,
+        pub(super) table: OnceCell<Weak<Table>>,
+    }
+
+    impl Look {
+        /// Whether no dialog is over it.
+        pub(super) fn is_reachable(&self) -> bool {
+            (self.usable)()
+        }
     }
 
     pub fn make(id: WidgetId, tell: Tell) -> Result<Made<Table>> {
@@ -182,6 +241,7 @@ mod windows_only {
             usable: tell.usable(),
             is_enabled: Cell::new(true),
             is_table: Cell::new(false),
+            table: OnceCell::new(),
         });
         let panel = panel::make(look.clone())?;
         let scroll = Roller::new(&tell)?;
@@ -194,6 +254,12 @@ mod windows_only {
         parts.Append(&hosts.layer.cast::<UIElement>()?)?;
         parts.Append(&over_rows.cast::<UIElement>()?)?;
         panel.cast::<IUIElement>()?.SetIsTabStop(true)?;
+        // Found at every place of it, by the pointer and by assistive technology: what
+        // draws it takes no part in that, and nothing else is over the header.
+        let clear = SolidColorBrush::CreateInstanceWithColor(CLEAR)?;
+        panel
+            .cast::<IPanel>()?
+            .SetBackground(&clear.cast::<Brush>()?)?;
         let me: Rc<OnceCell<Weak<Table>>> = Rc::default();
         let of = me.clone();
         let told = tell.clone().through(move |event| {
@@ -218,6 +284,7 @@ mod windows_only {
             panel,
             look,
             scroll,
+            peers: Peers::default(),
             pointer,
             state: RefCell::new(TableState::new(TablePolicy {
                 backend: "aluminium-winui",
@@ -244,6 +311,7 @@ mod windows_only {
             host: OnceCell::new(),
         });
         let _ = me.set(Rc::downgrade(&kind));
+        let _ = kind.look.table.set(Rc::downgrade(&kind));
         let me = Rc::downgrade(&kind);
         let scroll = kind.scroll.view.cast::<IScrollViewer>()?;
         let scrolled =
@@ -411,7 +479,7 @@ mod windows_only {
             }
         }
 
-        pub(super) fn header(&self) -> f64 {
+        pub(crate) fn header(&self) -> f64 {
             let dress = self.dress.borrow();
             dress.as_ref().map_or(0.0, |d| d.sizes.header.into())
         }
@@ -486,7 +554,8 @@ mod windows_only {
                 return Ok(());
             }
             self.draw()?;
-            self.follow()
+            self.follow()?;
+            self.tell_assistive()
         }
 
         fn draw(&self) -> Result<()> {
@@ -522,6 +591,9 @@ mod windows_only {
             BLANK.set(rows.blank);
             LATE.set(false);
             DRAWN.set(DRAWN.get() + 1);
+            if let Some(me) = self.look.table.get() {
+                LAST.set(me.clone());
+            }
             let shown = self.face(kept)?;
             let under = f64::from(dress.sizes.header);
             shown.cut.cast::<IRectangleGeometry>()?.SetRect(Rect {
@@ -681,5 +753,9 @@ mod windows_only {
         }
 
         fn press(&self) {}
+
+        fn peer(&self, owner: &FrameworkElement) -> Option<Result<AutomationPeer>> {
+            Some(assist::of_table(self.table.get()?, owner))
+        }
     }
 }

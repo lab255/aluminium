@@ -47,6 +47,7 @@ mod probe {
     mod select_cases;
     mod state_cases;
     mod surface_cases;
+    mod table_assist_cases;
     mod table_cases;
     mod table_cell_cases;
     mod table_header_cases;
@@ -111,6 +112,10 @@ mod probe {
         // No case of its own: the other process of `surface-told`.
         if case == "listen" {
             return state_cases::listen();
+        }
+        // Nor this one: that of `table-assist-far`.
+        if case == "far" {
+            return table_assist_cases::far_away();
         }
         // Nor this one: that of the web views.
         if case == "tree" {
@@ -269,11 +274,18 @@ mod probe {
             "table-cells-kept-plain" => table_cell_cases::kept_plain(),
             "table-cells-slider" => table_cell_cases::slider(),
             "table-cells-looks" => table_cell_cases::looks(),
+            "table-assist" => table_assist_cases::assist(),
+            "table-assist-cells" => table_assist_cases::assist_cells(),
+            "table-assist-far" => table_assist_cases::assist_far(),
+            "table-assist-asks" => table_assist_cases::assist_asks(),
+            "table-assist-list" => table_assist_cases::assist_list(),
+            "table-assist-list-plain" => table_assist_cases::assist_list_plain(),
             "driver" => driver_cases::driver(),
             "modal" => modal_cases::modal(),
             "going-buttons" => going_cases::of_buttons(),
             "going-page" => going_cases::of_page(),
             "going-hidden" => going_cases::of_hidden(),
+            "going-table" => going_cases::of_table(),
             "going-scrolled" => going_cases::of_scrolled(),
             "rows-asked" => assist_cases::asked(),
             "at-point" => tree_cases::kinds_tree(),

@@ -22,12 +22,13 @@ use crate::bindings::*;
 use crate::kinds::states::{Limits, Said};
 
 pub(crate) use patterns::{
-    known_peer, tell, tell_chosen, tell_options, tell_selected, Part, INVALID_OPERATION,
+    known_peer, tell, tell_chosen, tell_options, tell_selected, Part, INVALID_ARGUMENT,
+    INVALID_OPERATION,
 };
-pub(crate) use reading::{tell_text, Ends, Go, Reads, Text, Way};
+pub(crate) use reading::{tell_text, Ends, Go, Reads, Text, Way, GONE};
 
 /// `UIA_E_ELEMENTNOTENABLED`.
-const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
+pub(crate) const NOT_ENABLED: HRESULT = HRESULT(0x8004_0200_u32 as i32);
 
 /// What the panel is there for. XAML asks from inside its layout and its
 /// answers to assistive technology, so none of these may run the app.
@@ -74,6 +75,17 @@ pub(crate) trait Parts {
 
     /// The text that it draws itself, to read and to scroll.
     fn reads(&self) -> Option<Rc<dyn Reads>> {
+        None
+    }
+
+    /// Its own peer, in place of the one that says all of the above.
+    fn peer(&self, _owner: &FrameworkElement) -> Option<Result<AutomationPeer>> {
+        None
+    }
+
+    /// What it is a part of, which has no element itself: what is in the panel is in
+    /// that, and of the panel nobody hears.
+    fn stands_for(&self) -> Option<AutomationPeer> {
         None
     }
 
@@ -141,15 +153,22 @@ impl IFrameworkElementOverrides_Impl for OurPanel_Impl {
 impl IUIElementOverrides_Impl for OurPanel_Impl {
     fn OnCreateAutomationPeer(&self) -> Result<AutomationPeer> {
         let owner = self.base::<FrameworkElement>()?;
+        if let Some(own) = self.parts.get().peer(&owner) {
+            return own;
+        }
         let base = Base::new();
         let peer = Peer {
             base: base.clone(),
             parts: OneThread::new(self.parts.get().clone()),
         };
-        composed(peer, &base, |peer| {
+        let peer: AutomationPeer = composed(peer, &base, |peer| {
             FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&owner, peer)
         })?
-        .cast()
+        .cast()?;
+        if let Some(other) = self.parts.get().stands_for() {
+            peer.cast::<IAutomationPeer>()?.SetEventsSource(&other)?;
+        }
+        Ok(peer)
     }
 
     fn OnDisconnectVisualChildren(&self) -> Result<()> {

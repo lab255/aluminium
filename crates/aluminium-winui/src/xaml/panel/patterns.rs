@@ -15,7 +15,7 @@ use crate::xaml::{boxed, Result};
 
 /// `UIA_E_INVALIDOPERATION`.
 pub(crate) const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
-pub(super) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
+pub(crate) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 
 /// The option of a group that a panel draws: an element of its own, as a
 /// radio button is, though the group has the focus and the keys.

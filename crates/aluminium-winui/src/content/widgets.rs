@@ -90,6 +90,9 @@ impl Widget {
 
     /// How far down what is in it is scrolled, in points: 0 where nothing is.
     pub(super) fn scrolled(&self) -> f32 {
+        if let Some(table) = self.control.as_table() {
+            return table.with(|table| table.offset() as f32).unwrap_or(0.0);
+        }
         let scroll = self.control.as_scroll();
         scroll.map_or(0.0, |scroll| scroll.offset().unwrap_or(0.0))
     }
@@ -348,12 +351,7 @@ fn create(
             content: content.me.clone(),
             id,
         });
-    let parts = match kind {
-        // What the content does not declare it has not got.
-        WidgetKind::Table if !content.tables.are_on => None,
-        _ => kinds::make(kind, id, tell.clone())?,
-    };
-    let Some(Own(mut events, control)) = parts else {
+    let Some(Own(mut events, control)) = kinds::make(kind, id, tell.clone())? else {
         missing(content, format!("WidgetKind::{kind:?}"));
         return Ok(());
     };

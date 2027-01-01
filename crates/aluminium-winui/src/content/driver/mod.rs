@@ -8,6 +8,7 @@
 //! * `act`: the actions on a widget. Most go through its automation peer, the
 //!   same that other programs get, so they are refused where the user could
 //!   not do them either: a widget that is disabled, hidden or behind a dialog.
+//! * `table`: what a table holds, and its rows by the pointer.
 //! * `input`: the pointer and the wheel are the system's own input. XAML takes
 //!   no messages that only look like the mouse's.
 //! * The pages of web views (`web_navigate` and the like) are asked and worked
@@ -21,6 +22,7 @@ mod act;
 mod input;
 mod lent;
 mod read;
+mod table;
 mod text;
 
 use std::collections::HashMap;
@@ -29,7 +31,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{
     AlertResponse, BackendTestDriver, CellsSnapshot, DriverResult, NativeAction, PointerPress,
-    WidgetSnapshot, WindowCapture, WindowSnapshot,
+    PresentedFrame, TableRowSnapshot, TableSelectionSnapshot, WidgetSnapshot, WindowCapture,
+    WindowSnapshot,
 };
 use aluminium_core::protocol::{
     AccessibilityAction, Appearance, Environment, Event, Key, Modifiers, PointerButton,
@@ -95,7 +98,7 @@ impl WinUiTestDriver {
         let backend = WinUiBackend::prepare()?;
         let mut content = None;
         let make = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
-            let made = WinUiContent::make(shell, measuring, false)?;
+            let made = WinUiContent::make(shell, measuring)?;
             content = Some(made.clone());
             Ok(made)
         };
@@ -361,6 +364,31 @@ impl BackendTestDriver for WinUiTestDriver {
         read()
             .map_err(said)?
             .ok_or_else(|| "its peer has no text".into())
+    }
+
+    fn table_rows(&self, id: WidgetId) -> DriverResult<Vec<TableRowSnapshot>> {
+        self.rows_of(id)
+    }
+
+    fn table_selection(&self, id: WidgetId) -> DriverResult<TableSelectionSnapshot> {
+        self.selection_of(id)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
+        self.in_view_of(id)
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
+        self.scroll_to_row(id, top)
+    }
+
+    fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
+        self.click_row(id, index, modifiers)
+    }
+
+    /// Of a table. A cell grid counts no frames.
+    fn presented(&mut self, id: WidgetId) -> DriverResult<Vec<PresentedFrame>> {
+        self.frames_of(id)
     }
 
     fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {
