@@ -2,7 +2,7 @@
 //! the same shell's as Win32's ([`super::windows`]); what is in it is XAML's.
 
 use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
-use super::windows::{print, MenuWatch};
+use super::windows::{page_input, page_readbacks, print, MenuWatch};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{AlertResponse as Answer, BackendTestDriver, NativeAction};
@@ -63,6 +63,9 @@ impl DriverHooks for WinUiTestDriver {
                 driver.simulate_environment(Some(*environment))
             }
             Input::SecondaryClick { id, x, y } => driver.secondary_click(*id, *x, *y),
+            Input::WebNavigate { id, .. }
+            | Input::WebSetPageTitle { id, .. }
+            | Input::WebPostFromPage { id, .. } => page_input!(self, input, *id),
             other => super::hooks::by_name!(self, other)
                 .or_else(|| super::hooks::forward_phase_d(self, other))
                 .unwrap_or_else(|| refuse_unified(other)),
@@ -168,6 +171,8 @@ impl TestDriverExt for NativeDriver {
         let frame = self.driver.window_frame(id);
         Some(frame.ok_or_else(|| format!("{id} is not in XAML's tree")))
     }
+
+    page_readbacks!();
 
     fn window_insets(&self, window: WindowId) -> Option<aluminium_core::WindowInsets> {
         self.driver.reported_window_insets(window)

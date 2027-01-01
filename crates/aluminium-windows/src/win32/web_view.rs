@@ -86,6 +86,8 @@ use std::time::{Duration, Instant};
 use aluminium_core::protocol::{
     Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
 };
+#[doc(hidden)]
+pub use aluminium_web_bridge::js_string;
 use aluminium_web_bridge::{Answer, Completed, Load, Outbox};
 
 use super::line::Shell;
@@ -143,9 +145,8 @@ pub(super) const START_WITHIN: Duration = {
 };
 
 /// How long the test driver waits for a page at most: a start that takes
-/// all of [`START_WITHIN`], then the page's own load.
-pub(super) const PAGE_WITHIN: Duration =
-    Duration::from_millis(START_WITHIN.as_millis() as u64 + 20_000);
+/// all of `START_WITHIN`, then the page's own load.
+pub const PAGE_WITHIN: Duration = Duration::from_millis(START_WITHIN.as_millis() as u64 + 20_000);
 
 /// A view's timers ([`PageHost::alarm`]): the pause before starting again, and
 /// the deadline of the step under way.
@@ -1664,7 +1665,6 @@ pub(super) fn webview<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<ICore
         .and_then(|v| v.webview.clone())
 }
 
-/// Whether widget `id`'s page is loaded with no navigation pending.
 /// Report `failure` to the core, counting it for [`failures_reported`].
 fn report_failure<H: PageHost>(shared: &Rc<H>, failure: WebViewFailure) {
     if let Ok(mut web) = shared.web().try_borrow_mut() {
@@ -1678,7 +1678,7 @@ fn report_failure<H: PageHost>(shared: &Rc<H>, failure: WebViewFailure) {
 }
 
 /// How many navigations of view `id` the core refused.
-pub(super) fn navigations_refused<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> u32 {
+pub fn navigations_refused<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> u32 {
     shared
         .web()
         .borrow()
@@ -1688,7 +1688,7 @@ pub(super) fn navigations_refused<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> 
 }
 
 /// How many failures view `id` has reported.
-pub(super) fn failures_reported<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> u32 {
+pub fn failures_reported<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> u32 {
     shared
         .web()
         .borrow()
@@ -1697,6 +1697,7 @@ pub(super) fn failures_reported<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> u3
         .map_or(0, |v| v.failures_reported)
 }
 
+/// Whether widget `id`'s page is loaded with no navigation pending.
 pub fn is_idle<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> bool {
     shared
         .web()
@@ -1709,7 +1710,7 @@ pub fn is_idle<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> bool {
 /// Why view `id` will get no page unless the app acts, if so: WebView2
 /// is unavailable to the session, or the view gave up starting. (Another
 /// view giving up says nothing about this one.)
-pub(super) fn refusal<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<String> {
+pub fn refusal<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<String> {
     let web = shared.web().borrow();
     let gave_up = web
         .views
@@ -1910,7 +1911,7 @@ pub(super) mod test_hooks {
 }
 
 /// How far widget `id`'s first page has come.
-pub(super) fn stage<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> &'static str {
+pub fn stage<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> &'static str {
     let web = shared.web().borrow();
     match (&web.env, web.views.get(&id.0)) {
         (_, None) => "there is no such web view",
@@ -1931,14 +1932,20 @@ pub(super) fn stage<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> &'static str {
 }
 
 /// The URL widget `id` shows, including a committed data URI.
-pub(super) fn url<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<String> {
+pub fn url<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<String> {
     let web = shared.web().borrow();
     let v = web.views.get(&id.0)?;
     Some(v.document_url(v.webview.as_ref()?))
 }
 
+/// For a test driver, before any page: what the pages receive is kept for
+/// [`page_messages`].
+pub fn log_received<H: PageHost>(shared: &Rc<H>) {
+    shared.web().borrow_mut().log_received = true;
+}
+
 /// What widget `id`'s page API received so far, in order (test driver).
-pub(super) fn page_messages<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<Vec<String>> {
+pub fn page_messages<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option<Vec<String>> {
     shared
         .web()
         .borrow()
@@ -1948,7 +1955,7 @@ pub(super) fn page_messages<H: PageHost>(shared: &Rc<H>, id: WidgetId) -> Option
 }
 
 /// Whether the session's WebView2 environment failed.
-pub(super) fn unavailable<H: PageHost>(shared: &Rc<H>) -> bool {
+pub fn unavailable<H: PageHost>(shared: &Rc<H>) -> bool {
     matches!(shared.web().borrow().env, Env::Failed)
 }
 
@@ -1972,7 +1979,7 @@ fn evaluate(
 ) -> Result<(), String> {
     let params = wide(&format!(
         r#"{{"expression":{},"userGesture":false,"returnByValue":true}}"#,
-        aluminium_web_bridge::js_string(script)
+        js_string(script)
     ));
     let handler =
         CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {

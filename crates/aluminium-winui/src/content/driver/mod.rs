@@ -10,6 +10,8 @@
 //!   not do them either: a widget that is disabled, hidden or behind a dialog.
 //! * `input`: the pointer and the wheel are the system's own input. XAML takes
 //!   no messages that only look like the mouse's.
+//! * The pages of web views (`web_navigate` and the like) are asked and worked
+//!   by script, by the same methods as the other driver's.
 //! * `text`: an input method in this process, by the Text Services Framework.
 //!
 //! Keys are messages to the window with the focus, as in the other driver.
@@ -35,6 +37,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::{AluError, App, UiCore};
 use aluminium_windows::line::{Content, Measuring, ShellDriver};
+use aluminium_windows::web_view;
 use windows_core::Interface;
 
 use super::widgets::Widget;
@@ -62,7 +65,13 @@ pub struct WinUiTestDriver {
     _backend: WinUiBackend,
 }
 
+aluminium_windows::drives_pages!(WinUiTestDriver, pages);
+
 impl WinUiTestDriver {
+    fn pages(&self) -> &Rc<WinUiContent> {
+        &self.content
+    }
+
     /// Start `app` and show its windows, measuring text as an app's own run
     /// does.
     pub fn new(app: App) -> Result<Self, AluError> {
@@ -91,10 +100,13 @@ impl WinUiTestDriver {
             Ok(made)
         };
         let shell = ShellDriver::start(core, make, measuring)?;
+        let content = content.expect("the session made its content");
+        // None has its page yet: that takes the message loop.
+        web_view::log_received(&content);
         let mut driver = WinUiTestDriver {
             drafts: HashMap::new(),
             method: None,
-            content: content.expect("the session made its content"),
+            content,
             pointer: input::Pointer::default(),
             shell,
             _backend: backend,

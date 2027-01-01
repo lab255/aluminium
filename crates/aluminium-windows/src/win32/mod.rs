@@ -88,6 +88,7 @@ mod driver_front;
 mod driver_kinds;
 mod driver_lent;
 mod driver_menus;
+mod driver_pages;
 pub(crate) mod driver_session;
 pub(crate) mod driver_shell;
 pub(crate) mod driver_toolbar;

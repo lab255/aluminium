@@ -16,11 +16,8 @@ ime-reconvert: step 3 mismatch #1.text,#2.text — a composition that ends with 
 # Kinds and inputs that are not there yet, or never.
 split-view: step 0 missing-hook drag_split_divider — `split_views` is not declared, as on Win32: the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — the shell declares `reopen` off, as on Win32: Windows has no Dock icon to click (owner WS-5)
-web-view: step 0 missing-hook web_post_from_page — the driver has no hook for the page yet (owner WS-5)
-web-view-new-url: step 1 missing-readback web_messages — the driver has no hook for the page yet (owner WS-5)
-web-view-failure: step 0 missing-hook web_navigate — the driver has no hook for the page yet (owner WS-5)
-web-download: step 0 missing-hook web_navigate — the driver has no hook for the page yet (owner WS-5)
-web-download-limit: step 0 missing-hook web_navigate — the driver has no hook for the page yet (owner WS-5)
+web-download: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
+web-download-limit: step 1 expectation — WebView2 still handles downloads itself and cannot convert a navigation to a download (owner HOST-10)
 table-scroll: step 1 missing-hook scroll_table — no native table yet: the core composes it (owner WS-5)
 table-hosted-focus: step 2 missing-hook scroll_table — no native table yet (owner WS-5)
 table-splice-while-scrolled: step 0 missing-hook scroll_table — no native table yet (owner WS-5)
