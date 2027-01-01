@@ -8,11 +8,6 @@
 # See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 
-# Input methods.
-ime-commit: step 3 mismatch #2.text — a composition that ends with another text than its last draft is told as two edits, the draft and the text, where one is right (owner WS-5)
-ime-tab: step 5 mismatch #2.text — as ime-commit (owner WS-5)
-ime-reconvert: step 3 mismatch #1.text,#2.text — a composition that ends with the text from before it is taken for a cancelled one, so the app's own write counts and not the user's text (owner WS-5)
-
 # Kinds and inputs that are not there yet, or never.
 split-view: step 0 missing-hook drag_split_divider — `split_views` is not declared, as on Win32: the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — the shell declares `reopen` off, as on Win32: Windows has no Dock icon to click (owner WS-5)

@@ -84,8 +84,13 @@ struct End {
 }
 
 impl End {
-    fn is_before(&self, text: &str) -> bool {
-        self.before.iter().any(|before| text == before)
+    /// Whether the input method took its draft away, if `text` is there after
+    /// it: that is the text from before without what had been selected, as the
+    /// draft had its place. With that again the user has chosen the same text,
+    /// which is no cancellation.
+    fn is_cancelled_by(&self, text: &str) -> bool {
+        let [all, without, line] = &self.before;
+        (text == without || text == line) && (text != all || all == without)
     }
 
     /// The text that it has is the one it ended with.
@@ -191,6 +196,10 @@ impl Control for TextInput {
     fn telling(&self, edit: TextEdit, late: bool) -> Option<TextEdit> {
         let is_end = matches!(self.turns.borrow().front(), Some(Turn::End(_)));
         if is_end {
+            // XAML tells of some changes only with the next layout.
+            if let Some(now) = self.text() {
+                self.settle_end(&now);
+            }
             self.close_end();
         }
         let turn = self.turns.borrow_mut().pop_front();
@@ -398,12 +407,11 @@ impl TextInput {
             if now == end.draft {
                 return None;
             }
-            // Cancelled, and the draft goes only now: the text is again what it
-            // was before. Else this is another edit.
-            Some(match end.is_before(now) {
-                true => end.is(now.into(), true),
-                false => end.close(),
-            })
+            // The draft goes only now: for nothing, or for another text that the
+            // user chose. What is an edit of its own closes the end first
+            // (`close_end`), or comes in a later turn.
+            let cancelled = end.is_cancelled_by(now);
+            Some(end.is(now.into(), cancelled))
         });
         if let Some(text) = known.flatten() {
             self.known.replace(text);

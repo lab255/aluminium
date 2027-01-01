@@ -443,14 +443,14 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start` and
   edit says so in its turn (`discarded_text`), and the core writes again.
 - **The end of a composition has its place in the queue, and its text later.**
   `TextCompositionEnded` comes with the last draft in the field, also when it
-  was cancelled. The next change, or the end's own turn, settles it: it was
-  cancelled if its last draft is empty, or if the text changes after it to the
-  one from before, with or without what was selected then. A write by UI
-  Automation and a command of the Edit menu settle it before they change
-  anything: they are edits of their own, also back to the text from before. A key
-  or a paste into the field is not told apart so. It comes in a turn after the
-  end's; were it in the same one and brought back exactly that text, it would
-  count as the cancellation.
+  was cancelled or another text was chosen. The next change, or the end's own
+  turn, settles it, as one edit: it was cancelled if its last draft is empty, or
+  if the text is then the one from before without what was selected. The whole
+  text from before, with what was selected, is a choice of the user's that
+  happens to be the same. A write by UI Automation and a command of the Edit menu
+  settle it before they change anything: they are edits of their own, also back
+  to the text from before. A key or a paste into the field is not told apart so,
+  but comes in a turn after the end's.
 - **A field that loses the focus ends its composition**, whichever comes first,
   that or XAML's event. An end without a start does nothing.
 - **`composing` answers for the field with the focus** only.
