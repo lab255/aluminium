@@ -66,7 +66,7 @@ use windows::Win32::UI::Controls::{
     TDN_BUTTON_CLICKED, TDN_CREATED, TDN_DESTROYED, TDN_TIMER,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
+    EnableWindow, GetCapture, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DestroyWindow, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW,
@@ -868,6 +868,9 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
             owner.is_none_or(|owner| IsWindowEnabled(owner).as_bool()),
         )
     };
+    if let Some(owner) = owner {
+        end_press(owner);
+    }
     let blocks_app = owner.is_none() || alert.behavior == AlertBehavior::BlockApp;
     if blocks_app {
         begin_app_block(shared, owner, None);
@@ -1239,6 +1242,20 @@ unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// A dialog is about to disable window `root`: what holds the pointer there ends.
+/// Disabling a window leaves the pointer with what holds it, and the drag would go
+/// on behind the dialog.
+pub(super) fn end_press(root: HWND) {
+    // SAFETY: plain queries.
+    let (held, its_root) = unsafe {
+        let held = GetCapture();
+        (held, GetAncestor(held, GA_ROOT))
+    };
+    if !held.0.is_null() && its_root == root {
+        super::window::take_pointer(held);
+    }
+}
+
 /// For app-modal native UI (alerts, file dialogs) owned by `owner`:
 /// disable the app's other enabled windows (all of them with no owner),
 /// and return them for [`enable_again`].
@@ -1267,8 +1284,12 @@ fn disable_other_windows(shared: &Shared, owner: Option<HWND>, exempt: Option<HW
         .into_iter()
         // SAFETY: plain calls on live windows of this thread.
         .filter(|h| unsafe { IsWindowEnabled(*h) }.as_bool())
-        .inspect(|h| unsafe {
-            let _ = EnableWindow(*h, false);
+        .inspect(|h| {
+            end_press(*h);
+            // SAFETY: as above.
+            unsafe {
+                let _ = EnableWindow(*h, false);
+            }
         })
         .collect()
 }
