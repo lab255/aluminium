@@ -108,9 +108,14 @@ export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
 
   test('a closed session refuses commands without reaching its driver', async () => {
     const { adapter, stats } = watched(native);
-    const session = await openEntry(adapter, COUNTER);
-    // A settle in flight when the session closes: the click's answer is
-    // still pending, so it awaits at least once.
+    // One more batch than the app was sent, once set: its answer never comes.
+    let unanswered = 0;
+    const delivered = (app) => native.delivered(app) + unanswered;
+    const session = await openEntry({ ...adapter, delivered }, COUNTER);
+    // A settle in flight when the session closes. The click's own answer is
+    // no use for that: the app's worker may have given it before the settle
+    // looks for the first time, and then there is nothing to wait for.
+    unanswered = 1;
     const pending = assert.rejects(session.act({ cmd: 'click', label: '+1' }), /session is closed/);
     await session.close();
     await pending;
