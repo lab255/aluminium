@@ -135,6 +135,8 @@ jobs:
         run: .github/scripts/test-ci-changed.sh
       - name: apt-install self-test
         run: .github/scripts/test-apt-install.sh
+      - name: side-by-side self-test
+        run: .github/scripts/test-side-by-side.sh
       - name: Plan the run
         id: plan
         env:
@@ -372,27 +374,33 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # Node's and Bun's beside each other, each with a temporary folder of its
+      # own. What they say is printed apart; a failure of either is the step's.
       - name: Example sessions on Node and Bun (headless)
         if: ${{ !cancelled() && needs.plan.outputs.captures != 'true' }}
         shell: bash
         env:
           ALUMINIUM_REQUIRE_ALU: "1"
-        run: |
-          node packages/scripts/test/stage.test.mjs
-          bun packages/scripts/test/stage.test.mjs
-          node packages/aluminium-node/test/examples.test.mjs
-          bun packages/aluminium-bun/test/examples.test.mjs
-          node packages/aluminium-node/test/lifecycle.test.mjs
-          bun packages/aluminium-bun/test/lifecycle.test.mjs
-          bun packages/aluminium-bun/test/adapter.test.mjs
-          node packages/aluminium-node/test/dev.test.mjs
-          bun packages/aluminium-bun/test/dev.test.mjs
-          for example in examples/*.ts; do
-            echo "alu-node run $example --headless"
-            node packages/aluminium-node/bin/alu-node.js run "$example" --headless
-            echo "alu-bun run $example --headless"
-            bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
-          done
+          ON_NODE: |
+            node packages/scripts/test/stage.test.mjs
+            node packages/aluminium-node/test/examples.test.mjs
+            node packages/aluminium-node/test/lifecycle.test.mjs
+            node packages/aluminium-node/test/dev.test.mjs
+            for example in examples/*.ts; do
+              echo "alu-node run $example --headless"
+              node packages/aluminium-node/bin/alu-node.js run "$example" --headless
+            done
+          ON_BUN: |
+            bun packages/scripts/test/stage.test.mjs
+            bun packages/aluminium-bun/test/examples.test.mjs
+            bun packages/aluminium-bun/test/lifecycle.test.mjs
+            bun packages/aluminium-bun/test/adapter.test.mjs
+            bun packages/aluminium-bun/test/dev.test.mjs
+            for example in examples/*.ts; do
+              echo "alu-bun run $example --headless"
+              bun packages/aluminium-bun/bin/alu-bun.js run "$example" --headless
+            done
+        run: .github/scripts/side-by-side.sh Node "$ON_NODE" Bun "$ON_BUN"
 
       # The packages as npm would have them, installed by name with npm and Bun
       # into an empty project outside the repository, and used there.
