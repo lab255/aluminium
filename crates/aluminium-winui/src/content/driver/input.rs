@@ -246,10 +246,15 @@ impl WinUiTestDriver {
     /// Turn the wheel over `at` in `window`, up for a positive number of
     /// `notches`, until what that scrolls is at rest: XAML scrolls smoothly.
     pub fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Done {
+        self.turn_wheel(window, at, notches * 120)
+    }
+
+    /// The same by any part of a notch, which is 120.
+    pub(super) fn turn_wheel(&mut self, window: WindowId, at: (f32, f32), delta: i32) -> Done {
         self.move_pointer(window, at, Modifiers::NONE)?;
         let before = self.scrolled(window);
         send(&[input(MOUSEINPUT {
-            mouseData: (notches * 120) as u32,
+            mouseData: delta as u32,
             ..mouse(MOUSEEVENTF_WHEEL)
         })])?;
         let start = Instant::now();

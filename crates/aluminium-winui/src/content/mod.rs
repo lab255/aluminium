@@ -72,10 +72,9 @@ use widgets::{Widget, Wish};
 use windows::{Inside, Window};
 
 /// Run `core` with WinUI's controls in the windows.
-/// `with_tables`: also with what is not declared yet.
-pub(crate) fn run(core: UiCore, with_tables: bool) -> Result<(), AluError> {
+pub(crate) fn run(core: UiCore) -> Result<(), AluError> {
     aluminium_windows::run_with(core, move |shell, measuring| {
-        WinUiContent::start(shell, measuring, with_tables)
+        WinUiContent::start(shell, measuring)
     })
 }
 
@@ -108,6 +107,7 @@ pub(crate) fn declared(offered: Capabilities) -> Capabilities {
     // WinUI's own controls, though they have one size.
     c.native_controls_preferred = true;
     c.accessibility_range = true;
+    c.tables = true;
     c.accessibility_actions = true;
     c.pointer_events = true;
     c.cursors = true;
@@ -222,19 +222,11 @@ impl Drop for InHandler {
 }
 
 impl WinUiContent {
-    fn start(
-        shell: Shell,
-        measuring: Measuring,
-        with_tables: bool,
-    ) -> Result<Rc<dyn Content>, AluError> {
-        Ok(Self::make(shell, measuring, with_tables)?)
+    fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
+        Ok(Self::make(shell, measuring)?)
     }
 
-    fn make(
-        shell: Shell,
-        measuring: Measuring,
-        with_tables: bool,
-    ) -> Result<Rc<WinUiContent>, AluError> {
+    fn make(shell: Shell, measuring: Measuring) -> Result<Rc<WinUiContent>, AluError> {
         // All that can fail comes before the core hears of anything.
         let runtime = crate::xaml::app::prepare(None)?;
         let measurer = Measurer::new().map_err(error)?;
@@ -259,7 +251,7 @@ impl WinUiContent {
             modals_shown: Default::default(),
             aside: Default::default(),
             texts: Default::default(),
-            tables: tables::Tables::new(with_tables),
+            tables: tables::Tables::default(),
             grids: Default::default(),
             hovered: Default::default(),
             clock: Default::default(),
@@ -426,7 +418,6 @@ impl Content for WinUiContent {
 
     fn capabilities(&self, offered: Capabilities) -> Capabilities {
         let mut c = declared(offered);
-        c.tables = self.tables.are_on;
         c.web_view = web_view::runtime_available();
         c.web_view_failures = c.web_view;
         c

@@ -20,8 +20,6 @@ use crate::xaml::Result;
 
 #[derive(Default)]
 pub(super) struct Tables {
-    /// The core may have them from here.
-    pub(super) are_on: bool,
     ids: RefCell<Vec<WidgetId>>,
     /// The sliders in cells that the user has in hand.
     drags: RefCell<SliderDrags>,
@@ -30,13 +28,6 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    pub(super) fn new(are_on: bool) -> Self {
-        Self {
-            are_on,
-            ..Self::default()
-        }
-    }
-
     pub(super) fn remove(&self, id: WidgetId) {
         self.ids.borrow_mut().retain(|table| *table != id);
     }

@@ -94,7 +94,7 @@ fn app(wide: [f32; 3], width: f32) -> App {
 }
 
 fn with_winui(app: App, drive: fn(&Driver)) {
-    let done = run(app, WinUiBackend::new().with_tables(), drive);
+    let done = run(app, WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
 
@@ -452,7 +452,7 @@ pub fn looks() {
         *NAME.lock().unwrap() = name;
         let window = Window::new("Content", || view(WIDE)).size(420.0, 300.0);
         let app = App::new().window(window.appearance(look)).theme(theme);
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app, backend, |d| {
             let name = *NAME.lock().unwrap();
             let shot = |what: &str| {

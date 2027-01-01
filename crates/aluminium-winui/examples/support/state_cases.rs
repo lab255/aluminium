@@ -445,10 +445,36 @@ unsafe extern "system" fn restructured(
     _runtime_id: *const windows::Win32::System::Com::SAFEARRAY,
 ) -> windows::core::HRESULT {
     // SAFETY: the element is the caller's for the length of the call.
-    let id = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }
-        .and_then(|sender| unsafe { sender.CurrentAutomationId() }.ok());
-    let line = format!("{} structure {}", id.unwrap_or_default(), change.0);
+    let of = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }.and_then(|sender| {
+        let id = unsafe { sender.CurrentAutomationId() }.ok();
+        let id = id.filter(|id| !id.is_empty());
+        id.or_else(|| unsafe { sender.CurrentName() }.ok())
+    });
+    let line = format!("{} structure {}", of.unwrap_or_default(), change.0);
     println!("HEARD {line}");
+    windows::Win32::Foundation::S_OK
+}
+
+#[repr(C)]
+struct Keyboard(&'static IUIAutomationFocusChangedEventHandler_Vtbl);
+
+static KEYBOARD: Keyboard = Keyboard(&IUIAutomationFocusChangedEventHandler_Vtbl {
+    base__: windows::core::IUnknown_Vtbl {
+        QueryInterface: query::<IUIAutomationFocusChangedEventHandler>,
+        AddRef: count,
+        Release: count,
+    },
+    HandleFocusChangedEvent: focused,
+});
+
+unsafe extern "system" fn focused(
+    _this: *mut c_void,
+    sender: *mut c_void,
+) -> windows::core::HRESULT {
+    // SAFETY: the element is the caller's for the length of the call.
+    let name = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }
+        .and_then(|sender| unsafe { sender.CurrentName() }.ok());
+    println!("HEARD {} focus", name.unwrap_or_default());
     windows::Win32::Foundation::S_OK
 }
 
@@ -458,7 +484,7 @@ pub(super) fn heard(line: &str) -> usize {
 }
 
 /// A client hears `line`, once.
-fn once(what: &str, line: &str) {
+pub(super) fn once(what: &str, line: &str) {
     let told = wait(|| heard(line) > 0);
     // A second one would be there by then.
     std::thread::sleep(Duration::from_millis(100));
@@ -501,11 +527,17 @@ pub fn listen() {
             UIA_SelectionItem_ElementSelectedEventId,
             UIA_SelectionItem_ElementAddedToSelectionEventId,
             UIA_SelectionItem_ElementRemovedFromSelectionEventId,
+            UIA_Selection_InvalidatedEventId,
         ] {
             automation
                 .AddAutomationEventHandler(event, &root, TreeScope_Subtree, None, &choice)
                 .unwrap();
         }
+        let object: *const Keyboard = &KEYBOARD;
+        let keyboard = IUIAutomationFocusChangedEventHandler::from_raw(object as *mut c_void);
+        automation
+            .AddFocusChangedEventHandler(None, &keyboard)
+            .unwrap();
         println!("LISTENS to {}", known.Length().unwrap_or_default());
     }
     let _ = std::io::stdin().read_line(&mut String::new());

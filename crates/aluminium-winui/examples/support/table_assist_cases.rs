@@ -1,15 +1,21 @@
-//! `content_probe table-assist`, `table-assist-list` and `table-assist-cells`: what
-//! another program reads of a native table, and does with it, as a screen reader would.
-//! The first two are there with `-plain` too, the same with the controls of Windows,
-//! whose answers count.
+//! `content_probe table-assist…`: what another program reads of a native table, and does
+//! with it, as a screen reader would. `table-assist` has the rows, `table-assist-list`
+//! those of a list (with `-plain` too, the same with the controls of Windows, whose
+//! answers count), `table-assist-cells` the header, the controls in cells and what is
+//! told of changes, and `table-assist-far` asks from a process of its own for rows that
+//! are far away.
 
-use aluminium_core::components::content::{Activation, ListStyle};
+use aluminium_core::components::content::{
+    Activation, BuildRows, Cell, ListStyle, SortOrder, Table, TableColumn, TableColumnWidth,
+};
 use aluminium_windows::WindowsBackend;
 use windows::core::BSTR;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 
+use super::state_cases::{heard, listener, once};
 use super::table_cases::{around, list, table, State};
+use super::table_cell_cases::{act, column, note, said_of};
 use super::*;
 
 type Element = IUIAutomationElement;
@@ -17,7 +23,7 @@ type Element = IUIAutomationElement;
 const MANY: u32 = 100_000;
 
 fn with_winui(app: App, drive: fn(&Driver)) {
-    let done = run(app, WinUiBackend::new().with_tables(), drive);
+    let done = run(app, WinUiBackend::new(), drive);
     check("the app ends well", done.is_ok(), done);
 }
 
@@ -401,10 +407,6 @@ pub fn assist() {
     with_winui(app(rows), reads);
 }
 
-pub fn assist_plain() {
-    with_windows(app(rows), reads);
-}
-
 fn one_list() -> View {
     around(list(signal(None), ListStyle::Plain))
 }
@@ -437,4 +439,258 @@ pub fn assist_list() {
 
 pub fn assist_list_plain() {
     with_windows(app(one_list), reads_list);
+}
+
+/// Columns that are wider than the view, with a button and a field in each row.
+fn with_controls() -> View {
+    let (sort, chosen) = (signal(None::<SortOrder>), signal(Vec::new()));
+    effect(move || {
+        if let Some(order) = sort.get() {
+            say(format!("by {} {:?}", order.column, order.direction));
+        }
+    });
+    said_of(chosen);
+    let name = TableColumn::new("name", "Name", |n: &u32| Cell::text(format!("Row {n}")));
+    let name = name.width(TableColumnWidth::Fixed(160.0.into()));
+    let table = Table::new(|| (0..100).collect(), |n: &u32| *n)
+        .label("Rows")
+        .build_rows(BuildRows::Visible)
+        .column(name.sort_by(u32::cmp))
+        .column(column("act", 140.0, act))
+        .column(column("note", 300.0, note))
+        .sort(sort)
+        .multi_selection(chosen);
+    around(table)
+}
+
+/// Up from `of` to the table, by what each is called.
+fn way_up(d: &Driver, of: &Element) -> Vec<(i32, String)> {
+    let mut way = Vec::new();
+    let mut at = d.parent(of);
+    while let Some(up) = at.filter(|_| way.len() < 5) {
+        way.push((kind(&up), name(&up)));
+        if kind(&up) == UIA_DataGridControlTypeId.0 {
+            break;
+        }
+        at = d.parent(&up);
+    }
+    way
+}
+
+fn reads_cells(d: &Driver) {
+    d.until("the rows come", || d.line("Row 1").is_some());
+    d.look("table-assist-cells");
+    let grid = d.rows_grid();
+
+    // The header.
+    let header = d.parts(&grid).swap_remove(0);
+    let header_is = kind(&header) == UIA_HeaderControlTypeId.0;
+    check("the header is first", header_is, kind(&header));
+    let titles = d.parts(&header);
+    let names: Vec<_> = titles.iter().map(name).collect();
+    let all = titles
+        .iter()
+        .all(|title| kind(title) == UIA_HeaderItemControlTypeId.0);
+    check("its titles", all && names == ["Name", "act", "note"], names);
+    let (all, title) = (place(&grid), place(&titles[0]));
+    let first = place(&d.line("Row 0").unwrap());
+    let good = title.top >= all.top && (title.bottom - first.top).abs() < 4;
+    check("over the rows", good, (all, title, first));
+    let cut = place(&titles[2]);
+    check(
+        "one is cut",
+        cut.left < all.right && cut.right <= all.right + 1,
+        cut,
+    );
+    let found = d.at_point(middle(title));
+    let good = found == (UIA_HeaderItemControlTypeId.0, "Name".into());
+    check("a title at its place", good, found);
+    let sorts = |title: &Element| has::<IUIAutomationInvokePattern>(title, UIA_InvokePatternId);
+    check("one cannot sort", sorts(&titles[1]).is_none(), ());
+    let at = d.mark();
+    let done = sorts(&titles[0]).map(|title| unsafe { title.Invoke() });
+    check("one can", matches!(done, Some(Ok(()))), done);
+    d.told("and does", at, &["by name Ascending"]);
+    let done = unsafe { titles[0].SetFocus() };
+    check("the focus on it", done.is_ok(), done);
+    d.until("it has the keyboard", || d.with_keyboard() == "Name");
+    let table: IUIAutomationTablePattern = has(&grid, UIA_TablePatternId).unwrap();
+    let count = unsafe { table.GetCurrentColumnHeaders().and_then(|all| all.Length()) };
+    check("the table has them", count == Ok(3), count);
+
+    // The controls.
+    let row = d.line("Row 1").unwrap();
+    let cells = d.parts(&row);
+    let of: IUIAutomationTableItemPattern = has(&cells[1], UIA_TableItemPatternId).unwrap();
+    let title = unsafe {
+        of.GetCurrentColumnHeaderItems()
+            .and_then(|all| all.GetElement(0))
+    };
+    let title = title.as_ref().map(name);
+    check(
+        "a cell knows its title",
+        title.as_deref() == Ok("act"),
+        title,
+    );
+    check("one of text has none", d.parts(&cells[0]).is_empty(), ());
+    let inside = d.parts(&cells[1]);
+    let said: Vec<_> = inside.iter().map(|one| (kind(one), name(one))).collect();
+    let button = UIA_ButtonControlTypeId.0;
+    check("one has a button", said == [(button, "Do 1".into())], said);
+    let Some(act) = inside.first() else {
+        return;
+    };
+    let (cell, line) = (UIA_TextControlTypeId.0, UIA_DataItemControlTypeId.0);
+    let way = way_up(d, act);
+    let good = way.len() == 3 && way[0].0 == cell && way[1] == (line, "Row 1".into());
+    check("and it is in it", good && way[2].1 == "Rows", way);
+    let found = d.at_point(middle(place(act)));
+    check("at its place", found == (button, "Do 1".into()), found);
+    let at = d.mark();
+    let press: IUIAutomationInvokePattern = has(act, UIA_InvokePatternId).unwrap();
+    let done = unsafe { press.Invoke() };
+    check("press it", done.is_ok(), done);
+    d.ends("the app hears", at, &["clicked 1"]);
+    let inside = d.parts(&cells[2]);
+    let Some(note) = inside.first() else {
+        return check("the field", false, ());
+    };
+    let done = unsafe { note.SetFocus() };
+    d.until("the field has the keyboard", || d.focused() == "note 1");
+    let way = unsafe { d.automation.GetFocusedElement() }.map(|on| way_up(d, &on));
+    let good = way
+        .as_ref()
+        .is_ok_and(|way| way.len() == 3 && way[1].1 == "Row 1");
+    check("and is in its row", good, (done, way));
+
+    // Sideways.
+    let bars: IUIAutomationScrollPattern = has(&grid, UIA_ScrollPatternId).unwrap();
+    let done = unsafe { bars.SetScrollPercent(100.0, -1.0) };
+    d.until("to its other end", || {
+        is_off(&cells[0]) && is_off(&titles[0])
+    });
+    let (all, last) = (place(&grid), place(&cells[2]));
+    let good = last.right <= all.right + 1 && f64::from(all.right - last.right) < 20.0 * d.scale();
+    check("its last cell", done.is_ok() && good, (all, last));
+
+    // What another process is told.
+    let _ = unsafe { bars.SetScrollPercent(0.0, 0.0) };
+    d.until("back", || !is_off(&cells[0]));
+    d.focus("top");
+    d.settle();
+    let mut client = listener(d.hwnd);
+    let pick = |line: &str| -> IUIAutomationSelectionItemPattern {
+        has(&d.line(line).unwrap(), UIA_SelectionItemPatternId).unwrap()
+    };
+    let at = d.mark();
+    let done = unsafe { pick("Row 2").Select() };
+    check("choose one", done.is_ok(), done);
+    d.ends("the app hears that", at, &["chosen [2]"]);
+    let one = format!("Row 2 event {}", UIA_SelectionItem_ElementSelectedEventId.0);
+    once("another process too", &one);
+    let keyboard = wait(|| heard("Row 2 focus") > 0);
+    check("and of the keyboard", keyboard, heard("Row 2 focus"));
+    d.key(VIRTUAL_KEY(0x28));
+    let one = format!("Row 3 event {}", UIA_SelectionItem_ElementSelectedEventId.0);
+    once("the next one by key", &one);
+    let keyboard = wait(|| heard("Row 3 focus") > 0);
+    check("with the keyboard", keyboard, heard("Row 3 focus"));
+    let many = format!("Rows event {}", UIA_Selection_InvalidatedEventId.0);
+    let was = heard(&many);
+    let done = unsafe { pick("Row 5").AddToSelection() };
+    let told = wait(|| heard(&many) > was);
+    check("two are chosen", done.is_ok() && told, done);
+    let rows = format!(
+        "Rows structure {}",
+        StructureChangeType_ChildrenInvalidated.0
+    );
+    let was = heard(&rows);
+    let done = unsafe { bars.SetScrollPercent(-1.0, 50.0) };
+    let told = wait(|| heard(&rows) > was);
+    check("other rows show", done.is_ok() && told, done);
+    drop(client.stdin.take());
+    let _ = client.wait();
+}
+
+pub fn assist_cells() {
+    with_winui(app(with_controls), reads_cells);
+}
+
+/// `content_probe far <window>`: the other process of `table-assist-far`. It says how
+/// long it takes to get rows that nobody sees, as a screen reader would ask for them.
+pub fn far_away() {
+    let hwnd = std::env::args().nth(2).and_then(|at| at.parse().ok());
+    let hwnd = HWND(hwnd.unwrap_or(0_isize) as *mut c_void);
+    let automation = desk::automation().unwrap();
+    let say = |what: &str, saw: String, since: Instant| {
+        println!("FAR {what}|{saw}|{}", since.elapsed().as_micros());
+    };
+    unsafe {
+        let root = automation.ElementFromHandle(hwnd).unwrap();
+        let kind = VARIANT::from(UIA_DataGridControlTypeId.0);
+        let kind = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind);
+        let since = Instant::now();
+        let grid = root.FindFirst(TreeScope_Descendants, &kind.unwrap());
+        let grid = grid.unwrap();
+        say("table", name(&grid), since);
+        let items: IUIAutomationGridPattern = has(&grid, UIA_GridPatternId).unwrap();
+        for (n, row) in [50_000, 99_999, 12_345, 50_001].into_iter().enumerate() {
+            let since = Instant::now();
+            let item = items.GetItem(row, 0);
+            let saw = item.map_or_else(|why| why.message(), |item| name(&item));
+            say(&format!("item {n}"), saw, since);
+        }
+        let holds: IUIAutomationItemContainerPattern =
+            has(&grid, UIA_ItemContainerPatternId).unwrap();
+        let wanted = VARIANT::from(BSTR::from("Row 99999"));
+        let since = Instant::now();
+        let found = holds.FindItemByProperty(None, UIA_NamePropertyId, &wanted);
+        let saw = found.map_or_else(|why| why.message(), |found| name(&found));
+        say("name", saw, since);
+        let all = automation.CreateTrueCondition().unwrap();
+        let since = Instant::now();
+        let parts = grid.FindAll(TreeScope_Subtree, &all);
+        let count = parts.and_then(|parts| parts.Length());
+        say("all", count.unwrap_or(-1).to_string(), since);
+    }
+    std::process::exit(0);
+}
+
+fn asks_far(d: &Driver) {
+    d.until("the rows come", || d.line("Row 0").is_some());
+    let me = std::env::current_exe().unwrap();
+    let mut other = std::process::Command::new(me);
+    other.args(["far", &(d.hwnd.0 as isize).to_string()]);
+    let out = other.output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    println!("{out}");
+    let lines = out.lines().filter_map(|line| line.strip_prefix("FAR "));
+    let said: Vec<Vec<&str>> = lines.map(|line| line.split('|').collect()).collect();
+    for (what, saw, most) in [
+        ("table", "Rows", 2000),
+        ("item 0", "Row 50000", 500),
+        ("item 1", "Row 99999", 500),
+        ("item 2", "Row 12345", 500),
+        ("item 3", "Row 50001", 500),
+        ("name", "Row 99999", 2000),
+    ] {
+        let line = said.iter().find(|line| line[0] == what);
+        let good = line.is_some_and(|line| {
+            let took: u64 = line[2].parse().unwrap_or(u64::MAX);
+            line[1] == saw && took < most * 1000
+        });
+        check(what, good, line);
+    }
+    // Not one for each of the rows there are.
+    let all = said.iter().find(|line| line[0] == "all");
+    let count = all.and_then(|line| line[1].parse::<i32>().ok());
+    check(
+        "only what shows",
+        count.is_some_and(|n| (20..400).contains(&n)),
+        all,
+    );
+}
+
+pub fn assist_far() {
+    with_winui(app(rows), asks_far);
 }

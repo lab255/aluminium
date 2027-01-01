@@ -473,7 +473,7 @@ mod windows_only {
             }
         }
 
-        pub(super) fn header(&self) -> f64 {
+        pub(crate) fn header(&self) -> f64 {
             let dress = self.dress.borrow();
             dress.as_ref().map_or(0.0, |d| d.sizes.header.into())
         }

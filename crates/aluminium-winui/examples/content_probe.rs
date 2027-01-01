@@ -109,6 +109,10 @@ mod probe {
         if case == "listen" {
             return state_cases::listen();
         }
+        // Nor this one: that of `table-assist-far`.
+        if case == "far" {
+            return table_assist_cases::far_away();
+        }
         // Nor this one: that of the web views.
         if case == "tree" {
             let window: isize = std::env::args().nth(2).unwrap().parse().unwrap();
@@ -264,7 +268,8 @@ mod probe {
             "table-cells-slider" => table_cell_cases::slider(),
             "table-cells-looks" => table_cell_cases::looks(),
             "table-assist" => table_assist_cases::assist(),
-            "table-assist-plain" => table_assist_cases::assist_plain(),
+            "table-assist-cells" => table_assist_cases::assist_cells(),
+            "table-assist-far" => table_assist_cases::assist_far(),
             "table-assist-list" => table_assist_cases::assist_list(),
             "table-assist-list-plain" => table_assist_cases::assist_list_plain(),
             "driver" => driver_cases::driver(),

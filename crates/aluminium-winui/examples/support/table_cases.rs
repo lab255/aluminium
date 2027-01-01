@@ -1,5 +1,4 @@
-//! `content_probe table…`: the native table, which the backend does not say that it
-//! has yet (`WinUiBackend::with_tables`). `table` has rows that are alike and the
+//! `content_probe table…`: the native table. `table` has rows that are alike and the
 //! app that scrolls, adds and removes some, `table-heights` has rows of several
 //! heights, `table-list` is a list, `table-fling` counts the frames in which a row
 //! shows without its texts, and `table-looks` takes pictures.
@@ -189,7 +188,7 @@ fn count() {
 
 fn with(ui: fn() -> View, size: (f32, f32), drive: fn(&Driver)) {
     let window = Window::new("Content", ui).size(size.0, size.1);
-    let backend = WinUiBackend::new().with_tables();
+    let backend = WinUiBackend::new();
     let done = run(App::new().window(window), backend, drive);
     check("the app ends well", done.is_ok(), done);
 }
@@ -589,7 +588,7 @@ pub fn looks() {
     let shot = |name: &'static str, app: App| {
         static NAME: Mutex<&str> = Mutex::new("");
         *NAME.lock().unwrap() = name;
-        let backend = WinUiBackend::new().with_tables().keep_runtime();
+        let backend = WinUiBackend::new().keep_runtime();
         let done = run(app, backend, |d| {
             d.rows_grid();
             std::thread::sleep(Duration::from_millis(500));
