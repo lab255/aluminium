@@ -42,6 +42,10 @@ pub const CASES: &[Case] = &[
         shared::behind_a_modal_surface_elsewhere::<GtkTestDriver>,
     ),
     (
+        "hover_a_dialog_while_hovered",
+        shared::a_dialog_while_hovered::<GtkTestDriver>,
+    ),
+    (
         "hover_hidden_or_not_hoverable",
         shared::hidden_or_not_hoverable::<GtkTestDriver>,
     ),
