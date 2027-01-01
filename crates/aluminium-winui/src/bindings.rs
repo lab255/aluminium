@@ -5476,6 +5476,18 @@ impl IAutomationPeer {
             })
         }
     }
+    pub fn SetParent<P0>(&self, peer: P0) -> windows_core::Result<()>
+    where
+        P0: windows_core::Param<AutomationPeer>,
+    {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetParent)(
+                windows_core::Interface::as_raw(self),
+                peer.param().abi(),
+            )
+            .ok()
+        }
+    }
     pub fn RaiseStructureChangedEvent<P1>(
         &self,
         structurechangetype: AutomationStructureChangeType,
@@ -5570,7 +5582,10 @@ pub struct IAutomationPeer_Vtbl {
     ShowContextMenu: usize,
     GetControlledPeers: usize,
     GetAnnotations: usize,
-    SetParent: usize,
+    pub SetParent: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     RaiseTextEditTextChangedEvent: usize,
     GetPositionInSet: usize,
     GetSizeOfSet: usize,
