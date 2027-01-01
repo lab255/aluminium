@@ -204,6 +204,33 @@ listed in \`THIRD_PARTY_NOTICES.txt\`.
 `;
 }
 
+/** A home folder, by whose it is: only that of GitHub's runners is nobody's. */
+const HOME = /(?:\/Users\/|\/home\/|[a-z]:[\\/]Users[\\/])([\w.-]+)/gi;
+const RUNNERS = ['runner', 'runneradmin'];
+const SECRET = /\b(?:npm_|gh[pousr]_|github_pat_)\w{30}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+/**
+ * Why a tarball with `files`, as `[path, bytes]`, is not what `manifest` says,
+ * or null. It has the files that are named there and no other, and one of them
+ * at most is not text: our library. So nothing of Microsoft's runtime is in it.
+ * In a `released` one there is also no folder of a person, and no secret.
+ */
+export function contentsFault(manifest, files, { released = false } = {}) {
+  const wanted = new Set(['package.json', ...manifest.files]);
+  const library = manifest.os ? manifest.main : null;
+  for (const [path, bytes] of files) {
+    if (!wanted.delete(path)) return `${path} is in the package and not in its files`;
+    if (path !== library && bytes.includes(0)) return `${path} is not text`;
+    if (!released) continue;
+    const text = bytes.toString('latin1');
+    for (const [folder, whose] of text.matchAll(HOME)) {
+      if (!RUNNERS.includes(whose.toLowerCase())) return `${path} names the folder ${folder}`;
+    }
+    if (SECRET.test(text)) return `${path} has what looks like a secret`; // Which is not said in a log.
+  }
+  return wanted.size > 0 ? `${[...wanted].join(', ')} is not in the package` : null;
+}
+
 /** A cache of npm's own for this run: packing needs nothing of the user's. */
 let npmCache = null;
 
@@ -224,7 +251,7 @@ async function npmPack(dir, args) {
 }
 
 /** Write the tarballs of what is staged into `out`; resolves to `{ name, version, file, size, unpackedSize }` of each. */
-export async function pack(out, { version, open = false } = {}) {
+export async function pack(out, { version, open = false, released = false } = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'alu-pack-'));
   mkdirSync(out, { recursive: true });
   try {
@@ -251,7 +278,9 @@ export async function pack(out, { version, open = false } = {}) {
         manifest.publishConfig = { access: 'public' };
       }
       writeFileSync(join(to, 'package.json'), json(manifest));
-      const { name, version: packed, filename, size, unpackedSize } = await npmPack(to, ['--pack-destination', resolve(out)]);
+      const { name, version: packed, filename, size, unpackedSize, files } = await npmPack(to, ['--pack-destination', resolve(out)]);
+      const fault = contentsFault(manifest, files.map(({ path }) => [path, readFileSync(join(to, path))]), { released });
+      if (fault) throw new Error(`${name}: ${fault}`);
       // npm has said "@scope/name-1.tgz" for the file scope-name-1.tgz.
       return { name, version: packed, file: join(resolve(out), filename.replace(/^@/, '').replace('/', '-')), size, unpackedSize };
     }));
@@ -278,7 +307,7 @@ export function publishOrder(a, b) {
 async function release(out, version, tag) {
   const fault = releaseFault(version, tag);
   if (fault) throw new Error(fault);
-  const packed = await pack(out, { version, open: true });
+  const packed = await pack(out, { version, open: true, released: true });
   const names = new Set(packed.map((p) => p.name));
   const missing = expectedManifests().map(({ text }) => JSON.parse(text).name).filter((name) => !names.has(name));
   if (missing.length) throw new Error(`these have no library staged: ${missing.join(', ')}`);

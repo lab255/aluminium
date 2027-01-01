@@ -1,16 +1,20 @@
 //! A window's content: one island in the shell's window, and in it a canvas,
 //! on which the core places the widgets.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use aluminium_core::protocol::{Modifiers, WidgetId, WindowId};
 use aluminium_windows::line::{Place, Shell};
+use windows::core::w;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, IsWindowEnabled, VK_CONTROL, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindow, IsChild, GW_OWNER};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetWindow, IsChild, SetWindowPos, GW_OWNER, HWND_TOP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+};
 use windows_core::{EventRevoker, Interface};
 
 use super::{asks, hover, menu_keys, pointer, ring, WinUiContent};
@@ -40,6 +44,8 @@ pub(super) struct Window {
     island: Island,
     pub(super) hwnd: HWND,
     pub(super) placed: Cell<Option<Place>>,
+    /// The topmost dialog that the core draws in it: the focus stays in there.
+    pub(super) scope: RefCell<Option<UIElement>>,
     /// The focus is being brought into the island.
     entering: Cell<bool>,
     /// The window of XAML's and the widget that had the keyboard in here when
@@ -156,6 +162,7 @@ impl Window {
             island,
             hwnd,
             placed: Cell::new(None),
+            scope: RefCell::default(),
             entering: Cell::new(false),
             left: Cell::new(None),
         })
@@ -177,6 +184,11 @@ impl Window {
             .SetRequestedTheme(theme)
     }
 
+    /// The panel the widgets are on, whose units are the core's.
+    pub(super) fn list(&self) -> Result<UIElement> {
+        self.list.cast()
+    }
+
     pub(super) fn children(&self) -> Result<UIElementCollection> {
         self.list.cast::<IPanel>()?.Children()
     }
@@ -189,6 +201,10 @@ impl Window {
     pub(super) fn enter(&self, last: bool) -> bool {
         if self.entering.replace(true) {
             return false;
+        }
+        if let Some(scope) = self.scope.borrow().clone() {
+            self.entering.set(false);
+            return enter_in(&scope, last).unwrap_or(false);
         }
         let reason = match last {
             true => XamlSourceFocusNavigationReason::Last,
@@ -203,7 +219,12 @@ impl Window {
     /// moves it.
     pub(super) fn step(&self, back: bool) -> Result<()> {
         let options = FindNextElementOptions::new()?;
-        options.SetSearchRoot(&self.root.cast::<DependencyObject>()?)?;
+        let scope = self.scope.borrow().clone();
+        let scope = match scope {
+            Some(scope) => scope.cast::<DependencyObject>()?,
+            None => self.root.cast()?,
+        };
+        options.SetSearchRoot(&scope)?;
         let to = match back {
             true => FocusNavigationDirection::Previous,
             false => FocusNavigationDirection::Next,
@@ -254,6 +275,23 @@ impl Window {
     pub(super) fn has(&self, hwnd: HWND) -> bool {
         // SAFETY: a plain query.
         unsafe { IsChild(self.hwnd, hwnd) }.as_bool()
+    }
+
+    /// XAML's window for input comes before those of pages, which are beside it: then
+    /// a program that reads the window has all of it in one walk.
+    pub(super) fn input_first(&self) {
+        // SAFETY: windows of the island, by their names.
+        unsafe {
+            let mut bridge = None;
+            while let Ok(next) = FindWindowExW(Some(self.hwnd), bridge, None, None) {
+                let input = FindWindowExW(Some(next), None, w!("InputSiteWindowClass"), None);
+                if let Ok(input) = input {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(input, Some(HWND_TOP), 0, 0, 0, 0, flags);
+                }
+                bridge = Some(next);
+            }
+        }
     }
 
     /// Whether the text of a document that names `hwnd` is this window's: it
@@ -331,6 +369,19 @@ impl Window {
             false => Inside::Else,
         }
     }
+}
+
+/// The focus to the first or the last control in `scope`, or to itself. Whether
+/// one took it.
+fn enter_in(scope: &UIElement, last: bool) -> Result<bool> {
+    let object = scope.cast::<DependencyObject>()?;
+    let found = match last {
+        true => FocusManager::FindLastFocusableElement(&object),
+        false => FocusManager::FindFirstFocusableElement(&object),
+    };
+    let to = found.and_then(|found| found.cast::<IUIElement>());
+    to.or_else(|_| scope.cast::<IUIElement>())?
+        .Focus(FocusState::Keyboard)
 }
 
 /// Whether `hwnd` is `window` or in it.

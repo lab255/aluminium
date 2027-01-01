@@ -140,7 +140,7 @@ Linux, and none on a run without windows (`headless`).
 |---|---|
 | Where the runtime is | `winui/win32-x64` or `winui/win32-arm64` beside the nearest `package.json` at or above your app's file. In an app that is packed into one program, first beside that program |
 | Somewhere else | `winui: { runtime: 'C:/app/winui' }`, a path or a `file:` URL, or `--winui=<folder>`. A relative path is taken from the process's current directory, not from your app's file. It is not an address to download from |
-| Which Bun | 1.4 or later; the normal look runs from 1.2 on. WinUI has to end before the process does, and older versions do not say when that is |
+| Which Bun | 1.4 or later; the normal look runs from 1.3.4 on. WinUI has to end before the process does, and older versions do not say when that is |
 | Which Node | as for the normal look |
 
 If a file is missing, or Bun is too old, the app does not start: nothing of
@@ -191,22 +191,28 @@ App::new().window(window).run_with(WinUiBackend::new().in_shell())
 
 **What it has:** `Text`, `Button`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
 `Select`, `ProgressBar`, `Image`, `TextInput`, `TextArea`, `SecureInput`,
-`NumberInput`, `LogView`, `Scroll`, `Divider`, `Surface` (a background, a border, round
-corners, a shadow, a click of its own) and `Shape`, with rows and columns around them.
+`NumberInput`, `DatePicker` as a calendar in the page, `LogView`, `WebView`, `Scroll`,
+`Divider`, `Surface` (a background, a border, round corners, a shadow, a click of its own)
+and `Shape`, with rows and columns around them.
 They take the pointer, the keyboard and UI Automation, and do
 nothing for any of them while a dialog blocks their window. An input that still
-waits for its turn when the app asks for the dialog is not told either.
+waits for its turn when the app asks for the dialog is not told either. A dialog
+that is drawn in the window (`show_modal_overlay`) closes off what is behind it in
+the same way, the window's toolbar too.
 
 **Native or drawn.** `ControlStyle::Auto` gives WinUI's own controls, and
-`ControlStyle::Themed` those that Aluminium draws. Date pickers and colour pickers
-are drawn: WinUI's own are not used yet. A `SplitView` has its panes and the line
+`ControlStyle::Themed` those that Aluminium draws. A `DatePicker` or a
+`DateTimePicker` with `DatePickerStyle::Calendar` is WinUI's calendar, unless you ask
+it for what WinUI's has not got: week numbers, days of your own that cannot be chosen,
+another language or first day of the week than the user's. Then Aluminium draws it.
+The fields for a date or a time are always drawn, and that is our choice: ours can be
+typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn too:
+WinUI's own is not used yet. A `SplitView` has its panes and the line
 between them, which the user cannot drag.
 
 **What it has not got yet.** Tables and cell grids have no widget of their own: the
 core makes them of others, as on every backend without one. Such a cell grid shows its
 text in one colour and takes no input.
-
-A web view is left out, and a line on stderr says so.
 
 **What is different, and stays so for now:**
 
@@ -222,6 +228,11 @@ A web view is left out, and a line on stderr says so.
 - While a menu of the window is open, WinUI's own controls still light up under the
   pointer, and the wheel scrolls what is under it. A press closes the menu and does what it does without one, as with the
   controls of Win32.
+- A calendar takes 300 x 352 points and never less: a smaller width that your app asks
+  for has no effect. Where there is less room, it is cut at the right and at the bottom.
+- A calendar shows the years 1 to 9999, in the Gregorian calendar.
+- In a language that is read from right to left a calendar's days run that way, though
+  the rest of the window does not.
 - Enter on a closed `Select` opens it and does not reach the window's default
   button. That is WinUI's way.
 - After your app writes a text into a `SecureInput` that the user is in, the caret is
@@ -242,6 +253,14 @@ A web view is left out, and a line on stderr says so.
 - In a `LogView` characters of scripts that are joined or read from right to left may
   take another width than is counted for them: such a line can end early in its row or
   be cut at the edge.
+- A `WebView` follows the same rules as on Win32, with the same WebView2 runtime. Here
+  the page is a part of the window's content: other widgets can lie over it, and a
+  `Scroll` or round corners cut it.
+- While a page has the keyboard, what one types and edits with goes to the page, and
+  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
+  The commands of the Edit menu do not reach a page when they are picked with the mouse.
+- A screen reader may find a page twice in its window: at its place in the content and
+  once more beside it.
 - End your app with a quit, not with `std::process::exit`: WinUI has to end
   before the program does, or the program's exit code may be another.
 - A press in the first fifth of a second after a window opens may not be heard, as a

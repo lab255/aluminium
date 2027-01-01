@@ -44,6 +44,9 @@ name: CI
 #                 stage against MSBuild's output, x64 and arm64, and a launch
 #                 without a network. On main, and when alu or
 #                 those files change.
+#   winui-content, winui-conformance  the WinUI preview: its own cases, and
+#                 the conformance scenarios. Where their files change; the
+#                 second always on main.
 #   rebaseline    a pull request changes a native golden only with the
 #                 `rebaseline` label and a linked before/after report
 #                 (.github/scripts/rebaseline-check.sh)
@@ -123,6 +126,7 @@ jobs:
       captures: ${{ steps.plan.outputs.captures }}
       winui: ${{ steps.plan.outputs.winui }}
       winui_content: ${{ steps.plan.outputs.winui_content }}
+      winui_conformance: ${{ steps.plan.outputs.winui_conformance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -403,6 +407,7 @@ jobs:
             bun packages/aluminium-bun/test/examples.test.mjs
             bun packages/aluminium-bun/test/lifecycle.test.mjs
             bun packages/aluminium-bun/test/adapter.test.mjs
+            bun packages/aluminium-bun/test/oldest.test.mjs
             bun packages/aluminium-bun/test/dev.test.mjs
             for example in examples/*.ts; do
               echo "alu-bun run $example --headless"
@@ -1479,11 +1484,55 @@ jobs:
         shell: bash
         run: rm -rf target
 
+  # The conformance scenarios on the preview, as `native` runs them on the
+  # other backends, against expected-fail/winui.txt. Here too `target` has
+  # Microsoft's files: no cache and no artifact.
+  winui-conformance:
+    name: WinUI conformance
+    needs: plan
+    if: needs.plan.outputs.winui_conformance == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the scenarios
+        shell: bash
+        run: |
+          cargo build --locked -p aluminium-winui-sdk --bins
+          cargo test --locked --no-run -p aluminium-testkit --features winui --test conformance \
+            --message-format json > built.json
+      - name: Put them beside WinUI's files, with its manifest
+        shell: bash
+        run: |
+          stage=target/winui-conformance
+          target/debug/winui-sdk.exe stage "$stage" x64 en-us
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          cp "$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)" "$stage/conformance.exe"
+          MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo \
+            -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' \
+            '-outputresource:target\winui-conformance\conformance.exe;1'
+      - name: Minimise the runner's own windows
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+      - name: Let the programs come to the front
+        shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1
+      - name: Run the scenarios
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: winui
+        run: target/winui-conformance/conformance.exe
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target
+
   # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [plan, check, test, native, macos-oldest, bench, bench-selftest, msrv, deny, typescript, rebaseline, winui, winui-content]
+    needs: [plan, check, test, native, macos-oldest, bench, bench-selftest, msrv, deny, typescript, rebaseline, winui, winui-content, winui-conformance]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

@@ -188,7 +188,7 @@ impl ShellDriver {
     /// `click_toolbar_item`: a click on the item on the bar; for an item in
     /// the overflow, a click on "…" and the item chosen from its menu; for
     /// a search field, Return in it. A disabled item ignores it.
-    pub(super) fn click_toolbar(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+    pub fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
         let found = self
             .with_bar(window, |bar, _| {
                 let index = bar.index_of(item)?;

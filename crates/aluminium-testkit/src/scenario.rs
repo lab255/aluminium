@@ -2342,8 +2342,12 @@ impl std::error::Error for ScenarioError {}
 /// The headless reference declares every capability, so a wrong locator
 /// still fails there.
 fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, String> {
+    use crate::native::hooks::{missing_readback_named, missing_unified};
     locator.resolve(tree).map_err(|why| {
         let signature = match step {
+            "ExpectWebMessages" => {
+                return format!("{}: {why}", missing_readback_named("web_messages"))
+            }
             "DragSplitDivider" => "drag_split_divider(&mut self, WidgetId, usize, f32)",
             "WebNavigate" => "web_navigate(&mut self, WidgetId, &str)",
             "WebSetPageTitle" => "web_set_page_title(&mut self, WidgetId, &str)",
@@ -2352,7 +2356,7 @@ fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, S
         format!(
             "{}: {why}, so the backend has no native widget to act on (it does not \
              declare the capability, and the core composed the view from other widgets)",
-            crate::native::hooks::missing_unified(signature)
+            missing_unified(signature)
         )
     })
 }
@@ -2774,7 +2778,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 target: locator,
                 messages,
             } => (|| {
-                let id = locator.resolve(&target.tree())?;
+                let id = native_only(locator, &target.tree(), "ExpectWebMessages")?;
                 let have = target.wait_for_web_messages(id, messages.len())?;
                 if have == *messages {
                     Ok(())

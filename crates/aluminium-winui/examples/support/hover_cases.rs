@@ -3,7 +3,8 @@
 //! disabled), `hover-covers` (a sibling, an overlay, a dialog, an alert, a menu
 //! and an open list come over it and go), `hover-scroll`, `hover-press` (a press
 //! that holds the pointer, a finger), `hover-window` (another window over it, a
-//! window that moves, two windows) and `hover-tip` (its own tooltip). The rule is the contract's "A hoverable surface is
+//! window that moves, two windows), `hover-tip` (its own tooltip) and `hover-modal` (behind a
+//! modal surface that is beside it). The rule is the contract's "A hoverable surface is
 //! hovered while ...".
 
 use std::rc::Rc;
@@ -24,6 +25,8 @@ use super::menu_cases::shown;
 use super::press_cases::fingers;
 use super::surface_cases::{beat, RED};
 use super::*;
+use aluminium_core::runtime::UiHandle;
+use aluminium_core::tree::{AppEvent, EventMask, NodeEventKind};
 
 /// What the app is to do, in an event of its own, with the pointer still.
 static DO: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -569,6 +572,104 @@ pub fn with_tip() {
         d.away();
         let said = d.hovers(at);
         check("away from it", said == ["card false"], said);
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
+/// An app that sends its tree itself: a card, a smaller one in it, and a surface
+/// beside them that can be modal. What an app draws with `Dialog` covers all of
+/// the window.
+struct Beside(WinUiBackend);
+
+const INNER: NodeId = NodeId(3);
+const ASIDE: NodeId = NodeId(4);
+static TO_APP: Mutex<Option<UiHandle>> = Mutex::new(None);
+
+impl Backend for Beside {
+    fn run(self, core: UiCore) -> Result<(), AluError> {
+        let [root, outer] = [1, 2].map(NodeId);
+        let sized = |id: NodeId, width: f32, height: f32, name: &str| {
+            let mut style = Style::default();
+            style.width = Dim::Px(width);
+            style.height = Dim::Px(height);
+            let kind = NodeKind::Surface;
+            let prop = Prop::AccessibilityIdentifier(name.into());
+            [
+                Op::CreateNode { id, kind },
+                Op::SetStyle { id, style },
+                Op::SetProp { id, prop },
+            ]
+        };
+        let insert = |parent, child| Op::InsertChild {
+            parent,
+            child,
+            before: None,
+        };
+        let kind = NodeKind::Column;
+        let mut ops = vec![Op::CreateNode { id: root, kind }];
+        ops.extend(sized(outer, 200.0, 160.0, "outer"));
+        ops.extend(sized(INNER, 120.0, 100.0, "inner"));
+        ops.extend(sized(ASIDE, 60.0, 30.0, "aside"));
+        for id in [outer, INNER] {
+            let events = EventMask::HOVER;
+            ops.push(Op::Listen { id, events });
+        }
+        ops.extend([
+            insert(root, outer),
+            insert(outer, INNER),
+            insert(root, ASIDE),
+        ]);
+        ops.push(Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Content"),
+            root,
+        });
+        let asked = core.apply_ops(&ops);
+        check("its tree", asked.is_ok(), asked);
+        core.set_app_event_sink(|events| {
+            for event in events {
+                let AppEvent::Node { id, kind, .. } = event else {
+                    continue;
+                };
+                if let NodeEventKind::HoverChanged(on) = kind {
+                    let name = if id == INNER { "inner" } else { "outer" };
+                    say(format!("{name} {on}"));
+                }
+            }
+        });
+        *TO_APP.lock().unwrap() = Some(core.handle());
+        self.0.run(core)
+    }
+}
+
+/// Behind a modal surface nothing is hovered, wherever the pointer is, and it is
+/// again as that goes.
+pub fn behind_modal() {
+    let backend = Beside(WinUiBackend::new().in_shell());
+    let done = run_by(App::new(), backend, |d| {
+        let modal = |what: &str, on: bool, still: &[&str]| {
+            let act = || {
+                let (id, prop) = (ASIDE, Prop::Modal(on));
+                let app = TO_APP.lock().unwrap();
+                let posted = app
+                    .as_ref()
+                    .unwrap()
+                    .post_ops(vec![Op::SetProp { id, prop }]);
+                check("posted", posted.is_ok(), posted);
+            };
+            d.while_still(what, act, still, &[]);
+        };
+        d.rest("inner", 20.0, 10.0);
+        modal("it is modal", true, &OFF);
+        modal("and not any more", false, &ON);
+        d.away();
+        d.hovers(0);
+        modal("modal, far from the pointer", true, &[]);
+        let at = d.mark();
+        desk::move_to(d.at("inner", 20.0, 10.0));
+        let said = d.hovers(at);
+        check("onto what is behind it", said.is_empty(), said);
+        modal("and it goes", false, &ON);
     });
     check("the app ends well", done.is_ok(), done);
 }

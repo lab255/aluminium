@@ -13,6 +13,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, WindowFromPoint};
 use windows_core::EventRevoker;
 
+use super::modals;
 use super::pointer::{from_screen, lets_through, topmost};
 use super::widgets::{self, Widget};
 use super::windows::Window;
@@ -56,7 +57,8 @@ impl Drop for Clock {
 }
 
 /// The surfaces that the pointer at `at` is over: the topmost widget that
-/// something comes of, and what it is in.
+/// something comes of, and what it is in. What is behind a dialog is not among
+/// them, wherever the dialog is.
 fn under(content: &WinUiContent, window: WindowId, at: (f32, f32)) -> Vec<Rc<Widget>> {
     let wants = |widget: &Widget| match widget.control.pointer() {
         Some(pointer) => pointer.is_wanted(),
@@ -67,7 +69,9 @@ fn under(content: &WinUiContent, window: WindowId, at: (f32, f32)) -> Vec<Rc<Wid
         return Vec::new();
     };
     let around: Vec<_> = widgets::around(content, &widget).collect();
-    [widget].into_iter().chain(around).collect()
+    let all = [widget].into_iter().chain(around);
+    all.filter(|widget| !modals::is_behind(content, widget))
+        .collect()
 }
 
 /// The pointer is over `under`, the innermost first, and over nothing else.
@@ -111,6 +115,7 @@ pub(super) fn passed(content: &WinUiContent, window: WindowId, args: &PointerRou
     let by_mouse = place.is_mouse(args).unwrap_or(false);
     // XAML repeats its last event as what it shows changes, whatever is over
     // the window by then.
+    content.by_mouse.set(by_mouse);
     let is_there = place.is_usable() && (!by_mouse || cursor(content, &place).is_some());
     let under = is_there.then(|| under(content, window, at));
     set(content, &under.unwrap_or_default());
@@ -156,17 +161,23 @@ fn clock(content: &WinUiContent, runs: bool) {
 
 /// What is hovered by where the cursor is now.
 fn look(content: &WinUiContent) {
-    let hovered = content.hovered.borrow().first().copied();
-    let window = hovered.and_then(|id| content.window(content.widget(id)?.window));
-    let window = window.filter(|window| window.is_usable());
-    let under = window.and_then(|window| {
+    let windows: Vec<_> = content.windows.borrow().values().cloned().collect();
+    let mut usable = windows.into_iter().filter(|window| window.is_usable());
+    let under = usable.find_map(|window| {
         let at = cursor(content, &window)?;
         Some(under(content, window.id, at))
     });
     set(content, &under.unwrap_or_default());
-    if content.hovered.borrow().is_empty() {
-        // What comes next XAML tells with the next move.
-        clock(content, false);
+    // With nothing hovered the next move tells what comes.
+    let hovers = !content.hovered.borrow().is_empty();
+    clock(content, hovers);
+}
+
+/// A dialog that the core draws came or went, maybe beside the pointer: XAML
+/// knows nothing of it. Not for a finger, which is not where the cursor is.
+pub(super) fn modals_changed(content: &WinUiContent) {
+    if content.by_mouse.get() {
+        look(content);
     }
 }
 

@@ -50,6 +50,8 @@ windows-numerics = { version = "0.101" }
 windows-future = { version = "0.101", features = ["std"] }
 windows-reference = { version = "0.101", features = ["std"] }
 windows-time = { version = "0.101" }
+# The page that the rules of a web view are written for, as `aluminium-windows` has it.
+webview2-com = "0.39"
 
 # The probes and the driver in `examples/` read the window from its own
 # process: UI Automation, synthetic input, captures, memory.
@@ -73,4 +75,3 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_Pointer",
     "Win32_UI_TextServices",
 ] }
-webview2-com = "0.39"

@@ -23,8 +23,10 @@ fn main() {
 #[path = "support"]
 mod probe {
     mod area_cases;
+    mod calendar_cases;
     mod chrome_cases;
     mod composed_cases;
+    mod driver_cases;
     mod ends_cases;
     mod field_cases;
     mod font_cases;
@@ -34,6 +36,7 @@ mod probe {
     mod late_cases;
     mod log_cases;
     mod menu_cases;
+    mod modal_cases;
     mod press_cases;
     mod read_cases;
     mod review_cases;
@@ -42,6 +45,7 @@ mod probe {
     mod state_cases;
     mod surface_cases;
     mod text_cases;
+    mod web_cases;
 
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -98,6 +102,12 @@ mod probe {
         if case == "listen" {
             return state_cases::listen();
         }
+        // Nor this one: that of the web views.
+        if case == "tree" {
+            let window: isize = std::env::args().nth(2).unwrap().parse().unwrap();
+            let _ = desk::print_tree(HWND(window as *mut c_void), &[]);
+            std::process::exit(0);
+        }
         match case.as_str() {
             "first" => first(),
             "rows" => rows(),
@@ -128,6 +138,14 @@ mod probe {
             "number-drafts" => field_cases::number_drafts(),
             "number-steps" => field_cases::steps(),
             "composed" => composed_cases::composed(),
+            "calendar" => calendar_cases::choose(),
+            "calendar-limits" => calendar_cases::limits(),
+            "calendar-dialog" => calendar_cases::dialog(),
+            "calendar-writes" => calendar_cases::writes(),
+            "calendar-told" => calendar_cases::told(),
+            "calendar-ends" => calendar_cases::ends(),
+            "calendar-more" => calendar_cases::others(),
+            "calendar-looks" => calendar_cases::looks(),
             "chrome" => chrome_cases::chrome(),
             "hover-still" => hover_cases::at_rest(),
             "hover-covers" => hover_cases::covered(),
@@ -135,6 +153,7 @@ mod probe {
             "hover-press" => hover_cases::pressed(),
             "hover-window" => hover_cases::in_windows(),
             "hover-tip" => hover_cases::with_tip(),
+            "hover-modal" => hover_cases::behind_modal(),
             "backdrop" => chrome_cases::backdrop(),
             "image-role" => chrome_cases::image_role(),
             "fonts" => font_cases::fonts(),
@@ -159,6 +178,11 @@ mod probe {
             "log-read" => read_cases::read(),
             "log-read-wide" => read_cases::wide(),
             "log-million" => log_cases::million(),
+            "web" => web_cases::web_view(),
+            "web-ask" => web_cases::asks(),
+            "web-fails" => web_cases::fails(),
+            "web-place" => web_cases::place(),
+            "web-keys" => web_cases::keys(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
             "kinds-looks" => kinds_cases::looks_of_kinds(),
@@ -193,6 +217,8 @@ mod probe {
             "surface-looks" => surface_cases::looks(),
             "shape-looks" => surface_cases::shapes(),
             "surface-tree" => surface_cases::tree(),
+            "driver" => driver_cases::driver(),
+            "modal" => modal_cases::modal(),
             "menu-outside" => menu_cases::outside(),
             "menu-asked" => menu_cases::asked_in_content(),
             "menu-asked-plain" => menu_cases::asked_plain(),

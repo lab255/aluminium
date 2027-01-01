@@ -4,6 +4,8 @@
 //   node packages/scripts/test/install.test.mjs [npm] [bun] [--release <dir>] [--windows]
 // With --release it takes the tarballs that `stage.mjs release` wrote there.
 // With --windows the apps also open real windows, for which it needs a screen.
+// On Windows that is done with WinUI too: Microsoft's runtime is fetched by our
+// command, into the temporary folder that goes at the end.
 //
 // The registry is a small server here. It has our packages, those of the other
 // platforms by their manifest alone, and hands every other name on to npm's.
@@ -21,7 +23,7 @@ import { run, test } from '../../aluminium-ts/test/harness.mjs';
 import { COMPILER } from '../../aluminium-ts/host/jsx.js';
 import { PLATFORMS, currentPlatform } from '../../aluminium-ts/host/platform.js';
 import { OLDEST_MACOS, newerThan } from '../../../.github/scripts/macos-oldest.mjs';
-import { windowsOf } from './windows-of.mjs';
+import { hasLoaded, windowsOf } from './windows-of.mjs';
 import { HOSTS, atVersion, hasTestDriver, pack, platformManifest } from '../stage.mjs';
 
 const NPM = 'https://registry.npmjs.org';
@@ -39,20 +41,20 @@ process.on('exit', () => rmSync(scratch, { recursive: true, force: true, maxRetr
 
 /** The environment without what leads to a library or to settings of here. */
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ALUMINIUM_|ALU_|CARGO_|npm_|NODE_PATH$|NODE_OPTIONS$)/i.test(name)));
-Object.assign(env, { npm_config_cache: join(scratch, 'npm-cache'), npm_config_update_notifier: 'false', BUN_INSTALL_CACHE_DIR: join(scratch, 'bun-cache') });
+Object.assign(env, { npm_config_cache: join(scratch, 'npm-cache'), npm_config_update_notifier: 'false', BUN_INSTALL_CACHE_DIR: join(scratch, 'bun-cache'), ALUMINIUM_WINUI_CACHE: join(scratch, 'winui-cache') });
 
 /** Run a program; resolves to `{ code, out }`. */
-function sh(cwd, command, args) {
+function sh(cwd, command, args, timeout = 180_000) {
   const shell = windows && !command.endsWith('.exe');
   return new Promise((done) => {
     // cmd tells a script that it finds by a quoted name that it is in `cwd`.
-    execFile(shell && /[\\/]/.test(command) ? `"${command}"` : command, args, { cwd, env, shell, encoding: 'utf8', timeout: 180_000, maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
+    execFile(shell && /[\\/]/.test(command) ? `"${command}"` : command, args, { cwd, env, shell, encoding: 'utf8', timeout, maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
       done({ code: error ? (error.code ?? 'killed') : 0, out: `${stdout}${stderr}` });
     });
   });
 }
-async function ok(cwd, command, args) {
-  const { code, out } = await sh(cwd, command, args);
+async function ok(cwd, command, args, timeout) {
+  const { code, out } = await sh(cwd, command, args, timeout);
   assert.equal(code, 0, `${command} ${args.join(' ')}\n${out}`);
   return out;
 }
@@ -173,6 +175,12 @@ const tsconfig = (types) => ({
   include: ['*.ts', '*.tsx'],
 });
 
+/** Whether the version `said` is before `major.minor`. */
+function olderThan(said, [major, minor]) {
+  const [a, b] = said.trim().split('.').map(Number);
+  return a < major || (a === major && b < minor);
+}
+
 /** Every file and link below `dir`, as paths. */
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -281,11 +289,34 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
     });
   }
 
-  /** `app` shows a window called `title` for the system, and then ends with 0. */
-  async function opensWindow(app, title) {
+  if (onScreen && windows) {
+    test(`${tool}: winui stage fills the app's folder, and both apps open a window with it`, async () => {
+      const folder = join(dir, 'winui');
+      const refused = await sh(dir, cli, ['winui', 'stage']);
+      assert.notEqual(refused.code, 0, refused.out);
+      assert.match(refused.out, /--accept-microsoft-licence/);
+      assert.ok(!existsSync(folder), 'nothing is there without consent');
+      if (host === 'bun' && olderThan(await ok(dir, runtime, ['--version']), [1, 4])) {
+        // The normal look runs there, and the message says what WinUI needs.
+        const { code, out } = await sh(dir, cli, ['run', 'app.ts', '--winui']);
+        assert.equal(code, 1, out);
+        assert.match(out, /needs Bun 1\.4 or later, and this is Bun 1\..*bun upgrade/);
+        return;
+      }
+      await ok(dir, cli, ['winui', 'stage', '--accept-microsoft-licence', '--languages', 'en-US'], 600_000);
+      assert.ok(existsSync(join(folder, `win32-${process.arch}`, 'Microsoft.UI.Xaml.dll')), 'the runtime is there');
+      for (const [app, title] of [['app.ts', 'Signals'], [tool === 'bun' ? 'react.tsx' : join('out', 'react.js'), 'React']]) {
+        await opensWindow(app, title, { winui: true });
+      }
+      await opensWindow('app.ts', 'Signals'); // The folder alone changes nothing.
+    });
+  }
+
+  /** `app` shows a window called `title` for the system, and then ends with 0; on Windows, with WinUI loaded or not. */
+  async function opensWindow(app, title, { winui = false } = {}) {
     const script = join(dir, 'node_modules', '@able.online', `aluminium-${host}`, 'bin', `alu-${host}.js`);
     // The app closes its windows after this long, which ends it.
-    const child = spawn(runtime, [script, 'run', app], { cwd: dir, env: { ...env, ALUMINIUM_SMOKE_MS: '12000' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(runtime, [script, 'run', app, ...(winui ? ['--winui'] : [])], { cwd: dir, env: { ...env, ALUMINIUM_SMOKE_MS: '12000' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (text) => { out += text; });
     let code = null;
@@ -298,9 +329,10 @@ for (const [tool, { host, runtime, react, add, dev, types, lock }] of Object.ent
         await new Promise((done) => setTimeout(done, 200));
       }
       assert.ok(seen.includes(title), `no window "${title}" of ${child.pid}, but ${JSON.stringify(seen)}; it ended with ${code}\n${out}`);
+      if (windows) assert.equal(await hasLoaded(child.pid, 'Microsoft.UI.Xaml.dll'), winui, `WinUI is ${winui ? 'not ' : ''}loaded\n${out}`);
       assert.equal(await ended, 0, out);
       assert.match(out, /ALUMINIUM_SMOKE_ELAPSED_MS=/, 'its own timer ended it');
-      console.log(`  ${host} on ${key}: ${app} showed ${JSON.stringify(seen)} and ended with 0`);
+      console.log(`  ${host} on ${key}: ${app}${winui ? ' --winui' : ''} showed ${JSON.stringify(seen)} and ended with 0`);
     } finally {
       clearTimeout(late);
       if (code === null) child.kill('SIGKILL');

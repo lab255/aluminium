@@ -663,6 +663,23 @@ impl AutomationProperties {
             .ok()
         })
     }
+    pub fn GetName<P0>(element: P0) -> windows_core::Result<String>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IAutomationPropertiesStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetName)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        })
+    }
     pub fn SetName<P0>(element: P0, value: &str) -> windows_core::Result<()>
     where
         P0: windows_core::Param<DependencyObject>,
@@ -771,6 +788,20 @@ impl AutomationProperties {
                 core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
             )
             .ok()
+        })
+    }
+    pub fn GetAutomationControlType<P0>(element: P0) -> windows_core::Result<AutomationControlType>
+    where
+        P0: windows_core::Param<UIElement>,
+    {
+        Self::IAutomationPropertiesStatics2(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetAutomationControlType)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .map(|| result__)
         })
     }
     pub fn SetAutomationControlType<P0>(
@@ -1335,6 +1366,222 @@ impl windows_core::RuntimeName for ButtonBaseAutomationPeer {
 }
 unsafe impl Send for ButtonBaseAutomationPeer {}
 unsafe impl Sync for ButtonBaseAutomationPeer {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Calendar(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    Calendar,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl Calendar {
+    pub fn new() -> windows_core::Result<Self> {
+        Self::IActivationFactory(|f| f.ActivateInstance::<Self>())
+    }
+    fn IActivationFactory<
+        R,
+        F: FnOnce(&windows_core::imp::IGenericFactory) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            Calendar,
+            windows_core::imp::IGenericFactory,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for Calendar {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICalendar>();
+}
+unsafe impl windows_core::Interface for Calendar {
+    type Vtable = <ICalendar as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ICalendar as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for Calendar {
+    type Target = ICalendar;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for Calendar {
+    const NAME: &'static str = "Windows.Globalization.Calendar";
+}
+unsafe impl Send for Calendar {}
+unsafe impl Sync for Calendar {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CalendarView(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CalendarView,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    CalendarView,
+    Control,
+    FrameworkElement,
+    UIElement,
+    DependencyObject
+);
+impl CalendarView {
+    pub fn new() -> windows_core::Result<Self> {
+        Self::ICalendarViewFactory(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateInstance)(
+                windows_core::Interface::as_raw(this),
+                core::ptr::null_mut(),
+                &mut None::<windows_core::IInspectable> as *mut _ as _,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn ICalendarViewFactory<R, F: FnOnce(&ICalendarViewFactory) -> windows_core::Result<R>>(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<CalendarView, ICalendarViewFactory> =
+            windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for CalendarView {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICalendarView>();
+}
+unsafe impl windows_core::Interface for CalendarView {
+    type Vtable = <ICalendarView as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ICalendarView as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CalendarView {
+    type Target = ICalendarView;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CalendarView {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.CalendarView";
+}
+unsafe impl Send for CalendarView {}
+unsafe impl Sync for CalendarView {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CalendarViewDayItem(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CalendarViewDayItem,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+windows_core::imp::required_hierarchy!(
+    CalendarViewDayItem,
+    Control,
+    FrameworkElement,
+    UIElement,
+    DependencyObject
+);
+impl windows_core::RuntimeType for CalendarViewDayItem {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICalendarViewDayItem>();
+}
+unsafe impl windows_core::Interface for CalendarViewDayItem {
+    type Vtable = <ICalendarViewDayItem as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ICalendarViewDayItem as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CalendarViewDayItem {
+    type Target = ICalendarViewDayItem;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CalendarViewDayItem {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.CalendarViewDayItem";
+}
+unsafe impl Send for CalendarViewDayItem {}
+unsafe impl Sync for CalendarViewDayItem {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CalendarViewDayItemChangingEventArgs(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CalendarViewDayItemChangingEventArgs,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for CalendarViewDayItemChangingEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICalendarViewDayItemChangingEventArgs>();
+}
+unsafe impl windows_core::Interface for CalendarViewDayItemChangingEventArgs {
+    type Vtable = <ICalendarViewDayItemChangingEventArgs as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID =
+        <ICalendarViewDayItemChangingEventArgs as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CalendarViewDayItemChangingEventArgs {
+    type Target = ICalendarViewDayItemChangingEventArgs;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CalendarViewDayItemChangingEventArgs {
+    const NAME: &'static str = "Microsoft.UI.Xaml.Controls.CalendarViewDayItemChangingEventArgs";
+}
+unsafe impl Send for CalendarViewDayItemChangingEventArgs {}
+unsafe impl Sync for CalendarViewDayItemChangingEventArgs {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CalendarViewSelectedDatesChangedEventArgs(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CalendarViewSelectedDatesChangedEventArgs,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for CalendarViewSelectedDatesChangedEventArgs {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::for_class::<
+        Self,
+        ICalendarViewSelectedDatesChangedEventArgs,
+    >();
+}
+unsafe impl windows_core::Interface for CalendarViewSelectedDatesChangedEventArgs {
+    type Vtable = <ICalendarViewSelectedDatesChangedEventArgs as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID =
+        <ICalendarViewSelectedDatesChangedEventArgs as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CalendarViewSelectedDatesChangedEventArgs {
+    type Target = ICalendarViewSelectedDatesChangedEventArgs;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CalendarViewSelectedDatesChangedEventArgs {
+    const NAME: &'static str =
+        "Microsoft.UI.Xaml.Controls.CalendarViewSelectedDatesChangedEventArgs";
+}
+unsafe impl Send for CalendarViewSelectedDatesChangedEventArgs {}
+unsafe impl Sync for CalendarViewSelectedDatesChangedEventArgs {}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CalendarViewSelectionMode(pub i32);
+impl CalendarViewSelectionMode {
+    pub const None: Self = Self(0);
+    pub const Single: Self = Self(1);
+    pub const Multiple: Self = Self(2);
+}
+impl windows_core::imp::TypeKind for CalendarViewSelectionMode {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for CalendarViewSelectionMode {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Controls.CalendarViewSelectionMode;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.UI.Xaml.Controls.CalendarViewSelectionMode",
+    );
+}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Canvas(windows_core::IUnknown);
@@ -2651,6 +2898,97 @@ unsafe impl Send for CoreWebView2 {}
 unsafe impl Sync for CoreWebView2 {}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoreWebView2Environment(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CoreWebView2Environment,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl CoreWebView2Environment {
+    pub fn CreateWithOptionsAsync<P2>(
+        browserexecutablefolder: &str,
+        userdatafolder: &str,
+        options: P2,
+    ) -> windows_core::Result<windows_future::IAsyncOperation<Self>>
+    where
+        P2: windows_core::Param<CoreWebView2EnvironmentOptions>,
+    {
+        Self::ICoreWebView2EnvironmentStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).CreateWithOptionsAsync)(
+                windows_core::Interface::as_raw(this),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(browserexecutablefolder)),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(userdatafolder)),
+                options.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    fn ICoreWebView2EnvironmentStatics<
+        R,
+        F: FnOnce(&ICoreWebView2EnvironmentStatics) -> windows_core::Result<R>,
+    >(
+        callback: F,
+    ) -> windows_core::Result<R> {
+        static SHARED: windows_core::imp::FactoryCache<
+            CoreWebView2Environment,
+            ICoreWebView2EnvironmentStatics,
+        > = windows_core::imp::FactoryCache::new();
+        SHARED.call(callback)
+    }
+}
+impl windows_core::RuntimeType for CoreWebView2Environment {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICoreWebView2Environment>();
+}
+unsafe impl windows_core::Interface for CoreWebView2Environment {
+    type Vtable = <ICoreWebView2Environment as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID = <ICoreWebView2Environment as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CoreWebView2Environment {
+    type Target = ICoreWebView2Environment;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CoreWebView2Environment {
+    const NAME: &'static str = "Microsoft.Web.WebView2.Core.CoreWebView2Environment";
+}
+unsafe impl Send for CoreWebView2Environment {}
+unsafe impl Sync for CoreWebView2Environment {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoreWebView2EnvironmentOptions(windows_core::IUnknown);
+windows_core::imp::interface_hierarchy!(
+    CoreWebView2EnvironmentOptions,
+    windows_core::IUnknown,
+    windows_core::IInspectable
+);
+impl windows_core::RuntimeType for CoreWebView2EnvironmentOptions {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::for_class::<Self, ICoreWebView2EnvironmentOptions>();
+}
+unsafe impl windows_core::Interface for CoreWebView2EnvironmentOptions {
+    type Vtable = <ICoreWebView2EnvironmentOptions as windows_core::Interface>::Vtable;
+    const IID: windows_core::GUID =
+        <ICoreWebView2EnvironmentOptions as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
+}
+impl core::ops::Deref for CoreWebView2EnvironmentOptions {
+    type Target = ICoreWebView2EnvironmentOptions;
+    fn deref(&self) -> &Self::Target {
+        unsafe { core::mem::transmute(self) }
+    }
+}
+impl windows_core::RuntimeName for CoreWebView2EnvironmentOptions {
+    const NAME: &'static str = "Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions";
+}
+unsafe impl Send for CoreWebView2EnvironmentOptions {}
+unsafe impl Sync for CoreWebView2EnvironmentOptions {}
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CoreWebView2InitializedEventArgs(windows_core::IUnknown);
 windows_core::imp::interface_hierarchy!(
     CoreWebView2InitializedEventArgs,
@@ -2678,38 +3016,6 @@ impl windows_core::RuntimeName for CoreWebView2InitializedEventArgs {
 }
 unsafe impl Send for CoreWebView2InitializedEventArgs {}
 unsafe impl Sync for CoreWebView2InitializedEventArgs {}
-#[repr(transparent)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CoreWebView2NavigationCompletedEventArgs(windows_core::IUnknown);
-windows_core::imp::interface_hierarchy!(
-    CoreWebView2NavigationCompletedEventArgs,
-    windows_core::IUnknown,
-    windows_core::IInspectable
-);
-impl windows_core::RuntimeType for CoreWebView2NavigationCompletedEventArgs {
-    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::for_class::<
-        Self,
-        ICoreWebView2NavigationCompletedEventArgs,
-    >();
-}
-unsafe impl windows_core::Interface for CoreWebView2NavigationCompletedEventArgs {
-    type Vtable = <ICoreWebView2NavigationCompletedEventArgs as windows_core::Interface>::Vtable;
-    const IID: windows_core::GUID =
-        <ICoreWebView2NavigationCompletedEventArgs as windows_core::Interface>::IID;
-    const INSPECTABLE: bool = true;
-}
-impl core::ops::Deref for CoreWebView2NavigationCompletedEventArgs {
-    type Target = ICoreWebView2NavigationCompletedEventArgs;
-    fn deref(&self) -> &Self::Target {
-        unsafe { core::mem::transmute(self) }
-    }
-}
-impl windows_core::RuntimeName for CoreWebView2NavigationCompletedEventArgs {
-    const NAME: &'static str =
-        "Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs";
-}
-unsafe impl Send for CoreWebView2NavigationCompletedEventArgs {}
-unsafe impl Sync for CoreWebView2NavigationCompletedEventArgs {}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CornerRadius {
@@ -2855,6 +3161,41 @@ impl windows_core::RuntimeName for DataWriter {
 unsafe impl Send for DataWriter {}
 unsafe impl Sync for DataWriter {}
 pub type DataWriterStoreOperation = windows_future::IAsyncOperation<u32>;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DateTime {
+    pub universal_time: i64,
+}
+impl windows_core::imp::TypeKind for DateTime {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for DateTime {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"struct(Windows.Foundation.DateTime;i8)");
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Windows.Foundation.DateTime");
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DayOfWeek(pub i32);
+impl DayOfWeek {
+    pub const Sunday: Self = Self(0);
+    pub const Monday: Self = Self(1);
+    pub const Tuesday: Self = Self(2);
+    pub const Wednesday: Self = Self(3);
+    pub const Thursday: Self = Self(4);
+    pub const Friday: Self = Self(5);
+    pub const Saturday: Self = Self(6);
+}
+impl windows_core::imp::TypeKind for DayOfWeek {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for DayOfWeek {
+    const SIGNATURE: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"enum(Windows.Globalization.DayOfWeek;i4)");
+    const NAME: windows_core::imp::ConstBuffer =
+        windows_core::imp::ConstBuffer::from_slice(b"Windows.Globalization.DayOfWeek");
+}
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DependencyObject(windows_core::IUnknown);
@@ -3776,6 +4117,34 @@ impl FocusManager {
                 &mut result__,
             )
             .map(|| result__)
+        })
+    }
+    pub fn FindFirstFocusableElement<P0>(searchscope: P0) -> windows_core::Result<DependencyObject>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IFocusManagerStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FindFirstFocusableElement)(
+                windows_core::Interface::as_raw(this),
+                searchscope.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
+    pub fn FindLastFocusableElement<P0>(searchscope: P0) -> windows_core::Result<DependencyObject>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IFocusManagerStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).FindLastFocusableElement)(
+                windows_core::Interface::as_raw(this),
+                searchscope.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
         })
     }
     pub fn TryMoveFocus(
@@ -4767,6 +5136,20 @@ impl IAutomationPeer {
             .ok()
         }
     }
+    pub fn GetPattern(
+        &self,
+        patterninterface: PatternInterface,
+    ) -> windows_core::Result<windows_core::IInspectable> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetPattern)(
+                windows_core::Interface::as_raw(self),
+                patterninterface,
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
     pub fn RaiseAutomationEvent(&self, eventid: AutomationEvents) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).RaiseAutomationEvent)(
@@ -4797,6 +5180,28 @@ impl IAutomationPeer {
             .ok()
         }
     }
+    pub fn GetAutomationControlType(&self) -> windows_core::Result<AutomationControlType> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetAutomationControlType)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn GetChildren(
+        &self,
+    ) -> windows_core::Result<windows_collections::IVector<AutomationPeer>> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetChildren)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
     pub fn Navigate(
         &self,
         direction: AutomationNavigationDirection,
@@ -4809,6 +5214,32 @@ impl IAutomationPeer {
                 &mut result__,
             )
             .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn GetClassName(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetClassName)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn GetLocalizedControlType(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetLocalizedControlType)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
         }
     }
     pub fn RaiseStructureChangedEvent<P1>(
@@ -4840,7 +5271,11 @@ pub struct IAutomationPeer_Vtbl {
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    GetPattern: usize,
+    pub GetPattern: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        PatternInterface,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub RaiseAutomationEvent: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         AutomationEvents,
@@ -4853,22 +5288,34 @@ pub struct IAutomationPeer_Vtbl {
     ) -> windows_core::HRESULT,
     GetAcceleratorKey: usize,
     GetAccessKey: usize,
-    GetAutomationControlType: usize,
+    pub GetAutomationControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut AutomationControlType,
+    ) -> windows_core::HRESULT,
     GetAutomationId: usize,
     GetBoundingRectangle: usize,
-    GetChildren: usize,
+    pub GetChildren: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub Navigate: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         AutomationNavigationDirection,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    GetClassName: usize,
+    pub GetClassName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     GetClickablePoint: usize,
     GetHelpText: usize,
     GetItemStatus: usize,
     GetItemType: usize,
     GetLabeledBy: usize,
-    GetLocalizedControlType: usize,
+    pub GetLocalizedControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     GetName: usize,
     GetOrientation: usize,
     HasKeyboardFocus: usize,
@@ -6873,7 +7320,11 @@ pub struct IAutomationPropertiesStatics_Vtbl {
         *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
     NameProperty: usize,
-    GetName: usize,
+    pub GetName: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub SetName: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -6954,7 +7405,11 @@ windows_core::imp::define_winrt_interface!(
 pub struct IAutomationPropertiesStatics2_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
     AutomationControlTypeProperty: usize,
-    GetAutomationControlType: usize,
+    pub GetAutomationControlType: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut AutomationControlType,
+    ) -> windows_core::HRESULT,
     pub SetAutomationControlType: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -7642,6 +8097,750 @@ pub struct IButtonFactory_Vtbl {
         *mut *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendar,
+    ICalendar_Vtbl,
+    0xca30221d_86d9_40fb_a26b_d44eb7cf08ea
+);
+impl ICalendar {
+    pub fn ChangeCalendarSystem(&self, value: &str) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ChangeCalendarSystem)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        }
+    }
+    pub fn ChangeClock(&self, value: &str) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).ChangeClock)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        }
+    }
+    pub fn GetDateTime(&self) -> windows_core::Result<DateTime> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).GetDateTime)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetDateTime(&self, value: DateTime) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetDateTime)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Year(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Year)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetYear(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetYear)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Month(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Month)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetMonth(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetMonth)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Day(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Day)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetDay(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetDay)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Hour(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Hour)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetHour(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetHour)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Minute(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Minute)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetMinute(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetMinute)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Second(&self) -> windows_core::Result<i32> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Second)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetSecond(&self, value: i32) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSecond)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+pub struct ICalendar_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    Clone: usize,
+    SetToMin: usize,
+    SetToMax: usize,
+    Languages: usize,
+    NumeralSystem: usize,
+    SetNumeralSystem: usize,
+    GetCalendarSystem: usize,
+    pub ChangeCalendarSystem: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    GetClock: usize,
+    pub ChangeClock: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub GetDateTime:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut DateTime) -> windows_core::HRESULT,
+    pub SetDateTime:
+        unsafe extern "system" fn(*mut core::ffi::c_void, DateTime) -> windows_core::HRESULT,
+    SetToNow: usize,
+    FirstEra: usize,
+    LastEra: usize,
+    NumberOfEras: usize,
+    Era: usize,
+    SetEra: usize,
+    AddEras: usize,
+    EraAsFullString: usize,
+    EraAsString: usize,
+    FirstYearInThisEra: usize,
+    LastYearInThisEra: usize,
+    NumberOfYearsInThisEra: usize,
+    pub Year: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetYear: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    AddYears: usize,
+    YearAsString: usize,
+    YearAsTruncatedString: usize,
+    YearAsPaddedString: usize,
+    FirstMonthInThisYear: usize,
+    LastMonthInThisYear: usize,
+    NumberOfMonthsInThisYear: usize,
+    pub Month: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetMonth: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    AddMonths: usize,
+    MonthAsFullString: usize,
+    MonthAsString: usize,
+    MonthAsFullSoloString: usize,
+    MonthAsSoloString: usize,
+    MonthAsNumericString: usize,
+    MonthAsPaddedNumericString: usize,
+    AddWeeks: usize,
+    FirstDayInThisMonth: usize,
+    LastDayInThisMonth: usize,
+    NumberOfDaysInThisMonth: usize,
+    pub Day: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetDay: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    AddDays: usize,
+    DayAsString: usize,
+    DayAsPaddedString: usize,
+    DayOfWeek: usize,
+    DayOfWeekAsFullString: usize,
+    DayOfWeekAsString: usize,
+    DayOfWeekAsFullSoloString: usize,
+    DayOfWeekAsSoloString: usize,
+    FirstPeriodInThisDay: usize,
+    LastPeriodInThisDay: usize,
+    NumberOfPeriodsInThisDay: usize,
+    Period: usize,
+    SetPeriod: usize,
+    AddPeriods: usize,
+    PeriodAsFullString: usize,
+    PeriodAsString: usize,
+    FirstHourInThisPeriod: usize,
+    LastHourInThisPeriod: usize,
+    NumberOfHoursInThisPeriod: usize,
+    pub Hour: unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetHour: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    AddHours: usize,
+    HourAsString: usize,
+    HourAsPaddedString: usize,
+    pub Minute:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetMinute: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+    AddMinutes: usize,
+    MinuteAsString: usize,
+    MinuteAsPaddedString: usize,
+    pub Second:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut i32) -> windows_core::HRESULT,
+    pub SetSecond: unsafe extern "system" fn(*mut core::ffi::c_void, i32) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendarView,
+    ICalendarView_Vtbl,
+    0xe786081e_b680_56ab_bfbb_52d5b17c365e
+);
+impl ICalendarView {
+    pub fn CalendarIdentifier(&self) -> windows_core::Result<String> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).CalendarIdentifier)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| {
+                let hstring: windows_core::HSTRING = core::mem::transmute(result__);
+                hstring.to_string_lossy()
+            })
+        }
+    }
+    pub fn SetCalendarIdentifier(&self, value: &str) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetCalendarIdentifier)(
+                windows_core::Interface::as_raw(self),
+                core::mem::transmute_copy(&windows_core::HSTRING::from(value)),
+            )
+            .ok()
+        }
+    }
+    pub fn FirstDayOfWeek(&self) -> windows_core::Result<DayOfWeek> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).FirstDayOfWeek)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetFirstDayOfWeek(&self, value: DayOfWeek) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetFirstDayOfWeek)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn MaxDate(&self) -> windows_core::Result<DateTime> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).MaxDate)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetMaxDate(&self, value: DateTime) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetMaxDate)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn MinDate(&self) -> windows_core::Result<DateTime> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).MinDate)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetMinDate(&self, value: DateTime) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetMinDate)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn SelectedDates(&self) -> windows_core::Result<windows_collections::IVector<DateTime>> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).SelectedDates)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+    pub fn SelectionMode(&self) -> windows_core::Result<CalendarViewSelectionMode> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).SelectionMode)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetSelectionMode(&self, value: CalendarViewSelectionMode) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetSelectionMode)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn CalendarViewDayItemChanging<F>(
+        &self,
+        handler: F,
+    ) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(
+                windows_core::Ref<CalendarView>,
+                windows_core::Ref<CalendarViewDayItemChangingEventArgs>,
+            ) + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<CalendarView, CalendarViewDayItemChangingEventArgs> = {
+            let com = windows_core::imp::DelegateBox::< TypedEventHandler < CalendarView , CalendarViewDayItemChangingEventArgs > , F >::new (& TypedEventHandlerBox::< CalendarView , CalendarViewDayItemChangingEventArgs , F >::VTABLE , handler) ;
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).CalendarViewDayItemChanging)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemoveCalendarViewDayItemChanging,
+            ))
+        }
+    }
+    pub fn SelectedDatesChanged<F>(
+        &self,
+        handler: F,
+    ) -> windows_core::Result<windows_core::EventRevoker>
+    where
+        F: Fn(
+                windows_core::Ref<CalendarView>,
+                windows_core::Ref<CalendarViewSelectedDatesChangedEventArgs>,
+            ) + Send
+            + Sync
+            + 'static,
+    {
+        let handler: TypedEventHandler<CalendarView, CalendarViewSelectedDatesChangedEventArgs> = {
+            let com =
+                windows_core::imp::DelegateBox::<
+                    TypedEventHandler<CalendarView, CalendarViewSelectedDatesChangedEventArgs>,
+                    F,
+                >::new(
+                    &TypedEventHandlerBox::<
+                        CalendarView,
+                        CalendarViewSelectedDatesChangedEventArgs,
+                        F,
+                    >::VTABLE,
+                    handler,
+                );
+            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
+        };
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            let token__ = (windows_core::Interface::vtable(self).SelectedDatesChanged)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(&handler),
+                &mut result__,
+            )
+            .map(|| result__)?;
+            Ok(windows_core::EventRevoker::new(
+                self.clone(),
+                token__,
+                windows_core::Interface::vtable(self).RemoveSelectedDatesChanged,
+            ))
+        }
+    }
+    pub fn SetDisplayDate(&self, date: DateTime) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetDisplayDate)(
+                windows_core::Interface::as_raw(self),
+                date,
+            )
+            .ok()
+        }
+    }
+}
+#[repr(C)]
+pub struct ICalendarView_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CalendarIdentifier: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SetCalendarIdentifier: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    DayOfWeekFormat: usize,
+    SetDayOfWeekFormat: usize,
+    IsGroupLabelVisible: usize,
+    SetIsGroupLabelVisible: usize,
+    DisplayMode: usize,
+    SetDisplayMode: usize,
+    pub FirstDayOfWeek:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut DayOfWeek) -> windows_core::HRESULT,
+    pub SetFirstDayOfWeek:
+        unsafe extern "system" fn(*mut core::ffi::c_void, DayOfWeek) -> windows_core::HRESULT,
+    IsOutOfScopeEnabled: usize,
+    SetIsOutOfScopeEnabled: usize,
+    IsTodayHighlighted: usize,
+    SetIsTodayHighlighted: usize,
+    pub MaxDate:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut DateTime) -> windows_core::HRESULT,
+    pub SetMaxDate:
+        unsafe extern "system" fn(*mut core::ffi::c_void, DateTime) -> windows_core::HRESULT,
+    pub MinDate:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut DateTime) -> windows_core::HRESULT,
+    pub SetMinDate:
+        unsafe extern "system" fn(*mut core::ffi::c_void, DateTime) -> windows_core::HRESULT,
+    NumberOfWeeksInView: usize,
+    SetNumberOfWeeksInView: usize,
+    pub SelectedDates: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub SelectionMode: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut CalendarViewSelectionMode,
+    ) -> windows_core::HRESULT,
+    pub SetSelectionMode: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        CalendarViewSelectionMode,
+    ) -> windows_core::HRESULT,
+    TemplateSettings: usize,
+    FocusBorderBrush: usize,
+    SetFocusBorderBrush: usize,
+    SelectedHoverBorderBrush: usize,
+    SetSelectedHoverBorderBrush: usize,
+    SelectedPressedBorderBrush: usize,
+    SetSelectedPressedBorderBrush: usize,
+    SelectedDisabledBorderBrush: usize,
+    SetSelectedDisabledBorderBrush: usize,
+    SelectedBorderBrush: usize,
+    SetSelectedBorderBrush: usize,
+    HoverBorderBrush: usize,
+    SetHoverBorderBrush: usize,
+    PressedBorderBrush: usize,
+    SetPressedBorderBrush: usize,
+    TodaySelectedInnerBorderBrush: usize,
+    SetTodaySelectedInnerBorderBrush: usize,
+    BlackoutStrikethroughBrush: usize,
+    SetBlackoutStrikethroughBrush: usize,
+    CalendarItemBorderBrush: usize,
+    SetCalendarItemBorderBrush: usize,
+    BlackoutBackground: usize,
+    SetBlackoutBackground: usize,
+    OutOfScopeBackground: usize,
+    SetOutOfScopeBackground: usize,
+    CalendarItemBackground: usize,
+    SetCalendarItemBackground: usize,
+    CalendarItemHoverBackground: usize,
+    SetCalendarItemHoverBackground: usize,
+    CalendarItemPressedBackground: usize,
+    SetCalendarItemPressedBackground: usize,
+    CalendarItemDisabledBackground: usize,
+    SetCalendarItemDisabledBackground: usize,
+    TodayBackground: usize,
+    SetTodayBackground: usize,
+    TodayBlackoutBackground: usize,
+    SetTodayBlackoutBackground: usize,
+    TodayHoverBackground: usize,
+    SetTodayHoverBackground: usize,
+    TodayPressedBackground: usize,
+    SetTodayPressedBackground: usize,
+    TodayDisabledBackground: usize,
+    SetTodayDisabledBackground: usize,
+    PressedForeground: usize,
+    SetPressedForeground: usize,
+    TodayForeground: usize,
+    SetTodayForeground: usize,
+    BlackoutForeground: usize,
+    SetBlackoutForeground: usize,
+    TodayBlackoutForeground: usize,
+    SetTodayBlackoutForeground: usize,
+    SelectedForeground: usize,
+    SetSelectedForeground: usize,
+    SelectedHoverForeground: usize,
+    SetSelectedHoverForeground: usize,
+    SelectedPressedForeground: usize,
+    SetSelectedPressedForeground: usize,
+    SelectedDisabledForeground: usize,
+    SetSelectedDisabledForeground: usize,
+    OutOfScopeForeground: usize,
+    SetOutOfScopeForeground: usize,
+    OutOfScopeHoverForeground: usize,
+    SetOutOfScopeHoverForeground: usize,
+    OutOfScopePressedForeground: usize,
+    SetOutOfScopePressedForeground: usize,
+    CalendarItemForeground: usize,
+    SetCalendarItemForeground: usize,
+    DisabledForeground: usize,
+    SetDisabledForeground: usize,
+    DayItemFontFamily: usize,
+    SetDayItemFontFamily: usize,
+    DayItemFontSize: usize,
+    SetDayItemFontSize: usize,
+    DayItemFontStyle: usize,
+    SetDayItemFontStyle: usize,
+    DayItemFontWeight: usize,
+    SetDayItemFontWeight: usize,
+    TodayFontWeight: usize,
+    SetTodayFontWeight: usize,
+    FirstOfMonthLabelFontFamily: usize,
+    SetFirstOfMonthLabelFontFamily: usize,
+    FirstOfMonthLabelFontSize: usize,
+    SetFirstOfMonthLabelFontSize: usize,
+    FirstOfMonthLabelFontStyle: usize,
+    SetFirstOfMonthLabelFontStyle: usize,
+    FirstOfMonthLabelFontWeight: usize,
+    SetFirstOfMonthLabelFontWeight: usize,
+    MonthYearItemFontFamily: usize,
+    SetMonthYearItemFontFamily: usize,
+    MonthYearItemFontSize: usize,
+    SetMonthYearItemFontSize: usize,
+    MonthYearItemFontStyle: usize,
+    SetMonthYearItemFontStyle: usize,
+    MonthYearItemFontWeight: usize,
+    SetMonthYearItemFontWeight: usize,
+    FirstOfYearDecadeLabelFontFamily: usize,
+    SetFirstOfYearDecadeLabelFontFamily: usize,
+    FirstOfYearDecadeLabelFontSize: usize,
+    SetFirstOfYearDecadeLabelFontSize: usize,
+    FirstOfYearDecadeLabelFontStyle: usize,
+    SetFirstOfYearDecadeLabelFontStyle: usize,
+    FirstOfYearDecadeLabelFontWeight: usize,
+    SetFirstOfYearDecadeLabelFontWeight: usize,
+    DayItemMargin: usize,
+    SetDayItemMargin: usize,
+    MonthYearItemMargin: usize,
+    SetMonthYearItemMargin: usize,
+    FirstOfMonthLabelMargin: usize,
+    SetFirstOfMonthLabelMargin: usize,
+    FirstOfYearDecadeLabelMargin: usize,
+    SetFirstOfYearDecadeLabelMargin: usize,
+    HorizontalDayItemAlignment: usize,
+    SetHorizontalDayItemAlignment: usize,
+    VerticalDayItemAlignment: usize,
+    SetVerticalDayItemAlignment: usize,
+    HorizontalFirstOfMonthLabelAlignment: usize,
+    SetHorizontalFirstOfMonthLabelAlignment: usize,
+    VerticalFirstOfMonthLabelAlignment: usize,
+    SetVerticalFirstOfMonthLabelAlignment: usize,
+    CalendarItemBorderThickness: usize,
+    SetCalendarItemBorderThickness: usize,
+    CalendarViewDayItemStyle: usize,
+    SetCalendarViewDayItemStyle: usize,
+    CalendarItemCornerRadius: usize,
+    SetCalendarItemCornerRadius: usize,
+    pub CalendarViewDayItemChanging: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemoveCalendarViewDayItemChanging:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    pub SelectedDatesChanged: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut i64,
+    ) -> windows_core::HRESULT,
+    pub RemoveSelectedDatesChanged:
+        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    pub SetDisplayDate:
+        unsafe extern "system" fn(*mut core::ffi::c_void, DateTime) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendarViewDayItem,
+    ICalendarViewDayItem_Vtbl,
+    0x947d3a07_6fa4_553c_9b12_57ca1bf72e9e
+);
+impl ICalendarViewDayItem {
+    pub fn IsBlackout(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsBlackout)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetIsBlackout(&self, value: bool) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetIsBlackout)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn Date(&self) -> windows_core::Result<DateTime> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Date)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+}
+#[repr(C)]
+pub struct ICalendarViewDayItem_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub IsBlackout:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub SetIsBlackout:
+        unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
+    pub Date:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut DateTime) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendarViewDayItemChangingEventArgs,
+    ICalendarViewDayItemChangingEventArgs_Vtbl,
+    0xe894fe7f_12f6_5b1a_88a2_a96764c1273f
+);
+impl ICalendarViewDayItemChangingEventArgs {
+    pub fn InRecycleQueue(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).InRecycleQueue)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn Item(&self) -> windows_core::Result<CalendarViewDayItem> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).Item)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct ICalendarViewDayItemChangingEventArgs_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub InRecycleQueue:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub Item: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendarViewFactory,
+    ICalendarViewFactory_Vtbl,
+    0x2f31d1eb_8229_517c_b3a6_5a5f28724e8f
+);
+#[repr(C)]
+pub struct ICalendarViewFactory_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub CreateInstance: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    ICalendarViewSelectedDatesChangedEventArgs,
+    ICalendarViewSelectedDatesChangedEventArgs_Vtbl,
+    0x675f688f_bc30_59f6_83c4_140bd053a09a
+);
+#[repr(C)]
+pub struct ICalendarViewSelectedDatesChangedEventArgs_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
     ICanvas,
@@ -10057,6 +11256,41 @@ pub struct ICoreWebView2_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
 }
 windows_core::imp::define_winrt_interface!(
+    ICoreWebView2Environment,
+    ICoreWebView2Environment_Vtbl,
+    0xd8cc7831_b783_556b_b9ce_899c1e95d585
+);
+#[repr(C)]
+pub struct ICoreWebView2Environment_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ICoreWebView2EnvironmentOptions,
+    ICoreWebView2EnvironmentOptions_Vtbl,
+    0x25d6dc39_0062_5735_8b09_a6f535f19e97
+);
+#[repr(C)]
+pub struct ICoreWebView2EnvironmentOptions_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+}
+windows_core::imp::define_winrt_interface!(
+    ICoreWebView2EnvironmentStatics,
+    ICoreWebView2EnvironmentStatics_Vtbl,
+    0x0e33f804_f20b_5635_8491_162aaa27517b
+);
+#[repr(C)]
+pub struct ICoreWebView2EnvironmentStatics_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    CreateAsync: usize,
+    pub CreateWithOptionsAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
     ICoreWebView2InitializedEventArgs,
     ICoreWebView2InitializedEventArgs_Vtbl,
     0xee59d277_8b2e_57ab_8631_91d27b12ebd9
@@ -10080,29 +11314,6 @@ pub struct ICoreWebView2InitializedEventArgs_Vtbl {
         *mut core::ffi::c_void,
         *mut windows_core::HRESULT,
     ) -> windows_core::HRESULT,
-}
-windows_core::imp::define_winrt_interface!(
-    ICoreWebView2NavigationCompletedEventArgs,
-    ICoreWebView2NavigationCompletedEventArgs_Vtbl,
-    0x4865e238_036a_5664_95a3_447ec44cf498
-);
-impl ICoreWebView2NavigationCompletedEventArgs {
-    pub fn IsSuccess(&self) -> windows_core::Result<bool> {
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(self).IsSuccess)(
-                windows_core::Interface::as_raw(self),
-                &mut result__,
-            )
-            .map(|| result__)
-        }
-    }
-}
-#[repr(C)]
-pub struct ICoreWebView2NavigationCompletedEventArgs_Vtbl {
-    pub base__: windows_core::IInspectable_Vtbl,
-    pub IsSuccess:
-        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IDataPackage,
@@ -11453,8 +12664,16 @@ pub struct IFocusManagerStatics_Vtbl {
         *mut bool,
     ) -> windows_core::HRESULT,
     FindNextElement: usize,
-    FindFirstFocusableElement: usize,
-    FindLastFocusableElement: usize,
+    pub FindFirstFocusableElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
+    pub FindLastFocusableElement: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     FindNextElementWithOptions: usize,
     FindNextFocusableElement: usize,
     FindNextFocusableElementWithHint: usize,
@@ -22873,7 +24092,11 @@ pub struct IToolTipServiceStatics_Vtbl {
     GetPlacementTarget: usize,
     SetPlacementTarget: usize,
     ToolTipProperty: usize,
-    GetToolTip: usize,
+    pub GetToolTip: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    ) -> windows_core::HRESULT,
     pub SetToolTip: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         *mut core::ffi::c_void,
@@ -23126,6 +24349,25 @@ impl IUIElement {
             .ok()
         }
     }
+    pub fn IsTapEnabled(&self) -> windows_core::Result<bool> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).IsTapEnabled)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetIsTapEnabled(&self, value: bool) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetIsTapEnabled)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
     pub fn ContextFlyout(&self) -> windows_core::Result<FlyoutBase> {
         unsafe {
             let mut result__ = core::mem::zeroed();
@@ -23178,6 +24420,25 @@ impl IUIElement {
     ) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).SetKeyboardAcceleratorPlacementMode)(
+                windows_core::Interface::as_raw(self),
+                value,
+            )
+            .ok()
+        }
+    }
+    pub fn TabFocusNavigation(&self) -> windows_core::Result<KeyboardNavigationMode> {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).TabFocusNavigation)(
+                windows_core::Interface::as_raw(self),
+                &mut result__,
+            )
+            .map(|| result__)
+        }
+    }
+    pub fn SetTabFocusNavigation(&self, value: KeyboardNavigationMode) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).SetTabFocusNavigation)(
                 windows_core::Interface::as_raw(self),
                 value,
             )
@@ -23955,8 +25216,10 @@ pub struct IUIElement_Vtbl {
     SetTransitions: usize,
     CacheMode: usize,
     SetCacheMode: usize,
-    IsTapEnabled: usize,
-    SetIsTapEnabled: usize,
+    pub IsTapEnabled:
+        unsafe extern "system" fn(*mut core::ffi::c_void, *mut bool) -> windows_core::HRESULT,
+    pub SetIsTapEnabled:
+        unsafe extern "system" fn(*mut core::ffi::c_void, bool) -> windows_core::HRESULT,
     IsDoubleTapEnabled: usize,
     SetIsDoubleTapEnabled: usize,
     CanDrag: usize,
@@ -24024,8 +25287,14 @@ pub struct IUIElement_Vtbl {
         -> windows_core::HRESULT,
     HighContrastAdjustment: usize,
     SetHighContrastAdjustment: usize,
-    TabFocusNavigation: usize,
-    SetTabFocusNavigation: usize,
+    pub TabFocusNavigation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut KeyboardNavigationMode,
+    ) -> windows_core::HRESULT,
+    pub SetTabFocusNavigation: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        KeyboardNavigationMode,
+    ) -> windows_core::HRESULT,
     OpacityTransition: usize,
     SetOpacityTransition: usize,
     Translation: usize,
@@ -25348,60 +26617,10 @@ impl IWebView2 {
             .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
-    pub fn EnsureCoreWebView2Async(&self) -> windows_core::Result<windows_future::IAsyncAction> {
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            (windows_core::Interface::vtable(self).EnsureCoreWebView2Async)(
-                windows_core::Interface::as_raw(self),
-                &mut result__,
-            )
-            .and_then(|| windows_core::imp::from_abi(result__))
-        }
-    }
-    pub fn NavigateToString(&self, htmlcontent: &str) -> windows_core::Result<()> {
-        unsafe {
-            (windows_core::Interface::vtable(self).NavigateToString)(
-                windows_core::Interface::as_raw(self),
-                core::mem::transmute_copy(&windows_core::HSTRING::from(htmlcontent)),
-            )
-            .ok()
-        }
-    }
     pub fn Close(&self) -> windows_core::Result<()> {
         unsafe {
             (windows_core::Interface::vtable(self).Close)(windows_core::Interface::as_raw(self))
                 .ok()
-        }
-    }
-    pub fn NavigationCompleted<F>(
-        &self,
-        handler: F,
-    ) -> windows_core::Result<windows_core::EventRevoker>
-    where
-        F: Fn(
-                windows_core::Ref<WebView2>,
-                windows_core::Ref<CoreWebView2NavigationCompletedEventArgs>,
-            ) + Send
-            + Sync
-            + 'static,
-    {
-        let handler: TypedEventHandler<WebView2, CoreWebView2NavigationCompletedEventArgs> = {
-            let com = windows_core::imp::DelegateBox::< TypedEventHandler < WebView2 , CoreWebView2NavigationCompletedEventArgs > , F >::new (& TypedEventHandlerBox::< WebView2 , CoreWebView2NavigationCompletedEventArgs , F >::VTABLE , handler) ;
-            unsafe { core::mem::transmute(windows_core::imp::box_new(com)) }
-        };
-        unsafe {
-            let mut result__ = core::mem::zeroed();
-            let token__ = (windows_core::Interface::vtable(self).NavigationCompleted)(
-                windows_core::Interface::as_raw(self),
-                windows_core::Interface::as_raw(&handler),
-                &mut result__,
-            )
-            .map(|| result__)?;
-            Ok(windows_core::EventRevoker::new(
-                self.clone(),
-                token__,
-                windows_core::Interface::vtable(self).RemoveNavigationCompleted,
-            ))
         }
     }
     pub fn CoreWebView2Initialized<F>(
@@ -25447,10 +26666,7 @@ pub struct IWebView2_Vtbl {
         *mut core::ffi::c_void,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
-    pub EnsureCoreWebView2Async: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
+    EnsureCoreWebView2Async: usize,
     ExecuteScriptAsync: usize,
     Source: usize,
     SetSource: usize,
@@ -25463,18 +26679,10 @@ pub struct IWebView2_Vtbl {
     Reload: usize,
     GoForward: usize,
     GoBack: usize,
-    pub NavigateToString: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-    ) -> windows_core::HRESULT,
+    NavigateToString: usize,
     pub Close: unsafe extern "system" fn(*mut core::ffi::c_void) -> windows_core::HRESULT,
-    pub NavigationCompleted: unsafe extern "system" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-        *mut i64,
-    ) -> windows_core::HRESULT,
-    pub RemoveNavigationCompleted:
-        unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+    NavigationCompleted: usize,
+    RemoveNavigationCompleted: usize,
     WebMessageReceived: usize,
     RemoveWebMessageReceived: usize,
     NavigationStarting: usize,
@@ -25488,6 +26696,40 @@ pub struct IWebView2_Vtbl {
     ) -> windows_core::HRESULT,
     pub RemoveCoreWebView2Initialized:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
+}
+windows_core::imp::define_winrt_interface!(
+    IWebView22,
+    IWebView22_Vtbl,
+    0x560c5eed_3e7a_51e4_b14f_107ba02b89be
+);
+impl IWebView22 {
+    pub fn EnsureCoreWebView2WithEnvironmentAsync<P0>(
+        &self,
+        environment: P0,
+    ) -> windows_core::Result<windows_future::IAsyncAction>
+    where
+        P0: windows_core::Param<CoreWebView2Environment>,
+    {
+        unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(self).EnsureCoreWebView2WithEnvironmentAsync)(
+                windows_core::Interface::as_raw(self),
+                environment.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        }
+    }
+}
+#[repr(C)]
+pub struct IWebView22_Vtbl {
+    pub base__: windows_core::IInspectable_Vtbl,
+    pub EnsureCoreWebView2WithEnvironmentAsync: unsafe extern "system" fn(
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
+    )
+        -> windows_core::HRESULT,
 }
 windows_core::imp::define_winrt_interface!(
     IWebView2Factory,
@@ -26944,6 +28186,25 @@ impl windows_core::RuntimeType for KeyboardAcceleratorPlacementMode {
     );
     const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
         b"Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode",
+    );
+}
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KeyboardNavigationMode(pub i32);
+impl KeyboardNavigationMode {
+    pub const Local: Self = Self(0);
+    pub const Cycle: Self = Self(1);
+    pub const Once: Self = Self(2);
+}
+impl windows_core::imp::TypeKind for KeyboardNavigationMode {
+    type TypeKind = windows_core::imp::CopyType;
+}
+impl windows_core::RuntimeType for KeyboardNavigationMode {
+    const SIGNATURE: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"enum(Microsoft.UI.Xaml.Input.KeyboardNavigationMode;i4)",
+    );
+    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
+        b"Microsoft.UI.Xaml.Input.KeyboardNavigationMode",
     );
 }
 #[repr(transparent)]
@@ -31959,6 +33220,20 @@ windows_core::imp::interface_hierarchy!(
     windows_core::IInspectable
 );
 impl ToolTipService {
+    pub fn GetToolTip<P0>(element: P0) -> windows_core::Result<windows_core::IInspectable>
+    where
+        P0: windows_core::Param<DependencyObject>,
+    {
+        Self::IToolTipServiceStatics(|this| unsafe {
+            let mut result__ = core::mem::zeroed();
+            (windows_core::Interface::vtable(this).GetToolTip)(
+                windows_core::Interface::as_raw(this),
+                element.param().abi(),
+                &mut result__,
+            )
+            .and_then(|| windows_core::imp::from_abi(result__))
+        })
+    }
     pub fn SetToolTip<P0, P1>(element: P0, value: P1) -> windows_core::Result<()>
     where
         P0: windows_core::Param<DependencyObject>,
