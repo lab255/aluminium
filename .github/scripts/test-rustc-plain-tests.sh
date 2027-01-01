@@ -22,12 +22,20 @@ hands_on() { # what, expected arguments, arguments
   [[ $(xargs <<<"$got") == "$want" ]] || fail "$what: $got"
 }
 flags=(-C opt-level=1 -C debug-assertions=on -C overflow-checks=on)
+kept_all='[-C] [opt-level=1] [-C] [debug-assertions=on] [-C] [overflow-checks=on]'
 kept='[-C] [debug-assertions=on] [-C] [overflow-checks=on]'
 hands_on library "[--crate-type] [lib] [-C] [opt-level=1] $kept" --crate-type lib "${flags[@]}"
 hands_on "test program" "$kept [--test] [a b]" "${flags[@]}" --test 'a b'
 hands_on "test program of its own harness" "$kept [--cfg] [test]" "${flags[@]}" --cfg test
+hands_on "the core's unit tests" "[--crate-name] [aluminium_core] $kept_all [--test]" \
+  --crate-name aluminium_core "${flags[@]}" --test
+hands_on "a test program of the core" "[--crate-name] [layout] $kept [--test]" --crate-name layout "${flags[@]}" --test
 hands_on "test program without an opt-level" '[--test]' --test
 hands_on probe '[-vV]' -vV
+
+# A name that no crate has would change nothing, without a word.
+names=$(sed -n 's/^const KEEP: .*= &\[\(.*\)\];$/\1/p' "$root/.github/rustc-plain-tests.rs" | tr -d '", ' )
+[[ -n $names && -f $root/crates/${names//_/-}/src/lib.rs ]] || fail "KEEP names $names, which is no one library of ours"
 
 refuses() { # arguments
   local said code

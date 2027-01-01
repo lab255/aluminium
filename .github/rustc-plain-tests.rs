@@ -1,12 +1,17 @@
 //! cargo's `RUSTC_WORKSPACE_WRAPPER` in CI's `test` job: a test program is built
 //! without the `opt-level` that `optimised-tests.toml` gives its package. The
-//! libraries do the work and keep theirs; core's unit tests alone would take ten
-//! times as long to build. cargo has no such setting. Compiled with plain `rustc`.
+//! libraries do the work and keep theirs. cargo has no such setting. Compiled with
+//! plain `rustc`.
 //!
 //! cargo calls `<this> <rustc> <rustc's arguments>`. Everything else goes on to
 //! rustc as it is, and so does what rustc ends with.
 
 use std::process::{exit, Command};
+
+/// Libraries whose unit tests keep the `opt-level` too: that program holds the
+/// library itself and computes for longer than it takes to build. (The programs
+/// in `tests/` have names of their own.)
+const KEEP: &[&str] = &["aluminium_core"];
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -15,16 +20,18 @@ fn main() {
     };
     let args: Vec<_> = args.collect();
     let text: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let pair =
+        |flag: &str, value: &str| text.windows(2).any(|two| two[0] == flag && two[1] == value);
     // With `harness = false` cargo says only `--cfg test`.
-    let test = text.iter().any(|arg| arg == "--test")
-        || text.windows(2).any(|two| two[0] == "--cfg" && two[1] == "test");
+    let test = text.iter().any(|arg| arg == "--test") || pair("--cfg", "test");
+    let plain = test && !KEEP.iter().any(|name| pair("--crate-name", name));
 
     let mut left_out = vec![false; args.len()];
     for (i, arg) in text.iter().enumerate() {
         if arg.starts_with('@') {
             refuse("arguments in a file, which may say that this is a test");
         }
-        if !test {
+        if !plain {
             continue;
         }
         let value = arg.strip_prefix("opt-level=");

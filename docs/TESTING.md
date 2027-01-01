@@ -1277,9 +1277,10 @@ The `test` job builds `aluminium-core`, `aluminium-testkit` and `aluminium-taffy
 assertions and overflow checks stay on, because the file sets nothing but
 `opt-level`, which `test-ci-ok.sh` checks.
 
-- **Libraries only.** The test programs are built without the `opt-level`: core's
-  unit tests alone took ten times as long to build. cargo has no setting for
-  that, so the job sets `RUSTC_WORKSPACE_WRAPPER` to
+- **Libraries only.** The test programs are built without the `opt-level`: with
+  it they take longer to build than they save. The core's unit tests are the
+  exception and keep it, as that program holds the core itself (`KEEP` in the
+  wrapper). cargo has no setting for that, so the job sets `RUSTC_WORKSPACE_WRAPPER` to
   `.github/rustc-plain-tests.rs`, which leaves it out and refuses what it does
   not know. `test-rustc-plain-tests.sh` checks it.
 - **CI only.** It pays when every test runs once and not when you change the core
