@@ -66,6 +66,7 @@ mod control_type {
     pub const GROUP: i32 = 50026;
     pub const PANE: i32 = 50033;
     pub const SEPARATOR: i32 = 50038;
+    pub const THUMB: i32 = 50027;
     pub const DOCUMENT: i32 = 50030;
 }
 
@@ -275,7 +276,13 @@ impl Dumper<'_> {
                 let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
                 let _ = write!(out, " value=\"{}\"", "•".repeat(len));
             }
-            Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
+            Some(
+                AccessibilityRole::Slider
+                | AccessibilityRole::SpinButton
+                | AccessibilityRole::Separator,
+            ) if role != Some(AccessibilityRole::Separator)
+                || super::uia_provider::is_range(self.shared, hwnd) =>
+            {
                 if let Some(v) = self
                     .themed_range(hwnd, element)
                     .or_else(|| (self.value_of)(id))
@@ -435,7 +442,7 @@ impl Dumper<'_> {
                 R::Status
             }
             ct::GROUP => R::Group,
-            ct::SEPARATOR => R::Separator,
+            ct::SEPARATOR | ct::THUMB => R::Separator,
             ct::HYPERLINK => R::Link,
             ct::LIST => R::List,
             ct::LIST_ITEM => R::ListItem,

@@ -280,7 +280,12 @@ impl Surface {
             return Ok(other);
         }
         let panel = self.element()?;
-        panel::tell(&panel, &was, &look.said());
+        // A divider's value moves with the window too, which is news only to who has
+        // the focus on it.
+        let divider = self.look.role() == AccessibilityRole::Separator;
+        if !divider || panel.FocusState()? != FocusState::Unfocused {
+            panel::tell(&panel, &was, &look.said());
+        }
         match (options, look.choice()) {
             (None, None) => {}
             (Some((names, was)), Some((now_names, now))) if names == now_names => {

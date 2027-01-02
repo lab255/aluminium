@@ -21,7 +21,7 @@ use crate::view::presentation::Collection;
 use crate::view::Menu;
 use crate::view::{
     show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane,
-    Place, Row, Scroll, SplitView, Surface, Text, View,
+    Place, Row, Scroll, SplitDividers, SplitStrings, SplitView, Surface, Text, View,
 };
 use std::cell::RefCell;
 use std::hash::Hash;
@@ -551,10 +551,18 @@ pub struct NavigationSplitProps {
     /// The title of the button that goes back from a stacked detail to the
     /// content.
     pub back_title: String,
+    /// How the user moves the divider after the sidebar.
+    pub dividers: SplitDividers,
+    /// What assistive technology is told of that divider.
+    pub split_strings: SplitStrings,
 }
 
 impl Default for NavigationSplitProps {
     fn default() -> Self {
+        let split_strings = SplitStrings {
+            resize: "Resize Sidebar".to_string(),
+            ..SplitStrings::default()
+        };
         Self {
             sidebar_width: None,
             collapse_below: COMPACT_WIDTH,
@@ -562,6 +570,8 @@ impl Default for NavigationSplitProps {
             sidebar_title: "Show Sidebar".to_string(),
             content_width: None,
             back_title: "Back".to_string(),
+            dividers: SplitDividers::default(),
+            split_strings,
         }
     }
 }
@@ -575,8 +585,8 @@ impl Default for NavigationSplitProps {
 /// the selection the app binds) hides it again. The selection is the app's
 /// signal, so it survives collapsing; widening the window restores the
 /// sidebar at the divider position it had. On a backend without split
-/// views the panes are composed from surfaces with fixed dividers, with
-/// the same collapsing.
+/// views the panes are composed from surfaces, with the same collapsing, and
+/// the divider after the sidebar is the core's own ([`SplitView`]).
 ///
 /// With a [`detail`](Self::detail) the split has three panes: the
 /// sidebar, the content (a list of notes, say) at
@@ -670,6 +680,18 @@ impl NavigationSplit {
 
     pub fn autosave(mut self, name: impl Into<String>) -> Self {
         self.props.autosave = Some(name.into());
+        self
+    }
+
+    /// How the user moves the divider after the sidebar.
+    pub fn dividers(mut self, dividers: SplitDividers) -> Self {
+        self.props.dividers = dividers;
+        self
+    }
+
+    /// What assistive technology is told of that divider, in the app's language.
+    pub fn split_strings(mut self, strings: SplitStrings) -> Self {
+        self.props.split_strings = strings;
         self
     }
 }
@@ -1065,7 +1087,9 @@ fn build_split(split: NavigationSplit) -> View {
                 .collapsible(),
         )
         .pane(Pane::new(content_view).limits(width.min, f32::INFINITY))
-        .collapse_below(props.collapse_below);
+        .collapse_below(props.collapse_below)
+        .dividers(props.dividers)
+        .strings(props.split_strings);
     if let Some(name) = props.autosave {
         view = view.autosave(name);
     }

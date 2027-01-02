@@ -62,6 +62,7 @@ mod cell_grid;
 mod check;
 mod chrome;
 mod css;
+mod cues;
 mod dialogs;
 mod driver;
 mod driver_c;
@@ -302,6 +303,8 @@ pub(crate) struct WindowEntry {
     menu: menu::WindowMenu,
     /// The header bar, title, toolbar and insets.
     chrome: chrome::Chrome,
+    /// Whether the focus ring shows.
+    cues: Rc<cues::Cues>,
     /// The controls the user has (effective: zoom never without resize).
     controls: WindowControls,
     /// The window's requested appearance.
@@ -611,13 +614,11 @@ impl Shared {
         core: UiCore,
         app: Option<gtk4::Application>,
         layout_measurer: Option<Rc<dyn TextMeasurer>>,
+        platform_metrics: bool,
         frame_check: Rc<check::FrameCheck>,
     ) -> Rc<Self> {
         font_copies::sweep_once();
         let measurer = measure::GtkMeasurer::new();
-        // A substituted measurer (the test driver's heuristic) comes with
-        // the core's default metrics, so frames equal the headless
-        // backend's.
         let css = css::AppCss::new();
         let system_appearance = appearance::SystemAppearance::new();
         let accent = accent::AccentCss::new();
@@ -627,10 +628,12 @@ impl Shared {
         // Before any window: the read flips the theme's variant.
         let palette = palette::Palette::read();
         palette::install(palette);
-        let metrics = if layout_measurer.is_some() {
-            metrics::Metrics::core_default()
-        } else {
+        // Without the platform's, a test driver's frames are those of the
+        // headless backend.
+        let metrics = if platform_metrics {
             metrics::Metrics::measured(&measurer, &css, palette)
+        } else {
+            metrics::Metrics::core_default()
         };
         let layout_measurer = layout_measurer.unwrap_or_else(|| Rc::new(measurer.clone()));
         let hold = app.as_ref().map(|app| app.hold());
@@ -815,7 +818,7 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
         let Some(core) = boot.borrow_mut().take() else {
             return;
         };
-        let shared = Shared::new(core, Some(app.clone()), None, check.clone());
+        let shared = Shared::new(core, Some(app.clone()), None, true, check.clone());
         // The application's `quit` action (the desktop's Quit for the app)
         // goes through termination, never around the core.
         let quit_action = gio::SimpleAction::new("quit", None);
@@ -970,6 +973,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     for id in after.focus {
         focus::request(shared, id);
+        cues::focus_asked(shared, id);
     }
     // The toolbar can take the focus again before it is given back, and is
     // insensitive once it is set aside.
@@ -980,6 +984,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         scroll::scroll_to_visible(shared, id);
     }
     sync_appearance(shared);
+    cues::after_batch(shared);
     ring::sync(shared);
     sync_scales(shared);
     for request in after.dialogs {
@@ -1419,6 +1424,7 @@ fn create_window(
     let window = adw::window(shared.app.as_ref());
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
+    let cues = cues::Cues::attach(shared, &window);
     pointer::watch_grab(shared, &window);
     // (GTK asks the controller added last first: `pointer` begins the record of
     // each input, which `touch` holds.)
@@ -1514,6 +1520,7 @@ fn create_window(
     shared.state.borrow_mut().windows.insert(
         id,
         WindowEntry {
+            cues,
             window: window.clone(),
             layout,
             root,

@@ -402,14 +402,11 @@ pub fn ends() {
         press(d.at("card", 40.0, 40.0));
         let at = d.mark();
         WRITE.store(1, Ordering::SeqCst);
+        // The end of a press names no modifiers.
         d.ends(
             "it is hidden while Shift is down",
             at,
-            &[
-                "hid",
-                "card Cancel 40,40 Primary with Shift",
-                "over outer true",
-            ],
+            &["hid", "card Cancel 40,40 Primary", "over outer true"],
         );
         desk::release();
         desk::key_half(VK_SHIFT, true);

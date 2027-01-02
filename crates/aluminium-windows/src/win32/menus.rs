@@ -80,9 +80,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnableMenuItem, EndMenu, GetClientRect, GetMenu, GetSubMenu, GetWindowRect, IsZoomed,
     PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos,
     TrackPopupMenuEx, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
-    WM_SYSCOMMAND,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE,
+    SC_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_NULL, WM_SYSCOMMAND,
 };
 
 /// The command ids of the bars' items: each bar takes the range the one
@@ -786,47 +786,81 @@ pub(super) fn set_standard(shared: &Rc<Shared>, bar: StandardMenuBar) {
 }
 
 /// The contract's menu-shortcut step of keyboard dispatch, for a key
-/// pressed in window `root`: whether a menu item (or, with no app bar and
-/// the standard bar not turned off, the standard Ctrl-Q or Ctrl-W) took
-/// it.
-pub(super) fn perform_shortcut(
-    shared: &Rc<Shared>,
-    root: HWND,
+/// pressed in `window`: the menu item (or, with no app bar and the standard
+/// bar not turned off, the standard Ctrl-Q or Ctrl-W) that takes it.
+pub(super) fn find_shortcut(
+    shared: &Shared,
+    window: WindowId,
     key_pressed: Key,
     modifiers: Modifiers,
-) -> bool {
-    let window = shared.state.borrow().window_ids.get(&key(root)).copied();
+) -> Option<Command> {
     let shortcut = Shortcut::new(key_pressed, modifiers);
     let (bar, standard) = {
         let menus = shared.menus.borrow();
         (menus.bar.clone(), menus.standard)
     };
     match bar {
-        Some(bar) => match menu_logic::find_shortcut(&bar, shortcut) {
-            Some(item) => {
-                let item = item.clone();
-                choose(shared, &item, window);
-                true
-            }
-            None => false,
-        },
+        Some(bar) => {
+            let item = menu_logic::find_shortcut(&bar, shortcut)?;
+            Some(Command::Choose(item.clone(), window))
+        }
         None if modifiers == Modifiers::CONTROL && standard != StandardMenuBar::None => {
             match key_pressed {
-                Key::Character('q') => {
-                    quit_explicitly(shared);
-                    true
-                }
-                Key::Character('w') => {
-                    if let Some(window) = window {
-                        dispatch_event(shared, Event::WindowCloseRequested { window });
-                    }
-                    true
-                }
-                _ => false,
+                Key::Character('q') => Some(Command::Quit),
+                Key::Character('w') => Some(Command::Close(window)),
+                _ => None,
             }
         }
-        None => false,
+        None => None,
     }
+}
+
+/// What a shortcut does ([`find_shortcut`]).
+pub(super) enum Command {
+    Choose(NativeMenuItem, WindowId),
+    Quit,
+    Close(WindowId),
+}
+
+impl Command {
+    pub(super) fn perform(self, shared: &Rc<Shared>) {
+        match self {
+            Command::Choose(item, window) => choose(shared, &item, Some(window)),
+            Command::Quit => quit_explicitly(shared),
+            Command::Close(window) => {
+                dispatch_event(shared, Event::WindowCloseRequested { window });
+            }
+        }
+    }
+}
+
+/// What the menu bar of `root` does with a key by itself, as `SC_KEYMENU`
+/// names it: 0 for F10, or the letter pressed with Alt if a title begins with
+/// it. `None`: nothing, or a dialog is over the window.
+pub(super) fn bar_key(
+    shared: &Shared,
+    (window, root): (WindowId, HWND),
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<u32> {
+    let of_bar = match key {
+        Key::F(10) if modifiers.is_empty() => 0,
+        Key::Character(c) if modifiers == Modifiers::ALT => {
+            crate::menu_bar_logic::mnemonic(&bar_titles(shared), None, c)?;
+            c.into()
+        }
+        _ => return None,
+    };
+    let has_it = super::chrome::has_menu_bar(root) && !super::command_bar::blocked(shared, window);
+    has_it.then_some(of_bar)
+}
+
+/// The window gets `key`, of [`bar_key`], for its menu bar, as from a control
+/// that has no use for it.
+pub(super) fn post_bar_key(root: HWND, key: u32) {
+    let (what, key) = (WPARAM(SC_KEYMENU as usize), LPARAM(key as isize));
+    // SAFETY: a live window of this thread.
+    let _ = unsafe { PostMessageW(Some(root), WM_SYSCOMMAND, what, key) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1039,6 +1073,9 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
                 answer,
             },
         );
+    }
+    if keyboard {
+        super::cues::show(root);
     }
     let mut commands = CommandIds::starting_at(CONTEXT_FIRST_COMMAND);
     // SAFETY: plain menu creation; destroyed below.

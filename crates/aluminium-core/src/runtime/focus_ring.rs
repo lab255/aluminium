@@ -82,3 +82,27 @@ impl UiCore {
         })
     }
 }
+
+/// How many dialogs and popovers the app has opened in its windows, and how
+/// many of them that had the focus have closed ([`UiCore::surface_counts`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct SurfaceCounts {
+    /// Dialogs and popovers opened.
+    pub opened: u64,
+    /// Those that closed with the focus in them, or on nothing.
+    pub closed: u64,
+}
+
+impl UiCore {
+    /// The dialogs and popovers opened and closed so far, for the rule of the
+    /// focus ring ("The ring follows what was used last" in
+    /// `docs/BACKEND_CONTRACT.md`): read it before a key is delivered and
+    /// after it. A key that opened one shows the ring; one that only closed
+    /// one leaves the ring as it was, though the focus moved.
+    ///
+    /// Safe to call at any time, also while the core handles an event.
+    pub fn surface_counts(&self) -> SurfaceCounts {
+        self.surfaces.get()
+    }
+}

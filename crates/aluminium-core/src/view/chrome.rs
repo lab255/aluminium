@@ -332,6 +332,8 @@ pub(crate) struct ChromeState {
     /// How popovers closed in this batch give the focus back, if what was
     /// asked for before cannot take it.
     pub(crate) refocus: Vec<Rc<dyn Fn()>>,
+    /// The dialogs and popovers that came and went.
+    pub(crate) surfaces: Rc<Cell<crate::runtime::SurfaceCounts>>,
 }
 
 impl ChromeState {
@@ -353,6 +355,7 @@ impl ChromeState {
             left_open: std::mem::take(&mut self.left_open),
             returning: Vec::new(),
             refocus: std::mem::take(&mut self.refocus),
+            surfaces: self.surfaces.clone(),
         }
     }
 

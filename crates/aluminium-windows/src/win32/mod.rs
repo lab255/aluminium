@@ -97,6 +97,7 @@ pub(crate) mod driver_toolbar;
 mod driver_widgets;
 mod environment;
 mod field_frame;
+mod fingers;
 mod focus;
 mod fonts;
 mod frames;
@@ -121,10 +122,14 @@ mod outside;
 mod outside_text;
 mod overlay_scroll;
 mod palette;
+mod pan;
 mod placeholder;
 mod pointer;
 mod procs;
 mod radio_paint;
+#[cfg(test)]
+#[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
+mod ring_rule;
 mod ring_window;
 mod selected_state;
 mod services;
@@ -224,7 +229,11 @@ mod tests_refused_changes;
 #[cfg(test)]
 mod tests_ring;
 #[cfg(test)]
+mod tests_ring_rule;
+#[cfg(test)]
 mod tests_set_aside;
+#[cfg(test)]
+mod tests_split;
 #[cfg(test)]
 mod tests_standard_and_steps;
 #[cfg(test)]
@@ -242,7 +251,11 @@ mod tests_web_view_failures;
 #[cfg(test)]
 mod tests_web_view_focus;
 #[cfg(test)]
+mod tests_web_view_keys;
+#[cfg(test)]
 mod tests_window_controls;
+#[cfg(test)]
+mod tests_with_fingers;
 mod text;
 mod tooltip;
 mod transactions;
@@ -667,6 +680,9 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, window::is_pointer_press(msg.message));
+    // The focus visual follows what was used last, in an open menu too.
+    cues::follow(drawn_menu::owner_or(shared, msg.hwnd), msg);
+    let _key = cues::KeyPress::enter(shared, msg);
     // An open menu that the backend draws has the keyboard and the pointer.
     // Then a drawn menu bar in bar mode has the keyboard.
     if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
@@ -674,10 +690,6 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
-    // The focus visual follows what was used last. Input a menu took above
-    // was the menu's, and leaves the content's as it was.
-    cues::follow(msg);
-    let _key = cues::KeyPress::enter(msg);
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {

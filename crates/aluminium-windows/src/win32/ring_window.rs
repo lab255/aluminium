@@ -1,4 +1,5 @@
-//! The focus ring of a checkbox, a switch or a radio button.
+//! The focus ring of a checkbox, a switch or a radio button, and of a split view's
+//! divider.
 //!
 //! It goes round what the control paints, with some air, so it lies outside
 //! the control's own window (`UiCore::focus_ring`). Its parent cannot paint it
@@ -20,7 +21,9 @@
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{CornerRadii, NativeParent, Rect, Rgba, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AccessibilityRole, CornerRadii, NativeParent, Rect, Rgba, WidgetId, WidgetKind,
+};
 use aluminium_core::theme::{rings_its_parts, Band, ThemePlace};
 
 use super::behind::Behind;
@@ -72,10 +75,15 @@ struct Look {
 }
 
 /// Whether `w` has its ring in this window: it goes round what these show,
-/// which is in windows of its own (a tab's label), or lies outside it. That of
-/// any other control is on its own frame.
+/// which is in windows of its own (a tab's label), or lies outside it, or over
+/// the next pane (a divider's). That of any other control is on its own frame.
 pub(super) fn has(w: &WidgetData) -> bool {
-    w.kind == WidgetKind::Surface && rings_its_parts(w.a11y.role)
+    w.kind == WidgetKind::Surface && (rings_its_parts(w.a11y.role) || divides(w))
+}
+
+/// Whether `w` is the divider of a split view.
+fn divides(w: &WidgetData) -> bool {
+    w.a11y.role == Some(AccessibilityRole::Separator)
 }
 
 /// The focus is on `focus`, or something about the control that has it
@@ -191,7 +199,11 @@ fn look(shared: &Win32Content, of: &Control) -> Result<Option<Look>, Busy> {
     let at = (corner[0].x + left, corner[0].y + top);
     let mut behind = super::behind::behind_whole(&st, id);
     behind.shift(-left as f32, -top as f32);
+    // What begins inside a divider's frame is the next pane, which the ring lies
+    // over. A dialog's scrim or a toast begins before it.
+    let divides = st.widgets.get(&id.0).is_some_and(divides);
     let over = super::order::over(&st, id, place.clip).into_iter();
+    let over = over.filter(|(x, ..)| !divides || *x <= 0);
     let mut cut: Vec<Px> = over.map(|(x, y, w, h)| (x - left, y - top, w, h)).collect();
     cut.extend(super::behind::cut_in(&st, place.clip, host, at, size));
     let room = px(place.room);

@@ -210,6 +210,9 @@ impl OverlayHandle {
         let elsewhere = self.mount.asked_elsewhere();
         if self.mount.close() {
             self.mount.give_focus_back(refocus);
+            if refocus && (self.focus.is_some() || self.mount.is_modal()) {
+                self.mount.count(|surfaces| surfaces.closed += 1);
+            }
             if refocus {
                 if let Some(focus) = &self.focus {
                     // What was asked for meanwhile has it, but only the end
@@ -1228,7 +1231,9 @@ impl Popover {
             }
             None => {
                 let mount = mount_overlay(fill(), body, None);
-                (mount.expect("the window has an overlay layer"), None)
+                let mount = mount.expect("the window has an overlay layer");
+                mount.count(|surfaces| surfaces.opened += 1);
+                (mount, None)
             }
         };
         let held = held.unwrap_or_else(|| {

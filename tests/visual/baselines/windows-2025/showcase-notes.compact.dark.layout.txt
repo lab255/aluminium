@@ -44,35 +44,37 @@ window 1 "Notes — Work" 400x480
       Label #42 "Settings" [36,9 260x19] hidden
       Surface #43 [3,10 3x16] hidden
   Divider #44 [320,0 1x613] hidden
-  Label #82 "Work" [14,4 370x19]
-  Surface #83 [0,40 400x413]
-    Scroll #84 [0,0 400x413]
-      Surface #85 [2,2 396x59]
-        Label #86 "Design review" [12,12 372x19]
-        Label #87 "Yesterday · Agenda for Thursday" [12,31 372x16]
-        Surface #88 [3,22 3x16]
-      Surface #89 [2,61 396x59]
-        Label #90 "Release notes" [12,12 372x19]
-        Label #91 "Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery." [12,31 372x16]
+  Surface #45 [318,0 7x613] hidden
+  Label #86 "Work" [14,4 370x19]
+  Surface #87 [0,40 400x413]
+    Scroll #88 [0,0 400x413]
+      Surface #89 [2,2 396x59]
+        Label #90 "Design review" [12,12 372x19]
+        Label #91 "Yesterday · Agenda for Thursday" [12,31 372x16]
         Surface #92 [3,22 3x16]
-      Surface #93 [2,120 396x59]
-        Label #94 "Offsite ideas" [12,12 372x19]
-        Label #95 "3 Dec · A boat. No laptops. Someone else cooks." [12,31 372x16]
+      Surface #93 [2,61 396x59]
+        Label #94 "Release notes" [12,12 372x19]
+        Label #95 "Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery." [12,31 372x16]
         Surface #96 [3,22 3x16]
-      Surface #97 [2,179 396x59]
-        Label #98 "Hiring loop" [12,12 372x19]
-        Label #99 "26 Nov · Two design engineers, one Windows specialist." [12,31 372x16]
+      Surface #97 [2,120 396x59]
+        Label #98 "Offsite ideas" [12,12 372x19]
+        Label #99 "3 Dec · A boat. No laptops. Someone else cooks." [12,31 372x16]
         Surface #100 [3,22 3x16]
-      Surface #101 [2,238 396x59]
-        Label #102 "Quarterly goals" [12,12 372x19]
-        Label #103 "2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests." [12,31 372x16]
+      Surface #101 [2,179 396x59]
+        Label #102 "Hiring loop" [12,12 372x19]
+        Label #103 "26 Nov · Two design engineers, one Windows specialist." [12,31 372x16]
         Surface #104 [3,22 3x16]
-    Image #105 [0,0 0x0] hidden
-    Label #106 "No Notes" [0,0 0x0] hidden
-    Label #107 "Notes in this folder appear here." [0,0 0x0] hidden
-    Surface #108 [0,0 0x0] hidden
-      Label #109 "New Note" [0,0 0x0] hidden
-  Surface #78 [0,453 400x27]
-    Surface #79 [0,0 400x1]
-    Label #80 "5 notes" [16,4 48x19]
-    Label #81 "Edited 12 December 2026" [225,4 159x19]
+      Surface #105 [2,238 396x59]
+        Label #106 "Quarterly goals" [12,12 372x19]
+        Label #107 "2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests." [12,31 372x16]
+        Surface #108 [3,22 3x16]
+    Image #109 [0,0 0x0] hidden
+    Label #110 "No Notes" [0,0 0x0] hidden
+    Label #111 "Notes in this folder appear here." [0,0 0x0] hidden
+    Surface #112 [0,0 0x0] hidden
+      Label #113 "New Note" [0,0 0x0] hidden
+  Surface #81 [0,0 5x453]
+  Surface #82 [0,453 400x27]
+    Surface #83 [0,0 400x1]
+    Label #84 "5 notes" [16,4 48x19]
+    Label #85 "Edited 12 December 2026" [225,4 159x19]

@@ -82,6 +82,7 @@ pub(super) fn request(
 ) {
     let modal = options.presentation == DialogPresentation::Modal;
     super::modals::dialog_asked(shared, (!modal).then_some(window));
+    super::cues::surface_asked(shared, Some(window));
     shared
         .pending_dialogs
         .borrow_mut()

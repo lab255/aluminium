@@ -87,7 +87,7 @@ pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signa
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::tree;
 pub use runtime::{spawn_local, ui_handle, UiHandle};
-pub use runtime::{RingPlace, UiCore};
+pub use runtime::{RingPlace, SurfaceCounts, UiCore};
 pub use runtime::{SetterError, SignalSetter};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{
@@ -376,7 +376,8 @@ mod chrome_exports {
         announce, announce_with, icon, open_url, set_clipboard_text, show_modal_overlay,
         show_overlay, use_window_insets, AnchorLost, Dismissal, Edge, FocusOnClose, IconView,
         LogHandle, LogSender, LogView, ModalOverlay, OverlayHandle, OverlayPlacement, Pane,
-        Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        Popover, SafeArea, SplitDividers, SplitStrings, SplitView, StatusItem, Toolbar,
+        ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

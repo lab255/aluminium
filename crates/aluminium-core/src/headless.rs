@@ -2968,6 +2968,18 @@ impl HeadlessUi {
             if let Some(test_id) = &w.a11y_identifier {
                 let _ = write!(out, " id={test_id:?}");
             }
+            let written = |range: &crate::protocol::AccessibilityRange, out: &mut String| {
+                let _ = write!(out, " value={}", range.value);
+                if let Some(words) = range.words() {
+                    let _ = write!(out, " value-text={words:?}");
+                }
+            };
+            // A composed split view's divider.
+            if w.a11y_role == Some(AccessibilityRole::Separator) {
+                if let Some(range) = &w.wave6.range {
+                    written(range, out);
+                }
+            }
             // A surface with a control's role (a themed control) carries
             // that control's value in the same props.
             match w.value_kind() {
@@ -2978,12 +2990,7 @@ impl HeadlessUi {
                     let _ = write!(out, " value=\"{}\"", "•".repeat(w.text.chars().count()));
                 }
                 WidgetKind::Slider | WidgetKind::NumberInput => match &w.wave6.range {
-                    Some(range) => {
-                        let _ = write!(out, " value={}", range.value);
-                        if let Some(words) = range.words() {
-                            let _ = write!(out, " value-text={words:?}");
-                        }
-                    }
+                    Some(range) => written(range, out),
                     None => {
                         let _ = write!(out, " value={}", w.value);
                     }

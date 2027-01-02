@@ -73,6 +73,12 @@ pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
     tables.tables[&id].state.offset()
 }
 
+/// How far table `id` is scrolled sideways, points.
+pub(in super::super) fn sideways(driver: &Win32TestDriver, id: WidgetId) -> f64 {
+    let tables = driver.session().shared.tables.borrow();
+    tables.tables[&id].state.sideways()
+}
+
 /// Scroll table `id` to `to` points, as the wheel does.
 pub(in super::super) fn scroll_to(
     shared: &std::rc::Rc<super::super::content::Win32Content>,
@@ -80,6 +86,11 @@ pub(in super::super) fn scroll_to(
     to: f64,
 ) {
     super::input::scroll(shared, id, super::input::Scroll::To(to));
+}
+
+/// Whether table `id` shows its focus ring while it has the focus.
+pub(in super::super) fn shows_ring(driver: &Win32TestDriver, id: WidgetId) -> bool {
+    driver.session().shared.tables.borrow().tables[&id].cues
 }
 
 /// Table `id` shows its focus ring no longer, as after a press of the pointer.

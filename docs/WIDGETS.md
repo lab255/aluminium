@@ -1715,6 +1715,30 @@ the window is narrower than `width`, and restores it afterwards. A
 collapsed pane's widgets are hidden, not destroyed, so their state
 survives. `on_change` reports drags and collapses.
 
+`.dividers(..)` says how the user moves the dividers: `SplitDividers::Adjustable`
+(the default), `PointerOnly` (Tab passes them) or `Fixed` (a line).
+
+On Windows, with either content, the core makes the divider: the line, and seven
+points over it that take the pointer. Two of them are before the line, so a scroll
+indicator, which stands two points from the edge, is whole, and a scroll bar that
+touches the line has two points less. After the line, what the next pane draws or has
+for the pointer comes first. Tab reaches the divider. Left and
+Right move it by 10 points, with Shift by 1, Home and End as far as it goes, and
+Return or Space collapses a collapsible pane and shows it again. Escape takes a drag
+back. A screen reader reads the pane's width and can set it. The divider of a
+collapsed pane stays at the edge, over the next pane, five points wide so that its focus
+ring is whole, and the user can drag the pane out there.
+`Pane::label("Sidebar")` names it "Resize Sidebar", and `.strings(..)` has the words
+in the app's language.
+
+On macOS the divider is AppKit's and on GNOME the backend's own. Both take the pointer
+and neither takes the keys yet: Tab passes them and no arrow key moves them, also with
+`Adjustable`. VoiceOver can set the size of AppKit's, but the app does not hear of it
+and lays the panes out as before. On iPad it is a line that the user cannot move yet.
+
+`autosave` is stored on macOS only. On Windows, Linux and iPad nothing is stored: keep
+what `on_change` reports and give it to `Pane::size`.
+
 ## Overlays and popovers
 
 ```rust
@@ -1839,6 +1863,12 @@ WebView::new("https://example.com")
   that scrolls) it has its default one. `.width(..)`, `.height(..)` and the
   minimums override either
   ([Views that fill their space](#shared-chainable-methods)).
+* While the page has the keyboard, what one types and edits with is the
+  page's, and so are Space and Return. Other keys are first your app's enabled
+  shortcuts, its `Cancel` button's Escape and the menu bar's. The page gets
+  those that your app has no use for. On macOS the page comes first, except for
+  shortcuts with Command, and your app gets what the page leaves
+  ([Keys](BACKEND_CONTRACT.md#web-views)).
 * Without the capability, the URL is shown as text.
 
 ## LogView

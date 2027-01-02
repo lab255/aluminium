@@ -6,9 +6,11 @@ use super::button::text_role;
 use super::dispatch::{element_view, reader, Common};
 use super::field::scoped;
 use super::indicator::{Choice, ChoiceEvents};
-use super::shell::{control_box, Shell};
+use super::shell::{control_box, press_takes_focus, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ControlSize, Prop};
+use crate::protocol::{
+    AccessibilityRole, ControlSize, PointerButton, PointerMask, PointerPhase, Prop,
+};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim};
 use crate::theme::{use_theme, Theme};
@@ -185,7 +187,8 @@ fn build(s: Segmented) -> View {
     // are drawn inside its padding: a press beside one is its own.
     let track_handle = &mut common.interaction.focus_handle;
     let track_handle = track_handle.get_or_insert_with(FocusHandle::new).clone();
-    let presses = PressArea::new(track_handle, Vec::new());
+    let presses = PressArea::new(track_handle.clone(), Vec::new());
+    let takes_focus = press_takes_focus().then_some(track_handle);
     let segments = {
         let presses = presses.clone();
         let choice = choice.clone();
@@ -196,7 +199,8 @@ fn build(s: Segmented) -> View {
             let mut row = Row::new().align(Align::Stretch).grow();
             let mut mounted = Vec::with_capacity(items.len());
             for (index, item) in items.into_iter().enumerate() {
-                let (mut chip, handle) = segment(&theme, &machine, &choice, index, item, size);
+                let (mut chip, handle) =
+                    segment(&theme, &machine, &choice, &takes_focus, index, item, size);
                 chip.el_mut().handlers.set_press_area(&presses);
                 mounted.push(handle);
                 row = row.child(chip);
@@ -248,12 +252,13 @@ fn segment_style(t: &Theme, size: ControlSize) -> crate::theme::ComponentStyle {
     style
 }
 
-/// One segment: clicking it picks it. Part of the control's one
-/// accessibility element.
+/// One segment: a press on it gives `control`, if any, the focus, and a click
+/// picks it. Part of the control's one accessibility element.
 fn segment(
     theme: &crate::theme::ThemeHandle,
     machine: &Machine,
     choice: &Choice,
+    control: &Option<FocusHandle>,
     index: usize,
     item: String,
     size: ControlSize,
@@ -290,6 +295,7 @@ fn segment(
     let enabled = machine.enabled.clone();
     let hover = own.clone();
     let press = own.clone();
+    let control = control.clone();
     let mut surface = Surface::new()
         .focusable(false)
         .a11y_hidden(true)
@@ -297,8 +303,14 @@ fn segment(
         .align(Align::Center)
         .justify(crate::style::Justify::Center)
         .on_hover(move |h| hover.hover(h, &None))
-        .on_pointer_events(crate::protocol::PointerMask::PRESS, move |e| {
-            press.pointer(&e)
+        .on_pointer_events(PointerMask::PRESS, move |e| {
+            press.pointer(&e);
+            let primary = e.button == Some(PointerButton::Primary);
+            if primary && e.phase == PointerPhase::Down && press.is_enabled() {
+                if let Some(control) = &control {
+                    control.focus();
+                }
+            }
         })
         .on_click(move || {
             if enabled() {
