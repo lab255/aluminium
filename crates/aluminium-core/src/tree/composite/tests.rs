@@ -7397,6 +7397,12 @@ fn a_new_focus_ring_leaves_the_focus_the_selection_and_the_place() {
         };
         Value::List((0..60).map(row).collect())
     };
+    // The client's theme is the host's. On macOS a list with a selected row has
+    // none by itself.
+    let own = match cfg!(target_os = "macos") {
+        true => FocusRingVisibility::Hidden,
+        false => FocusRingVisibility::Platform,
+    };
     for kind in ["List", "Sidebar"] {
         let mut ops = vec![create(1, kind), prop(1, "items", many())];
         if kind == "List" {
@@ -7428,7 +7434,7 @@ fn a_new_focus_ring_leaves_the_focus_the_selection_and_the_place() {
         for (say, is) in [
             (text("Hidden"), FocusRingVisibility::Hidden),
             (text("Shown"), FocusRingVisibility::Shown),
-            (Value::Null, FocusRingVisibility::Platform),
+            (Value::Null, own),
             (text("Hidden"), FocusRingVisibility::Hidden),
         ] {
             ui.core().apply_ops(&[prop(1, "focusRing", say)]).unwrap();
