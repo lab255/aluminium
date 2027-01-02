@@ -31,7 +31,7 @@ window 1 "Color Mixer" 560x360
     Surface #28 [388,24 160x204]
     Label #29 "#FF7F50" [428,234 81x22]
     Label #30 "rgb(255, 127, 80)" [414,262 108x16]
-    Surface #31 [12,302 536x34]
+    Surface #31 [12,302 536x34] focused
       Surface #32 [2,2 79x30]
         Label #33 "Coral" [20,7 38x16]
       Surface #34 [81,2 72x30]
