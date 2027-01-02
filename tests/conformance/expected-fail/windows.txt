@@ -1,4 +1,6 @@
-# What the windows backend is known to fail: conformance scenarios, one per line:
+# What Win32 is known to fail as an app gets it, with the controls that the kit
+# draws (windows-native-controls.txt has it with the common controls):
+# conformance scenarios, one per line:
 #   <scenario>: step <n> <kind> — <reason> (owner WS-<n>[, WS-<m>...])
 # and the native visual scenes it cannot capture yet, in the same form:
 #   visual/<scene>: step <n> <kind> — <reason> (owner WS-<n>)
@@ -12,20 +14,17 @@
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 #
-# From CI run 48940409824 on #10 (WS-5B), which passes the rest.
-
-control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
+# Properties of native controls, which a drawn control does not have. What they
+# do to one is checked with the common controls.
+button-styles: step 0 expectation — ButtonStyle is a native button's; a drawn one is a surface with the style's colours, so there is no style to read back (owner WS-5)
+control-sizes: step 0 expectation — ControlSize is a native control's; a drawn one is a surface with the size's height, so there is no size to read back (owner WS-5)
 selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it) (owner WS-5)
 
-# The #12 scenarios (WS-7 Phase C). The test kit forwards WS-1D's unified
-# BackendTestDriver inputs to the methods each backend has
-# (aluminium_testkit::native::hooks); only an input the backend has no
-# method for still fails, until the backend adopts the unified names in
-# wave 4.
-visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
+# Of several Default buttons, all drawn, the last in the document has Return
+# (`role_button`); of several native ones the first.
+table-dialog-buttons: step 4 expectation — Return presses the Default button of the last row in view, where it is a drawn one (owner WS-5)
 
-# The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
-# capabilities or implements the Phase D BackendTestDriver methods yet.
+visual-props: step 3 mismatch #1.opacity — the conformance runner's executable declares no Windows 8 manifest, so Win32 has no layered child windows and a surface's opacity stays 1 (Capabilities report surface_opacity false there; an app built from the templates has the manifest) (owner WS-7)
 split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
 

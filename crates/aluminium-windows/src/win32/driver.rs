@@ -80,13 +80,13 @@ impl Win32TestDriver {
     /// Start `app` on the Win32 backend with the platform text measurer,
     /// apply its initial batch and show its windows.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::start(UiCore::new(app), true)
+        Self::start(UiCore::new(app), true, false)
     }
 
     /// Like [`Win32TestDriver::new`], with a core that has what an ops client
     /// made before the start, as the bindings do.
     pub fn from_core(core: UiCore) -> Result<Self, AluError> {
-        Self::start(core, true)
+        Self::start(core, true, false)
     }
 
     /// Like [`Win32TestDriver::new`], but measure text with `measurer`. With
@@ -97,12 +97,34 @@ impl Win32TestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        let core = UiCore::new(app);
-        core.set_measurer(measurer);
-        Self::start(core, false)
+        Self::measured(app, measurer, false)
     }
 
-    fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
+    /// Like [`with_measurer`](Self::with_measurer), with the metrics that
+    /// Windows gives an app: the sizes of its controls, its font and its
+    /// idioms. Only the width of a text is `measurer`'s.
+    pub fn with_platform_metrics(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+    ) -> Result<Self, AluError> {
+        Self::measured(app, measurer, true)
+    }
+
+    fn measured(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
+        let core = UiCore::new(app);
+        core.set_measurer(measurer);
+        Self::start(core, false, platform_metrics)
+    }
+
+    fn start(
+        core: UiCore,
+        platform_measurer: bool,
+        platform_metrics: bool,
+    ) -> Result<Self, AluError> {
         let measuring = match platform_measurer {
             true => Measuring::Platform,
             false => Measuring::Given,
@@ -110,6 +132,9 @@ impl Win32TestDriver {
         let mut content = None;
         let start = |shell, measuring| -> Result<Rc<dyn Content>, AluError> {
             let made = Win32Content::make(shell, measuring)?;
+            if platform_metrics {
+                made.install_metrics();
+            }
             content = Some(made.clone());
             Ok(made)
         };

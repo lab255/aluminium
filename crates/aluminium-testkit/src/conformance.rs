@@ -44,9 +44,21 @@ use std::rc::Rc;
 /// The platforms with a native conformance run, as named in the
 /// expected-failure file names.
 ///
-/// `winui` is the WinUI content, which also runs on Windows; `windows` is the
-/// backend with the common controls.
-pub const PLATFORMS: [&str; 5] = ["macos", "windows", "linux", "ios", WINUI];
+/// Three of them are on Windows: `windows` is Win32 as an app gets it, whose
+/// controls the kit draws; [`WINDOWS_NATIVE_CONTROLS`] is the same with the
+/// common controls; [`WINUI`] is the WinUI content.
+pub const PLATFORMS: [&str; 6] = [
+    "macos",
+    "windows",
+    WINDOWS_NATIVE_CONTROLS,
+    "linux",
+    "ios",
+    WINUI,
+];
+
+/// Win32 with the common controls, for an app that asks for them
+/// (`ControlStyle::Native`).
+pub const WINDOWS_NATIVE_CONTROLS: &str = "windows-native-controls";
 
 /// The platform whose list may have `start` entries ([`ExpectedFailures`]): the
 /// content refuses an app that asks for what it has not got yet.
@@ -56,7 +68,7 @@ pub const WINUI: &str = "winui";
 pub const CAPTURED_PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
 
 /// The checked-in expected-failure list of each platform.
-pub const EXPECTED_FAILURES: [(&str, &str); 5] = [
+pub const EXPECTED_FAILURES: [(&str, &str); 6] = [
     (
         "macos",
         include_str!(concat!(
@@ -69,6 +81,13 @@ pub const EXPECTED_FAILURES: [(&str, &str); 5] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/conformance/expected-fail/windows.txt"
+        )),
+    ),
+    (
+        WINDOWS_NATIVE_CONTROLS,
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/conformance/expected-fail/windows-native-controls.txt"
         )),
     ),
     (
