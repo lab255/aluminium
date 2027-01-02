@@ -1,11 +1,16 @@
 //! A finger on what scrolls: real touches (`InjectTouchInput`) in the middle of it.
 //!
-//! All of them are here, so that they come after the cases of menus: once the machine has
-//! had a finger, an open native menu can leave the keys that a test sends it at once. A
-//! user's, a moment later, it takes.
+//! Every case that puts a finger on the screen is here, and they must come after the cases
+//! of native menus. Once the machine has had a finger, an open native menu can leave the
+//! keys that a test sends it within milliseconds, in this process and in later ones. What
+//! Windows does there is unknown. At a person's pace such a menu took every choice.
+//!
+//! The test harness knows no order but that of the names. So the cases of native menus
+//! call [`no_finger_yet`], which fails with the reason where a finger came first.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aluminium_core::components::content::{
@@ -32,6 +37,18 @@ use windows::Win32::UI::Input::Pointer::{
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
 };
+
+/// Whether this process has put a finger on the screen.
+static HAD_FINGER: AtomicBool = AtomicBool::new(false);
+
+/// For a case that answers a native menu: it has to come before all fingers.
+#[track_caller]
+pub(super) fn no_finger_yet() {
+    assert!(
+        !HAD_FINGER.load(Ordering::SeqCst),
+        "a finger came before a case of a native menu: see the top of tests_touch.rs"
+    );
+}
 
 /// How long a window is up before a finger comes.
 const OPEN: Duration = Duration::from_secs(1);
@@ -60,6 +77,7 @@ fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
 /// A finger goes down at `from` and is let go `by` pixels further, after `steps` frames
 /// and, unless it `swings`, a rest.
 fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+    HAD_FINGER.store(true, Ordering::SeqCst);
     static READY: std::sync::Once = std::sync::Once::new();
     READY.call_once(|| {
         // SAFETY: input on a test machine.
