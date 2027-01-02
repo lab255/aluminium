@@ -87,7 +87,7 @@ pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signa
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::tree;
 pub use runtime::{spawn_local, ui_handle, UiHandle};
-pub use runtime::{RingPlace, UiCore};
+pub use runtime::{RingPlace, SurfaceCounts, UiCore};
 pub use runtime::{SetterError, SignalSetter};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{

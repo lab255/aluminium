@@ -82,6 +82,11 @@ pub(in super::super) fn scroll_to(
     super::input::scroll(shared, id, super::input::Scroll::To(to));
 }
 
+/// Whether table `id` shows its focus ring while it has the focus.
+pub(in super::super) fn shows_ring(driver: &Win32TestDriver, id: WidgetId) -> bool {
+    driver.session().shared.tables.borrow().tables[&id].cues
+}
+
 /// Table `id` shows its focus ring no longer, as after a press of the pointer.
 pub(in super::super) fn hide_ring(driver: &Win32TestDriver, id: WidgetId) {
     let shared = &driver.session().shared;

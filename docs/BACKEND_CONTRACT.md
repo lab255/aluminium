@@ -532,16 +532,37 @@ so the two can be compared.
   allows. A `Surface` takes focus only with `Focusable(true)`; it then sits in
   the key-view loop and draws the platform focus ring. A Surface without it
   draws none, even where the platform leaves the focus on it (Win32, when a
-  focused control inside it is removed). On Win32 the ring shows while the
-  keyboard is used: the keys that move the focus or a selection
-  bring it, a press of the pointer hides it (`win32/cues.rs`). A toolbar's
-  items follow the same rule. Input an open menu takes changes nothing
-  behind it. A focused list shows it round its selected row when that is the
+  focused control inside it is removed). When it shows is the next
+  rule's (`win32/cues.rs`). A focused list shows it round its selected row when that is the
   only one and wholly in view, and else round the list
   (`win32/list_focus.rs`; GTK `linux/ring.rs`, by the core's
   `theme::focused_row`). The ring is as wide as the theme's
   `focus_ring_width` and lies inside the surface's own rounded outline
   (`theme::FocusRingBands`).
+* **The ring follows what was used last.** A press of the pointer hides it. A
+  key shows it that moves the focus or a list's selection, or that opens a
+  surface (a dialog, a popover, a menu, an alert). The key that closes a
+  surface, Escape or the one that presses a button in it, does not count,
+  either way, though the focus moves back. Keys and presses inside the
+  surface count like any other, in a menu that takes its keys itself too. So
+  for a row that was clicked, once what opened over it has closed:
+
+  | Opened with | Inside | Closed with | Ring |
+  |---|---|---|---|
+  | the pointer | | the pointer | no |
+  | the pointer | | Escape, or Return on a button | no |
+  | the pointer | Tab or an arrow | Escape | yes |
+  | a key | | a key | yes |
+  | a key | | the pointer | no |
+
+  `UiCore::surface_counts` tells a backend whether a key opened or closed a
+  dialog or a popover. A toolbar's items follow the same rule. Where the
+  platform has a rule of its own beside it, that stays. What counts is what
+  the window itself saw: another program's input does not, though the
+  platform may remember it. Win32 does this; on
+  GTK, AppKit and the WinUI preview it is not complete yet. Known gap: the
+  keys and presses inside a native menu, file dialog or task dialog of Win32
+  are not seen.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. On Windows only the controls of one row of a table are stops,

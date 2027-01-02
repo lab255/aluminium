@@ -1013,6 +1013,9 @@ pub(super) fn open(
     if !super::menus::bar_is_open(shared) {
         super::menus::bar_opened(shared, root);
     }
+    if keyboard {
+        super::cues::show(root);
+    }
     // A hidden menu that asks for `Native`, from "…": natively, as on the
     // strip (decision 2 holds at every width).
     if let (Slot::More, Some(i)) = (slot, into) {

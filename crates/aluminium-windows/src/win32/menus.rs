@@ -1040,6 +1040,9 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
             },
         );
     }
+    if keyboard {
+        super::cues::show(root);
+    }
     let mut commands = CommandIds::starting_at(CONTEXT_FIRST_COMMAND);
     // SAFETY: plain menu creation; destroyed below.
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {

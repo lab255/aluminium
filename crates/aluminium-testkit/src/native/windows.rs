@@ -15,7 +15,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SendMessageW, SC_CLOSE,
-    WM_CHANGEUISTATE, WM_QUERYUISTATE, WM_SYSCOMMAND,
+    WM_QUERYUISTATE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -429,26 +429,6 @@ fn steady_for_capture(native: &mut NativeDriver) -> String {
     super::accent_line(accent)
 }
 
-/// Show or hide the keyboard cues (focus visuals and underlined letters) of
-/// the top-level window `hwnd` and everything in it, as after a key or a
-/// click.
-fn set_cues(hwnd: HWND, shown: bool) {
-    const UIS_SET: usize = 1;
-    const UIS_CLEAR: usize = 2;
-    const UISF_HIDEFOCUS_AND_ACCEL: usize = 0x1 | 0x2;
-    let action = if shown { UIS_CLEAR } else { UIS_SET };
-    // SAFETY: a plain message to a live window of this thread; the default
-    // procedure tells the windows inside.
-    unsafe {
-        SendMessageW(
-            hwnd,
-            WM_CHANGEUISTATE,
-            Some(WPARAM(action | (UISF_HIDEFOCUS_AND_ACCEL << 16))),
-            None,
-        );
-    }
-}
-
 /// Whether the top-level window `hwnd` shows its focus visuals.
 fn cues_shown(hwnd: HWND) -> bool {
     const UISF_HIDEFOCUS: isize = 0x1;
@@ -485,12 +465,12 @@ impl NativeDriver {
             };
             there.insert(owner.0 as isize);
             if self.pinned_cues.insert(owner.0 as isize) {
-                set_cues(owner, false);
+                self.driver.set_cues(owner, false);
             }
             for alert in self.driver.alert_dialogs(window) {
                 there.insert(alert.0 as isize);
                 if self.pinned_cues.insert(alert.0 as isize) {
-                    set_cues(alert, cues_shown(owner));
+                    self.driver.set_cues(alert, cues_shown(owner));
                 }
             }
         }
@@ -587,7 +567,7 @@ impl BackendTestDriver for NativeDriver {
         };
         let window = self.driver.window_of(id).and_then(|w| self.hwnd(w));
         if let (Some(shown), Some(window), true) = (shown, window, self.held.is_some()) {
-            set_cues(window, shown);
+            self.driver.set_cues(window, shown);
         }
         self.driver.perform(id, action);
         self.keep_on_screen();
@@ -1195,19 +1175,19 @@ mod tests {
         native.perform(button.expect("the button"), NativeAction::Click);
         native.pump(Duration::from_millis(400));
         let alert = native.driver.alert_dialogs(window)[0];
-        let mut take = || {
-            let image = TestDriverExt::capture(&mut native, window).expect("a capture");
+        let take = |native: &mut NativeDriver| {
+            let image = TestDriverExt::capture(native, window).expect("a capture");
             image.pixels
         };
         // A click opened it, whatever input the desktop had last.
-        let first = take();
-        set_cues(alert, false);
-        assert!(take() == first, "no ring");
+        let first = take(&mut native);
+        native.driver.set_cues(alert, false);
+        assert!(take(&mut native) == first, "no ring");
         // The input in it decides from then on, and stays.
-        set_cues(alert, true);
-        let ringed = take();
+        native.driver.set_cues(alert, true);
+        let ringed = take(&mut native);
         assert!(ringed != first, "a key rings it");
-        assert!(take() == ringed, "still");
+        assert!(take(&mut native) == ringed, "still");
     }
 
     /// A capture leaves the cues as the input left them: a real Tab shows

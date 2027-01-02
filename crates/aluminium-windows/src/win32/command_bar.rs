@@ -2898,6 +2898,9 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId, keyboard: bool) {
             shared, window, root, bar_hwnd, anchor, &entries, &items, keyboard,
         );
     }
+    if keyboard {
+        super::cues::show(root);
+    }
     // SAFETY: plain menu creation; destroyed below.
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return;
