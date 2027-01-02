@@ -20,7 +20,7 @@ use std::rc::Weak;
 
 use aluminium_core::protocol::{
     AccessibilityAction, AccessibilityActions, AccessibilityRange, AccessibilityRole, CornerRadii,
-    Event, ModalToolbar, PointerMask, Prop, Shadow, WidgetId,
+    Event, FocusRingVisibility, ModalToolbar, PointerMask, Prop, Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -47,7 +47,7 @@ use super::color::{ns_color, set_layer_color, LayerColor};
 use super::hover::Why;
 use super::image::backing_layer;
 use super::widget::{NativeWidget, WidgetEntry};
-use super::window::FlippedView;
+use super::window::{AluWindow, FlippedView};
 
 pub(super) fn create_surface(
     mtm: MainThreadMarker,
@@ -129,15 +129,14 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::SurfaceRole(role) => {
             view.ivars().role.set(role);
-            let ring = view.role_look().is_none_or(|look| look.focus_ring);
-            view.setFocusRingType(if ring {
-                NSFocusRingType::Default
-            } else {
-                NSFocusRingType::None
-            });
+            view.ring_changed();
             view.update_visual();
             view.update_shape();
             view.refresh_colors();
+        }
+        Prop::FocusRing(ring) => {
+            view.ivars().focus_ring.set(ring);
+            view.ring_changed();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
         Prop::AccessibilityActions(actions) => view.ivars().actions.set(actions),
@@ -261,6 +260,8 @@ pub(super) struct SurfaceViewIvars {
     /// The `AccessibilityRole` prop, overriding group (or button, when
     /// clickable).
     explicit_role: Cell<Option<AccessibilityRole>>,
+    /// `FocusRing`: whether it has a focus ring.
+    focus_ring: Cell<FocusRingVisibility>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
     /// `AccessibilityActions`: what assistive technology may do.
@@ -676,6 +677,7 @@ impl SurfaceView {
             background: RefCell::new(None),
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
+            focus_ring: Cell::default(),
             a11y_hidden: Cell::new(false),
             actions: Cell::new(AccessibilityActions::NONE),
             explicit_help: Cell::new(false),
@@ -929,6 +931,7 @@ impl SurfaceView {
 
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
         self.ivars().explicit_role.set(role);
+        self.ring_changed();
     }
 
     pub(super) fn set_explicit_help(&self, help: bool) {
@@ -970,6 +973,40 @@ impl SurfaceView {
             .get()
             .or_else(|| self.role_look()?.material)
             .filter(|_| !opaque_materials())
+    }
+
+    /// Something that [`sync_ring`](Self::sync_ring) goes by changed.
+    fn ring_changed(&self) {
+        let window = self.window().and_then(|w| w.downcast::<AluWindow>().ok());
+        match window {
+            Some(window) => self.sync_ring(&window),
+            None => self.set_ring(self.has_ring()),
+        }
+    }
+
+    /// Have AppKit draw the focus ring, in `window`, or not. A list's, and
+    /// one that the app asks for where the platform has none, shows only
+    /// after the keyboard was used (`cues.rs`).
+    pub(super) fn sync_ring(&self, window: &AluWindow) {
+        let ivars = self.ivars();
+        let by_rule = ivars.explicit_role.get() == Some(AccessibilityRole::List)
+            || ivars.focus_ring.get() == FocusRingVisibility::Shown;
+        self.set_ring(self.has_ring() && (!by_rule || window.cues().by_key()));
+    }
+
+    fn has_ring(&self) -> bool {
+        let platform = self.role_look().is_none_or(|look| look.focus_ring);
+        self.ivars().focus_ring.get().or_platform(platform)
+    }
+
+    fn set_ring(&self, ring: bool) {
+        let ring = match ring {
+            true => NSFocusRingType::Default,
+            false => NSFocusRingType::None,
+        };
+        if self.focusRingType() != ring {
+            self.setFocusRingType(ring);
+        }
     }
 
     /// The look of the surface's `SurfaceRole`, if it has one.

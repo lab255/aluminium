@@ -2343,6 +2343,22 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         .child(body);
     if focus_ring != FocusRingVisibility::Platform {
         surface = surface.focus_ring(focus_ring);
+    } else if table::mounting_platform() == crate::theme::Platform::MacOS {
+        // As a table of macOS, whose selected row in the accent colour says
+        // where the focus is. With none of its rows selected nothing would
+        // say it, and the list has a ring.
+        let (keys, selected) = (state.keys, state.selected);
+        let ring = memo(move || {
+            let selects =
+                selected.with(|s| !s.is_empty() && keys.with(|k| k.iter().any(|k| s.contains(k))));
+            match selects {
+                true => FocusRingVisibility::Hidden,
+                false => FocusRingVisibility::Platform,
+            }
+        });
+        surface
+            .el_mut()
+            .push_dynamic(Prop::FocusRing, move || ring.get());
     }
     surface = match sizing {
         // Exactly as tall as it is given, so the rows scroll instead of

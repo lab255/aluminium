@@ -1541,8 +1541,11 @@ which wins wherever it appears in the chain. Its focus ring is the platform's;
 `.focus_ring(FocusRingVisibility::Hidden)` takes it away, and then show in
 another way where the focus is, or people who use the keyboard cannot tell.
 `Shown` gives it one also where the platform would have none. Either way a ring
-shows after the keyboard was used, not after a press of the pointer. `List` and
-`Sidebar` have the same method (not a list of `BuildRows::Visible`, which is the
+shows after the keyboard was used, not after a press of the pointer (but on
+macOS a surface that says nothing has AppKit's, which shows for as long as the
+surface has the focus). A list on macOS has one while none of its rows is
+selected: a selected row shows the focus itself. `List` and `Sidebar` have the
+same method (not a list of `BuildRows::Visible`, which is the
 platform's own table); in TypeScript it is `focusRing`. It does nothing on iPad.
 `.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with

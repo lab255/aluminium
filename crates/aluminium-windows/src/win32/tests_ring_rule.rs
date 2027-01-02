@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_L
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
+use super::ring_pages;
 use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::click_on;
@@ -97,7 +98,7 @@ fn rows(app: App) -> Option<Win32TestDriver> {
 
 fn all(side: bool) {
     let _serial = serial();
-    let Some(mut driver) = rows(app()) else {
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
         return;
     };
     check_arrows(&mut driver, side);
@@ -116,6 +117,19 @@ fn the_ring_of_a_sidebars_row_follows_what_was_used_last() {
 #[test]
 fn the_ring_of_a_lists_row_follows_what_was_used_last() {
     all(false);
+}
+
+/// A key that brings the next page, in place of what had the focus.
+#[test]
+fn the_ring_is_on_the_next_page_that_a_key_brings() {
+    let _serial = serial();
+    for name in ["Button", "Surface"] {
+        for key in [Key::Enter, Key::Space] {
+            if let Some(mut driver) = rows(ring_pages::app()) {
+                ring_pages::check_next_page(&mut driver, name, key);
+            }
+        }
+    }
 }
 
 /// `Prop::FocusRing`, of a surface and of a list, whose row has the ring.
@@ -256,7 +270,7 @@ fn a_tables_ring_follows_what_was_used_last() {
 fn nothing_but_the_windows_own_input_brings_the_ring() {
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
     let _serial = serial();
-    let Some(mut driver) = rows(app()) else {
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
         return;
     };
     let window = driver.window_hwnd(MAIN).unwrap();

@@ -1,0 +1,274 @@
+//! When a surface has AppKit's focus ring (`appkit/cues.rs`): the cases every
+//! backend has (`aluminium-core/tests/common/ring_rule.rs`), and what a list
+//! does by itself. Captures of a view have the ring up to macOS 26, and not on
+//! macOS 27, where it is on the screen alone. So these go by `focusRingType`,
+//! and one looks at the pixels too where it can ([`seen`]).
+
+use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress, WindowCapture};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
+use aluminium_macos::MacosTestDriver;
+use objc2_app_kit::NSFocusRingType;
+use std::time::Duration;
+
+use super::common::{driver, macos_major, make_key};
+use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
+
+pub const TESTS: &[(&str, fn())] = &[
+    ("rings::a_sidebar_and_what_opens_over_it", || over(true)),
+    ("rings::a_list_and_what_opens_over_it", || over(false)),
+    ("rings::a_surface_has_what_the_app_says", || {
+        check_said(&mut start(saying_app()));
+    }),
+    (
+        "rings::a_list_has_one_while_no_row_is_selected",
+        none_selected,
+    ),
+    (
+        "rings::a_sidebars_goes_by_the_section_in_use",
+        sections_of_a_sidebar,
+    ),
+];
+
+impl Rings for MacosTestDriver {
+    const SEEN: bool = false;
+    const LISTS: bool = false;
+    fn ids(&self) -> Vec<WidgetId> {
+        self.widget_ids()
+    }
+    fn focus(&self) -> Option<WidgetId> {
+        let has = |id: &WidgetId| self.snapshot(*id).is_some_and(|s| s.focused);
+        self.widget_ids().into_iter().find(has)
+    }
+    fn ring(&self) -> Option<WidgetId> {
+        let id = self.focus()?;
+        (self.view(id)?.focusRingType() != NSFocusRingType::None).then_some(id)
+    }
+    fn in_window(&self, id: WidgetId) -> Rect {
+        let view = self.view(id).expect("a widget");
+        let window = view.window().expect("its window");
+        let content = window.contentView().expect("content");
+        let r = view.convertRect_toView(view.bounds(), Some(&content));
+        let y = match content.isFlipped() {
+            true => r.origin.y,
+            false => content.bounds().size.height - r.origin.y - r.size.height,
+        };
+        Rect::new(
+            r.origin.x as f32,
+            y as f32,
+            r.size.width as f32,
+            r.size.height as f32,
+        )
+    }
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.key_press(MAIN, key, modifiers).expect("the key");
+    }
+    fn menu_is_open(&self) -> bool {
+        false
+    }
+}
+
+fn start(app: App) -> MacosTestDriver {
+    let mut driver = driver(app);
+    make_key(&mut driver, MAIN);
+    driver
+}
+
+/// Lists that are to have the ring have it by the rule.
+fn over(side: bool) {
+    let mut d = start(app(FocusRingVisibility::Shown));
+    check_arrows(&mut d, side);
+    let wrong: Vec<String> = [Over::Dialog, Over::Popover]
+        .into_iter()
+        .flat_map(|over| check(&mut d, side, over))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A menu is over when the press or the key that opens it returns.
+    let row = if side { "Place 1" } else { "Row 1" };
+    let id = named(&d, row);
+    for by_key in [false, true] {
+        click_in(&mut d, id, (10.0, 4.0));
+        assert_eq!(d.ring(), None, "{row}: clicked");
+        d.respond_to_next_context_menu(None);
+        match by_key {
+            true => d.key(Key::F(10), Modifiers::SHIFT),
+            false => d.secondary_click(id, 10.0, 4.0).expect("the click"),
+        }
+        d.pump(Duration::from_millis(100));
+        assert!(d.last_context_menu().is_some(), "{row}: a menu");
+        assert_eq!(d.ring().is_some(), by_key, "{row}: after a menu, {by_key}");
+    }
+    // And those of an app that says nothing have none, whatever is used.
+    let mut d = start(app(FocusRingVisibility::Platform));
+    let id = named(&d, row);
+    click_in(&mut d, id, (10.0, 4.0));
+    assert_eq!(d.ring(), None, "{row}: clicked");
+    d.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(d.ring(), None, "{row}: after an arrow");
+}
+
+fn named(d: &MacosTestDriver, text: &str) -> WidgetId {
+    let named = |id: &WidgetId| {
+        d.snapshot(*id).is_some_and(|s| {
+            s.text.as_deref() == Some(text) || s.a11y_label.as_deref() == Some(text)
+        })
+    };
+    let mut ids = d.widget_ids().into_iter();
+    ids.find(named).unwrap_or_else(|| panic!("no {text:?}"))
+}
+
+fn click_in(d: &mut MacosTestDriver, id: WidgetId, (x, y): (f32, f32)) {
+    let r = d.in_window(id);
+    let press = PointerPress::new(PointerButton::Primary);
+    let (x, y) = (r.x + x, r.y + y);
+    BackendTestDriver::pointer_down(d, MAIN, x, y, press).expect("down");
+    BackendTestDriver::pointer_up(d, MAIN, x, y, press).expect("up");
+    d.pump(Duration::from_millis(100));
+}
+
+/// With none of its rows selected the ring is all that says where the focus
+/// is. It follows what was used last.
+fn none_selected() {
+    for rows in [4u32, 0] {
+        let what = format!("{rows} rows");
+        let window = move || {
+            let list = List::new(
+                move || (0..rows).collect::<Vec<_>>(),
+                |i: &u32| *i,
+                |i: &u32| ListRow::new(format!("Row {i}")),
+            );
+            // A key of a row that is not there (yet) selects nothing.
+            let list = list.label("Rows").selection(signal(Some(99u32)));
+            Column::new()
+                .grow()
+                .padding(20.0)
+                .gap(12.0)
+                .align(Align::Stretch)
+                .child(TextInput::new().a11y_label("Before"))
+                .child(list)
+                .into()
+        };
+        let mut d = start(App::new().window(Window::new("None", window).size(300.0, 300.0)));
+        let field = d.widget_ids().into_iter().find(|id| {
+            d.snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::TextInput)
+        });
+        let field = field.expect("the field");
+        let list = named(&d, "Rows");
+        let mut without = None;
+        for _ in 0..2 {
+            d.perform(field, NativeAction::Focus);
+            d.key(Key::Tab, Modifiers::NONE);
+            assert!(d.focus().is_some_and(|id| id != field), "{what}: Tab");
+            assert!(d.ring().is_some(), "{what}: after Tab");
+            d.run_for(DRAWN);
+            let tabbed = d.capture(MAIN).expect("a capture");
+            // Below the rows.
+            click_in(&mut d, list, (100.0, 180.0));
+            assert_eq!(d.ring(), None, "{what}: after a click");
+            d.run_for(DRAWN);
+            let clicked = d.capture(MAIN).expect("a capture");
+            let sides = edges_that_differ(&d, list, &tabbed, &clicked);
+            assert_eq!(sides, [seen(); 4], "{what}: the ring, to look at");
+            without = Some(clicked);
+        }
+        d.key(Key::Tab, Modifiers::SHIFT);
+        d.key(Key::Tab, Modifiers::NONE);
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(d.ring().is_some(), rows == 0, "{what}: after an arrow");
+        d.run_for(DRAWN);
+        let arrow = d.capture(MAIN).expect("a capture");
+        let sides = edges_that_differ(&d, list, &arrow, &without.expect("one"));
+        assert_eq!(
+            sides,
+            [seen() && rows == 0; 4],
+            "{what}: after an arrow, to look at"
+        );
+    }
+}
+
+/// How long AppKit may take to bring a ring in or to take it away.
+const DRAWN: Duration = Duration::from_millis(400);
+
+/// Whether a capture of a view has the ring that AppKit draws round it.
+fn seen() -> bool {
+    macos_major() < 27
+}
+
+/// Where two captures differ just outside widget `id`, at the middle of its
+/// left, top, right and bottom edge.
+fn edges_that_differ(
+    d: &MacosTestDriver,
+    id: WidgetId,
+    a: &WindowCapture,
+    b: &WindowCapture,
+) -> [bool; 4] {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let window = d.window(MAIN).expect("the window");
+    let scale = window.backingScaleFactor() as f32;
+    let differ = |x: f32, y: f32| {
+        let at = (y * scale) as usize * a.width as usize + (x * scale) as usize;
+        let (a, b) = (&a.rgba[at * 4..][..3], &b.rgba[at * 4..][..3]);
+        a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 24)
+    };
+    let r = d.in_window(id);
+    let (x, y) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+    let (right, bottom) = (r.x + r.width, r.y + r.height);
+    let out = [0.5f32, 1.0, 1.5, 2.0, 2.5];
+    [
+        out.iter().any(|o| differ(r.x - o, y)),
+        out.iter().any(|o| differ(x, r.y - o)),
+        out.iter().any(|o| differ(right + o, y)),
+        out.iter().any(|o| differ(x, bottom + o)),
+    ]
+}
+
+/// The section with the focus says it: with the selected row where it is in
+/// it, and with a ring where it is in another.
+fn sections_of_a_sidebar() {
+    let window = || {
+        let item = |i: u32| SidebarItem::new(i, format!("Place {i}"));
+        let section = |title: &str, of: [u32; 2]| {
+            let section = SidebarSection::new(title);
+            section.item(item(of[0])).item(item(of[1]))
+        };
+        Column::new()
+            .child(TextInput::new())
+            .child(
+                Sidebar::new(signal(Some(3u32)))
+                    .section(section("One", [0, 1]))
+                    .section(section("Two", [2, 3])),
+            )
+            .into()
+    };
+    let mut d = start(App::new().window(Window::new("Side", window).size(240.0, 320.0)));
+    let (one, two) = (named(&d, "One"), named(&d, "Two"));
+    // The headers have the titles too.
+    let list = |d: &MacosTestDriver, near: WidgetId| {
+        let y = d.in_window(near).y;
+        let lists = d.widget_ids().into_iter().filter(|id| {
+            d.snapshot(*id)
+                .is_some_and(|s| s.a11y_role.as_deref() == Some("AXList"))
+                && d.in_window(*id).y >= y
+        });
+        lists
+            .min_by(|a, b| d.in_window(*a).y.total_cmp(&d.in_window(*b).y))
+            .expect("a list")
+    };
+    let (one, two) = (list(&d, one), list(&d, two));
+    assert_ne!(one, two);
+    let mut ringed = Vec::new();
+    for _ in 0..4 {
+        d.key(Key::Tab, Modifiers::NONE);
+        ringed.extend(d.focus().map(|id| (id, d.ring().is_some())));
+    }
+    assert!(ringed.contains(&(one, true)), "{ringed:?}");
+    assert!(ringed.contains(&(two, false)), "{ringed:?}");
+    // A row of the first is chosen: now the other one has none.
+    let row = named(&d, "Place 0");
+    click_in(&mut d, row, (10.0, 4.0));
+    assert_eq!((d.focus(), d.ring()), (Some(one), None));
+    d.key(Key::Tab, Modifiers::NONE);
+    assert_eq!((d.focus(), d.ring()), (Some(two), Some(two)));
+}

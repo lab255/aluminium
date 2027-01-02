@@ -933,6 +933,7 @@ impl Shared {
             },
         );
         drop(st);
+        super::cues::opened(self, Some(window));
         self.remember_control_values();
         match &built.dialog {
             Dialog::Alert(alert) => {

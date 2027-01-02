@@ -1,14 +1,15 @@
 //! For `content_probe`: when the focus ring shows. `ring-sidebar` and
 //! `ring-list` are the cases every backend has
 //! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
-//! `Prop::FocusRing`.
+//! `Prop::FocusRing`, `ring-page` a key that brings the next page.
 
-use aluminium_core::protocol::{Appearance, Rect, WidgetId};
+use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
 use windows::core::w;
 
 use super::driver_cases::settle;
 use super::menu_cases::shown;
+use super::ring_pages;
 use super::ring_rule::{app, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use super::*;
 
@@ -45,11 +46,21 @@ fn start(app: App) -> WinUiTestDriver {
 }
 
 pub fn rows(side: bool) {
-    let mut d = start(app());
+    let mut d = start(app(FocusRingVisibility::Platform));
     check_arrows(&mut d, side);
     for over in [Over::Dialog, Over::Popover, Over::Menu] {
         let wrong = ring_rule::check(&mut d, side, over);
         check(&format!("over a {over:?}"), wrong.is_empty(), wrong);
+    }
+}
+
+pub fn page() {
+    for name in ["Button", "Surface"] {
+        for key in [Key::Enter, Key::Space] {
+            let mut d = start(ring_pages::app());
+            ring_pages::check_next_page(&mut d, name, key);
+            check(&format!("{name}, {key:?}"), true, ());
+        }
     }
 }
 

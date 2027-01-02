@@ -556,24 +556,35 @@ so the two can be compared.
   | a key | | a key | yes |
   | a key | | the pointer | no |
 
+  A key that takes away what has the focus, and moves the focus to what comes
+  in its place (Return on a button that brings the next page), closes no
+  surface: it counts.
+
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
   platform has a rule of its own beside it, that stays. What counts is what the
   window itself saw: another program's input does not, though the platform may
   remember it. Win32, the WinUI preview (`content/ring.rs`; its controls go by
-  WinUI's own rule) and GTK (`linux/cues.rs`) do this; on AppKit it is not
-  complete yet. GTK's ring also goes by itself, 3 seconds after the last key.
-  Known gaps: the keys and presses inside a native menu, file dialog or task
-  dialog of Win32, and a press that closes a menu of GTK's menu bar, are not
-  seen.
+  WinUI's own rule) and GTK (`linux/cues.rs`) do this. GTK's ring also goes by
+  itself, 3 seconds after the last key. AppKit has no such rule: a surface has
+  its ring for as long as it has the focus. So there only a list's ring follows
+  the rule, and one that an app asks for with `Shown` (`appkit/cues.rs`). Known
+  gaps: the keys and presses inside a native menu, file dialog or task dialog of
+  Win32, those inside a menu, alert or file panel of AppKit, and a press that
+  closes a menu of GTK's menu bar, are not seen.
 * **Whether a surface has a ring at all** is the app's to say, with
   `Prop::FocusRing` (`FocusRingVisibility::or_platform` has the rule): `Hidden`
   gives it none, `Shown` one also where the platform would have none, and both
   say nothing of when a ring shows. Of a list it goes for the ring of the row
   that shows the focus too. It may change while the surface has the focus, and
-  the ring follows with that batch. Win32, the WinUI preview and GTK do this;
-  AppKit does not yet. On iPad it has no effect: no ring is drawn there. A
-  native table has the platform's.
+  the ring follows with that batch. All four desktop backends do this. On iPad it
+  has no effect: no ring is drawn there. A native table has the
+  platform's.
+* **A list on macOS** (`List`, and each section of a `Sidebar`) has no ring
+  while one of its rows is selected: as in a table of AppKit, that row in the
+  accent colour says where the focus is. With none selected, or no rows, the
+  list has a ring. The core decides it and sends `FocusRing`, unless the app
+  said something itself.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. On Windows only the controls of one row of a table are stops,

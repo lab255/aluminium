@@ -436,6 +436,7 @@ impl Shared {
             MenuAnswer::Hold => hold_context_menu(Rc::downgrade(self), menu.clone(), window),
             MenuAnswer::Act(act) => act_on_context_menu(menu.clone(), act),
         });
+        super::cues::opened(self, window);
         menu.popUpMenuPositioningItem_atLocation_inView(None, view_point(&view, x, y), Some(&view));
         if let Some(timer) = timer {
             timer.invalidate();
