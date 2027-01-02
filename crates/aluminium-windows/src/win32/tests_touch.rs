@@ -246,44 +246,114 @@ fn a_table_swings_on_after_the_finger() {
     assert!(to > 160.0, "{to}");
 }
 
-/// What hears of presses in a row hears none of a pull that scrolls, and all of one in a
-/// direction that nothing scrolls in: each `Down` has one end.
+/// What the surfaces of the app heard since the last call.
+fn heard(driver: &mut Win32TestDriver) -> Vec<PointerPhase> {
+    let of = |event| match event {
+        Event::Pointer(event) => Some(event.phase),
+        _ => None,
+    };
+    driver.take_events().into_iter().filter_map(of).collect()
+}
+
+/// A drag from `from` has the finger of the surface there: one `Down`, one `Up`, and
+/// moves between them.
+fn check_drag(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), name: &str) {
+    heard(driver);
+    pull(driver, from, by);
+    let heard = heard(driver);
+    let count = |phase| heard.iter().filter(|p| **p == phase).count();
+    use PointerPhase::{Down, Move, Up};
+    assert_eq!([count(Down), count(Up)], [1, 1], "{name}: {heard:?}");
+    assert!(count(Move) > 0, "{name}: {heard:?}");
+}
+
+fn drag_surface() -> Surface {
+    let inner = Text::new("drag").width(150.0);
+    Surface::new().child(inner).on_pointer(|_| {})
+}
+
+/// What hears of presses in a row of a table or in a scroll view hears none of a pull
+/// that scrolls, and all of a swipe across, which nothing scrolls by: each `Down` has one
+/// end.
 #[test]
 fn a_surface_hears_of_a_pull_that_does_not_scroll() {
     let _serial = serial();
-    let mut driver = start(window(|| {
-        rows(100)
+    for name in ["table", "scroll view"] {
+        let mut driver = start(window(move || match name {
+            "table" => rows(100)
+                .column(TableColumn::new("b", "B", |_: &u32| {
+                    Cell::view(drag_surface)
+                }))
+                .into(),
+            _ => {
+                Scroll::new((0..60).fold(Column::new(), |all, _| all.child(drag_surface()))).into()
+            }
+        }));
+        to_front(&mut driver);
+        let moved = |d: &Win32TestDriver| match name {
+            "table" => offset(d, nth(d, WidgetKind::Table, 0)),
+            _ => f64::from(scrolled(d, nth(d, WidgetKind::Scroll, 0))),
+        };
+        let surface = nth(&driver, WidgetKind::Surface, 3);
+        let from = middle(driver.hwnd(surface).unwrap());
+        check_drag(&mut driver, from, (40, 0), name);
+        assert_eq!(moved(&driver), 0.0, "{name}");
+        pull(&mut driver, from, (0, -90));
+        assert_eq!(heard(&mut driver), [], "{name}");
+        assert!(moved(&driver) >= 30.0, "{name}");
+    }
+}
+
+/// What a window was asked for one finger does not stay for the next: after a pull of the
+/// rows their scroll indicator still has the finger, as it has without one.
+#[test]
+fn a_scroll_indicator_keeps_the_finger_after_a_pull() {
+    let _serial = serial();
+    for pulled in [false, true] {
+        let mut driver = start(window(|| rows(200).into()));
+        to_front(&mut driver);
+        let table = nth(&driver, WidgetKind::Table, 0);
+        let (body, _) = super::table::tests::rows_window(&driver, table);
+        if pulled {
+            let from = middle(body);
+            pull(&mut driver, from, (0, -90));
+            assert!(offset(&driver, table) >= 30.0);
+            driver.scroll_table(table, 0).unwrap();
+        }
+        let r = screen_rect(body);
+        let bar = POINT {
+            x: r.right - 6,
+            y: r.top + 12,
+        };
+        pull(&mut driver, bar, (0, 60));
+        // The bar goes a page or more for what the finger goes: no pull does.
+        let to = offset(&driver, table);
+        assert!(to >= 300.0, "pulled before: {pulled}, {to}");
+    }
+}
+
+/// A table that had more rows than it shows, and has not now, leaves the finger to what
+/// is under it.
+#[test]
+fn a_table_that_got_short_leaves_the_finger() {
+    let _serial = serial();
+    let count = signal(100_u32);
+    let mut driver = start(window(move || {
+        Table::new(move || (0..count.get()).collect(), |i: &u32| *i)
             .column(TableColumn::new("b", "B", |_: &u32| {
-                Cell::view(|| {
-                    let inner = Text::new("drag").width(150.0);
-                    Surface::new().child(inner).on_pointer(|_| {})
-                })
+                Cell::view(drag_surface)
             }))
             .into()
     }));
     to_front(&mut driver);
     let table = nth(&driver, WidgetKind::Table, 0);
-    let from = middle(driver.hwnd(nth(&driver, WidgetKind::Surface, 3)).unwrap());
-    let told = |d: &mut Win32TestDriver| -> Vec<PointerPhase> {
-        let events = d.take_events().into_iter();
-        let of = |event| match event {
-            Event::Pointer(event) => Some(event.phase),
-            _ => None,
-        };
-        events.filter_map(of).collect()
-    };
-    told(&mut driver);
-    pull(&mut driver, from, (0, -90));
-    assert_eq!(told(&mut driver), []);
-    assert!(offset(&driver, table) >= 30.0);
-    driver.scroll_table(table, 0).unwrap();
-    told(&mut driver);
-    pull(&mut driver, from, (40, 0));
-    let heard = told(&mut driver);
-    let count = |phase| heard.iter().filter(|p| **p == phase).count();
-    use PointerPhase::{Down, Move, Up};
-    assert_eq!([count(Down), count(Up)], [1, 1], "{heard:?}");
-    assert!(count(Move) > 0, "{heard:?}");
+    let from = middle(driver.hwnd(nth(&driver, WidgetKind::Surface, 1)).unwrap());
+    pull(&mut driver, from, (0, -40));
+    assert!(offset(&driver, table) > 0.0);
+    driver.core().handle().setter(&count).set(3);
+    driver.pump(Duration::from_millis(200));
+    assert_eq!(offset(&driver, table), 0.0);
+    check_drag(&mut driver, from, (0, 40), "down");
     assert_eq!(offset(&driver, table), 0.0);
 }
 

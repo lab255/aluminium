@@ -20,12 +20,13 @@ use super::table::input::{self as table, Scroll};
 use super::util::key;
 use super::Win32Content;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINTS};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINTS};
 use windows::Win32::UI::Input::Touch::{
     CloseGestureInfoHandle, GetGestureInfo, SetGestureConfig, GESTURECONFIG, GESTUREINFO,
     GESTURENOTIFYSTRUCT, GID_PAN, HGESTUREINFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetParent;
+use windows::Win32::UI::WindowsAndMessaging::{GetParent, GetPropW, SetPropW};
 
 // The `windows` crate has none of these (`winuser.h`): what a window wants of a pull,
 const GC_PAN: u32 = 0x1;
@@ -36,6 +37,9 @@ const GC_PAN_WITH_INERTIA: u32 = 0x10;
 // and where in it a message is.
 const GF_BEGIN: u32 = 0x1;
 const GF_END: u32 = 0x4;
+
+/// On a window that was asked for pulls.
+const ASKED: PCWSTR = w!("AluminiumPullsAsked");
 
 /// What a finger pulls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,11 +123,17 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
     };
     let (target, at) = (told.hwndTarget, told.ptsLocation);
     shared.pull.set(None);
-    if !super::set_aside::in_reach(shared, target) {
-        return;
-    }
-    let Ok(pulled) = pulled_from(shared, target, at) else {
-        return;
+    let in_reach = super::set_aside::in_reach(shared, target);
+    let pulled = match in_reach.then(|| pulled_from(shared, target, at)) {
+        Some(Ok(pulled)) => pulled,
+        // The finger is not ours, and a window keeps what it was asked for an earlier
+        // one: it is asked for no pull. One that was never asked is as Windows has it,
+        // which a log view scrolls by.
+        // SAFETY: a plain query on a live window.
+        None | Some(Err(Kept)) => match unsafe { GetPropW(target, ASKED) }.is_invalid() {
+            true => return,
+            false => None,
+        },
     };
     let ways = pulled.map_or(Ways::default(), |(_, ways)| ways);
     shared
@@ -145,16 +155,17 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
         dwWant: of(true),
         dwBlock: of(false),
     };
-    // SAFETY: a live window of this thread, and one setting. Without it the finger goes
-    // on as the mouse.
-    let _ = unsafe {
-        SetGestureConfig(
+    // SAFETY: a live window of this thread, a mark that is never followed and goes with it, and
+    // one setting. Without that the finger goes on as the mouse.
+    unsafe {
+        let _ = SetPropW(target, ASKED, Some(HANDLE(std::ptr::dangling_mut())));
+        let _ = SetGestureConfig(
             target,
             0,
             &[config],
             std::mem::size_of::<GESTURECONFIG>() as u32,
-        )
-    };
+        );
+    }
 }
 
 /// `WM_GESTURE`: the finger pulls, or its swing goes on. `None`: it is not ours.
