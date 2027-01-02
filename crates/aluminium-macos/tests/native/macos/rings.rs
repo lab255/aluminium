@@ -3,6 +3,12 @@
 //! does by itself. Captures of a view have the ring up to macOS 26, and not on
 //! macOS 27, where it is on the screen alone. So these go by `focusRingType`,
 //! and one looks at the pixels too where it can ([`seen`]).
+//!
+//! The flag alone is not enough: these tests passed by it while the ring stayed
+//! on the screen after a click, as AppKit keeps one that it has drawn round the
+//! focused view. On macOS 27 only a picture of the screen shows that
+//! (`screencapture -l<window number>`, of the test's own window). Whoever
+//! changes how a ring comes or goes takes one there, of both.
 
 use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress, WindowCapture};
