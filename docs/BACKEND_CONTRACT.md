@@ -236,6 +236,7 @@ debug; ignore in release).
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
 | `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `TextTabKey`    | TextArea                            | What Tab does: `MovesFocus` (also when never applied, and for a value the backend does not know) or `InsertsTab`. The rule is `TextTabKey::press`; see [Focus and keyboard](#focus-and-keyboard). |
+| `FocusRing`     | Surface                             | Whether it has a focus ring (`FocusRingVisibility`): `Platform` (also when never applied, and for a value the backend does not know), `Shown` or `Hidden`. See [Focus and keyboard](#focus-and-keyboard). |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -545,7 +546,9 @@ so the two can be compared.
   key shows it that moves the focus or a list's selection, or that opens a
   surface (a dialog, a popover, a menu, an alert). The key that closes a
   surface, Escape or the one that presses a button in it, does not count,
-  either way, though the focus moves back. Keys and presses inside the
+  either way, though the focus moves back. Nor do its repeats while it is held
+  on, whatever has the focus then, unless one opens a surface. The repeats of a
+  key that closed nothing count, each of them. Keys and presses inside the
   surface count like any other, in a menu that takes its keys itself too. So
   for a row that was clicked, once what opened over it has closed:
 
@@ -565,11 +568,27 @@ so the two can be compared.
   dialog or a popover. A toolbar's items follow the same rule. Where the
   platform has a rule of its own beside it, that stays. What counts is what the
   window itself saw: another program's input does not, though the platform may
-  remember it. Win32 and GTK (`linux/cues.rs`) do this; on AppKit and the WinUI
-  preview it is not complete yet. GTK's ring also goes by itself, 3 seconds
-  after the last key. Known gaps: the keys and presses inside a native menu,
-  file dialog or task dialog of Win32, and a press that closes a menu of GTK's
-  menu bar, are not seen.
+  remember it. Win32, the WinUI preview (`content/ring.rs`; its controls go by
+  WinUI's own rule) and GTK (`linux/cues.rs`) do this. GTK's ring also goes by
+  itself, 3 seconds after the last key. AppKit has no such rule: a surface has
+  its ring for as long as it has the focus. So there only a list's ring follows
+  the rule, and one that an app asks for with `Shown` (`appkit/cues.rs`). Known
+  gaps: the keys and presses inside a native menu, file dialog or task dialog of
+  Win32, those inside a menu, alert or file panel of AppKit, and a press that
+  closes a menu of GTK's menu bar, are not seen.
+* **Whether a surface has a ring at all** is the app's to say, with
+  `Prop::FocusRing` (`FocusRingVisibility::or_platform` has the rule): `Hidden`
+  gives it none, `Shown` one also where the platform would have none, and both
+  say nothing of when a ring shows. Of a list it goes for the ring of the row
+  that shows the focus too. It may change while the surface has the focus, and
+  the ring follows with that batch. All four desktop backends do this. On iPad it
+  has no effect: no ring is drawn there. A native table has the
+  platform's.
+* **A list on macOS** (`List`, and each section of a `Sidebar`) has no ring
+  while one of its rows is selected: as in a table of AppKit, that row in the
+  accent colour says where the focus is. With none selected, or no rows, the
+  list has a ring. The core decides it and sends `FocusRing`, unless the app
+  said something itself.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. On Windows only the controls of one row of a table are stops,
@@ -2175,8 +2194,11 @@ view, a cell grid and a scroll indicator keep the finger, and a text area a pull
 sideways, which selects. One that shows all its lines leaves a pull up or down to what
 is round it. Known limit: where that scrolls, a finger that goes straight down in such a
 text area does not select from line to line. A double tap still selects a word, a pull
-sideways in its line, and the mouse and Shift with the arrow keys across lines. (Not yet: the choices of a native `Select` do not
-scroll by a finger there.) A Mac has no touch screen.
+sideways in its line, and the mouse and Shift with the arrow keys across lines. The open
+choices of a native `Select` scroll by a finger too, by whole choices, if there are more
+than the list shows; a pull chooses nothing and leaves the list open, and a tap that ends
+a swing chooses nothing (`select_list.rs`). Choices that are all in view leave the finger
+to Windows, which chooses where it lifts. A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
@@ -2869,14 +2891,23 @@ Without it, the core shows the URL as a label.
   WebKitGTK sends a key again that the page left unused (measured with
   2.52.6), which this rule does not need.
   * Where the window has a menu bar of its own (Windows), F10 and Alt with the
-    first letter of a title are the bar's, and F6 goes to the toolbar. While a
-    modal surface is shown, and without a bar, they are the page's.
+    first letter of a title are the bar's. While a modal surface is shown, and
+    without a bar, they are the page's.
+  * **F6** always leads out of a page. It is not the page's on any desktop
+    backend, whatever the page would do with it. An enabled button or menu item
+    of the app with that shortcut has it first. On Windows it goes to the
+    toolbar next, if something there can have the focus. Everywhere else, also
+    while a modal surface is shown, F6 goes to the stop that Tab goes to from
+    the web view, and Shift+F6 to the one before it. Only if nothing else in
+    reach can have the focus does the page get the key. Many Mac keyboards
+    send F6 only together with Fn. In other widgets F6 is
+    no key of the backend's, except to and from the toolbar on Windows.
   * On Win32 the browser waits for the answer, so the command runs in a turn
     after it. It does nothing if it, the window or the web view is gone or
     cannot be used by then. Keys that are held repeat as in a text input. Alt
     alone stays the page's: a mouse press in the page meanwhile, which makes
     it no menu key, is not heard of.
-  * macOS differs, as WebKit gives back what a page leaves unused. Only
+  * macOS differs, as WebKit gives back what a page leaves unused. Only F6 and
     Command shortcuts that do not edit come before the page there. The page
     gets all else first, Escape, Return and Control shortcuts too, and if it
     does not cancel the key or use it in a field, steps 3 and 4 follow.
@@ -3572,6 +3603,9 @@ say more; backends see none of it. Version 27 (KB-4) adds
 (WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
 Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
 Version 32 adds the capability `native_controls_preferred`.
+Version 33 (ROW-1) adds `Prop::AccessibilityActions` and
+`Event::AccessibilityAction`, and version 34 (ROW-2) `Event::RowPressed`.
+Version 35 adds `Prop::FocusRing`.
 A message with any other version is refused
 with a version error.
 

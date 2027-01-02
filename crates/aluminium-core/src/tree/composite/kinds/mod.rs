@@ -11,7 +11,7 @@ pub(crate) mod shell;
 pub(crate) mod views;
 
 use super::{Composite, PropDefault, PropSpec, PropType};
-use crate::protocol::{ControlSize, CursorKind, Figures, FontFamily};
+use crate::protocol::{ControlSize, CursorKind, Figures, FocusRingVisibility, FontFamily};
 use crate::theme::Length;
 use crate::view::View;
 
@@ -50,6 +50,23 @@ pub(crate) fn pick<T: Copy>(c: &Composite, name: &str, table: &[(&str, T)]) -> T
         .find(|(n, _)| *n == chosen)
         .unwrap_or(&table[0])
         .1
+}
+
+/// `focusRing`, of a kind that takes it.
+pub(crate) const FOCUS_RING: &[(&str, FocusRingVisibility)] = &[
+    ("Platform", FocusRingVisibility::Platform),
+    ("Shown", FocusRingVisibility::Shown),
+    ("Hidden", FocusRingVisibility::Hidden),
+];
+
+/// The spec of `focusRing`; `doc` says what the ring is round.
+pub(crate) const fn focus_ring_prop(doc: &'static str) -> PropSpec {
+    PropSpec::choice(
+        "focusRing",
+        &["Platform", "Shown", "Hidden"],
+        "Platform",
+        doc,
+    )
 }
 
 /// The views of slot `name`, in order.

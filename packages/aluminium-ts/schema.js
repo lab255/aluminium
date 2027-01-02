@@ -4175,6 +4175,22 @@ export const schema = {
         },
         {
           "bound": false,
+          "default": "Platform",
+          "doc": "Whether the list has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad, nor with `buildRows: 'Visible'`, where the list is the platform's own table.",
+          "fields": [],
+          "name": "focusRing",
+          "names": [
+            "Platform",
+            "Shown",
+            "Hidden"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
           "default": "None",
           "doc": "How many rows can be selected.",
           "fields": [],
@@ -6427,6 +6443,22 @@ export const schema = {
           "type": "Enum"
         },
         {
+          "bound": false,
+          "default": "Platform",
+          "doc": "Whether the surface has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad.",
+          "fields": [],
+          "name": "focusRing",
+          "names": [
+            "Platform",
+            "Shown",
+            "Hidden"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
           "bound": true,
           "default": null,
           "doc": "The fill (the role's when unset).",
@@ -7170,6 +7202,22 @@ export const schema = {
           "type": "OptText"
         },
         {
+          "bound": false,
+          "default": "Platform",
+          "doc": "Whether the section in use has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad.",
+          "fields": [],
+          "name": "focusRing",
+          "names": [
+            "Platform",
+            "Shown",
+            "Hidden"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
           "bound": true,
           "default": null,
           "doc": "The current destination's key; the user's choice writes it back.",
@@ -7471,6 +7519,9 @@ export const schema = {
       },
       {
         "TextTabKey": "MovesFocus"
+      },
+      {
+        "FocusRing": "Platform"
       }
     ],
     "style": {
@@ -7907,9 +7958,10 @@ export const schema = {
     "Figures",
     "TextTabKey",
     "ModalToolbar",
-    "AccessibilityActions"
+    "AccessibilityActions",
+    "FocusRing"
   ],
-  "protocolVersion": 34,
+  "protocolVersion": 35,
   "registry": {
     "AccessibilityAction": {
       "ENUM": {
@@ -9576,6 +9628,22 @@ export const schema = {
         },
         "2": {
           "inset": "UNIT"
+        }
+      }
+    },
+    "FocusRingVisibility": {
+      "ENUM": {
+        "0": {
+          "Platform": "UNIT"
+        },
+        "1": {
+          "Shown": "UNIT"
+        },
+        "2": {
+          "Hidden": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
         }
       }
     },
@@ -12152,6 +12220,13 @@ export const schema = {
         "86": {
           "AccessibilityActions": {
             "NEWTYPE": "U8"
+          }
+        },
+        "87": {
+          "FocusRing": {
+            "NEWTYPE": {
+              "TYPENAME": "FocusRingVisibility"
+            }
           }
         },
         "9": {

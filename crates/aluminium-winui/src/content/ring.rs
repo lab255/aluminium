@@ -1,5 +1,7 @@
 //! Where the focus ring of a surface is, and when: while the keyboard is used,
-//! as Windows keeps it for each window (`cues.rs` of the shell). The controls
+//! as Windows keeps it for each window (`cues.rs` of the shell, which has the
+//! rule, "The ring follows what was used last" in `docs/BACKEND_CONTRACT.md`).
+//! A surface that is to have none (`Prop::FocusRing`) has none. The controls
 //! of XAML show their own.
 
 use std::rc::Rc;
@@ -8,10 +10,14 @@ use aluminium_core::protocol::{
     AccessibilityRole, ColorValue, NativeParent, Rect, Rgba, WidgetId, WidgetKind,
 };
 use aluminium_core::theme::{focused_row, ColorToken, FocusRingBands, FocusRow, ThemePlace};
+use aluminium_core::SurfaceCounts;
 use aluminium_windows::line::{readable_on, View};
 use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX};
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE, WM_QUERYUISTATE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_TAB};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageW, MSG, WM_CHANGEUISTATE, WM_QUERYUISTATE,
+};
 
 use super::widgets::{self, Widget};
 use super::windows::Window;
@@ -31,28 +37,97 @@ pub(super) struct Shown {
     control: Option<WidgetId>,
 }
 
+impl Shown {
+    pub(super) fn shows(&self) -> Option<WidgetId> {
+        self.ring.map(|(id, _)| id)
+    }
+}
+
+/// The key that was pressed last, and what was open then.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pressed {
+    key: usize,
+    surfaces: SurfaceCounts,
+    /// Escape only ever closes. And a key that was pressed where none is seen
+    /// here, in a dialog of Windows' own, is taken to have closed that.
+    closes: bool,
+}
+
+/// Bit 30 of a key-down's `lParam`: the key was down already.
+const REPEATED: isize = 1 << 30;
+
+/// A key goes down. Held, it comes again: the first press stands, and what
+/// that closed it closed for its repeats too.
+pub(super) fn key_down(content: &WinUiContent, msg: &MSG) {
+    let (key, repeated) = (msg.wParam.0, msg.lParam.0 & REPEATED != 0);
+    content.keyed.set(true);
+    if repeated && content.key.get().key == key {
+        return;
+    }
+    content.to_focus.set(None);
+    content.key.set(Pressed {
+        key,
+        surfaces: content.shell.core().surface_counts(),
+        closes: repeated || key == usize::from(VK_ESCAPE.0),
+    });
+}
+
+/// Whether the last key closed a dialog or a popover and opened none: then it
+/// does not count, though the focus moved back.
+fn only_closed(content: &WinUiContent) -> bool {
+    let (was, now) = (content.key.get(), content.shell.core().surface_counts());
+    let closed = was.closes || now.closed != was.surfaces.closed;
+    closed && now.opened == was.surfaces.opened
+}
+
+/// The app asks the focus for `id`. If the last input was a key, that key does
+/// it, though it may be a while: XAML clicks with Space only as it is let go,
+/// and a new page gets the focus once it is loaded, asked for again until then.
+/// Gives whether XAML knows nothing of the key.
+pub(super) fn asked(content: &WinUiContent, id: WidgetId) -> bool {
+    if let Some((_, by_own_key)) = content.to_focus.get().filter(|(to, _)| *to == id) {
+        return by_own_key;
+    }
+    let by_own_key = content.by_own_key.get();
+    if content.keyed.get() {
+        content.to_focus.set(Some((id, by_own_key)));
+    }
+    by_own_key
+}
+
+/// The pointer was used: what comes is no work of the last key.
+pub(super) fn no_key(content: &WinUiContent) {
+    content.by_key.set(false);
+    content.by_own_key.set(false);
+    content.keyed.set(false);
+    content.to_focus.set(None);
+}
+
 /// The core is in the middle of something: what shows stays until the batch
 /// that follows.
 struct Busy;
 
-/// A press of the pointer in `window`: the keyboard is not used any more. The
-/// shell sees none of them, as they go to a window of XAML's.
+/// A press of the pointer in `window`, whatever has it: the keyboard is not
+/// used any more. The shell sees none of them, as they go to a window of
+/// XAML's.
 pub(super) fn pressed(content: &WinUiContent, window: &Window) {
-    content.by_key.set(false);
-    content.by_own_key.set(false);
+    no_key(content);
     set_cues(window.hwnd, false);
 }
 
 /// A control of ours in `window` used a key: where it has the focus shows.
-pub(super) fn used(window: &Window) {
-    set_cues(window.hwnd, true);
+pub(super) fn used(content: &WinUiContent, window: &Window) {
+    if !only_closed(content) {
+        set_cues(window.hwnd, true);
+    }
 }
 
 /// The app has answered the last key: one that it used for something shows
 /// where that was, whichever key it is.
 pub(super) fn answered(content: &WinUiContent) {
     let window = content.asked.take().and_then(|id| content.window(id));
-    if let Some(window) = window.filter(|_| content.shell.core().key_consumed()) {
+    let counts = || content.shell.core().key_consumed() && !only_closed(content);
+    if let Some(window) = window.filter(|_| counts()) {
         set_cues(window.hwnd, true);
     }
 }
@@ -60,19 +135,39 @@ pub(super) fn answered(content: &WinUiContent) {
 /// Show the ring where it goes now. In a turn of the loop, with nothing
 /// borrowed.
 pub(super) fn update(content: &WinUiContent) {
-    // The queue is empty: what follows is no work of that key.
+    // The queue is empty: what follows is no work of that key, unless the app
+    // asks for the focus ([`asked`]).
     let by_key = content.by_key.replace(false);
     content.by_own_key.set(false);
-    let (on, control) = match focused(content) {
+    let focused = focused(content);
+    // A list says it for its rows.
+    let hidden = focused
+        .as_ref()
+        .is_some_and(|(_, widget)| !widget.focus_ring.get().or_platform(true));
+    let (on, control) = match focused {
         Some((window, widget)) => match surface(content, &widget) {
             Some(on) => {
-                // A key moved it: the ring shows where it is now.
-                if by_key && content.ring.borrow().on != Some(on) {
+                // A key moved it: the ring shows where it is now. Tab is for
+                // that, also where there is nowhere to go.
+                let moved = content.ring.borrow().on != Some(on);
+                let asked = content
+                    .to_focus
+                    .get()
+                    .is_some_and(|(to, _)| to == widget.id);
+                if asked {
+                    content.to_focus.set(None);
+                }
+                let tab = content.key.get().key == usize::from(VK_TAB.0);
+                let counts = by_key && (moved || tab) || asked && moved;
+                if counts && !only_closed(content) {
                     set_cues(window.hwnd, true);
                 }
                 (Some(on), None)
             }
             None => {
+                if (content.to_focus.get()).is_some_and(|(to, _)| to == widget.id) {
+                    content.to_focus.set(None);
+                }
                 // A control of XAML's keeps its press to itself.
                 let new = content.ring.borrow().control != Some(widget.id);
                 if new && widget.is_focused_by_pointer() {
@@ -87,7 +182,7 @@ pub(super) fn update(content: &WinUiContent) {
         let mut shown = content.ring.borrow_mut();
         (shown.on, shown.control) = (on, control);
     }
-    let now = match on.map(|on| ring_on(content, on)) {
+    let now = match on.filter(|_| !hidden).map(|on| ring_on(content, on)) {
         Some(Err(Busy)) => return,
         Some(Ok(ring)) => ring,
         None => None,

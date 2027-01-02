@@ -128,9 +128,13 @@ mod pointer;
 mod procs;
 mod radio_paint;
 #[cfg(test)]
+#[path = "../../../aluminium-core/tests/common/ring_pages.rs"]
+mod ring_pages;
+#[cfg(test)]
 #[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
 mod ring_rule;
 mod ring_window;
+mod select_list;
 mod selected_state;
 mod services;
 mod set_aside;
@@ -190,6 +194,8 @@ mod tests_drawn_menus;
 mod tests_focus_state;
 #[cfg(test)]
 mod tests_fonts;
+#[cfg(test)]
+mod tests_given_back;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]

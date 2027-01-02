@@ -1,6 +1,7 @@
 //! `TextInput` in the real content, for `content_probe`: `text` (keys, the
 //! app's answers, the order of what is told) and `text-compose` (an input
-//! method of our own, in the app's thread: the ends of a composition).
+//! method of our own, in the app's thread: the ends of a composition), and
+//! `text-given-back` (the app gives a field its focus back after a click).
 
 use std::cell::RefCell;
 
@@ -814,4 +815,110 @@ fn drive(menu: bool, cases: fn(&Driver)) {
     };
     let done = run(app, WinUiBackend::new(), cases);
     check("the app ends well", done.is_ok(), done);
+}
+
+/// Three fields with the same text, and for each a button that gives it the focus back.
+fn given_view() -> View {
+    fn told(name: &'static str) -> impl Fn(String) {
+        move |text| {
+            say(match text.as_str() {
+                "a y text" => format!("{name} has it in place"),
+                other => format!("{name} has {} letters", other.chars().count()),
+            })
+        }
+    }
+    fn focus(name: &'static str) -> impl Fn(bool) {
+        move |on| say(format!("focus {name} {on}"))
+    }
+    let of = || (FocusHandle::new(), signal(String::from("a kept text")));
+    let ((line, a), (secret, b), (area, c)) = (of(), of(), of());
+    let bold = |name: &'static str, handle: &FocusHandle| {
+        let handle = handle.clone();
+        Button::new(name)
+            .test_id(name)
+            .on_click(move || handle.focus())
+    };
+    let column = Column::new()
+        .padding(20.0)
+        .spacing(10.0)
+        .child(
+            TextInput::new()
+                .text(move || a.get())
+                .on_input(move |text| {
+                    told("line")(text.clone());
+                    a.set(text);
+                })
+                .on_focus(focus("line"))
+                .focus_handle(&line)
+                .test_id("line"),
+        )
+        .child(bold("for line", &line))
+        .child(
+            SecureInput::new()
+                .text(move || b.get())
+                .on_input(move |text| {
+                    told("secret")(text.clone());
+                    b.set(text);
+                })
+                .on_focus(focus("secret"))
+                .focus_handle(&secret)
+                .test_id("secret"),
+        )
+        .child(bold("for secret", &secret))
+        .child(
+            TextArea::new()
+                .text(move || c.get())
+                .on_input(move |text| {
+                    told("area")(text.clone());
+                    c.set(text);
+                })
+                .on_focus(focus("area"))
+                .focus_handle(&area)
+                .height(60.0)
+                .test_id("area"),
+        )
+        .child(bold("for area", &area));
+    let style = match GIVEN_DRAWN.load(Ordering::SeqCst) {
+        true => ControlStyle::Themed,
+        false => ControlStyle::Native,
+    };
+    ThemeScope::control_style(style, column).into()
+}
+
+static GIVEN_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// A word is selected by keys, a button clicked that gives the field the focus
+/// back: what is typed then takes the word's place, and no more.
+pub fn given_back() {
+    for drawn in [false, true] {
+        println!("DRAWN {drawn}");
+        GIVEN_DRAWN.store(drawn, Ordering::SeqCst);
+        let window = Window::new("Content", given_view).size(360.0, 420.0);
+        let done = run(
+            App::new().window(window),
+            WinUiBackend::new().keep_runtime(),
+            |d| {
+                for name in ["line", "secret", "area"] {
+                    d.click(name);
+                    d.until("it has the focus", || d.focused() == name);
+                    d.key(VK_HOME);
+                    (0..2).for_each(|_| d.key(VK_RIGHT));
+                    (0..4).for_each(|_| d.key_with(VK_RIGHT, VK_SHIFT));
+                    d.settle();
+                    let at = d.mark();
+                    d.click(&format!("for {name}"));
+                    let (went, came) =
+                        (format!("focus {name} false"), format!("focus {name} true"));
+                    d.ends("the focus went and came back", at, &[&went, &came]);
+                    let at = d.mark();
+                    desk::type_text("y");
+                    let whole = format!("{name} has it in place");
+                    d.told("the letter takes the word's place", at, &[&whole]);
+                }
+            },
+        );
+        check("the app ends well", done.is_ok(), done);
+    }
+    let ended = Runtime::end();
+    check("WinUI ends", ended.is_ok(), ended);
 }

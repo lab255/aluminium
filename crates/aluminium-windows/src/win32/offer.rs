@@ -222,7 +222,7 @@ pub(super) fn offer(
 /// of the window's menu bar, not the dialog manager's.
 pub(super) fn walk(shared: &Rc<Win32Content>, root: HWND, msg: &MSG, menu_has_it: bool) -> bool {
     if selects_by_letter(shared, root, msg) {
-        super::cues::show(root);
+        super::cues::used(root);
     }
     if super::widget_keys::tab(shared, root, msg) {
         return true;

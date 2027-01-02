@@ -512,7 +512,9 @@ impl Content for Win32Content {
         false
     }
 
-    fn untaken(&self, _widget: WidgetId, _key: Key, _modifiers: Modifiers) {}
+    fn untaken(&self, widget: WidgetId, key: Key, modifiers: Modifiers) {
+        super::web_host::untaken(&self.me(), widget, key, modifiers);
+    }
 
     fn key_target(
         &self,

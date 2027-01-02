@@ -10,8 +10,9 @@ use windows_reference::IReference;
 
 use super::WinUiTestDriver;
 use crate::bindings::{
-    DependencyObject, IControl, IFrameworkElement, IGeneralTransform, IScrollViewer, ITextBlock,
-    ITextBox, IUIElement, Point, ScrollBarVisibility, ToolTipService, UIElement, VisualTreeHelper,
+    AutomationProperties, DependencyObject, IControl, IFrameworkElement, IGeneralTransform,
+    IScrollViewer, ITextBlock, ITextBox, IUIElement, Point, ScrollBarVisibility, ToolTipService,
+    UIElement, VisualTreeHelper,
 };
 use crate::content::widgets::{self, Widget};
 use crate::content::windows::Inside;
@@ -69,6 +70,9 @@ impl WinUiTestDriver {
             Err(_) => widget.enabled.get(),
         };
         snapshot.focused = self.focused() == Some(id);
+        let object = widget.element.cast::<DependencyObject>().ok()?;
+        let label = AutomationProperties::GetName(&object).ok()?;
+        snapshot.a11y_label = Some(label).filter(|label| !label.is_empty());
         let read = widget.control.read().ok()?;
         snapshot.text = read.text;
         snapshot.checked = read.checked;

@@ -357,13 +357,13 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | `LabeledContent` | `label: String`, and the row props | `content` | |
 | `NavigableRow` | `label: String`, `value: Option<Bound<String>>`, and the row props | | `invoke` |
 | `Group` | `title: Option<String>`, `padding: Insets`, `spacing: Space` | `children` | |
-| `List<K>` | `label: Option<String>`, `items: Bound<Vec<ListItem<K>>>` (`key: K`, `row: { title, subtitle, icon, disabled, test_id }`), `selection: None \| Single(Signal<Option<K>>) \| Multiple(Signal<Vec<K>>)` | `empty`, `accessory` (per key) | `activate(keys)`, `context_menu(keys) -> Menu` |
+| `List<K>` | `label: Option<String>`, `focus_ring`, `items: Bound<Vec<ListItem<K>>>` (`key: K`, `row: { title, subtitle, icon, disabled, test_id }`), `selection: None \| Single(Signal<Option<K>>) \| Multiple(Signal<Vec<K>>)` | `empty`, `accessory` (per key) | `activate(keys)`, `context_menu(keys) -> Menu` |
 | `EmptyState` | `title`, `message`, `icon`, `action: Option<String>` | | `action` |
 | `Banner` | `severity`, `title`, `message`, `icon`, `action`, `dismiss_title` | | `action`, `dismiss` |
 | `ProgressView` | `label`, `min`, `max`, `value: Option<Bound<f64>>` (`None`: indeterminate), `value_label: Option<Bound<String>>` | | |
 | `Command` | `id`, `title`, `icon`, `shortcut`, `role: CommandRole`, `enabled: Bound<bool>`, `checked: Option<Bound<bool>>`, `help`, `confirm: Option<AlertProps>` | | `invoke` |
 | `ToolbarItem` | `role: Command(id) \| Search { placeholder, text } \| FlexibleSpace \| Separator \| Choice { id, options: Vec<(title, icon)>, selected: Signal<usize> }`, `placement` | | `search(text)` |
-| `Sidebar<K>` | `selection`, `label` | `sections`, `footer`, `actions` | `context_menu(key) -> Menu` |
+| `Sidebar<K>` | `selection`, `label`, `focus_ring` | `sections`, `footer`, `actions` | `context_menu(key) -> Menu` |
 | `SidebarItem<K>` | `key`, `title`, `icon`, `badge: Option<Bound<String>>`, `test_id: Option<String>` | | |
 | `NavigationSplit` | `sidebar_width`, `collapse_below`, `autosave`, `sidebar_title`, `dividers`, `split_strings` | `sidebar`, `content`, `inspector` | |
 | `Tab<K>` | `key`, `title`, `icon` | `content` | |

@@ -855,10 +855,11 @@ pub(in super::super) fn key(
         return used;
     }
     let now = super::since_start(shared).as_millis() as u64;
+    let counts = !super::super::cues::has_closed(shared);
     let outcome = with(shared, id, |t| {
         let line = f64::from(t.state.estimate());
         let outcome = t.state.key(id, key, modifiers, now, line);
-        if !matches!(outcome, KeyOutcome::Pass) && !t.cues {
+        if counts && !matches!(outcome, KeyOutcome::Pass) && !t.cues {
             t.cues = true;
             t.state.dirty = true;
         }

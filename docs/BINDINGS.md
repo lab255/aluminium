@@ -810,6 +810,9 @@ technology may do with it. The rows of a list have it by themselves.
 Version 34 (ROW-2) lets a `Table` take it too, and adds the event `RowPressed`:
 assistive technology pressed a row of a native table. The core handles it; an app
 hears its `on_activate`.
+Version 35 adds the prop `FocusRing` of a `Surface`: whether it has a focus ring
+(`Platform`, `Shown`, `Hidden`). The kinds `Surface`, `List` and `Sidebar` take it
+as `focusRing`.
 
 ## Dev mode
 

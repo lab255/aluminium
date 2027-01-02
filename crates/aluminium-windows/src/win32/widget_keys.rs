@@ -467,9 +467,15 @@ pub(super) fn move_on(shared: &Rc<Win32Content>, root: HWND, backwards: bool) ->
         // The only stop keeps the focus.
         return focus != root;
     };
+    go_to(shared, target, backwards);
+    true
+}
+
+/// The focus to the stop `target`, as Tab gives it, or Shift+Tab (`backwards`).
+pub(super) fn go_to(shared: &Rc<Win32Content>, target: HWND, backwards: bool) {
+    super::table::head::entering(shared, target, backwards);
     // SAFETY: a live window of this thread. A field reached by Tab has its
     // text selected, as the dialog manager does.
-    super::table::head::entering(shared, target, backwards);
     unsafe {
         let _ = SetFocus(Some(target));
         let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;
@@ -477,5 +483,4 @@ pub(super) fn move_on(shared: &Rc<Win32Content>, root: HWND, backwards: bool) ->
             SendMessageW(target, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
         }
     }
-    true
 }

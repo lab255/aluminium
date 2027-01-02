@@ -4,19 +4,28 @@
 //! state.
 
 use aluminium_core::components::content::{Cell, Table, TableColumn};
+use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, Rect, WidgetId, WidgetKind, WindowAppearance,
+    AccessibilityRole, Appearance, FocusRingVisibility, Rect, WidgetId, WidgetKind,
+    WindowAppearance,
 };
+use std::cell::Cell as Count;
+use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F15, VK_SPACE, VK_TAB};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, VK_ESCAPE, VK_F15, VK_RETURN, VK_SPACE, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+};
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
-use super::ring_rule::{app, check, check_arrows, Over, Rings, MAIN};
+use super::ring_pages::{self, Part};
+use super::ring_rule::{app, check, check_arrows, check_said, find, saying_app, Over, Rings, MAIN};
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::click_on;
 use super::tests_drawn_alerts::{ask, drawn, key, launch, save, wait, NEXT};
@@ -36,7 +45,14 @@ impl Rings for Win32TestDriver {
             return None;
         }
         let shared = &self.session().shared;
-        let role = shared.state.borrow().widgets[&id.0].a11y.role;
+        let (role, ring) = {
+            let st = shared.state.borrow();
+            let w = &st.widgets[&id.0];
+            (w.a11y.role, w.focus_ring)
+        };
+        if ring == FocusRingVisibility::Hidden {
+            return None;
+        }
         if role != Some(AccessibilityRole::List) {
             return Some(id);
         }
@@ -75,11 +91,11 @@ fn a_real_key(driver: &mut Win32TestDriver) {
     driver.pump(SETTLE);
 }
 
-fn rows() -> Option<Win32TestDriver> {
+fn rows(app: App) -> Option<Win32TestDriver> {
     if super::palette::high_contrast() {
         return None;
     }
-    let mut driver = start(app());
+    let mut driver = start(app);
     driver.set_system_appearance(Some(Appearance::Light));
     driver.pump(SETTLE);
     to_front(&mut driver);
@@ -89,7 +105,9 @@ fn rows() -> Option<Win32TestDriver> {
 
 fn all(side: bool) {
     let _serial = serial();
-    let Some(mut driver) = rows() else { return };
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
+        return;
+    };
     check_arrows(&mut driver, side);
     let wrong: Vec<String> = [Over::Dialog, Over::Popover, Over::Menu]
         .into_iter()
@@ -106,6 +124,70 @@ fn the_ring_of_a_sidebars_row_follows_what_was_used_last() {
 #[test]
 fn the_ring_of_a_lists_row_follows_what_was_used_last() {
     all(false);
+}
+
+/// A key that brings the next page, in place of what had the focus.
+#[test]
+fn the_ring_is_on_the_next_page_that_a_key_brings() {
+    let _serial = serial();
+    for name in ["Button", "Surface"] {
+        for key in [Key::Enter, Key::Space] {
+            if let Some(mut driver) = rows(ring_pages::app(FocusRingVisibility::Platform)) {
+                ring_pages::check_next_page(&mut driver, name, key);
+            }
+        }
+    }
+}
+
+/// A key that closes a dialog, whose app moves the focus then.
+#[test]
+fn a_key_that_closes_a_dialog_brings_no_ring_to_where_the_app_goes() {
+    let _serial = serial();
+    for key in [Key::Escape, Key::Enter, Key::Space] {
+        if let Some(mut driver) = rows(ring_pages::closing_app(FocusRingVisibility::Platform)) {
+            ring_pages::check_close(&mut driver, key);
+        }
+    }
+}
+
+/// Posted to what has the focus, as Windows does while a key is down.
+fn part_of_a_key(driver: &mut Win32TestDriver, key: Key, part: Part) {
+    let key = match key {
+        Key::Escape => VK_ESCAPE,
+        Key::Enter => VK_RETURN,
+        _ => VK_TAB,
+    };
+    let (message, bits) = match part {
+        Part::Down => (WM_KEYDOWN, 1),
+        Part::Repeat => (WM_KEYDOWN, 1 | (1 << 30)),
+        Part::Up => (WM_KEYUP, 1 | (3 << 30)),
+    };
+    // SAFETY: a post to a live window of this thread.
+    unsafe {
+        let to = GetFocus();
+        PostMessageW(Some(to), message, WPARAM(key.0.into()), LPARAM(bits)).unwrap();
+    }
+    driver.pump(SETTLE);
+}
+
+/// The same, with the key held on: the repeats go to where the app went.
+#[test]
+fn a_key_held_on_after_it_closed_a_dialog_brings_no_ring() {
+    let _serial = serial();
+    for key in [Key::Escape, Key::Enter] {
+        if let Some(mut driver) = rows(ring_pages::closing_app(FocusRingVisibility::Platform)) {
+            ring_pages::check_held(&mut driver, key, part_of_a_key);
+        }
+    }
+}
+
+/// `Prop::FocusRing`, of a surface and of a list, whose row has the ring.
+#[test]
+fn a_surface_has_the_ring_that_the_app_says() {
+    let _serial = serial();
+    if let Some(mut driver) = rows(saying_app()) {
+        check_said(&mut driver);
+    }
 }
 
 /// Press and release the primary button over an alert's title.
@@ -231,13 +313,72 @@ fn a_tables_ring_follows_what_was_used_last() {
     assert!(ringed(&driver), "an arrow");
 }
 
+/// Return, held on after it closed a dialog, goes to the table that has the
+/// focus again, which activates a row with it.
+#[test]
+fn a_key_held_on_after_a_dialog_brings_no_ring_to_a_table() {
+    let _serial = serial();
+    let activated = Rc::new(Count::new(0u32));
+    let count = activated.clone();
+    let view = move || {
+        let ask = || {
+            let dialog = Dialog::new("Sure?", || Text::new("Really?"));
+            dialog.action(AlertAction::cancel()).show();
+        };
+        let open = Surface::new().padding(6.0).child(Text::new("Open"));
+        let count = count.clone();
+        Column::new()
+            .child(open.focusable(false).on_click(ask))
+            .child(
+                Table::new(|| (0..3).collect(), |i: &u32| *i)
+                    .label("Rows")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Row {i}"))
+                    }))
+                    .selection(signal(Some(0u32)))
+                    .on_activate(move |_| count.set(count.get() + 1)),
+            )
+            .into()
+    };
+    let window = Window::new("Table", view).size(320.0, 240.0);
+    let mut driver = start(App::new().window(window));
+    to_front(&mut driver);
+    a_real_key(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let ringed = |driver: &Win32TestDriver| super::table::tests::shows_ring(driver, table);
+    let press = |driver: &mut Win32TestDriver, id, dy| {
+        let r = driver.in_window(id);
+        Rings::click(driver, (r.x + 10.0, r.y + dy));
+        driver.pump(SETTLE);
+    };
+    press(&mut driver, table, 50.0);
+    assert_eq!(driver.focused(), Some(table));
+    let open = find(&driver, "Open").expect("it");
+    press(&mut driver, open, 10.0);
+    let button = find(&driver, "Cancel").expect("the dialog");
+    driver.perform(button, NativeAction::Focus);
+    driver.pump(SETTLE);
+    part_of_a_key(&mut driver, Key::Enter, Part::Down);
+    assert_eq!(driver.focused(), Some(table), "closed");
+    for part in [Part::Repeat, Part::Repeat, Part::Up] {
+        part_of_a_key(&mut driver, Key::Enter, part);
+        assert!(!ringed(&driver), "{part:?}");
+    }
+    assert!(activated.get() > 0, "the table had the repeats");
+    driver.key(Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert!(ringed(&driver), "pressed again");
+}
+
 /// The ring of a window goes by what it saw itself: not by what Windows
 /// remembers of the session, and not by what its controls ask for.
 #[test]
 fn nothing_but_the_windows_own_input_brings_the_ring() {
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
     let _serial = serial();
-    let Some(mut driver) = rows() else { return };
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
+        return;
+    };
     let window = driver.window_hwnd(MAIN).unwrap();
     assert!(!focus_cues_shown(window), "a new window");
     // Initialize, which goes by the last input; clear the hidden focus, and

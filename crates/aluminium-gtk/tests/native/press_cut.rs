@@ -114,6 +114,7 @@ fn check(style: ControlStyle, top: bool) -> Page {
     page.driver.pump(SETTLE);
     let after = (held, page.scroll().value(), page.picked.get());
     assert_eq!(after, (before, before, index), "{style:?}, top {top}");
+    assert!(page.handle.is_focused(), "{style:?}, top {top}: no focus");
     page
 }
 
@@ -121,7 +122,6 @@ fn check(style: ControlStyle, top: bool) -> Page {
 fn a_press_on_a_cut_group() {
     for (top, by_key) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut page = check(ControlStyle::Themed, top);
-        assert!(page.handle.is_focused(), "top {top}: no focus");
         let before = page.scroll().value();
         page.driver.perform(page.field, NativeAction::Focus);
         page.driver.pump(SETTLE);

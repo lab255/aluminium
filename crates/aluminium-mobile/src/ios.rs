@@ -1451,6 +1451,9 @@ impl Shared {
                 entry.input.modal = value;
                 return;
             }
+            // iPadOS has a focus of its own, which ours is not: no ring is
+            // drawn for it.
+            Prop::FocusRing(_) => return,
             // No native toolbar: the core draws it in the content, under
             // the modal surface's scrim.
             Prop::ModalToolbar(_) => return,

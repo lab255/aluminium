@@ -4,16 +4,18 @@
 
 use crate::harness::Case;
 use crate::ring_pages;
-use crate::ring_rule::{app, check, check_arrows, find, Over, Rings, EMPTY, MAIN};
+use crate::ring_rule::{
+    app, check, check_arrows, check_said, find, saying_app, Over, Rings, EMPTY, MAIN,
+};
 use aluminium_core::components::shell::{Alert, AlertAction};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Rect, WidgetId, WindowId};
+use aluminium_core::protocol::{FocusRingVisibility, Rect, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
     (
@@ -22,6 +24,9 @@ pub const CASES: &[Case] = &[
     ),
     ("the_ring_of_a_lists_row_follows_what_was_used_last", || {
         all(false)
+    }),
+    ("a_surface_has_the_ring_that_the_app_says", || {
+        check_said(&mut driver(saying_app()));
     }),
     (
         "the_ring_goes_after_gtks_time_and_a_key_brings_it_again",
@@ -42,11 +47,7 @@ pub const CASES: &[Case] = &[
     ),
 ];
 
-fn driver() -> GtkTestDriver {
-    launch(app())
-}
-
-fn launch(app: App) -> GtkTestDriver {
+fn driver(app: App) -> GtkTestDriver {
     let mut driver = GtkTestDriver::new(app).expect("GTK driver");
     driver.activate_window(MAIN);
     driver.pump(Duration::from_millis(300));
@@ -54,7 +55,7 @@ fn launch(app: App) -> GtkTestDriver {
 }
 
 fn all(side: bool) {
-    let mut driver = driver();
+    let mut driver = driver(app(FocusRingVisibility::Platform));
     check_arrows(&mut driver, side);
     let wrong: Vec<String> = [Over::Dialog, Over::Popover, Over::Menu]
         .into_iter()
@@ -95,27 +96,38 @@ impl Rings for GtkTestDriver {
 }
 
 fn times_out() {
-    let mut driver = driver();
+    let mut driver = driver(app(FocusRingVisibility::Platform));
     for _ in 0..2 {
         driver.key(Key::Tab, Modifiers::NONE);
         driver.pump(Duration::from_millis(300));
         assert!(driver.ring().is_some(), "a key shows it");
-        driver.run_for(Duration::from_millis(3500));
-        assert_eq!(driver.ring(), None, "3 seconds later");
+        // GTK counts whole seconds, and GLib may take up to one more.
+        let end = Instant::now() + Duration::from_secs(6);
+        while driver.ring().is_some() {
+            assert!(Instant::now() < end, "3 seconds later");
+            driver.run_for(Duration::from_millis(100));
+        }
     }
 }
 
 fn next_page() {
     for name in ["Button", "Surface"] {
         for key in [Key::Enter, Key::Space] {
-            ring_pages::check_next_page(&mut launch(ring_pages::app()), name, key);
+            ring_pages::check_next_page(
+                &mut driver(ring_pages::app(FocusRingVisibility::Platform)),
+                name,
+                key,
+            );
         }
     }
 }
 
 fn closes_and_goes() {
     for key in [Key::Escape, Key::Enter, Key::Space] {
-        ring_pages::check_close(&mut launch(ring_pages::closing_app()), key);
+        ring_pages::check_close(
+            &mut driver(ring_pages::closing_app(FocusRingVisibility::Platform)),
+            key,
+        );
     }
 }
 
@@ -160,7 +172,7 @@ fn let_go_elsewhere() {
     let app = App::new()
         .window(Window::new("One", main).size(600.0, 420.0))
         .window(Window::new("Two", || Text::new("Two").into()).size(200.0, 100.0));
-    let mut d = launch(app);
+    let mut d = driver(app);
     let other = WindowId(2);
     let at = {
         let r = d.in_window(find(&d, "Popover").expect("it"));
@@ -218,7 +230,7 @@ fn closes_what_gtk_has() {
     };
     for name in ["Drop", "Ask", "Ask and go"] {
         for key in [Key::Enter, Key::Space, Key::Escape] {
-            let mut d = launch(app());
+            let mut d = driver(app());
             d.click(EMPTY);
             let id = find(&d, name).expect("it");
             let r = d.in_window(id);

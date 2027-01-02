@@ -44,6 +44,11 @@ mod probe {
     mod press_cases;
     mod read_cases;
     mod review_cases;
+    #[path = "../../../aluminium-core/tests/common/ring_pages.rs"]
+    mod ring_pages;
+    #[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
+    mod ring_rule;
+    mod ring_rule_cases;
     mod scroll_cases;
     mod select_cases;
     mod state_cases;
@@ -59,7 +64,7 @@ mod probe {
     mod wheel_cases;
 
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -149,6 +154,7 @@ mod probe {
             "scroll-field" => scroll_cases::field(),
             "scroll-field-wide" => scroll_cases::wide_field(),
             "text" => text_cases::text(),
+            "text-given-back" => text_cases::given_back(),
             "text-compose" => text_cases::composed(),
             "secure" => field_cases::secure(),
             "secure-refused" => field_cases::refused(),
@@ -216,6 +222,9 @@ mod probe {
             "web-fails" => web_cases::fails(),
             "web-place" => web_cases::place(),
             "web-keys" => web_cases::keys(),
+            "web-f6" => web_cases::f6(),
+            "web-f6-alone" => web_cases::f6_alone(),
+            "web-f6-dialog" => web_cases::f6_dialog(),
             "web-edit" => web_cases::edits(),
             "kept-actions" => kept_cases::actions(),
             "kept-clear" => kept_cases::clear(),
@@ -240,6 +249,13 @@ mod probe {
             "surface-off" => surface_cases::disabled(),
             "surface-keys" => surface_cases::keys(),
             "surface-ring" => surface_cases::ring(),
+            "ring-sidebar" => ring_rule_cases::rows(true),
+            "ring-list" => ring_rule_cases::rows(false),
+            "ring-said" => ring_rule_cases::said(),
+            "ring-page" => ring_rule_cases::page(),
+            "ring-close" => ring_rule_cases::close(),
+            "ring-held" => ring_rule_cases::held(),
+            "menu-list" => ring_rule_cases::menu_key(),
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),
             "surface-told" => state_cases::told(),

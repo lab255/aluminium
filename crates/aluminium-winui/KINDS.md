@@ -471,7 +471,7 @@ modal`, `content/modals.rs`):
 
 ## 5. `TextInput` and `Scroll`
 
-Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
+Tested by `content_probe text`, `text-compose`, `text-given-back`, `scroll`, `scroll-start`,
 `scroll-field` and `behind`, and by `kinds_probe text`.
 
 - **Each edit is told in its place.** `TextChanging` comes in the call that
@@ -731,7 +731,7 @@ peer of ours. That shows other days and chooses none.
 WinUI's `WebView2` control, in a panel of ours. `kinds/web_view.rs` is where the page is
 shown, `content/web.rs` goes between it and the rules, which are
 `aluminium_windows::web_view`'s. Tested by `content_probe web`, `web-ask`, `web-fails`,
-`web-place` and `web-keys`, with pages in files and no network.
+`web-place`, `web-keys`, `web-f6`, `web-f6-alone` and `web-f6-dialog`, with pages in files and no network.
 
 - **One set of rules.** What starts when, who decides about a navigation, which page may
   send messages, how often a page is loaded again: Win32's code does that here too. It
@@ -750,6 +750,8 @@ shown, `content/web.rs` goes between it and the rules, which are
   what stays the page's: what a `TextArea` would use, Space and Return. The others go to
   the shortcuts first. No key comes back from a page unused, so F10 and Alt with a
   letter go to the menu bar at once (`MenuKeys::page_key`), and no letter is typed.
+  F6 goes to the toolbar, or else where Tab goes from the page (`walk`); the page has
+  it if nothing else in the window can have the focus (`Window::has_more_than`).
 - **Tab** goes through the page and out at its end, in both directions.
 - **Screen readers.** The role is `WebArea`, on the panel. The browser's window is
   beside XAML's in the tree, so the panel says that there is nothing in it

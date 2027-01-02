@@ -408,6 +408,20 @@ Tab order is document order. The controls also have
 and GNOME, or as high as its text needs, below their usual minimum target of
 32 and 34.
 
+**What a click gives the focus.** A control does as the system's own like it does,
+drawn by the kit or not:
+
+| | Takes the focus from a click |
+|---|---|
+| macOS, iPad | fields and text areas only |
+| Windows | every control |
+| GNOME | every control but a switch |
+
+Lists, tables and cell grids take it on every platform. Nothing scrolls under the
+pointer then, and a click shows no focus ring. On GNOME a `Surface` of the
+app's own takes none, also with `.on_click(..)` and `.focusable(true)`: focus it
+from its `.on_pointer_events(..)`.
+
 ## Virtual containers
 
 ### Column
@@ -1537,7 +1551,17 @@ role is a button), `.focusable(true)` puts it in the Tab order, and
 `.on_key_down(|key, modifiers| ...)` receives keys while it has focus. A
 surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
-which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
+which wins wherever it appears in the chain. Its focus ring is the platform's;
+`.focus_ring(FocusRingVisibility::Hidden)` takes it away, and then show in
+another way where the focus is, or people who use the keyboard cannot tell.
+`Shown` gives it one also where the platform would have none. Either way a ring
+shows after the keyboard was used, not after a press of the pointer (but on
+macOS a surface that says nothing has AppKit's, which shows for as long as the
+surface has the focus). A list on macOS has one while none of its rows is
+selected: a selected row shows the focus itself. `List` and `Sidebar` have the
+same method (not a list of `BuildRows::Visible`, which is the
+platform's own table); in TypeScript it is `focusRing`. It does nothing on iPad.
+`.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with
 the value an assistive client sets. `.a11y_actions(..)` lets assistive
 technology press or select a row you draw yourself. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
@@ -1869,6 +1893,10 @@ WebView::new("https://example.com")
   those that your app has no use for. On macOS the page comes first, except for
   shortcuts with Command, and your app gets what the page leaves
   ([Keys](BACKEND_CONTRACT.md#web-views)).
+* F6 leaves the page for the next control, and Shift+F6 for the one before. On
+  Windows both go to the toolbar if the window has one. A page cannot use F6
+  itself, unless it is all there is in the window. In a dialog F6 stays in the
+  dialog. On a Mac many keyboards send F6 only together with Fn.
 * Without the capability, the URL is shown as text.
 
 ## LogView

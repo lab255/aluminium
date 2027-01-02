@@ -763,3 +763,183 @@ fn a_toolbar_works_behind_a_dialog_only_where_that_says_so() {
         assert!(!ModalToolbar::lets_through(over, true), "{name}: {find:?}");
     }
 }
+
+// ---- the focus ring --------------------------------------------------------
+
+/// Whether a surface, a list and the lists of a sidebar have a focus ring is
+/// sent as it is said, and only then.
+/// On Windows, as a list says more on macOS (the next test).
+#[test]
+fn a_ring_is_as_the_app_says_and_else_the_platforms() {
+    use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+    use aluminium_core::protocol::AccessibilityRole;
+    let ring = signal(None::<FocusRingVisibility>);
+    let content = move || {
+        let ring = ring.get();
+        let mut surface = Surface::new().focusable(true).a11y_label("Box");
+        let item = |i: u32| SidebarItem::new(i, format!("Place {i}"));
+        let mut sidebar = Sidebar::new(signal(Some(0u32)))
+            .section(SidebarSection::new("One").item(item(0)))
+            .section(SidebarSection::new("Two").item(item(1)))
+            .footer(item(2));
+        let mut list = List::new(
+            || vec![1u32],
+            |i: &u32| *i,
+            |i: &u32| ListRow::new(format!("Row {i}")),
+        );
+        if let Some(ring) = ring {
+            surface = surface.focus_ring(ring);
+            sidebar = sidebar.focus_ring(ring);
+            list = list.focus_ring(ring);
+        }
+        Column::new()
+            .child(surface)
+            .child(sidebar)
+            .child(list)
+            .into()
+    };
+    let app =
+        App::new().window(Window::new("w", move || Dyn::new(content).into()).size(500.0, 400.0));
+    let mut ui = HeadlessUi::with_metrics(app, On(aluminium_core::theme::Platform::Windows));
+    let takes = |ui: &HeadlessUi| -> Vec<WidgetId> {
+        let of = |w: &aluminium_core::headless::FakeWidget| {
+            w.a11y_role == Some(AccessibilityRole::List) || w.a11y_label.as_deref() == Some("Box")
+        };
+        let found = ui.widgets.iter().filter(|(_, w)| of(w));
+        let mut ids: Vec<_> = found.map(|(id, _)| *id).collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    };
+    let all = takes(&ui);
+    assert_eq!(all.len(), 5, "a surface, three lists of a sidebar, a list");
+    for said in [
+        None,
+        Some(FocusRingVisibility::Hidden),
+        Some(FocusRingVisibility::Shown),
+        None,
+        Some(FocusRingVisibility::Hidden),
+        Some(FocusRingVisibility::Platform),
+    ] {
+        ring.set(said);
+        ui.flush();
+        assert_eq!(takes(&ui), all, "{said:?}: the widgets stay");
+        for id in &all {
+            let has = ui.widgets[id].chrome.focus_ring;
+            assert_eq!(has, said.unwrap_or_default(), "{said:?}");
+            ui.focus(*id);
+            let ringed = ui.focus_visual().is_some();
+            assert_eq!(
+                ringed,
+                said != Some(FocusRingVisibility::Hidden),
+                "{said:?}"
+            );
+        }
+    }
+}
+
+/// On macOS a list with a selected row of its own has no ring: that row in
+/// the accent colour says where the focus is. The app's word wins over it.
+#[test]
+fn a_macos_list_has_a_ring_only_while_no_row_of_it_is_selected() {
+    use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+    use aluminium_core::protocol::AccessibilityRole;
+    use aluminium_core::theme::Platform;
+    use FocusRingVisibility::{Hidden, Platform as Default, Shown};
+
+    let rings = |ui: &HeadlessUi| -> Vec<FocusRingVisibility> {
+        let lists = ui.widgets.iter();
+        let mut lists: Vec<_> = lists
+            .filter(|(_, w)| w.a11y_role == Some(AccessibilityRole::List))
+            .collect();
+        lists.sort_by_key(|(id, _)| id.0);
+        lists.iter().map(|(_, w)| w.chrome.focus_ring).collect()
+    };
+    let list = |platform: Platform, said: Option<FocusRingVisibility>| {
+        let (rows, selected) = (signal(vec![1u32, 2]), signal(None::<u32>));
+        let content = move || {
+            let mut list = List::new(
+                move || rows.get(),
+                |i: &u32| *i,
+                |i: &u32| ListRow::new(format!("Row {i}")),
+            )
+            .selection(selected);
+            if let Some(said) = said {
+                list = list.focus_ring(said);
+            }
+            list.into()
+        };
+        let app = App::new().window(Window::new("w", content).size(300.0, 300.0));
+        (HeadlessUi::with_metrics(app, On(platform)), rows, selected)
+    };
+
+    let (mut ui, rows, selected) = list(Platform::MacOS, None);
+    assert_eq!(rings(&ui), [Default], "nothing selected");
+    for (row, ring) in [(Some(1), Hidden), (None, Default), (Some(2), Hidden)] {
+        selected.set(row);
+        ui.flush();
+        assert_eq!(rings(&ui), [ring], "{row:?} selected");
+    }
+    rows.set(vec![1]);
+    ui.flush();
+    assert_eq!(rings(&ui), [Default], "the selected row went");
+    rows.set(vec![]);
+    ui.flush();
+    assert_eq!(rings(&ui), [Default], "no rows");
+
+    for (platform, said, ring) in [
+        (Platform::MacOS, Some(Shown), Shown),
+        (Platform::MacOS, Some(Hidden), Hidden),
+        (Platform::Windows, None, Default),
+        (Platform::Linux, None, Default),
+    ] {
+        let (mut ui, _, selected) = list(platform, said);
+        for row in [None, Some(1)] {
+            selected.set(row);
+            ui.flush();
+            assert_eq!(rings(&ui), [ring], "{platform:?}, {said:?}, {row:?}");
+        }
+    }
+
+    let place = signal(Some(0u32));
+    let app = App::new().window(
+        Window::new("w", move || {
+            let item = |i: u32| SidebarItem::new(i, format!("Place {i}"));
+            Sidebar::new(place)
+                .section(SidebarSection::new("One").item(item(0)))
+                .section(SidebarSection::new("Two").item(item(1)))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let mut ui = HeadlessUi::with_metrics(app, On(Platform::MacOS));
+    assert_eq!(rings(&ui), [Hidden, Default], "the first section's");
+    place.set(Some(1));
+    ui.flush();
+    assert_eq!(rings(&ui), [Default, Hidden], "the second section's");
+}
+
+/// The neutral metrics on another platform.
+struct On(aluminium_core::theme::Platform);
+
+impl aluminium_core::PlatformMetrics for On {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: aluminium_core::protocol::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> aluminium_core::protocol::TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::protocol::SystemColor,
+        appearance: aluminium_core::protocol::Appearance,
+    ) -> Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> aluminium_core::theme::Platform {
+        self.0
+    }
+}

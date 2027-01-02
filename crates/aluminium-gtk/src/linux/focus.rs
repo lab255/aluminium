@@ -81,6 +81,9 @@ pub(super) fn sync(shared: &Rc<Shared>) {
         }
         if let Some(new) = actual {
             shared.focus_reported.set(Some(new));
+            if takes_text(shared, new) {
+                shared.last_text.set(Some(new));
+            }
             dispatch(
                 shared,
                 Event::FocusChanged {
@@ -92,6 +95,16 @@ pub(super) fn sync(shared: &Rc<Shared>) {
     }
     shared.syncing_focus.set(false);
     super::ring::sync(shared);
+}
+
+fn takes_text(shared: &Shared, id: WidgetId) -> bool {
+    use WidgetKind as K;
+    let state = shared.state.borrow();
+    let kind = state.widgets.get(&id).map(|entry| entry.kind);
+    matches!(
+        kind,
+        Some(K::TextInput | K::SecureInput | K::NumberInput | K::TextArea)
+    )
 }
 
 /// Forget a widget that is being destroyed: its focus loss is not reported.
@@ -165,7 +178,20 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
     for viewport in &still {
         viewport.set_scroll_to_focus(false);
     }
-    if !target.grab_focus() {
+    // `grab_focus` selects all of a field: right for the first time, and from another
+    // field. After a button it would lose what the user selected, and the next letter
+    // would take all of the text away.
+    let was_there = shared.last_text.get() == Some(id);
+    let field = target.downcast_ref::<gtk4::Editable>();
+    let text = field.filter(|_| was_there).and_then(|field| {
+        let inner = field.delegate().and_downcast::<gtk4::Text>();
+        inner.or_else(|| target.downcast_ref::<gtk4::Text>().cloned())
+    });
+    let takes = match text {
+        Some(text) => text.grab_focus_without_selecting(),
+        None => target.grab_focus(),
+    };
+    if !takes {
         target.child_focus(gtk4::DirectionType::TabForward);
     }
     for viewport in &still {

@@ -399,6 +399,7 @@ pub(super) fn index_prop(value: &Prop) -> u8 {
         Prop::TextTabKey(..) => 84,
         Prop::ModalToolbar(..) => 85,
         Prop::AccessibilityActions(..) => 86,
+        Prop::FocusRing(..) => 87,
     }
 }
 
@@ -887,6 +888,15 @@ fn index_accessibility_action(value: &AccessibilityAction) -> u8 {
         AccessibilityAction::AddToSelection => 2,
         AccessibilityAction::RemoveFromSelection => 3,
         AccessibilityAction::Unknown => 4,
+    }
+}
+
+fn index_focus_ring_visibility(value: &FocusRingVisibility) -> u8 {
+    match value {
+        FocusRingVisibility::Platform => 0,
+        FocusRingVisibility::Shown => 1,
+        FocusRingVisibility::Hidden => 2,
+        FocusRingVisibility::Unknown => 3,
     }
 }
 
@@ -2000,8 +2010,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::TextTabKey(TextTabKey::MovesFocus),
         Prop::ModalToolbar(ModalToolbar::Blocked),
         Prop::AccessibilityActions(AccessibilityActions::NONE),
+        Prop::FocusRing(FocusRingVisibility::Platform),
     ];
-    assert_eq!(samples.len(), 87, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 88, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -2954,6 +2965,29 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_accessibility_action(value),
             "AccessibilityAction tag of {value:?}"
+        );
+    }
+    let samples: Vec<FocusRingVisibility> = vec![
+        FocusRingVisibility::Platform,
+        FocusRingVisibility::Shown,
+        FocusRingVisibility::Hidden,
+        FocusRingVisibility::Unknown,
+    ];
+    assert_eq!(
+        samples.len(),
+        4,
+        "one sample per variant of FocusRingVisibility"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_focus_ring_visibility(value) as usize,
+            i,
+            "FocusRingVisibility samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_focus_ring_visibility(value),
+            "FocusRingVisibility tag of {value:?}"
         );
     }
     let samples: Vec<ModalToolbar> = vec![
@@ -3933,7 +3967,7 @@ fn download_payloads() {
             user_initiated: Some(false),
         })),
         &[
-            34, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
+            35, 61, 2, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 1, 1, 0,
         ],
     );
     check(
@@ -3945,7 +3979,7 @@ fn download_payloads() {
                 total: Some(5),
             },
         }),
-        &[34, 62, 2, 3, 0, 4, 1, 5],
+        &[35, 62, 2, 3, 0, 4, 1, 5],
     );
     check(
         Mutation::AnswerWebDownload {
@@ -3956,36 +3990,36 @@ fn download_payloads() {
                 overwrite: true,
             },
         },
-        &[34, 49, 2, 3, 0, 0, 1, b'x', 1],
+        &[35, 49, 2, 3, 0, 0, 1, b'x', 1],
     );
     check(
         Mutation::CancelWebDownload { id, download: 3 },
-        &[34, 50, 2, 3],
+        &[35, 50, 2, 3],
     );
     check(
         Mutation::DownloadNavigation { id, navigation: 4 },
-        &[34, 51, 2, 4],
+        &[35, 51, 2, 4],
     );
-    check(WebDownloadAnswer::Export, &[34, 1]);
-    check(WebDownloadAnswer::Refuse, &[34, 2]);
+    check(WebDownloadAnswer::Export, &[35, 1]);
+    check(WebDownloadAnswer::Refuse, &[35, 2]);
     check(
         WebDownloadState::Finished { path: path.clone() },
-        &[34, 1, 0, 1, b'x'],
+        &[35, 1, 0, 1, b'x'],
     );
     check(
         WebDownloadState::Failed {
             reason: WebDownloadFailure::Interrupted,
             detail: "!".into(),
         },
-        &[34, 2, 4, 1, b'!'],
+        &[35, 2, 4, 1, b'!'],
     );
-    check(WebDownloadState::Cancelled, &[34, 3]);
+    check(WebDownloadState::Cancelled, &[35, 3]);
     use WebDownloadFailure::*;
     for (index, reason) in [Exists, NotWritable, NoSpace, Network, Interrupted, Other]
         .into_iter()
         .enumerate()
     {
-        check(reason, &[34, index as u8]);
+        check(reason, &[35, index as u8]);
     }
     let id = NodeId(2);
     check(
@@ -3996,31 +4030,31 @@ fn download_payloads() {
                 name: Some("n".into()),
             },
         },
-        &[34, 30, 2, 3, 1, 1, 1, b'n'],
+        &[35, 30, 2, 3, 1, 1, 1, b'n'],
     );
     check(
         DownloadAnswer::Save {
             path,
             overwrite: false,
         },
-        &[34, 0, 0, 1, b'x', 0],
+        &[35, 0, 0, 1, b'x', 0],
     );
-    check(DownloadAnswer::Refuse, &[34, 2]);
-    check(Op::CancelDownload { id, download: 3 }, &[34, 31, 2, 3]);
-    check(Op::EndDownloads, &[34, 32]);
+    check(DownloadAnswer::Refuse, &[35, 2]);
+    check(Op::CancelDownload { id, download: 3 }, &[35, 31, 2, 3]);
+    check(Op::EndDownloads, &[35, 32]);
     check(
         Op::Announce {
             window: Some(WindowId(2)),
             message: "m".into(),
             priority: AnnouncementPriority::Assertive,
         },
-        &[34, 33, 1, 2, 1, b'm', 1],
+        &[35, 33, 1, 2, 1, b'm', 1],
     );
     let batch = BatchId {
         generation: 2,
         number: 300,
     };
-    check(Op::Batch { id: batch }, &[34, 34, 2, 0xac, 2]);
+    check(Op::Batch { id: batch }, &[35, 34, 2, 0xac, 2]);
     check(
         Op::SetRecord {
             id,
@@ -4029,7 +4063,7 @@ fn download_payloads() {
             props: vec![("p".into(), Value::Bool(true))],
             menu: vec![MenuEntrySpec::Separator],
         },
-        &[34, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
+        &[35, 35, 2, 172, 2, 1, 1, 1, 112, 1, 1, 1, 1],
     );
     check(
         Op::Unreadable {
@@ -4040,14 +4074,14 @@ fn download_payloads() {
             request: Some(4),
             error: "e".into(),
         },
-        &[34, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
+        &[35, 36, 1, b'o', 1, 1, b'p', 1, 2, 1, 3, 1, 4, 1, b'e'],
     );
     check(
         Op::RemoveChildren {
             id,
             also: vec![NodeId(3), NodeId(300)],
         },
-        &[34, 37, 2, 2, 3, 0xac, 2],
+        &[35, 37, 2, 2, 3, 0xac, 2],
     );
     check(
         AppEvent::Rejected {
@@ -4061,7 +4095,7 @@ fn download_payloads() {
             name: "n".into(),
         },
         &[
-            34, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
+            35, 3, 24, 1, b'w', 1, 2, 0xac, 2, 5, 1, 2, 1, 6, 7, 2, 2, 3, 1, b'n',
         ],
     );
     for (error, bytes) in [
@@ -4069,7 +4103,7 @@ fn download_payloads() {
         (OpError::Unreadable("w".into()), &[26, 1, b'w']),
         (OpError::WindowKept(WindowId(9)), &[27, 9]),
     ] {
-        check(error, &[&[34], bytes].concat());
+        check(error, &[&[35], bytes].concat());
     }
     check(
         Mutation::Announce {
@@ -4077,7 +4111,7 @@ fn download_payloads() {
             message: "m".into(),
             priority: AnnouncementPriority::Polite,
         },
-        &[34, 32, 0, 1, b'm', 0],
+        &[35, 32, 0, 1, b'm', 0],
     );
     check(
         NodeEventKind::DownloadRequested(Box::new(DownloadInfo {
@@ -4091,7 +4125,7 @@ fn download_payloads() {
             user_initiated: Some(true),
         })),
         &[
-            34, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
+            35, 30, 3, 1, b'u', 1, b'n', 1, b'm', 1, 4, 1, 1, b'o', 0, 1, 1,
         ],
     );
     check(
@@ -4099,14 +4133,14 @@ fn download_payloads() {
             download: 3,
             state: WebDownloadState::Cancelled,
         },
-        &[34, 31, 3, 3],
+        &[35, 31, 3, 3],
     );
     check(
         Event::WebDownloadsMissed {
             id: WidgetId(2),
             missed: Box::new(downloads_missed()),
         },
-        &[34, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
+        &[35, 63, 2, 1, 49, 1, b'u', 1, 1, b'o', 1],
     );
     check(
         NodeEventKind::DownloadsMissed(Box::new(DownloadsMissed {
@@ -4115,7 +4149,7 @@ fn download_payloads() {
             trusted: false,
             ..downloads_missed()
         })),
-        &[34, 32, 0, 49, 1, b'u', 0, 0],
+        &[35, 32, 0, 49, 1, b'u', 0, 0],
     );
 }
 

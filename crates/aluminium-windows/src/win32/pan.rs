@@ -60,10 +60,29 @@ pub(super) fn ask(target: HWND, ways: Ways) {
     };
 }
 
-/// How far what a finger pulls goes with the message of `lparam`, pixels along and down,
-/// and where the finger is now; nowhere once the pull is over. It was at `last`. `None`:
-/// it is no pull.
-pub(super) fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32, i32))> {
+/// A finger that is down, or its swing after it.
+#[derive(Clone, Copy)]
+pub(super) struct Finger {
+    /// Where it was last, pixels.
+    at: POINTS,
+    pulls: bool,
+}
+
+impl Finger {
+    /// It lands.
+    pub(super) fn lands(at: POINTS) -> Self {
+        Self { at, pulls: false }
+    }
+}
+
+/// How far what `finger` pulls goes with the message of `lparam`, pixels along and down,
+/// and the finger now; none once the pull is over. `None`: it is no pull.
+///
+/// A finger that lands while an earlier one's swing goes on ends that, and Windows says so
+/// only after it has told of the landing. So nothing counts for it before its own pull
+/// begins.
+pub(super) fn step(finger: Finger, lparam: LPARAM) -> Option<(Option<Finger>, (i32, i32))> {
+    let last = finger.at;
     let handle = HGESTUREINFO(lparam.0 as *mut _);
     let mut told = GESTUREINFO {
         cbSize: std::mem::size_of::<GESTUREINFO>() as u32,
@@ -81,24 +100,48 @@ pub(super) fn step(last: POINTS, lparam: LPARAM) -> Option<(Option<POINTS>, (i32
         i32::from(last.x) - i32::from(at.x),
         i32::from(last.y) - i32::from(at.y),
     );
+    let begins = told.dwFlags & GF_BEGIN != 0;
+    if !begins && !finger.pulls {
+        return Some((Some(finger), (0, 0)));
+    }
     // The first one is at the place that it is a pull from.
-    let by = if told.dwFlags & GF_BEGIN == 0 {
-        by
-    } else {
-        (0, 0)
-    };
-    Some(((told.dwFlags & GF_END == 0).then_some(at), by))
+    let by = if begins { (0, 0) } else { by };
+    let now = Finger { at, pulls: true };
+    Some(((told.dwFlags & GF_END == 0).then_some(now), by))
 }
 
 thread_local! {
-    /// Where the finger that pulls in a popup was last, pixels.
-    static IN_POPUP: Cell<Option<POINTS>> = const { Cell::new(None) };
+    /// The finger in a popup, and that window. It can close or go before Windows tells of
+    /// the end.
+    static IN_POPUP: Cell<Option<(HWND, Finger)>> = const { Cell::new(None) };
 }
 
-/// A finger in a popup that scrolls up and down by itself (an open menu, a drawn
+fn in_window(popup: HWND) -> Option<Finger> {
+    let (window, finger) = IN_POPUP.get()?;
+    (window == popup).then_some(finger)
+}
+
+/// Whether a finger pulls in window `popup`, or its swing goes on.
+pub(super) fn pulls_in_popup(popup: HWND) -> bool {
+    in_window(popup).is_some_and(|finger| finger.pulls)
+}
+
+/// Window `popup` has closed or opens: no finger pulls in it.
+pub(super) fn leaves_popup(popup: HWND) {
+    if in_window(popup).is_some() {
+        IN_POPUP.set(None);
+    }
+}
+
+/// A finger in window `popup`, which scrolls up and down by itself (an open menu, a drawn
 /// alert), which has `more` than it shows: the pixels it goes down with this message.
 /// `None`: the message goes on to Windows.
-pub(super) fn in_popup(msg: u32, lparam: LPARAM, more: impl FnOnce() -> bool) -> Option<i32> {
+pub(super) fn in_popup(
+    popup: HWND,
+    msg: u32,
+    lparam: LPARAM,
+    more: impl FnOnce() -> bool,
+) -> Option<i32> {
     match msg {
         WM_GESTURENOTIFY => {
             // SAFETY: what the message points at, for its length.
@@ -107,13 +150,13 @@ pub(super) fn in_popup(msg: u32, lparam: LPARAM, more: impl FnOnce() -> bool) ->
                 down: more(),
                 along: false,
             };
-            IN_POPUP.set(ways.down.then_some(told.ptsLocation));
+            IN_POPUP.set(ways.down.then(|| (popup, Finger::lands(told.ptsLocation))));
             ask(told.hwndTarget, ways);
             None
         }
         WM_GESTURE => {
-            let (now, (_, down)) = step(IN_POPUP.get()?, lparam)?;
-            IN_POPUP.set(now);
+            let (now, (_, down)) = step(in_window(popup)?, lparam)?;
+            IN_POPUP.set(now.map(|finger| (popup, finger)));
             Some(down)
         }
         _ => None,

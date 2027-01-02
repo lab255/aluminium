@@ -12,7 +12,7 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     Event, Key, MenuPresentation, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
 };
-use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
 
 use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
@@ -21,8 +21,9 @@ use super::tests_drawn_menus::{classes, key_event, shown, tap, to_front, until, 
 use super::tests_web_view::{file_url, pages, runtime, Pages, WAIT};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F6, VK_F8, VK_MENU, VK_RETURN,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
 
 const W: WindowId = WindowId(1);
 
@@ -112,7 +113,7 @@ impl Keys {
         // What comes too much comes soon.
         self.driver.run_for(Duration::from_millis(200));
         let mut page = self.js("keys.join(' ')");
-        for held in ["ControlLeft", "AltLeft"] {
+        for held in ["ControlLeft", "AltLeft", "ShiftLeft"] {
             page = page.replace(held, "");
         }
         let app = self.log.borrow().join(" ");
@@ -296,6 +297,171 @@ fn without_a_menu_bar_its_keys_are_the_pages() {
     });
 }
 
+/// F6 leaves a page for the stop after it, and with Shift for the one before it,
+/// where the toolbar has nothing for the keyboard. A command of the app's has it
+/// first.
+#[test]
+fn f6_leaves_the_page_without_a_toolbar() {
+    let _serial = serial();
+    let log = Log::default();
+    let m = log.clone();
+    let has_command = signal(false);
+    let keys = Keys::start(log, move |url| {
+        let view = move || {
+            let url = url.clone();
+            let after = Button::new("after").on_click(move || has_command.set(true));
+            Column::new()
+                .child(TextInput::new())
+                .child(WebView::new(move || url.clone()))
+                .child(after)
+                .child(Button::new("last"))
+                .into()
+        };
+        let menus = move || {
+            let item = MenuItem::new("Item", say(&m, "item"));
+            let item = item.shortcut(Shortcut::new(Key::F(6), Modifiers::NONE));
+            MenuBar::new().menu(Menu::new("File").item(item.enabled(has_command.get())))
+        };
+        let add = || ToolbarItem::button("Add").icon(Icon::Add).enabled(false);
+        let window = Window::new("Keys", view).size(480.0, 480.0);
+        let window = window.toolbar(move || Toolbar::new().item(add()));
+        App::new().menu_bar(menus).window(window)
+    });
+    let Some(mut k) = keys else {
+        return;
+    };
+    let after = nth(&k.driver, WidgetKind::Button, 0);
+    let before = nth(&k.driver, WidgetKind::TextInput, 0);
+    for (held, to) in [(None, after), (Some(VK_SHIFT), before)] {
+        assert_eq!(k.press(held, VK_F6), of("", ""));
+        assert_eq!(k.driver.focused(), Some(to), "{held:?}");
+        k.enter_page();
+        k.types();
+    }
+    k.driver.perform(after, NativeAction::Click);
+    k.enter_page();
+    assert_eq!(k.press(None, VK_F6), of("", "item"));
+    assert_eq!(k.driver.focused(), Some(k.page));
+    k.types();
+    assert!(k.driver.take_error().is_none());
+}
+
+/// The ring follows a page's key as any other: it shows after one that opens a
+/// dialog or leads out of the page, and not for one that closes a dialog.
+#[test]
+fn the_ring_follows_the_keys_of_a_page() {
+    let _serial = serial();
+    let log = Log::default();
+    let (bar, url_of) = (signal(true), Rc::new(RefCell::new(String::new())));
+    let inside = url_of.clone();
+    let open: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let keys = Keys::start(log, move |url| {
+        *url_of.borrow_mut() = url.clone();
+        let (inside, open) = (inside.clone(), open.clone());
+        let view = move || {
+            let (url, inside, open) = (url.clone(), inside.clone(), open.clone());
+            let show = move |with_page: bool| {
+                let (inside, close) = (inside.borrow().clone(), open.clone());
+                let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+                    let (inside, close) = (inside.clone(), close.clone());
+                    let close = move || close.borrow_mut().take().unwrap().close();
+                    let no = Button::new("no").role(ButtonRole::Cancel).on_click(close);
+                    let page = WebView::new(move || inside.clone()).width(200.0);
+                    let page = page.height(120.0);
+                    match with_page {
+                        true => Column::new().child(no).child(page).into(),
+                        false => no.into(),
+                    }
+                });
+                *open.borrow_mut() = Some(shown);
+            };
+            let other = show.clone();
+            let plain = Button::new("plain").shortcut(control('k'));
+            let paged = Button::new("paged").shortcut(control('p'));
+            Column::new()
+                .child(WebView::new(move || url.clone()).height(200.0))
+                .child(plain.on_click(move || show(false)))
+                .child(paged.on_click(move || other(true)))
+                .child(Button::new("no bar").on_click(move || bar.set(false)))
+                .into()
+        };
+        let add = move || {
+            let add = ToolbarItem::button("Add").icon(Icon::Add);
+            Toolbar::new().item(add.enabled(bar.get()))
+        };
+        App::new().window(Window::new("Keys", view).size(480.0, 480.0).toolbar(add))
+    });
+    let Some(mut k) = keys else {
+        return;
+    };
+    let root = k.driver.window_hwnd(W).unwrap();
+    let shows = || super::window::focus_cues_shown(root);
+    let buttons: Vec<_> = (0..3)
+        .map(|n| nth(&k.driver, WidgetKind::Button, n))
+        .collect();
+
+    // A dialog; Escape in it is no page's.
+    super::tests_primitives::focus_cues(&mut k.driver, false);
+    k.press(Some(VK_CONTROL), letter('K'));
+    assert_ne!(k.driver.focused(), Some(k.page), "the dialog has the focus");
+    assert!(shows(), "a key opened the dialog");
+    tap(&mut k.driver, VK_ESCAPE);
+    k.driver.run_for(SETTLE);
+
+    // A press that comes while the key waits is later than all the key does.
+    k.enter_page();
+    super::tests_primitives::focus_cues(&mut k.driver, true);
+    let shell = k.driver.session().shared.shell.clone();
+    let key = (Key::Character('k'), Modifiers::CONTROL);
+    assert!(shell.page_key(W, k.page, key, false));
+    let press = MSG {
+        hwnd: root,
+        message: WM_LBUTTONDOWN,
+        ..Default::default()
+    };
+    super::process_message(&shell.shared, &press);
+    k.driver.run_for(SETTLE);
+    // The button of the dialog that the key opened.
+    nth(&k.driver, WidgetKind::Button, 3);
+    assert!(!shows(), "the pointer was used last");
+    tap(&mut k.driver, VK_ESCAPE);
+    k.driver.run_for(SETTLE);
+
+    // To the toolbar, and out of a page without one.
+    for to in ["the toolbar", "the next stop"] {
+        k.enter_page();
+        super::tests_primitives::focus_cues(&mut k.driver, false);
+        k.press(None, VK_F6);
+        assert_ne!(k.driver.focused(), Some(k.page), "{to}");
+        assert!(shows(), "F6 to {to}");
+        k.driver.perform(buttons[2], NativeAction::Click);
+        k.driver.run_for(SETTLE);
+    }
+
+    // Escape from a page in a dialog closes it.
+    k.driver.perform(buttons[1], NativeAction::Click);
+    k.driver.run_for(SETTLE);
+    let page = nth(&k.driver, WidgetKind::WebView, 1);
+    k.driver.wait_for_web_page(page, WAIT).expect("the page");
+    k.driver.perform(page, NativeAction::Focus);
+    k.driver.run_for(SETTLE);
+    super::tests_primitives::focus_cues(&mut k.driver, false);
+    tap(&mut k.driver, VK_ESCAPE);
+    until(&mut k.driver, "the dialog closes", |d| {
+        d.widgets()
+            .iter()
+            .filter(|id| {
+                d.snapshot(**id)
+                    .is_some_and(|s| s.kind == WidgetKind::WebView)
+            })
+            .count()
+            == 1
+    });
+    k.driver.run_for(SETTLE);
+    assert!(!shows(), "a key closed the dialog");
+    assert!(k.driver.take_error().is_none());
+}
+
 /// A command runs in its turn. What is gone by then, or can be used no more,
 /// does nothing: the window's command, or the page.
 #[test]
@@ -353,7 +519,7 @@ fn what_went_before_the_keys_turn_does_nothing() {
             shell.emit(Event::Clicked { id });
         }
         let key = (Key::Character(c), Modifiers::CONTROL);
-        let taken = shell.page_key(W, k.page, key.0, key.1);
+        let taken = shell.page_key(W, k.page, key, false);
         assert!(taken, "{c}: it is there as the key comes");
         assert!(k.log.borrow().is_empty(), "{c}: not before its turn");
         k.driver.run_for(SETTLE);
@@ -436,5 +602,13 @@ fn in_a_dialog_only_what_is_in_reach_has_keys() {
     assert_eq!(k.press(None, VK_F10), of("F10", ""));
     assert!(shown(&k.driver).is_empty());
     k.types();
+    // F6 stays in the dialog, both ways.
+    for held in [None, Some(VK_SHIFT)] {
+        assert_eq!(k.press(held, VK_F6), of("", ""));
+        let now = k.driver.focused().and_then(|id| k.driver.snapshot(id));
+        let now = now.and_then(|now| now.text);
+        assert_eq!(now.as_deref(), Some("inside"), "{held:?}");
+        k.enter_page();
+    }
     assert!(k.driver.take_error().is_none());
 }

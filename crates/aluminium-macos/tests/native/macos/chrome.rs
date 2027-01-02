@@ -1411,8 +1411,10 @@ fn focusing_a_search_item_in_the_overflow_menu_shows_it() {
             assert_eq!(native_order, order, "{what}: AppKit's items agree");
 
             // And again: the second search finds the field as the first did.
+            // (A field that is still closing loses the focus for a moment.)
             FIND.with(|f| f.borrow().clone().unwrap()).focus();
             flush(&mut driver);
+            driver.run_for(REVEAL);
             assert!(field.currentEditor().is_some(), "{what}: focused again");
         }
     }

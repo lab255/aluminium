@@ -1,7 +1,7 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{CornerRadii, Material, Prop, SurfaceRole};
+use crate::protocol::{CornerRadii, FocusRingVisibility, Material, Prop, SurfaceRole};
 use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{self, Color, ColorToken, Length};
 use std::rc::Rc;
@@ -104,6 +104,14 @@ impl Surface {
     pub(crate) fn backdrop(mut self) -> Self {
         self.el.push_static_prop(Prop::Backdrop(true));
         self.el.push_static_prop(Prop::AccessibilityHidden(true));
+        self
+    }
+    /// Whether the surface has a focus ring while it has the keyboard focus:
+    /// as the platform has it unless said ([`FocusRingVisibility`]). Without one
+    /// ([`FocusRingVisibility::Hidden`]) show in another way where the focus is.
+    /// Nothing on iPad. The last call wins.
+    pub fn focus_ring(mut self, ring: FocusRingVisibility) -> Self {
+        self.el.push_static_prop(Prop::FocusRing(ring));
         self
     }
     /// What the surface is: a group box, sidebar, toolbar, card, banner or

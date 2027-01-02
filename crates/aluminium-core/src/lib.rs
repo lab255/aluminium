@@ -365,10 +365,11 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        AccessibilityAction, AccessibilityActions, ActivationPolicy, FontWeight, Icon,
-        MenuItemStyle, MenuPresentation, ModalToolbar, NavigationKind, NavigationRequest, PaneRole,
-        ScrollBars, SplitChange, SplitPane, StandardMenuBar, SurfaceRole, TextTabKey,
-        ToolbarPlacement, WebViewFailure, WebViewFailureReason, WindowInsets, WindowStyle,
+        AccessibilityAction, AccessibilityActions, ActivationPolicy, FocusRingVisibility,
+        FontWeight, Icon, MenuItemStyle, MenuPresentation, ModalToolbar, NavigationKind,
+        NavigationRequest, PaneRole, ScrollBars, SplitChange, SplitPane, StandardMenuBar,
+        SurfaceRole, TextTabKey, ToolbarPlacement, WebViewFailure, WebViewFailureReason,
+        WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;

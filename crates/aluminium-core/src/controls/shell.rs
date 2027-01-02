@@ -4,7 +4,8 @@
 use super::dispatch::Common;
 use super::state::{Machine, Painter};
 use crate::protocol::{
-    AccessibilityRole, Key, Modifiers, PointerButton, PointerEvent, PointerMask, Prop, WidgetKind,
+    AccessibilityRole, Key, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase,
+    Prop, WidgetKind,
 };
 use crate::style::{Align, Dim, Justify};
 use crate::theme::{ComponentStyle, Insets, Theme};
@@ -66,6 +67,9 @@ impl Shell {
             let m = machine.clone();
             surface = surface.on_focus(move |focused| m.focus(focused, &on_focus));
             restore_focus(&mut common.interaction, &machine);
+            let takes_focus = pressed_control_needs_focus(role);
+            let takes_focus = takes_focus.then(|| common.interaction.focus_handle.clone());
+            let takes_focus = takes_focus.flatten();
             let m = machine.clone();
             let mask = if drag.is_some() {
                 PointerMask::PRESS | PointerMask::DRAG
@@ -79,6 +83,11 @@ impl Shell {
                     return;
                 }
                 m.pointer(&event);
+                if event.phase == PointerPhase::Down && m.is_enabled() {
+                    if let Some(control) = &takes_focus {
+                        control.focus();
+                    }
+                }
                 if let Some(drag) = &drag {
                     drag(event);
                 }
@@ -171,6 +180,16 @@ pub(super) fn press_takes_focus() -> bool {
     let platform =
         crate::runtime::with_current_host(|host, _, _| host.platform()).unwrap_or(Platform::MacOS);
     matches!(platform, Platform::Windows | Platform::Linux)
+}
+
+/// Whether the core gives a drawn control of `role` the focus at a press on it. It
+/// does where the system's own control takes it and the backend gives it to no
+/// surface of its own accord: on GNOME, where GTK's button, check button, scale and
+/// drop-down take it, and its switch does not. Win32 and WinUI give it themselves.
+pub(crate) fn pressed_control_needs_focus(role: AccessibilityRole) -> bool {
+    use crate::theme::Platform;
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform());
+    platform == Some(Platform::Linux) && role != AccessibilityRole::Switch
 }
 
 /// The native control a themed control with accessibility role `role`

@@ -148,7 +148,7 @@ export function Views() {
         text
         <Spacer />
         <Spacer size={8} />
-        <Box ref={area} cornerRadius={4} a11yRole="slider" a11yRange={{ value: 1, min: 0, max: 2 }} onAdjust={(to: number) => void to} onHover={(over: boolean) => void over} />
+        <Box ref={area} focusRing="hidden" cornerRadius={4} a11yRole="slider" a11yRange={{ value: 1, min: 0, max: 2 }} onAdjust={(to: number) => void to} onHover={(over: boolean) => void over} />
       </Box>
     </VStack>
   );
