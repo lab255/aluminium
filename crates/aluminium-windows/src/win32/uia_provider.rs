@@ -242,25 +242,20 @@ fn range_state(shared: &Win32Content, id: WidgetId) -> Option<RangeState> {
     })
 }
 
-/// Set the value of range surface `hwnd` as an assistive client asks: an
-/// `AccessibilityRange`'s goes to the core as it is; a themed slider's,
-/// which has none, as a press on its track.
+/// An assistive client asks for `value` of range surface `hwnd`: the core hears
+/// of it, and sends the new one if the app takes it.
 pub(super) fn set_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
-    let adjustable = {
+    let id = {
         let st = shared.state.borrow();
         let id = st.widget_ids.get(&key(hwnd)).copied();
         id.filter(|id| {
-            st.widgets.get(&id.0).is_some_and(|w| {
-                let themed = &w.a11y.themed;
-                themed.adjustable.is_some() && themed.enabled && range_role(w.a11y.role).is_some()
-            })
+            let w = st.widgets.get(&id.0);
+            w.is_some_and(|w| settable(w) && w.a11y.themed.enabled)
         })
     };
-    match adjustable {
-        Some(id) => shared
-            .shell
-            .deliver_now(Event::AccessibilityAdjusted { id, value }),
-        None => press_value(shared, hwnd, value),
+    if let Some(id) = id {
+        let asked = Event::AccessibilityAdjusted { id, value };
+        shared.shell.deliver_now(asked);
     }
 }
 
@@ -318,57 +313,6 @@ pub(super) fn range_changed(
     }
 }
 
-/// Set themed slider `id` to `value` as a press at that value's position
-/// on its track: the thumb's centre travels from half the thumb's width
-/// to the width minus that (the core's slider), so the press lands where
-/// the core maps it back to `value`. One `ValueChanged`, as a click.
-pub(super) fn press_value(shared: &Rc<Win32Content>, hwnd: HWND, value: f64) {
-    use aluminium_core::protocol::{
-        Event, NativeParent, PointerButton, PointerEvent, PointerPhase, WidgetKind,
-    };
-    let target = {
-        let st = shared.state.borrow();
-        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
-            return;
-        };
-        let Some(w) = st.widgets.get(&id.0) else {
-            return;
-        };
-        let Some((min, max)) = w.a11y.themed.limits() else {
-            return;
-        };
-        if !w.a11y.themed.enabled || max <= min {
-            return;
-        }
-        // The rail's parts: filled, thumb, rest.
-        let parts: Vec<f32> =
-            super::order::document_children(&st, NativeParent::SurfaceContent(id))
-                .into_iter()
-                .filter_map(|c| st.widgets.get(&c.0))
-                .filter(|c| c.kind == WidgetKind::Surface)
-                .map(|c| c.frame.width)
-                .collect();
-        let thumb = if parts.len() == 3 { parts[1] } else { 0.0 };
-        let f = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
-        let x = thumb / 2.0 + f * (w.frame.width - thumb).max(1.0);
-        (id, x, w.frame.height / 2.0)
-    };
-    let (id, x, y) = target;
-    let began = super::modals::Began::now(shared);
-    for phase in [PointerPhase::Down, PointerPhase::Up] {
-        // The app may have opened a dialog at the first: the press ends as
-        // one that is taken away.
-        let phase = match began.goes_on(shared, hwnd) {
-            true => phase,
-            false => PointerPhase::Cancel,
-        };
-        let mut event = PointerEvent::new(id, phase, x, y);
-        event.button = Some(PointerButton::Primary);
-        event.click_count = 1;
-        shared.shell.deliver_now(Event::Pointer(event));
-    }
-}
-
 /// The roles a range provider serves, for a surface that has limits.
 fn range_role(role: Option<AccessibilityRole>) -> Option<AccessibilityRole> {
     role.filter(|r| {
@@ -399,11 +343,10 @@ fn serves_range(w: &WidgetData) -> bool {
         && range_role(w.a11y.role).is_some()
 }
 
-/// Whether automation may set the value, while the surface is enabled: a
-/// themed slider's, or that of any surface with an `AccessibilityRange`.
+/// Whether automation may set the value, while the surface is enabled: that of
+/// a surface with an `AccessibilityRange`, as a themed slider has.
 pub(super) fn settable(w: &WidgetData) -> bool {
-    serves_range(w)
-        && (w.a11y.role == Some(AccessibilityRole::Slider) || w.a11y.themed.adjustable.is_some())
+    serves_range(w) && w.a11y.themed.adjustable.is_some()
 }
 
 impl IRawElementProviderSimple_Impl for RangeProvider_Impl {

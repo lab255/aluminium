@@ -126,6 +126,10 @@ pub(super) fn wave6_prop(w: &mut FakeWidget, prop: &Prop) -> bool {
         Prop::AccessibilityRange(r) => {
             super::expect_kind(w, "AccessibilityRange", &[WidgetKind::Surface]);
             w.wave6.range = r.as_deref().cloned();
+            // A drawn control's numbers, as where it has no such range.
+            if let Some(r) = r {
+                (w.min, w.max, w.value) = (r.min, r.max, r.value);
+            }
         }
         Prop::AccessibilityActions(actions) => {
             let kinds = [WidgetKind::Surface, WidgetKind::Table];

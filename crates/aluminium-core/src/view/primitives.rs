@@ -386,24 +386,8 @@ pub(crate) fn push_a11y_range(
     range: Rc<dyn Fn() -> AccessibilityRange>,
     on_adjust: Rc<dyn Fn(f64)>,
 ) {
-    let adjustable =
-        crate::runtime::with_current_host(|host, _, _| host.capabilities().accessibility_range)
-            // Built before there is a core to ask: the tree leaves the
-            // range out where the backend cannot take it.
-            .unwrap_or(true);
-    if adjustable {
-        el.push_dyn_prop(
-            Prop::AccessibilityRange(None),
-            Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range())))),
-        );
-        el.handlers.hear_assistive(move |asked| match asked {
-            Assistive::Adjust(value) => {
-                on_adjust(value);
-                true
-            }
-            _ => false,
-        });
-        return;
+    if can_adjust() {
+        return push_adjustable(el, range, on_adjust);
     }
     let r = range.clone();
     el.push_dynamic(Prop::Value, move || r().value);
@@ -416,6 +400,33 @@ pub(crate) fn push_a11y_range(
         },
     );
     el.push_dynamic(Prop::AccessibilityHelp, move || range().text);
+}
+
+/// Whether the backend has adjustable surfaces.
+pub(crate) fn can_adjust() -> bool {
+    crate::runtime::with_current_host(|host, _, _| host.capabilities().accessibility_range)
+        // Built before there is a core to ask: the tree leaves the range out
+        // where the backend cannot take it.
+        .unwrap_or(true)
+}
+
+/// The adjustable range itself, where [`can_adjust`].
+pub(crate) fn push_adjustable(
+    el: &mut Element,
+    range: Rc<dyn Fn() -> AccessibilityRange>,
+    on_adjust: Rc<dyn Fn(f64)>,
+) {
+    el.push_dyn_prop(
+        Prop::AccessibilityRange(None),
+        Rc::new(move || Prop::AccessibilityRange(Some(Box::new(range())))),
+    );
+    el.handlers.hear_assistive(move |asked| match asked {
+        Assistive::Adjust(value) => {
+            on_adjust(value);
+            true
+        }
+        _ => false,
+    });
 }
 
 impl Shape {

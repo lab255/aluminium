@@ -810,6 +810,12 @@ alike; no tick marks are drawn. A value the app sets is shown as it is. Where
 the backend has no stepped slider (`Capabilities::slider_step`) the values
 are the same, but the thumb may rest between two steps.
 
+A themed slider tells assistive technology its value, limits and step (without
+a `step`, a hundredth of the range). What is set from there comes as by a key:
+`on_change` is called once, and not at all if the value stays. A value one step
+away goes to the next one there is, any other to the nearest. While the user
+holds the thumb the value is set too, and the drag goes on from the pointer.
+
 No `font_size` — a slider renders no text. Values are `f64`, unlike the
 `f32` used for all layout lengths.
 

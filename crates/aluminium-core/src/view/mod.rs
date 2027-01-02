@@ -584,7 +584,7 @@ pub use overlay::{
     OverlayHandle, OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;
-pub(crate) use primitives::push_a11y_range;
+pub(crate) use primitives::{can_adjust, push_a11y_range, push_adjustable};
 pub use primitives::{PathBuilder, Shape};
 pub use split::{Pane, SplitDividers, SplitStrings, SplitView};
 pub use text::Text;

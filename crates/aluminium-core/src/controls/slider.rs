@@ -5,12 +5,15 @@ use super::indicator::mirror;
 use super::shell::Shell;
 use super::state::{Machine, Painter};
 use crate::protocol::{
-    next_step, snap_to_step, AccessibilityRole, ControlSize, Key, PointerEvent, PointerPhase, Prop,
+    next_step, snap_to_step, AccessibilityRange, AccessibilityRole, ControlSize, Key, PointerEvent,
+    PointerPhase, Prop,
 };
 use crate::reactive::untrack;
 use crate::style::Align;
 use crate::theme::{use_theme, Theme};
-use crate::view::{Dyn, Element, ElementBuilder, Reactive, Row, Surface, View};
+use crate::view::{
+    can_adjust, push_adjustable, Dyn, Element, ElementBuilder, Reactive, Row, Surface, View,
+};
 use std::rc::Rc;
 
 /// The share of the range an arrow key moves a slider: a twentieth, so
@@ -19,6 +22,9 @@ use std::rc::Rc;
 const ARROW_STEP: f64 = 0.05;
 /// The share of the range Page Up and Page Down move it.
 const PAGE_STEP: f64 = 0.25;
+/// The share of the range that is a step to assistive technology where the
+/// slider has none: one percent, as of a native one.
+const ASSISTIVE_STEP: f64 = 0.01;
 
 /// A themed slider's props.
 #[non_exhaustive]
@@ -79,6 +85,18 @@ fn fraction(value: f64, min: f64, max: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// What assistive technology that asked for `asked` gets from `now`. Platforms
+/// have no step that clients ask for (UI Automation, AT-SPI) or make a value of
+/// it, so a value one step away is a step: to the next value there is, as by an
+/// arrow key. Any other goes to the nearest.
+fn adjusted(asked: f64, now: f64, min: f64, max: f64, step: f64) -> f64 {
+    let steps = (asked - now) / step;
+    if step > 0.0 && (steps.abs() - 1.0).abs() <= 0.1 {
+        return next_step(now, min, max, step, steps > 0.0);
+    }
+    snap_to_step(asked, min, max, step)
 }
 
 fn build(
@@ -196,6 +214,7 @@ fn build(
         key_set(next);
         true
     });
+    let m = machine.clone();
     let shell = Shell {
         role: AccessibilityRole::Slider,
         machine,
@@ -207,8 +226,25 @@ fn build(
     };
     let mut surface = shell.build(vec![content.into()], None, false);
     let el = surface.el_mut();
-    el.push_static_prop(Prop::Range { min, max });
-    el.push_dynamic(Prop::Value, move || value.get());
+    if can_adjust() {
+        let by = match step > 0.0 && step.is_finite() {
+            true => step,
+            false => (max - min) * ASSISTIVE_STEP,
+        };
+        let range = move || AccessibilityRange::new(value.get(), min, max, by);
+        // As a key does it, also while the pointer holds the thumb: the next
+        // move of the pointer says where it is then.
+        let adjust = move |asked: f64| {
+            if m.is_enabled() {
+                let now = value.get_untracked();
+                set(adjusted(asked, now, min, max, step));
+            }
+        };
+        push_adjustable(el, Rc::new(range), Rc::new(adjust));
+    } else {
+        el.push_static_prop(Prop::Range { min, max });
+        el.push_dynamic(Prop::Value, move || value.get());
+    }
     // Stretch the rail across the control, at the control's height.
     el.style.align_items = Some(Align::Stretch);
     let size = props.size;

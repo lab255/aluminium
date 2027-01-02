@@ -221,9 +221,6 @@ table colours of your own they have those.
 - `figures` has no effect on the text in a native text field. On a button it has.
 - Screen readers are not told which list a drawn row belongs to, nor that a
   `Text`, a `RadioGroup`, a `ProgressBar` or an `Image` is selected (`a11y_selected`).
-- A drawn slider tells screen readers its value and limits, but not its step: what
-  they hear of is a hundredth of the range. A program that goes by that may not
-  move a slider with larger steps. The arrow keys go by the real step.
 - While a finger or a button holds a surface, no other surface in the window can be
   pressed. One of WinUI's own controls still can, with a second finger.
 - While a menu of the window is open, WinUI's own controls still light up under the
