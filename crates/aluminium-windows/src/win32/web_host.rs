@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use aluminium_core::protocol::{Key, Modifiers, WidgetId};
 
-use super::line::Shell;
+use super::line::{Shell, Stroke};
 use super::procs::{guarded, panicked};
 use super::web_view::{self, hosts, Answered, Controller, PageHost, WebViews};
 use super::Win32Content;
@@ -33,7 +33,7 @@ use webview2_com::{
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetWindowLongPtrW, IsChild, IsWindowVisible,
     KillTimer, RegisterClassW, SetTimer, SetWindowLongPtrW, CREATESTRUCTW, GA_ROOT, GWLP_USERDATA,
@@ -436,10 +436,16 @@ fn lost_focus(shared: &Rc<Win32Content>, _id: WidgetId) {
 fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKeyPressedEventArgs) {
     let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
     let mut number = 0u32;
+    let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
     // SAFETY: out-parameters of a live event's arguments.
     let read = unsafe {
         args.KeyEventKind(&mut kind)
             .and(args.VirtualKey(&mut number))
+            .and(args.PhysicalKeyStatus(&mut status))
+    };
+    let stroke = Stroke {
+        key: VIRTUAL_KEY(number as u16),
+        repeated: status.WasKeyDown.as_bool(),
     };
     let message = match kind {
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => WM_KEYDOWN,
@@ -458,7 +464,7 @@ fn key(shared: &Rc<Win32Content>, id: WidgetId, args: ICoreWebView2AcceleratorKe
     if let (Ok(()), Some((key, modifiers)), Some(window)) = (read, pressed, window) {
         let leaves =
             next_part(key, modifiers).is_some_and(|back| beside(shared, id, back).is_some());
-        if (shared.shell).page_key(window, id, (key, modifiers), leaves) {
+        if (shared.shell).page_key(window, id, (key, modifiers), stroke, leaves) {
             // SAFETY: as above.
             let _ = unsafe { args.SetHandled(true) };
         }
