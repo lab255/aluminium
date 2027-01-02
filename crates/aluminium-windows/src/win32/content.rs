@@ -586,6 +586,9 @@ impl Content for Win32Content {
         };
         let next = widget_keys::next_stop(&self.me(), root, from, at == Enter::Last);
         if let Some(next) = next {
+            if at != Enter::Jump {
+                super::table::head::entering(&self.me(), next, at == Enter::Last);
+            }
             // SAFETY: a live window of this thread.
             let _ = unsafe { SetFocus(Some(next)) };
         }
