@@ -1,5 +1,5 @@
 //! Split views (WS-1 Phase D): two or three side-by-side panes separated by
-//! native, draggable dividers.
+//! draggable dividers.
 //!
 //! The core owns the pane sizes: it lays the panes out (each but the last
 //! at its size, the last taking the rest) and sends them to the backend
@@ -8,7 +8,12 @@
 //! which updates the sizes. A collapsed pane's widgets are hidden, not
 //! destroyed, and its size is kept so that expanding it restores the same
 //! divider position.
+//!
+//! Without [`Capabilities::split_views`](crate::Capabilities::split_views) the
+//! core composes it: a row of the panes with a line between them, and over the
+//! line what the user moves it with (`split_handle`).
 
+use super::split_handle::Composed;
 use super::{Column, Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{PaneRole, Prop, SplitChange, SplitPane, SPLIT_DIVIDER_THICKNESS};
 use crate::reactive::{effect, signal, untrack, Signal};
@@ -25,6 +30,49 @@ pub struct Pane {
     collapsible: bool,
     collapsed: bool,
     role: PaneRole,
+    label: Option<String>,
+}
+
+/// How the user moves the dividers of a [`SplitView`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SplitDividers {
+    /// With the pointer, with the keys once Tab has reached the divider, and
+    /// with assistive technology. A native split view
+    /// ([`Capabilities::split_views`](crate::Capabilities::split_views))
+    /// has the keys that the platform gives it.
+    #[default]
+    Adjustable,
+    /// As `Adjustable`, without the keys: Tab passes the dividers.
+    PointerOnly,
+    /// Not at all: a line between the panes. Each pane has the size that the
+    /// app gives it, and [`SplitView::collapse_below`] holds.
+    Fixed,
+}
+
+/// What assistive technology is told of a [`SplitView`]'s dividers, for localising.
+/// A native split view names its dividers itself.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct SplitStrings {
+    /// The name of a divider after a pane without a [`Pane::label`].
+    pub resize: String,
+    /// The name of one after a pane with it: `{pane}` is the label.
+    pub resize_pane: String,
+    /// The value of a divider: `{size}` is the pane's width.
+    pub size: String,
+    /// Its value while the pane is collapsed.
+    pub collapsed: String,
+}
+
+impl Default for SplitStrings {
+    fn default() -> Self {
+        Self {
+            resize: "Resize".into(),
+            resize_pane: "Resize {pane}".into(),
+            size: "{size} points".into(),
+            collapsed: "collapsed".into(),
+        }
+    }
 }
 
 impl Pane {
@@ -38,7 +86,16 @@ impl Pane {
             collapsible: false,
             collapsed: false,
             role: PaneRole::Content,
+            label: None,
         }
+    }
+
+    /// What the pane is called, for assistive technology: the divider after
+    /// it is "Resize Sidebar" for a pane labelled "Sidebar", else "Resize"
+    /// ([`SplitStrings`]). A native split view names its dividers itself.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Mark the pane as the window's sidebar: a source list or navigation
@@ -91,13 +148,13 @@ impl Pane {
 
 /// A pane's live state.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct PaneState {
+pub(super) struct PaneState {
     /// The size it has, or would have expanded: kept while collapsed.
-    size: f32,
-    collapsed: bool,
+    pub size: f32,
+    pub collapsed: bool,
     /// Collapsed by [`SplitView::collapse_below`], so widening the window
     /// expands it again.
-    auto: bool,
+    pub auto: bool,
 }
 
 /// Two or three panes side by side with draggable dividers: a sidebar and
@@ -124,6 +181,8 @@ pub struct SplitView {
     on_change: Option<Rc<dyn Fn(SplitChange)>>,
     state: Option<Signal<Vec<PaneState>>>,
     test_id: Option<String>,
+    dividers: SplitDividers,
+    strings: SplitStrings,
 }
 
 impl SplitView {
@@ -136,7 +195,21 @@ impl SplitView {
             on_change: None,
             state: None,
             test_id: None,
+            dividers: SplitDividers::default(),
+            strings: SplitStrings::default(),
         }
+    }
+
+    /// What assistive technology is told of the dividers, in the app's language.
+    pub fn strings(mut self, strings: SplitStrings) -> Self {
+        self.strings = strings;
+        self
+    }
+
+    /// How the user moves the dividers. [`SplitDividers::Adjustable`] by default.
+    pub fn dividers(mut self, dividers: SplitDividers) -> Self {
+        self.dividers = dividers;
+        self
     }
 
     /// Append a pane. A split view has two or three.
@@ -154,44 +227,76 @@ impl SplitView {
     }
 
     /// Let the backend persist the divider positions across launches
-    /// under `name` (AppKit's autosave name).
+    /// under `name` (AppKit's autosave name). Only a native split view
+    /// ([`Capabilities::split_views`](crate::Capabilities::split_views)) does.
+    /// Elsewhere, on Windows, nothing is stored: keep what
+    /// [`on_change`](Self::on_change) reports, and give it to [`Pane::size`].
     pub fn autosave(mut self, name: impl Into<String>) -> Self {
         self.autosave = name.into();
         self
     }
 
     /// Run `f` after the user moves a divider or collapses or expands a
-    /// pane, with every pane's size and collapsed state.
+    /// pane, with every pane's size and collapsed state. Where the core
+    /// composes the split view, the change has the id of the divider.
     pub fn on_change(mut self, f: impl Fn(SplitChange) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
         self
     }
 
-    /// A stable identifier for UI tests.
+    /// A stable identifier for UI tests. Where the core composes the split
+    /// view, its dividers have it, as `<id>-divider-0` and so on.
     pub fn test_id(mut self, id: impl Into<String>) -> Self {
         self.test_id = Some(id.into());
         self
     }
 }
 
+/// What a split view's panes were given, which does not change.
+pub(super) struct Specs {
+    /// The least and the greatest size, and whether the user may collapse it.
+    pub panes: Vec<(f32, f32, bool)>,
+    pub roles: Vec<PaneRole>,
+    /// [`SplitDividers::Fixed`], for a native split view.
+    pub fixed: bool,
+}
+
 /// The protocol's view of the panes.
-fn native_panes(
-    specs: &[(f32, f32, bool)],
-    roles: &[PaneRole],
-    state: &[PaneState],
-) -> Vec<SplitPane> {
-    specs
-        .iter()
-        .zip(roles)
-        .zip(state)
-        .map(|((&(min, max, collapsible), &role), s)| {
-            SplitPane::new(if s.collapsed { 0.0 } else { s.size })
-                .limits(min, max)
-                .collapsible(collapsible)
-                .collapsed(s.collapsed)
-                .role(role)
-        })
-        .collect()
+pub(super) fn native_panes(specs: &Specs, state: &[PaneState]) -> Vec<SplitPane> {
+    let all = specs.panes.iter().zip(&specs.roles).zip(state);
+    all.map(|((&(min, max, collapsible), &role), s)| {
+        let (min, max) = match specs.fixed && max.is_finite() {
+            true => (s.size, s.size),
+            false => (min, max),
+        };
+        SplitPane::new(if s.collapsed { 0.0 } else { s.size })
+            .limits(min, max)
+            .collapsible(collapsible && !specs.fixed)
+            .collapsed(s.collapsed)
+            .role(role)
+    })
+    .collect()
+}
+
+/// Take the sizes that the user gave the panes, clamped to the limits. A collapsed
+/// one keeps the size it had.
+pub(super) fn write_back(specs: &Specs, state: Signal<Vec<PaneState>>, change: &SplitChange) {
+    state.update(|panes| {
+        let last = panes.len() - 1;
+        for (i, pane) in panes.iter_mut().enumerate() {
+            let (min, max, collapsible) = specs.panes[i];
+            let collapsed = change.collapsed.get(i).copied().unwrap_or(false) && collapsible;
+            if collapsed != pane.collapsed {
+                pane.auto = false;
+            }
+            pane.collapsed = collapsed;
+            if let Some(size) = change.sizes.get(i).copied() {
+                if !collapsed && size.is_finite() && i != last {
+                    pane.size = size.clamp(min, max).round();
+                }
+            }
+        }
+    });
 }
 
 impl From<SplitView> for View {
@@ -203,17 +308,22 @@ impl From<SplitView> for View {
             on_change,
             state,
             test_id,
+            dividers,
+            strings,
         } = split;
         assert!(
             (2..=3).contains(&panes.len()),
             "a split view has 2 or 3 panes, got {}",
             panes.len()
         );
-        let specs: Vec<(f32, f32, bool)> = panes
-            .iter()
-            .map(|p| (p.min, p.max.max(p.min), p.collapsible))
-            .collect();
-        let roles: Vec<PaneRole> = panes.iter().map(|p| p.role).collect();
+        let specs = Rc::new(Specs {
+            panes: panes
+                .iter()
+                .map(|p| (p.min, p.max.max(p.min), p.collapsible))
+                .collect(),
+            roles: panes.iter().map(|p| p.role).collect(),
+            fixed: dividers == SplitDividers::Fixed,
+        });
         let initial: Vec<PaneState> = panes
             .iter()
             .map(|p| PaneState {
@@ -224,10 +334,16 @@ impl From<SplitView> for View {
             .collect();
         let state = state.unwrap_or_else(|| signal(initial));
         let last = panes.len() - 1;
-        let native = super::chrome::supports(|c| c.split_views, "split_views", "a split view");
+        let has = |of: fn(&crate::Capabilities) -> bool| {
+            crate::runtime::with_current_host(|host, _, _| of(&host.capabilities()))
+        };
+        let native = has(|c| c.split_views).unwrap_or(true);
+        if !native && !autosave.is_empty() {
+            super::chrome::supports(|c| c.split_views, "split_views", "a split view's autosave");
+        }
 
-        // Without the capability: an ordinary row of panes, the same sizes
-        // and collapsing, with no native dividers to drag.
+        // Without the capability: a row of panes, the same sizes and
+        // collapsing, with dividers of the core's own.
         let mut el = Element::new(if native {
             ElementKind::SplitView
         } else {
@@ -243,14 +359,14 @@ impl From<SplitView> for View {
         // the split as tall as its tallest pane (so a long page never
         // scrolled). It fills its parent and no more.
         el.style.min_height = Dim::Px(0.0);
-        if let (true, Some(id)) = (native, test_id) {
-            el.props.push(Prop::AccessibilityIdentifier(id));
+        if let (true, Some(id)) = (native, &test_id) {
+            el.props.push(Prop::AccessibilityIdentifier(id.clone()));
         }
         if native {
             let specs = specs.clone();
             el.push_dyn_prop(
                 Prop::SplitPanes(Vec::new()),
-                Rc::new(move || Prop::SplitPanes(state.with(|s| native_panes(&specs, &roles, s)))),
+                Rc::new(move || Prop::SplitPanes(state.with(|s| native_panes(&specs, s)))),
             );
         }
         if native && !autosave.is_empty() {
@@ -261,26 +377,29 @@ impl From<SplitView> for View {
         // A collapsed pane reports 0 and keeps the size it had.
         if native {
             let specs = specs.clone();
-            el.handlers.split_writeback = Some(Rc::new(move |change: SplitChange| {
-                state.update(|panes| {
-                    for (i, pane) in panes.iter_mut().enumerate() {
-                        let (min, max, collapsible) = specs[i];
-                        let collapsed =
-                            change.collapsed.get(i).copied().unwrap_or(false) && collapsible;
-                        if collapsed != pane.collapsed {
-                            pane.auto = false;
-                        }
-                        pane.collapsed = collapsed;
-                        if let Some(size) = change.sizes.get(i).copied() {
-                            if !collapsed && size.is_finite() && i != last {
-                                pane.size = size.clamp(min, max).round();
-                            }
-                        }
-                    }
-                });
-            }));
+            el.handlers.split_writeback =
+                Some(Rc::new(move |change| write_back(&specs, state, &change)));
         }
+        // Without the pointer, as on iPad, a line.
+        let moves = !native
+            && dividers != SplitDividers::Fixed
+            && has(|c| c.pointer_events).unwrap_or(false);
+        let composed = moves.then(|| {
+            let total = signal(0.0);
+            el.interaction.shown_width = Some(total);
+            Composed {
+                specs: specs.clone(),
+                state,
+                total,
+                on_change: on_change.clone(),
+                keys: dividers == SplitDividers::Adjustable,
+                strings: Rc::new(strings),
+                test_id,
+            }
+        });
         el.handlers.on_split = on_change;
+        // The label of the pane before, and a divider that waits for this pane.
+        let (mut label, mut waits) = (None::<String>, None::<View>);
 
         for (i, pane) in panes.into_iter().enumerate() {
             let mut column = Column::new().child(pane.content);
@@ -293,7 +412,7 @@ impl From<SplitView> for View {
                 // Its minimum holds beside another pane. Shown alone, it
                 // yields to the window like any single page, so a window
                 // narrower than the minimum is not overflowed.
-                let min = specs[i].0;
+                let min = specs.panes[i].0;
                 pane_el.style.min_width = Dim::Px(min);
                 pane_el.interaction.restyle = Some(Rc::new(move |style| {
                     let alone = state.with(|s| s[..i].iter().all(|p| p.collapsed));
@@ -305,7 +424,7 @@ impl From<SplitView> for View {
                 // their minimums, so none leaves the window, and widening
                 // it again restores the preferred sizes (kept in `state`).
                 pane_el.style.flex_shrink = 1.0;
-                pane_el.style.min_width = Dim::Px(specs[i].0);
+                pane_el.style.min_width = Dim::Px(specs.panes[i].0);
                 pane_el.interaction.restyle = Some(Rc::new(move |style| {
                     let size = state.with(|s| s[i].size);
                     style.width = Dim::Px(size);
@@ -318,17 +437,25 @@ impl From<SplitView> for View {
                 // Before this pane while it and some pane before it show,
                 // so a collapsed pane between two shown ones still leaves
                 // one divider between them.
-                let divider = super::Divider::new().hidden(move || {
-                    state.with(|s| s[i].collapsed || s[..i].iter().all(|p| p.collapsed))
-                });
-                el.children.push(divider.into());
+                let hidden =
+                    move || state.with(|s| s[i].collapsed || s[..i].iter().all(|p| p.collapsed));
+                if let Some(split) = &composed {
+                    let (between, edge) = split.divider(i - 1, label.as_deref(), hidden);
+                    el.children.push(between);
+                    waits = Some(edge);
+                } else {
+                    let divider = super::Divider::new().hidden(hidden);
+                    el.children.push(divider.into());
+                }
             }
             el.children.push(column.into());
+            el.children.extend(waits.take());
+            label = pane.label;
         }
 
         if let Some(threshold) = collapse_below {
             if let Some(size) = crate::runtime::current_window_size() {
-                let target = specs.iter().position(|s| s.2);
+                let target = specs.panes.iter().position(|s| s.2);
                 if let Some(target) = target {
                     effect(move || {
                         let narrow = size.get().width < threshold;

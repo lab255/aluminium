@@ -2511,7 +2511,13 @@ pane, and their frames are relative to that pane.
 
 Requires `split_views`. Without it the core lays the panes out as an
 ordinary row (the same sizes, collapsing and `collapse_below`) with no
-`SplitView` widget, no `SplitPane` parents and no draggable dividers. A
+`SplitView` widget and no `SplitPane` parents. With `pointer_events` it makes
+the dividers itself: over each line lies a `Surface` without paint, 7 points
+wide, that takes the pointer, the focus and the keys and has an
+`AccessibilityRange` on the role `Separator`. `split_dragged(panes, extent,
+divider, position)` is what a drag does, here and in the headless backend.
+With `SplitDividers::Fixed` a native split view gets each pane with its size as
+both limits. A
 split view's pane count is fixed for its widget: a rebuild with another
 count mounts a new `SplitView`. The headless backend is the reference for
 clamping and collapse.
@@ -3881,13 +3887,16 @@ Without `shape_gradients` the core sends a `Fill` of the middle colour
 in its place, so a backend never sees the prop.
 
 `Prop::AccessibilityRange(Option<Box<AccessibilityRange>>)` on a `Surface`
-with a `Slider` or `SpinButton` role gives assistive technology its value,
-limits, step and spoken text, and makes it adjustable. A client that sets or steps one sends
+with a `Slider`, `SpinButton` or `Separator` role gives assistive technology
+its value, limits, step and spoken text, and makes it adjustable. A client that sets or steps one sends
 `Event::AccessibilityAdjusted { id, value }`; stepping adds or subtracts
 `step`, and the core clamps. The backend changes nothing itself: the value
 read back is the app's next `AccessibilityRange`.
 
 * A disabled surface, and one behind a blocking alert, refuses: no event.
+* A `Separator` with it is the divider of a split view that the core composes.
+  UI Automation has it as a `Thumb`, AppKit as a splitter and AT-SPI as a
+  separator, each with the value; without it, the plain line it is today.
 * The words are the value's description, never its name or its help:
   AppKit's `accessibilityValueDescription`, UIA's `Value` pattern (there
   only when there are words), the AT-SPI value text.

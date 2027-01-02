@@ -207,8 +207,8 @@ it for what WinUI's has not got: week numbers, days of your own that cannot be c
 another language or first day of the week than the user's. Then Aluminium draws it.
 The fields for a date or a time are always drawn, and that is our choice: ours can be
 typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn too:
-WinUI's own is not used yet. A `SplitView` has its panes and the line
-between them, which the user cannot drag.
+WinUI's own is not used yet. WinUI has no divider
+that the user drags, so a `SplitView` has Aluminium's own.
 
 A `Table`, and a `List` that builds only its visible rows, are drawn by Aluminium from
 WinUI's parts and with its list colours. With another theme, `ControlStyle::Themed` or

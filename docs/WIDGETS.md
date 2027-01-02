@@ -1715,6 +1715,25 @@ the window is narrower than `width`, and restores it afterwards. A
 collapsed pane's widgets are hidden, not destroyed, so their state
 survives. `on_change` reports drags and collapses.
 
+`.dividers(..)` says how the user moves the dividers: `SplitDividers::Adjustable`
+(the default), `PointerOnly` (Tab passes them) or `Fixed` (a line).
+
+On Windows, with either content, the core makes the divider: the line, and seven
+points over it that take the pointer. Three of them are on each side, so a scroll
+bar that touches the line has three points less. Tab reaches the divider. Left and
+Right move it by 10 points, with Shift by 1, Home and End as far as it goes, and
+Return or Space collapses a collapsible pane and shows it again. Escape takes a drag
+back. A screen reader reads the pane's width and can set it. The divider of a
+collapsed pane stays at the edge, and the user can drag the pane out there.
+`Pane::label("Sidebar")` names it "Resize Sidebar", and `.strings(..)` has the words
+in the app's language.
+
+On macOS and GNOME the divider is the system's own, with the keys and the name that
+the system gives it. On iPad it is a line that the user cannot move yet.
+
+`autosave` is the native split view's own, on macOS. On Windows nothing is stored:
+keep what `on_change` reports and give it to `Pane::size`.
+
 ## Overlays and popovers
 
 ```rust
