@@ -15,6 +15,7 @@ use aluminium_core::protocol::{ActivationTargets, Event, Key, Modifiers, RowRef,
 use aluminium_core::rows::KeyOutcome;
 use aluminium_core::theme::ControlState;
 
+use super::super::fingers::{Kept, Ways};
 use super::super::modals::Began;
 use super::super::util::{signed_x, signed_y, wheel_delta};
 use super::super::window::focus_cues_shown;
@@ -671,7 +672,7 @@ pub(super) fn click_row(shared: &Rc<Win32Content>, id: WidgetId, modifiers: Modi
 }
 
 /// Whether nothing modal is over table `id` (`set_aside.rs`).
-pub(super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
+pub(in super::super) fn in_reach(shared: &Win32Content, id: WidgetId) -> bool {
     let hwnd = read(shared, id, |t| t.hwnd);
     hwnd.is_some_and(|hwnd| super::super::set_aside::in_reach(shared, hwnd))
 }
@@ -681,18 +682,55 @@ fn uia_selection(shared: &Rc<Win32Content>, id: WidgetId) {
 }
 
 /// How a scroll moves.
-pub(super) enum Scroll {
+pub(in super::super) enum Scroll {
     /// To this offset, points.
     To(f64),
     /// By this many points.
     By(f64),
     /// Sideways, to this offset, points.
     Sideways(f64),
+    /// Sideways, by this many points.
+    SidewaysBy(f64),
+}
+
+/// The table whose rows are in window `body`, if it is one, and how a finger at
+/// screen point `(x, y)` scrolls it. A scroll indicator keeps the finger.
+pub(in super::super) fn pulls(
+    shared: &Win32Content,
+    body: HWND,
+    (x, y): (i32, i32),
+) -> Result<Option<(WidgetId, Ways)>, Kept> {
+    let Some(id) = table_of(shared, body) else {
+        return Ok(None);
+    };
+    let dpi = super::table_dpi(shared, id);
+    let mut at = POINT { x, y };
+    // SAFETY: plain coordinate conversion on a live window.
+    let _ = unsafe { ScreenToClient(body, &mut at) };
+    let at = (f64::from(at.x), f64::from(at.y));
+    let found = read(shared, id, |t| {
+        if t.body != body {
+            return Ok(None);
+        }
+        let (down, along) = super::paint::extents(t);
+        let (vt, ht) = super::paint::tracks(t, client_size(body), dpi);
+        let (mut vbar, mut hbar) = (t.vbar, t.hbar);
+        if vbar.press(down, &vt, at) != Press::Missed || hbar.press(along, &ht, at) != Press::Missed
+        {
+            return Err(Kept);
+        }
+        let ways = Ways {
+            down: down.overflows(),
+            along: along.overflows(),
+        };
+        Ok(Some((id, ways)))
+    });
+    found.unwrap_or(Ok(None))
 }
 
 /// Scroll table `id`; when it moved, its hosts follow, the rows it now
 /// needs are asked for, and it repaints.
-pub(super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bool {
+pub(in super::super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bool {
     let moved = with(shared, id, |t| {
         let moved = match how {
             Scroll::To(to) => t.state.scroll_to_offset(to),
@@ -701,12 +739,16 @@ pub(super) fn scroll(shared: &Rc<Win32Content>, id: WidgetId, how: Scroll) -> bo
                 t.state.scroll_to_offset(to)
             }
             Scroll::Sideways(to) => t.state.scroll_sideways_to(to),
+            Scroll::SidewaysBy(by) => {
+                let to = t.state.sideways() + by;
+                t.state.scroll_sideways_to(to)
+            }
         };
         if moved {
             t.touched();
             t.state.dirty = true;
             // Sideways, the column titles move with the rows.
-            t.header_dirty |= matches!(how, Scroll::Sideways(_));
+            t.header_dirty |= matches!(how, Scroll::Sideways(_) | Scroll::SidewaysBy(_));
         }
         moved
     })

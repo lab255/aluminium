@@ -73,6 +73,12 @@ pub(in super::super) fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
     tables.tables[&id].state.offset()
 }
 
+/// How far table `id` is scrolled sideways, points.
+pub(in super::super) fn sideways(driver: &Win32TestDriver, id: WidgetId) -> f64 {
+    let tables = driver.session().shared.tables.borrow();
+    tables.tables[&id].state.sideways()
+}
+
 /// Scroll table `id` to `to` points, as the wheel does.
 pub(in super::super) fn scroll_to(
     shared: &std::rc::Rc<super::super::content::Win32Content>,

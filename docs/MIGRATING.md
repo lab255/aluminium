@@ -2,6 +2,15 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## A finger scrolls tables, lists and scroll views on Windows
+
+With the drawn Windows backend a finger that pulled a table, a list or a scroll view
+pressed what was under it and scrolled nothing. Now it scrolls them, as on GNOME, and
+presses nothing. So a surface with an `on_pointer` in something that scrolls hears of a
+finger only once that has shown what it does: of a tap as the finger lifts, of a pull in
+a direction that nothing scrolls in as it moves, and of a pull that scrolls not at all.
+Nothing changes for the mouse.
+
 ## Tab goes through one row of a table on Windows
 
 With the drawn Windows backend Tab went from a table through the controls in the cells

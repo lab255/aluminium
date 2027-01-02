@@ -41,8 +41,8 @@ use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowRect, IsWindowVisible, GA_ROOT, HTCLIENT, MSG, WM_CHANGEUISTATE,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCMOUSEMOVE,
-    WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_ERASEBKGND, WM_GESTURE, WM_GESTURENOTIFY, WM_KEYDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCMOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN,
 };
 
 /// The widgets of a session.
@@ -98,6 +98,8 @@ pub(super) struct Win32Content {
     pub(super) curves: RefCell<HashMap<(u64, isize), Vec<super::list_focus::Px>>>,
     /// The focus ring last painted from a theme (`Ring::of`, `list_focus.rs`).
     pub(super) last_ring: Cell<Option<(WidgetId, super::draw::Ring)>>,
+    /// What a finger pulls (`fingers.rs`).
+    pub(super) pull: Cell<Option<super::fingers::Pull>>,
     /// The tables (`table/`).
     pub(super) tables: RefCell<super::table::Tables>,
     /// The cell grids (`cell_grid/`).
@@ -244,6 +246,7 @@ impl Win32Content {
             placed: Default::default(),
             batch: Default::default(),
             told_focus: Cell::new(None),
+            pull: Cell::new(None),
             cut: Default::default(),
             printing: Default::default(),
             wic: Default::default(),
@@ -717,6 +720,11 @@ impl Content for Win32Content {
                 let at = (signed_x(lparam), signed_y(lparam));
                 super::table::input::wheel_at(shared, at, wparam, true)
             }
+            WM_GESTURENOTIFY => {
+                super::fingers::lands(shared, lparam);
+                None
+            }
+            WM_GESTURE => super::fingers::pulls(shared, lparam),
             _ => widget_procs::control_message(shared, window, msg, wparam, lparam),
         }
     }

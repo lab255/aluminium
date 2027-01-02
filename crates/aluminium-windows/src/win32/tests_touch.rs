@@ -1,0 +1,394 @@
+//! A finger on what scrolls: real touches (`InjectTouchInput`) in the middle of it.
+
+use std::time::Duration;
+
+use aluminium_core::components::content::{
+    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+};
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, WidgetId, WidgetKind, WindowId};
+
+use super::driver::Win32TestDriver;
+use super::tests::{nth, screen_rect, serial, start, window};
+use super::tests_drawn_menus::to_front;
+
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Input::Pointer::{
+    InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
+    POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+    POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+};
+
+/// How long a window is up before a finger comes.
+const OPEN: Duration = Duration::from_secs(1);
+
+/// The window in front, where there is room on the screen for every pull: a touch beyond
+/// its edge is refused. And up for a while: Windows does not always ask a window that has
+/// only just opened which pulls it wants, and its finger is the mouse then.
+fn in_front(driver: &mut Win32TestDriver) {
+    let top = driver.window_hwnd(WindowId(1)).unwrap();
+    let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: a live window of this thread.
+    unsafe { SetWindowPos(top, None, 200, 200, 0, 0, how) }.expect("the window moves");
+    to_front(driver);
+    driver.run_for(OPEN);
+}
+
+fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
+    let mut contact = POINTER_TOUCH_INFO::default();
+    contact.pointerInfo.pointerType = PT_TOUCH;
+    contact.pointerInfo.ptPixelLocation = at;
+    contact.pointerInfo.pointerFlags = flags;
+    // SAFETY: a contact of ours, for the length of the call.
+    unsafe { InjectTouchInput(&[contact]) }
+}
+
+/// A finger goes down at `from` and is let go `by` pixels further, after `steps` frames
+/// and, unless it `swings`, a rest.
+fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        // SAFETY: input on a test machine.
+        unsafe { InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE) }.expect("touch injection");
+    });
+    const FRAME: Duration = Duration::from_millis(16);
+    // On a thread of its own: Windows gives a finger up that it does not hear of for a
+    // while, which the window's thread may need for a frame.
+    let moves = std::thread::spawn(move || {
+        let held = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        touch(from, POINTER_FLAG_DOWN | held)?;
+        let rest = if swings { 0 } else { 8 };
+        for step in 1..=steps + rest {
+            std::thread::sleep(FRAME);
+            let step = step.min(steps);
+            let at = POINT {
+                x: from.x + by.0 * step / steps,
+                y: from.y + by.1 * step / steps,
+            };
+            touch(at, POINTER_FLAG_UPDATE | held)?;
+        }
+        touch(
+            POINT {
+                x: from.x + by.0,
+                y: from.y + by.1,
+            },
+            POINTER_FLAG_UP,
+        )
+    });
+    while !moves.is_finished() {
+        driver.pump(FRAME);
+    }
+    moves.join().unwrap().expect("a touch is injected");
+    // What comes of it, and no double click with the next one.
+    driver.run_for(Duration::from_millis(600));
+}
+
+fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
+    finger(driver, from, by, 12, false);
+}
+
+fn middle(hwnd: HWND) -> POINT {
+    let r = screen_rect(hwnd);
+    POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    }
+}
+
+fn tap(driver: &mut Win32TestDriver, at: POINT) {
+    pull(driver, at, (0, 0));
+}
+
+fn scrolled(driver: &Win32TestDriver, id: WidgetId) -> i32 {
+    let st = driver.session().shared.state.borrow();
+    st.widgets[&id.0].scroll.as_ref().unwrap().offset_px
+}
+
+fn offset(driver: &Win32TestDriver, id: WidgetId) -> f64 {
+    super::table::tests::offset(driver, id)
+}
+
+fn rows(count: u32) -> Table<u32, u32> {
+    Table::new(move || (0..count).collect(), |i: &u32| *i)
+        .label("table")
+        .column(TableColumn::new("a", "A", |i: &u32| {
+            Cell::text(format!("Row {i}"))
+        }))
+}
+
+/// What scrolls follows a finger that pulls it, and back. What it shows whole does not.
+#[test]
+fn what_scrolls_follows_a_finger() {
+    let _serial = serial();
+    let list = |count: u32| {
+        List::new(
+            move || (0..count).collect(),
+            |i: &u32| *i,
+            |i| ListRow::new(format!("Row {i}")),
+        )
+    };
+    type Case = (
+        &'static str,
+        WidgetKind,
+        fn(&Win32TestDriver, WidgetId) -> f64,
+    );
+    let of_scroll = |d: &Win32TestDriver, id| f64::from(scrolled(d, id));
+    let cases: [Case; 5] = [
+        ("table", WidgetKind::Table, offset),
+        ("list", WidgetKind::Table, offset),
+        ("composed list", WidgetKind::Scroll, of_scroll),
+        ("scroll view", WidgetKind::Scroll, of_scroll),
+        ("short table", WidgetKind::Table, offset),
+    ];
+    for (name, kind, at) in cases {
+        let mut driver = start(window(move || match name {
+            "table" => rows(200).into(),
+            "short table" => rows(3).into(),
+            "list" => list(200).build_rows(BuildRows::Visible).into(),
+            "composed list" => list(60).into(),
+            _ => {
+                let line = |i| Text::new(format!("Line {i}"));
+                let lines = (0..60).fold(Column::new(), |all, i| all.child(line(i)));
+                Scroll::new(lines).into()
+            }
+        }));
+        in_front(&mut driver);
+        let id = nth(&driver, kind, 0);
+        let from = middle(driver.hwnd(id).unwrap());
+        pull(&mut driver, from, (0, -120));
+        let down = at(&driver, id);
+        if name == "short table" {
+            assert_eq!(down, 0.0, "{name}");
+            continue;
+        }
+        // Without the way that it took Windows to see that it is a pull.
+        assert!(down >= 60.0, "{name}: {down}");
+        pull(&mut driver, from, (0, 40));
+        let back = at(&driver, id);
+        assert!(back < down, "{name}: {back} after {down}");
+    }
+}
+
+/// A table whose rows have a button, a field and a slider each.
+fn controls() -> App {
+    window(|| {
+        rows(100)
+            .column(TableColumn::new("b", "B", |i: &u32| {
+                let i = *i;
+                Cell::view(move || Button::new(format!("do {i}")))
+            }))
+            .column(TableColumn::new("c", "C", |_: &u32| {
+                Cell::view(TextInput::new)
+            }))
+            .column(TableColumn::new("d", "D", |_: &u32| {
+                Cell::view(|| Slider::new(0.0, 100.0))
+            }))
+            .selection(signal(None::<u32>))
+            .into()
+    })
+}
+
+/// A pull from a row or from a control in it scrolls the table and presses nothing. A
+/// tap is a click. A slider keeps the finger.
+#[test]
+fn a_pull_scrolls_a_table_and_presses_nothing() {
+    let _serial = serial();
+    let mut driver = start(controls());
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let on = |d: &Win32TestDriver, kind| middle(d.hwnd(nth(d, kind, 3)).unwrap());
+    let button = on(&driver, WidgetKind::Button);
+    let row = POINT {
+        x: screen_rect(driver.hwnd(table).unwrap()).left + 20,
+        y: button.y,
+    };
+    let field = on(&driver, WidgetKind::TextInput);
+    for (name, from) in [("row", row), ("button", button), ("field", field)] {
+        driver.scroll_table(table, 0).unwrap();
+        driver.take_events();
+        pull(&mut driver, from, (0, -90));
+        let to = offset(&driver, table);
+        let told = driver.take_events();
+        let pressed = told.iter().any(|event| {
+            use Event::{Clicked, FocusChanged, RowSelectionChanged, RowsActivated};
+            matches!(
+                event,
+                Clicked { .. }
+                    | FocusChanged { .. }
+                    | RowsActivated { .. }
+                    | RowSelectionChanged { .. }
+            )
+        });
+        assert!(to >= 30.0, "{name}: {to}");
+        assert!(!pressed, "{name}: {told:?}");
+    }
+
+    driver.scroll_table(table, 0).unwrap();
+    driver.take_events();
+    tap(&mut driver, button);
+    let told = driver.take_events();
+    let clicks = told.iter().filter(|e| matches!(e, Event::Clicked { .. }));
+    assert_eq!(clicks.count(), 1, "{told:?}");
+    tap(&mut driver, row);
+    assert_eq!(driver.table_selection(table).unwrap().lead, Some(3));
+    assert_eq!(offset(&driver, table), 0.0);
+
+    let slider = on(&driver, WidgetKind::Slider);
+    driver.take_events();
+    pull(&mut driver, slider, (0, -90));
+    assert_eq!(offset(&driver, table), 0.0, "a slider keeps the finger");
+    driver.take_events();
+    pull(&mut driver, slider, (30, 0));
+    let told = driver.take_events();
+    let slid = |e: &Event| matches!(e, Event::ValueChanged { .. });
+    assert!(told.iter().any(slid), "{told:?}");
+    assert!(driver.take_error().is_none());
+}
+
+/// It goes on after a finger that was quick.
+#[test]
+fn a_table_swings_on_after_the_finger() {
+    let _serial = serial();
+    let mut driver = start(window(|| rows(500).into()));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let from = middle(driver.hwnd(table).unwrap());
+    finger(&mut driver, from, (0, -120), 5, true);
+    driver.run_for(Duration::from_millis(1500));
+    let to = offset(&driver, table);
+    assert!(to > 160.0, "{to}");
+}
+
+/// What the surfaces of the app heard since the last call.
+fn heard(driver: &mut Win32TestDriver) -> Vec<PointerPhase> {
+    let of = |event| match event {
+        Event::Pointer(event) => Some(event.phase),
+        _ => None,
+    };
+    driver.take_events().into_iter().filter_map(of).collect()
+}
+
+/// A drag from `from` has the finger of the surface there: one `Down`, one `Up`, and
+/// moves between them.
+fn check_drag(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), name: &str) {
+    heard(driver);
+    pull(driver, from, by);
+    let heard = heard(driver);
+    let count = |phase| heard.iter().filter(|p| **p == phase).count();
+    use PointerPhase::{Down, Move, Up};
+    assert_eq!([count(Down), count(Up)], [1, 1], "{name}: {heard:?}");
+    assert!(count(Move) > 0, "{name}: {heard:?}");
+}
+
+fn drag_surface() -> Surface {
+    let inner = Text::new("drag").width(150.0);
+    Surface::new().child(inner).on_pointer(|_| {})
+}
+
+/// What hears of presses in a row of a table or in a scroll view hears none of a pull
+/// that scrolls, and all of a swipe across, which nothing scrolls by: each `Down` has one
+/// end.
+#[test]
+fn a_surface_hears_of_a_pull_that_does_not_scroll() {
+    let _serial = serial();
+    for name in ["table", "scroll view"] {
+        let mut driver = start(window(move || match name {
+            "table" => rows(100)
+                .column(TableColumn::new("b", "B", |_: &u32| {
+                    Cell::view(drag_surface)
+                }))
+                .into(),
+            _ => {
+                Scroll::new((0..60).fold(Column::new(), |all, _| all.child(drag_surface()))).into()
+            }
+        }));
+        in_front(&mut driver);
+        let moved = |d: &Win32TestDriver| match name {
+            "table" => offset(d, nth(d, WidgetKind::Table, 0)),
+            _ => f64::from(scrolled(d, nth(d, WidgetKind::Scroll, 0))),
+        };
+        let surface = nth(&driver, WidgetKind::Surface, 3);
+        let from = middle(driver.hwnd(surface).unwrap());
+        check_drag(&mut driver, from, (40, 0), name);
+        assert_eq!(moved(&driver), 0.0, "{name}");
+        pull(&mut driver, from, (0, -90));
+        assert_eq!(heard(&mut driver), [], "{name}");
+        assert!(moved(&driver) >= 30.0, "{name}");
+    }
+}
+
+/// What a window was asked for one finger does not stay for the next: after a pull of the
+/// rows their scroll indicator still has the finger, as it has without one.
+#[test]
+fn a_scroll_indicator_keeps_the_finger_after_a_pull() {
+    let _serial = serial();
+    for pulled in [false, true] {
+        let mut driver = start(window(|| rows(200).into()));
+        in_front(&mut driver);
+        let table = nth(&driver, WidgetKind::Table, 0);
+        let (body, _) = super::table::tests::rows_window(&driver, table);
+        if pulled {
+            let from = middle(body);
+            pull(&mut driver, from, (0, -90));
+            let to = offset(&driver, table);
+            assert!(to >= 30.0, "{to}");
+            driver.scroll_table(table, 0).unwrap();
+        }
+        let r = screen_rect(body);
+        let bar = POINT {
+            x: r.right - 6,
+            y: r.top + 12,
+        };
+        pull(&mut driver, bar, (0, 60));
+        // The bar goes a page or more for what the finger goes: no pull does.
+        let to = offset(&driver, table);
+        assert!(to >= 300.0, "pulled before: {pulled}, {to}");
+    }
+}
+
+/// A table that had more rows than it shows, and has not now, leaves the finger to what
+/// is under it.
+#[test]
+fn a_table_that_got_short_leaves_the_finger() {
+    let _serial = serial();
+    let count = signal(100_u32);
+    let mut driver = start(window(move || {
+        Table::new(move || (0..count.get()).collect(), |i: &u32| *i)
+            .column(TableColumn::new("b", "B", |_: &u32| {
+                Cell::view(drag_surface)
+            }))
+            .into()
+    }));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let from = middle(driver.hwnd(nth(&driver, WidgetKind::Surface, 1)).unwrap());
+    pull(&mut driver, from, (0, -40));
+    assert!(offset(&driver, table) > 0.0);
+    driver.core().handle().setter(&count).set(3);
+    driver.pump(Duration::from_millis(200));
+    assert_eq!(offset(&driver, table), 0.0);
+    check_drag(&mut driver, from, (0, 40), "down");
+    assert_eq!(offset(&driver, table), 0.0);
+}
+
+/// Columns wider than the table follow a finger sideways.
+#[test]
+fn a_finger_pulls_wide_columns_sideways() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let far = TableColumn::new("far", "Far", |_: &u32| Cell::text("x"));
+        rows(3)
+            .column(far.width(TableColumnWidth::Fixed(900.0.into())))
+            .into()
+    }));
+    in_front(&mut driver);
+    let table = nth(&driver, WidgetKind::Table, 0);
+    let from = middle(driver.hwnd(table).unwrap());
+    pull(&mut driver, from, (-120, 0));
+    let to = super::table::tests::sideways(&driver, table);
+    assert!(to >= 60.0, "{to}");
+}
