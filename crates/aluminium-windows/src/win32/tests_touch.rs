@@ -29,6 +29,7 @@ use crate::alert_layout::Area;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -36,7 +37,7 @@ use windows::Win32::UI::Input::Pointer::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, SendMessageW, SetWindowPos, CB_GETDROPPEDSTATE, CB_SHOWDROPDOWN, LB_GETTOPINDEX,
-    PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WM_KEYDOWN,
 };
 
 /// Whether this process has put a finger on the screen.
@@ -740,6 +741,69 @@ fn a_finger_ends_the_swing_of_a_selects_choices() {
     tap(&mut driver, at);
     assert!(!choices(combo).1);
     assert_eq!(chosen.borrow().len(), 1);
+}
+
+/// Choices that close while they swing are still where they open again, and a tap chooses:
+/// it ends no swing.
+#[test]
+fn a_select_closed_in_a_swing_opens_without_it() {
+    let _serial = serial();
+    let (mut driver, combo, chosen) = select(400);
+    let at = open_choices(&mut driver, combo);
+    stroke(&mut driver, at, (0, -120), 5, true);
+    assert!(choices(combo).1);
+    let escape = Some(WPARAM(VK_ESCAPE.0.into()));
+    // SAFETY: messages to a live window of this thread.
+    unsafe {
+        SendMessageW(combo, WM_KEYDOWN, escape, None);
+        assert!(!choices(combo).1);
+        SendMessageW(combo, CB_SHOWDROPDOWN, Some(WPARAM(1)), None);
+    }
+    let opened = choices(combo);
+    driver.run_for(OPEN);
+    assert_eq!(choices(combo), opened);
+    assert!(chosen.borrow().is_empty(), "{chosen:?}");
+    tap(&mut driver, at);
+    assert_eq!((choices(combo).1, chosen.borrow().len()), (false, 1));
+}
+
+/// A drawn menu that closes while it swings leaves nothing of that to the next popup: a
+/// tap in the choices of a `Select` chooses.
+#[test]
+fn a_menu_closed_in_a_swing_leaves_the_next_tap() {
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        let names: Vec<_> = (0..200).map(|i| format!("Choice {i}")).collect();
+        let items = || {
+            (0..100).fold(Menu::new(""), |menu, i| {
+                menu.item(MenuItem::new(format!("Item {i}"), || {}))
+            })
+        };
+        Column::new()
+            .child(
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(items),
+            )
+            .child(Select::new(names).on_select(move |i| c.borrow_mut().push(i)))
+            .into()
+    }));
+    in_front(&mut driver);
+    open_menu(&mut driver);
+    let (x, y) = centre(shown(&driver)[0].area);
+    driver.run_for(OPEN);
+    stroke(&mut driver, POINT { x, y }, (0, -120), 5, true);
+    assert!(shown(&driver)[0].scroll > 0);
+    super::tests_drawn_menus::tap(&mut driver, VK_ESCAPE);
+    assert!(shown(&driver).is_empty());
+    let combo = driver.hwnd(nth(&driver, WidgetKind::Select, 0)).unwrap();
+    let at = open_choices(&mut driver, combo);
+    tap(&mut driver, at);
+    assert_eq!((choices(combo).1, chosen.borrow().len()), (false, 1));
 }
 
 /// A finger that lands while a table swings ends that, and the table stays where it is.

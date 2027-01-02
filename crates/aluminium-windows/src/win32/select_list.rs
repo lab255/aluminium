@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use super::comctl::comctl32;
-use super::pan::{in_popup, pulls_in_popup};
+use super::pan::{in_popup, leaves_popup, pulls_in_popup};
 use super::procs::guarded;
 use super::util::{signed_x, signed_y};
 
@@ -15,8 +15,9 @@ use windows::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO};
 use windows::Win32::UI::Input::Touch::GESTURENOTIFYSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMessageExtraInfo, SendMessageW, LB_GETCOUNT, LB_GETITEMHEIGHT,
-    LB_GETTOPINDEX, LB_SETTOPINDEX, WM_GESTURE, WM_GESTURENOTIFY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_NCDESTROY,
+    LB_GETTOPINDEX, LB_SETTOPINDEX, SWP_HIDEWINDOW, SWP_SHOWWINDOW, WINDOWPOS, WM_GESTURE,
+    WM_GESTURENOTIFY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCDESTROY,
+    WM_WINDOWPOSCHANGED,
 };
 
 thread_local! {
@@ -103,10 +104,10 @@ fn is_finger() -> bool {
 fn on_gesture(list: HWND, msg: u32, lparam: LPARAM) -> Option<LRESULT> {
     if msg == WM_GESTURENOTIFY {
         REST.set(0);
-        ENDED_SWING.set(pulls_in_popup());
+        ENDED_SWING.set(pulls_in_popup(list));
     }
-    let by = in_popup(msg, lparam, || can_pull(list, lparam))?;
-    if pulls_in_popup() {
+    let by = in_popup(list, msg, lparam, || can_pull(list, lparam))?;
+    if pulls_in_popup(list) {
         ENDED_SWING.set(false);
     }
     scroll(list, by);
@@ -141,6 +142,16 @@ unsafe extern "system" fn list_proc(
         {
             ENDED_SWING.set(msg != WM_LBUTTONUP);
             LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGED => {
+            // SAFETY: what the message points at, for its length.
+            let flags = unsafe { (lparam.0 as *const WINDOWPOS).as_ref() }.map(|at| at.flags);
+            // A swing goes on in no list that was closed meanwhile.
+            if flags.is_some_and(|flags| (flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)).0 != 0) {
+                leaves_popup(hwnd);
+                ENDED_SWING.set(false);
+            }
+            forward()
         }
         WM_NCDESTROY => {
             // SAFETY: our own subclass, which leaves with the window.
