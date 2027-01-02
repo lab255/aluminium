@@ -1168,9 +1168,7 @@ fn moved(
         }
         let pointer = match (g.pressed, at) {
             // A press on the indicator holds no button of the grid's.
-            (Some((button, clicks)), Some(at)) => {
-                Some((viewport_point(g, at, dpi), button, clicks))
-            }
+            (Some((button, _)), Some(at)) => Some((viewport_point(g, at, dpi), button)),
             _ => None,
         };
         (changed, track, pointer)
@@ -1184,7 +1182,7 @@ fn moved(
     if let Some(to) = scroll {
         scroll_to(shared, id, to);
     }
-    if let Some((at, button, clicks)) = pointer {
+    if let Some((at, button)) = pointer {
         send_pointer(
             shared,
             id,
@@ -1192,7 +1190,7 @@ fn moved(
             at,
             Some(button),
             modifiers_of(wparam),
-            clicks,
+            0,
         );
     }
     if changed || scroll.is_some() {
@@ -1256,7 +1254,7 @@ fn send_pointer(
     let event = PointerEvent::new(id, phase, x, y)
         .button(button)
         .modifiers(modifiers)
-        .click_count(clicks.max(1));
+        .click_count(clicks);
     send(shared, id, Event::Pointer(event));
 }
 
