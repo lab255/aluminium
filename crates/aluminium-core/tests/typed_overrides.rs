@@ -579,6 +579,35 @@ fn a_themed_stepped_slider_keeps_its_steps() {
     }
 }
 
+/// A themed slider with one value only says so, and nothing moves it.
+#[test]
+fn a_themed_slider_with_one_value_stays_there() {
+    for step in [None, Some(1.0)] {
+        let heard = Rc::new(Cell::new(0));
+        let h = heard.clone();
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("w", move || {
+            let h = h.clone();
+            let slider = Slider::new(5.0, 5.0)
+                .value(|| 5.0)
+                .on_change(move |_| h.set(h.get() + 1))
+                .control_style(ControlStyle::Themed)
+                .test_id("slider");
+            match step {
+                Some(step) => slider.step(step).into(),
+                None => slider.into(),
+            }
+        })));
+        let slider = ui.find_by_test_id("slider").unwrap();
+        for asked in [4.0, 5.0, 6.0, 100.0] {
+            ui.adjust_accessibility(slider, asked);
+        }
+        assert_eq!(heard.get(), 0, "{step:?}");
+        let range = ui.widgets[&slider].wave6.range.clone().unwrap();
+        assert_eq!((range.value, range.min, range.max), (5.0, 5.0, 5.0));
+        assert!(range.step.is_finite(), "{range:?}");
+    }
+}
+
 /// A themed slider's value from assistive technology: a step away it goes as an
 /// arrow key does, else to the nearest, and the app hears of it once.
 #[test]
