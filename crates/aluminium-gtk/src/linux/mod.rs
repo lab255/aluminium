@@ -62,6 +62,7 @@ mod cell_grid;
 mod check;
 mod chrome;
 mod css;
+mod cues;
 mod dialogs;
 mod driver;
 mod driver_c;
@@ -302,6 +303,8 @@ pub(crate) struct WindowEntry {
     menu: menu::WindowMenu,
     /// The header bar, title, toolbar and insets.
     chrome: chrome::Chrome,
+    /// Whether the focus ring shows.
+    cues: Rc<cues::Cues>,
     /// The controls the user has (effective: zoom never without resize).
     controls: WindowControls,
     /// The window's requested appearance.
@@ -980,6 +983,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
         scroll::scroll_to_visible(shared, id);
     }
     sync_appearance(shared);
+    cues::after_batch(shared);
     ring::sync(shared);
     sync_scales(shared);
     for request in after.dialogs {
@@ -1419,6 +1423,7 @@ fn create_window(
     let window = adw::window(shared.app.as_ref());
     window.set_title(Some(title));
     keys::attach(shared, id, &window);
+    let cues = cues::Cues::attach(shared, &window);
     pointer::watch_grab(shared, &window);
     // (GTK asks the controller added last first: `pointer` begins the record of
     // each input, which `touch` holds.)
@@ -1514,6 +1519,7 @@ fn create_window(
     shared.state.borrow_mut().windows.insert(
         id,
         WindowEntry {
+            cues,
             window: window.clone(),
             layout,
             root,

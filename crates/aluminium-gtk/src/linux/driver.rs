@@ -236,6 +236,11 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// The focus ring shows in `window`, as after a key that moved the focus.
+    pub fn show_focus_ring(&self, window: WindowId) {
+        super::cues::used(&self.shared, window);
+    }
+
     /// What the focus ring is drawn round: the widget with the focus, or
     /// the row of a focused list that has the ring.
     pub fn focus_ring(&self) -> Option<WidgetId> {

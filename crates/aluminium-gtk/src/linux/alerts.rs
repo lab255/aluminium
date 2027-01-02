@@ -186,6 +186,9 @@ pub(crate) struct Alerts {
 /// `ShowAlert`, after its batch: queue it, and present it if its turn has
 /// come.
 pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
+    if let Some(window) = request.window {
+        super::cues::opened(shared, window);
+    }
     shared.alerts.borrow_mut().queued.push_back(request);
     pump_all(shared);
 }

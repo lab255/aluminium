@@ -433,6 +433,9 @@ pub(super) fn on_key(
             }
             WidgetKind::Surface if focusable => {
                 dispatch(shared, Event::KeyDown { id, key, modifiers });
+                if shared.core.key_consumed() && !keeps_return {
+                    super::cues::used(shared, window);
+                }
                 // A key the surface's handler consumed goes no further: not
                 // a click, key equivalent or button role.
                 // Nor does one whose handler showed or closed a modal: it
@@ -655,6 +658,7 @@ fn request_context_menu(shared: &Rc<Shared>, window: WindowId, scope: Option<&Sc
             y: frame.height / 2.0,
         },
     );
+    super::cues::menu_asked(shared, window);
     true
 }
 

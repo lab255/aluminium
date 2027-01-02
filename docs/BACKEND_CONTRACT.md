@@ -557,10 +557,12 @@ so the two can be compared.
 
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
-  platform has a rule of its own beside it, that stays. Win32 does this; on
-  GTK, AppKit and the WinUI preview it is not complete yet. Known gap: the
-  keys and presses inside a native menu, file dialog or task dialog of Win32
-  are not seen.
+  platform has a rule of its own beside it, that stays. Win32 and
+  GTK (`linux/cues.rs`) do this; on AppKit and the WinUI preview it is not
+  complete yet. GTK's ring also goes by itself, 3 seconds after the last key.
+  Known gaps: the keys and presses inside a native menu, file dialog or task
+  dialog of Win32, and a press that closes a menu of GTK's menu bar, are not
+  seen.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32
