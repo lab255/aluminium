@@ -17,7 +17,7 @@ aluminium = { workspace = true }
 
 # The cell grid's memory soak reads the process's private bytes; the tests of
 # compositions have an input method of their own (`tests_text_service.rs`);
-# fingers are injected (`tests_touch.rs`).
+# fingers are injected (`tests_with_fingers.rs`).
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_System_ProcessStatus",

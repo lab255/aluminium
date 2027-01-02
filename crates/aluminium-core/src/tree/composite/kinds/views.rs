@@ -16,11 +16,21 @@ use crate::tree::{EventMask, NodeEventKind};
 
 use crate::view::web::{LogHandle, WebViewHandle};
 use crate::view::{
-    icon, role_fill, Column, LogView, Pane, SplitView, Surface, Text, View, WebView,
+    icon, role_fill, Column, LogView, Pane, SplitDividers, SplitView, Surface, Text, View, WebView,
 };
 use std::rc::Rc;
 
 // --- Split view -----------------------------------------------------------------
+
+pub(crate) const DIVIDERS: &[&str] = &["Adjustable", "PointerOnly", "Fixed"];
+
+pub(crate) fn dividers(c: &Composite) -> SplitDividers {
+    match c.choice("dividers").as_str() {
+        "PointerOnly" => SplitDividers::PointerOnly,
+        "Fixed" => SplitDividers::Fixed,
+        _ => SplitDividers::Adjustable,
+    }
+}
 
 pub(crate) static SPLIT_VIEW: CompositeSpec =
     CompositeSpec::new("SplitView", "view::SplitView", |c| {
@@ -31,6 +41,7 @@ pub(crate) static SPLIT_VIEW: CompositeSpec =
         if let Some(name) = c.opt_text("autosave") {
             split = split.autosave(name);
         }
+        split = split.dividers(dividers(c));
         // A split view has two or three panes: missing ones are empty,
         // extra ones are not shown.
         let mut panes: Vec<Pane> = c
@@ -63,6 +74,13 @@ pub(crate) static SPLIT_VIEW: CompositeSpec =
             "Collapse the first collapsible pane when narrower than this (0 for never).",
         ),
         PropSpec::opt_text("autosave", "A name to save the pane sizes under."),
+        PropSpec::choice(
+            "dividers",
+            DIVIDERS,
+            "Adjustable",
+            "How the user moves the dividers: with the pointer, the keys and assistive \
+             technology; without the keys, so that Tab passes; or not at all.",
+        ),
     ])
     .slots(&[SlotSpec::new("panes", "The panes, leading to trailing.")])
     .events(&["SplitChanged"]);
@@ -92,6 +110,11 @@ pub(crate) static PANE: CompositeSpec = CompositeSpec::new("Pane", "view::Pane",
     ),
     PropSpec::flag("collapsible", false, "Let the user collapse it."),
     PropSpec::flag("collapsed", false, "Start collapsed (implies collapsible)."),
+    PropSpec::opt_text(
+        "label",
+        "What the pane is called: assistive technology hears the divider after it as \
+         \"Resize\" and this.",
+    ),
 ])
 .slots(&[SlotSpec::one("content", "The pane's content.")]);
 
@@ -106,6 +129,9 @@ fn pane(c: &Composite) -> Pane {
         pane = pane.limits(c.number("min") as f32, c.number("max") as f32);
     } else if c.number("min") > 0.0 {
         pane = pane.limits(c.number("min") as f32, f32::INFINITY);
+    }
+    if let Some(label) = c.opt_text("label") {
+        pane = pane.label(label);
     }
     if c.flag("collapsed") {
         pane = pane.collapsed();

@@ -182,7 +182,17 @@ enum AlertAnswer {
     Hold,
 }
 
-/// Start `app` on GTK with the headless text measurer. Needs a display.
+/// Start `app` on GTK as an app runs there, with the platform's metrics, and
+/// with the headless text measurer, so that a headless reference on the same
+/// metrics has the same frames: what the conformance scenarios run on.
+pub fn launch_with_metrics(app: App) -> Result<NativeDriver, String> {
+    let measurer = HeuristicMeasurer::for_platform(aluminium_core::Platform::Linux);
+    let driver = GtkTestDriver::with_platform_metrics(app, measurer).map_err(|e| e.to_string())?;
+    Ok(started(driver))
+}
+
+/// Start `app` on GTK with the headless text measurer and the core's own
+/// metrics, which are a Mac's. Needs a display.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
     let driver = GtkTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     Ok(started(driver))

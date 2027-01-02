@@ -24,8 +24,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    split_pane_offsets_in, split_shown_sizes, Event, SplitChange, SplitPane, WidgetId, WindowId,
-    SPLIT_DIVIDER_THICKNESS,
+    split_dragged, split_pane_offsets_in, split_shown_sizes, Event, SplitChange, SplitPane,
+    WidgetId, WindowId, SPLIT_DIVIDER_THICKNESS,
 };
 
 use objc2::rc::Retained;
@@ -348,38 +348,8 @@ impl AluSplitView {
     /// at their shown size, the last at its minimum); dragged below half
     /// its minimum, a collapsible pane collapses, keeping its size.
     pub(super) fn dragged(&self, divider: usize, position: f32) -> Option<Vec<SplitPane>> {
-        let mut panes = self.model();
-        if divider + 1 >= panes.len() {
-            return None;
-        }
         let total = self.bounds().size.width as f32;
-        let offsets = split_pane_offsets_in(&panes, total);
-        let shown = split_shown_sizes(&panes, total);
-        let start = offsets[divider];
-        let wanted = (position - start).max(0.0);
-        let last = panes.len() - 1;
-        let pane = &mut panes[divider];
-        if pane.collapsible && wanted < pane.min / 2.0 {
-            pane.collapsed = true;
-        } else {
-            pane.collapsed = false;
-            let after: f32 = (divider + 1..=last)
-                .map(|k| {
-                    let p = &self.ivars().model.borrow()[k];
-                    if p.collapsed {
-                        0.0
-                    } else if k == last {
-                        p.min + SPLIT_DIVIDER_THICKNESS
-                    } else {
-                        shown[k] + SPLIT_DIVIDER_THICKNESS
-                    }
-                })
-                .sum();
-            let pane = &mut panes[divider];
-            let room = (total - start - after).max(pane.min);
-            pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
-        }
-        Some(panes)
+        split_dragged(&self.model(), total, divider, position)
     }
 
     /// Report the panes the user made, store them under the autosave

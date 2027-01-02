@@ -1281,6 +1281,8 @@ export interface SplitViewProps extends CommonProps, LayoutProps {
   collapseBelow?: Dynamic<number>;
   /** A name to save the pane sizes under. */
   autosave?: Dynamic<string | null>;
+  /** How the user moves the dividers: with the pointer, the keys and assistive technology; without the keys, so that Tab passes; or not at all. Default: `'adjustable'`. */
+  dividers?: Dynamic<'adjustable' | 'pointerOnly' | 'fixed'>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
   /** The user moved a divider or collapsed a pane. */
@@ -1306,6 +1308,8 @@ export interface PaneProps extends CommonProps {
   collapsible?: Dynamic<boolean>;
   /** Start collapsed (implies collapsible). Default: `false`. */
   collapsed?: Dynamic<boolean>;
+  /** What the pane is called: assistive technology hears the divider after it as "Resize" and this. */
+  label?: Dynamic<string | null>;
 }
 
 /** One pane of a `SplitView`, read as data by its split view (outside one, just its content). */
@@ -1601,6 +1605,8 @@ export interface NavigationSplitProps extends CommonProps, LayoutProps {
   inspectorCollapseBelow?: Dynamic<number>;
   /** A name to save the divider positions under. */
   autosave?: Dynamic<string | null>;
+  /** How the user moves the divider after the sidebar: with the pointer, the keys and assistive technology; without the keys, so that Tab passes; or not at all. Default: `'adjustable'`. */
+  dividers?: Dynamic<'adjustable' | 'pointerOnly' | 'fixed'>;
   /** The sidebar's width range (the theme's when unset). */
   sidebarWidth?: Dynamic<{ min?: number; ideal?: number; max?: number } | null>;
   /** The content's width range beside a detail (the theme's sidebar width when unset). */

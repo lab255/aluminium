@@ -721,10 +721,11 @@ fn the_keys_that_move_show_the_focus_visual() {
     assert_eq!(driver.focused(), Some(field));
 }
 
-/// The keys that move in an open menu are the menu's: they show no focus
-/// visual on the button behind it, focused by a click.
+/// The keys that move in an open menu show the focus visual of the button
+/// behind it, focused by a click: the keyboard is in use. Opening it with the
+/// pointer and closing it with Escape do not.
 #[test]
-fn a_menus_keys_show_no_focus_visual_behind_it() {
+fn a_menus_arrows_show_the_focus_visual_behind_it() {
     let _serial = serial();
     if high_contrast() {
         return;
@@ -758,6 +759,7 @@ fn a_menus_keys_show_no_focus_visual_behind_it() {
     // SAFETY: a post to a live window of this thread, as the pointer's.
     unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), point) }.unwrap();
     until(&mut driver, "the menu opens", |d| shown(d).len() == 1);
+    assert!(!ringed(&driver, button), "opened with the pointer");
     for _ in 0..2 {
         driver.press_key(button, VK_DOWN.0);
         driver.run_for(SETTLE);
@@ -767,12 +769,12 @@ fn a_menus_keys_show_no_focus_visual_behind_it() {
         Some("Two"),
         "the menu took them"
     );
-    assert!(!ringed(&driver, button), "while the menu is open");
+    assert!(ringed(&driver, button), "while the menu is open");
     driver.press_key(button, VK_ESCAPE.0);
     until(&mut driver, "the menu closes", |d| shown(d).is_empty());
     driver.run_for(SETTLE);
     assert_eq!(driver.focused(), Some(button));
-    assert!(!ringed(&driver, button), "and once it has closed");
+    assert!(ringed(&driver, button), "and once it has closed");
 }
 
 /// What the screen has of `hwnd`: its own surface, not a print of it.

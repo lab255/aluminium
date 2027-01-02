@@ -548,6 +548,7 @@ pub(crate) mod overlay;
 pub(crate) mod presentation;
 mod primitives;
 pub(crate) mod split;
+mod split_handle;
 mod text;
 mod value;
 pub(crate) mod web;
@@ -585,7 +586,7 @@ pub use overlay::{
 pub use presentation::Animation;
 pub(crate) use primitives::push_a11y_range;
 pub use primitives::{PathBuilder, Shape};
-pub use split::{Pane, SplitView};
+pub use split::{Pane, SplitDividers, SplitStrings, SplitView};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};
 pub use web::{LogHandle, LogSender, LogView, WebView, WebViewHandle};

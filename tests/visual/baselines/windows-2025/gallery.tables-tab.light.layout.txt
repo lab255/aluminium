@@ -43,25 +43,27 @@ window 1 "Lists" 960x640
           Label #41 "Design kit" [36,9 260x19]
           Surface #42 [3,10 3x16]
   Divider #43 [320,0 1x640]
-  Scroll #358 [321,0 639x640]
-    Label #359 "Tables" [24,24 591x37]
-    Surface #360 [24,91 0x0] hidden
-    Surface #361 [24,91 591x68]
-    Label #362 "Design" [24,91 0x0] hidden
-    Label #363 "Design" [40,93 0x0] hidden
-    Label #364 "Design" [40,115 44x19]
-    Surface #365 [499,109 100x32]
-      Label #366 "Platform" [12,7 54x19]
-      Shape #367 [74,9 14x14]
-    Label #368 "Processes" [24,189 591x19]
-    Table #369 [24,214 591x320] focused
-    Surface #370 [24,564 130x32]
-      Label #371 "Go to Row 5,000" [12,7 106x19]
-    Label #372 "Nothing opened yet" [162,570 125x19]
-    Label #373 "Empty" [24,626 591x19]
-    Table #374 [24,651 0x0] hidden
-    Image #375 [280,690 80x80]
-    Label #376 "No Downloads" [248,778 144x27]
-    Label #377 "Files you download appear here." [220,813 199x19]
-    Label #378 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [24,901 591x32]
-    Label #379 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [24,963 591x32]
+  Surface #44 [318,0 7x640]
+  Scroll #360 [321,0 639x640]
+    Label #361 "Tables" [24,24 591x37]
+    Surface #362 [24,91 0x0] hidden
+    Surface #363 [24,91 591x68]
+    Label #364 "Design" [24,91 0x0] hidden
+    Label #365 "Design" [40,93 0x0] hidden
+    Label #366 "Design" [40,115 44x19]
+    Surface #367 [499,109 100x32]
+      Label #368 "Platform" [12,7 54x19]
+      Shape #369 [74,9 14x14]
+    Label #370 "Processes" [24,189 591x19]
+    Table #371 [24,214 591x320] focused
+    Surface #372 [24,564 130x32]
+      Label #373 "Go to Row 5,000" [12,7 106x19]
+    Label #374 "Nothing opened yet" [162,570 125x19]
+    Label #375 "Empty" [24,626 591x19]
+    Table #376 [24,651 0x0] hidden
+    Image #377 [280,690 80x80]
+    Label #378 "No Downloads" [248,778 144x27]
+    Label #379 "Files you download appear here." [220,813 199x19]
+    Label #380 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [24,901 591x32]
+    Label #381 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [24,963 591x32]
+  Surface #359 [0,0 0x0] hidden

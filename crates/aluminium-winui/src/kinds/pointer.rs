@@ -26,9 +26,7 @@ use aluminium_core::protocol::{
     AccessibilityAction, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase,
     WidgetId,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetDoubleClickTime, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK, SM_CYDOUBLECLK};
 use windows_core::{EventRevoker, Interface};
 
@@ -524,7 +522,7 @@ impl Pointer {
         }
         if held.told {
             let button = Some(held.button);
-            self.send(PointerPhase::Cancel, held.at, button, held_down(), 0);
+            self.send(PointerPhase::Cancel, held.at, button, Modifiers::NONE, 0);
         }
     }
 
@@ -587,24 +585,6 @@ pub(super) fn limits() -> Limits {
             ),
         }
     }
-}
-
-/// The modifiers now, where there is no event of the pointer's to say.
-fn held_down() -> Modifiers {
-    let mut modifiers = Modifiers::NONE;
-    for (key, modifier) in [
-        (VK_SHIFT, Modifiers::SHIFT),
-        (VK_CONTROL, Modifiers::CONTROL),
-        (VK_MENU, Modifiers::ALT),
-        (VK_LWIN, Modifiers::META),
-        (VK_RWIN, Modifiers::META),
-    ] {
-        // SAFETY: a plain query.
-        if unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0 {
-            modifiers |= modifier;
-        }
-    }
-    modifiers
 }
 
 /// The modifiers as XAML hands `events` out, which may be later ([`keys`]).

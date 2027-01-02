@@ -207,8 +207,8 @@ it for what WinUI's has not got: week numbers, days of your own that cannot be c
 another language or first day of the week than the user's. Then Aluminium draws it.
 The fields for a date or a time are always drawn, and that is our choice: ours can be
 typed in and show seconds, WinUI's cannot and do not. Colour pickers are drawn too:
-WinUI's own is not used yet. A `SplitView` has its panes and the line
-between them, which the user cannot drag.
+WinUI's own is not used yet. WinUI has no divider
+that the user drags, so a `SplitView` has Aluminium's own.
 
 A `Table`, and a `List` that builds only its visible rows, are drawn by Aluminium from
 WinUI's parts and with its list colours. With another theme, `ControlStyle::Themed` or
@@ -267,7 +267,8 @@ table colours of your own they have those.
   the page is a part of the window's content: other widgets can lie over it, and a
   `Scroll` or round corners cut it.
 - While a page has the keyboard, what one types and edits with goes to the page, and
-  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's.
+  so do Space and Return. Other keys are first your app's shortcuts and the menu bar's,
+  as on Win32. Alt alone goes to the menu bar too, which on Win32 it does not.
   A command picked in the Edit menu is the page's too: the page sees one `keydown`
   with an empty `key` and `code`, and then its own `copy`, `cut` or `paste`.
 - A screen reader finds what is in a page after the window's other widgets. At the page's

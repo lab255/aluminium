@@ -1774,3 +1774,46 @@ fn a_dialog_while_hovered_is_told_once() {
     assert_eq!(told.take(), [true, false]);
     assert_eq!(ui.topmost_modal(WindowId(1)), None, "it is closed");
 }
+
+/// A backend asks the counts for the focus ring: a dialog and a popover count
+/// as they open, and as they close with the focus; a plain overlay does not.
+#[test]
+fn dialogs_and_popovers_are_counted_as_they_open_and_close() {
+    use aluminium_core::view::{show_overlay, OverlayPlacement};
+    thread_local! {
+        static CLOSE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
+    let mut ui = app(|| {
+        let inner = || Button::new("Inner").into();
+        Column::new()
+            .child(Button::new("Dialog").on_click(move || {
+                let shown = Dialog::new("Sure?", inner).show();
+                CLOSE.set(Some(Box::new(move || shown.close())));
+            }))
+            .child(Button::new("Popover").on_click(move || {
+                let shown = Popover::new(inner).show();
+                CLOSE.set(Some(Box::new(move || shown.close())));
+            }))
+            .child(Button::new("Plain").on_click(move || {
+                let shown = show_overlay(OverlayPlacement::Center, inner);
+                CLOSE.set(Some(Box::new(move || shown.close())));
+            }))
+            .child(Button::new("Close").on_click(|| CLOSE.take().unwrap()()))
+            .into()
+    });
+    let counts = |ui: &HeadlessUi| {
+        let counts = ui.core().surface_counts();
+        (counts.opened, counts.closed)
+    };
+    assert_eq!(counts(&ui), (0, 0));
+    for (opens, open, closed) in [
+        ("Dialog", (1, 0), (1, 1)),
+        ("Popover", (2, 1), (2, 2)),
+        ("Plain", (2, 2), (2, 2)),
+    ] {
+        ui.click(opens);
+        assert_eq!(counts(&ui), open, "{opens} opened");
+        ui.click("Close");
+        assert_eq!(counts(&ui), closed, "{opens} closed");
+    }
+}

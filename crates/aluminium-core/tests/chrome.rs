@@ -3,7 +3,7 @@
 
 mod common;
 use aluminium_core::headless::{headless_capabilities, HEADLESS_TITLEBAR_INSETS};
-use aluminium_core::protocol::{NativeToolbar, ToolbarItemId};
+use aluminium_core::protocol::{split_dragged, NativeToolbar, SplitPane, ToolbarItemId};
 use aluminium_core::view::fallback_path;
 use aluminium_core::{
     icon, Capabilities, FontWeight, Icon, Pane, PaneRole, Rgba, SafeArea, Size, SplitView,
@@ -2205,6 +2205,40 @@ fn pane_roles_reach_the_backend_and_change_nothing_else() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn drags_clamp_to_limits_and_the_room_left() {
+    let panes = vec![
+        SplitPane::new(200.0).limits(100.0, 300.0).collapsible(true),
+        SplitPane::new(0.0).limits(150.0, f32::INFINITY),
+    ];
+    // Within limits.
+    let moved = split_dragged(&panes, 600.0, 0, 250.0).unwrap();
+    assert_eq!(moved[0].size, 250.0);
+    // Past the maximum.
+    assert_eq!(
+        split_dragged(&panes, 600.0, 0, 500.0).unwrap()[0].size,
+        300.0
+    );
+    // The last pane keeps its minimum: 400 - 150 - 1.
+    assert_eq!(
+        split_dragged(&panes, 400.0, 0, 390.0).unwrap()[0].size,
+        249.0
+    );
+    // Below half the minimum: collapsed, size kept.
+    let collapsed = split_dragged(&panes, 600.0, 0, 40.0).unwrap();
+    assert!(collapsed[0].collapsed);
+    assert_eq!(collapsed[0].size, 200.0);
+    // Between half the minimum and the minimum: the minimum.
+    assert_eq!(
+        split_dragged(&panes, 600.0, 0, 70.0).unwrap()[0].size,
+        100.0
+    );
+    // Unchanged: nothing.
+    assert_eq!(split_dragged(&panes, 600.0, 0, 200.0), None);
+    // No such divider.
+    assert_eq!(split_dragged(&panes, 600.0, 1, 10.0), None);
 }
 
 // ---- review fixes: split views -----------------------------------------------

@@ -401,7 +401,8 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             SceneStep::ClickRow(l) => s.pointer_click(l),
             SceneStep::Alert(response) => s.respond_to_next_alert(response),
             SceneStep::Resize(w, h) => s.resize(w, h),
-            SceneStep::Press(x, y) => s.pointer_down(
+            // To capture what is pressed.
+            SceneStep::Press(x, y) => s.ends_pressed().pointer_down(
                 x,
                 y,
                 PointerPress::new(aluminium_core::PointerButton::Primary),

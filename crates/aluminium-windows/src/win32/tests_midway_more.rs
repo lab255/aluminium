@@ -117,9 +117,16 @@ fn another_button_ends_no_drag_of_a_grid() {
         assert_eq!(value() != before, bar, "bar {bar}");
         if !bar {
             let told = on.driver.take_events();
-            let moves = |e: &Event| matches!(e, Event::Pointer(e) if e.phase == PointerPhase::Move);
+            let counts = told.iter().filter_map(|e| match e {
+                Event::Pointer(e) if e.phase == PointerPhase::Move => Some(e.click_count),
+                _ => None,
+            });
+            let counts: Vec<_> = counts.collect();
             assert_eq!(told_of(id, told.clone()), [PointerPhase::Down]);
-            assert!(told.iter().any(moves), "{told:?}");
+            assert!(
+                !counts.is_empty() && counts.iter().all(|n| *n == 0),
+                "{told:?}"
+            );
         }
         send(hwnd, WM_LBUTTONUP, 0, at(x, y + up));
         assert_eq!(capture(), HWND::default(), "bar {bar}");

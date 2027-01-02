@@ -198,7 +198,9 @@ debug; ignore in release).
   hidden, disabled, or cannot take focus. The core puts focus requests at
   the end of a batch, after the frames. Report the resulting change with
   `FocusChanged`. A backend that scrolls to what gets the focus does not
-  where the pointer is held on it: a drag stays on what it was started on.
+  where the pointer is held on it, on something in it or on something it is
+  in: a drag stays on what it was started on, and a click that a press on a
+  row of a radio group began ends on that row.
 * `Quit` — exit the loop after this batch.
 * `SetMenuBar`, `SetStandardMenuBar`, `SetMenuItemState`, `ShowContextMenu`,
   `CloseContextMenu` — see [Menus](#menus).
@@ -532,16 +534,42 @@ so the two can be compared.
   allows. A `Surface` takes focus only with `Focusable(true)`; it then sits in
   the key-view loop and draws the platform focus ring. A Surface without it
   draws none, even where the platform leaves the focus on it (Win32, when a
-  focused control inside it is removed). On Win32 the ring shows while the
-  keyboard is used: the keys that move the focus or a selection
-  bring it, a press of the pointer hides it (`win32/cues.rs`). A toolbar's
-  items follow the same rule. Input an open menu takes changes nothing
-  behind it. A focused list shows it round its selected row when that is the
+  focused control inside it is removed). When it shows is the next
+  rule's (`win32/cues.rs`). A focused list shows it round its selected row when that is the
   only one and wholly in view, and else round the list
   (`win32/list_focus.rs`; GTK `linux/ring.rs`, by the core's
   `theme::focused_row`). The ring is as wide as the theme's
   `focus_ring_width` and lies inside the surface's own rounded outline
   (`theme::FocusRingBands`).
+* **The ring follows what was used last.** A press of the pointer hides it. A
+  key shows it that moves the focus or a list's selection, or that opens a
+  surface (a dialog, a popover, a menu, an alert). The key that closes a
+  surface, Escape or the one that presses a button in it, does not count,
+  either way, though the focus moves back. Keys and presses inside the
+  surface count like any other, in a menu that takes its keys itself too. So
+  for a row that was clicked, once what opened over it has closed:
+
+  | Opened with | Inside | Closed with | Ring |
+  |---|---|---|---|
+  | the pointer | | the pointer | no |
+  | the pointer | | Escape, or Return on a button | no |
+  | the pointer | Tab or an arrow | Escape | yes |
+  | a key | | a key | yes |
+  | a key | | the pointer | no |
+
+  A key that takes away what has the focus, and moves the focus to what comes
+  in its place (Return on a button that brings the next page), closes no
+  surface: it counts.
+
+  `UiCore::surface_counts` tells a backend whether a key opened or closed a
+  dialog or a popover. A toolbar's items follow the same rule. Where the
+  platform has a rule of its own beside it, that stays. What counts is what the
+  window itself saw: another program's input does not, though the platform may
+  remember it. Win32 and GTK (`linux/cues.rs`) do this; on AppKit and the WinUI
+  preview it is not complete yet. GTK's ring also goes by itself, 3 seconds
+  after the last key. Known gaps: the keys and presses inside a native menu,
+  file dialog or task dialog of Win32, and a press that closes a menu of GTK's
+  menu bar, are not seen.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. On Windows only the controls of one row of a table are stops,
@@ -671,6 +699,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
      control: see "Who owns Return" after step 4.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.
+   * A web page gets what one types and edits with, Space and Return: see
+     "Keys" in [Web views](#web-views).
 3. **Key equivalents.** The first visible, enabled button in document order
    whose `KeyEquivalent` matches the key and modifiers exactly emits
    `Clicked`. With `surface_key_equivalents`, a visible, enabled, clickable
@@ -1788,6 +1818,9 @@ empty) and at least one button, in order. Each `AlertButton` has a
   choice, not an accident. On macOS Return is the default button's alone.
   A `Destructive` button never takes Return, wherever the focus is; Space
   presses it.
+  A key that is held answers one alert. In one drawn inside its window on
+  Win32 the repeats of Return, Escape and Space do nothing, so they do not
+  answer an alert that the first answer opened.
 * `ButtonRole::Cancel` is the button Escape chooses: Escape on an alert
   with a Cancel-role button completes it with that button's index, on
   every backend (AppKit's `\e` key equivalent, `TaskDialog`'s or the
@@ -2036,12 +2069,12 @@ click_count })` reports them:
   be outside it (negative, or beyond its size) during a capture.
 * `button` is the button that went down or up, and the capturing button
   for `Move` and `Cancel` during a capture; `None` for a hover `Move`.
-* `modifiers` are the flags held at the time.
+* `modifiers` are the flags held at the time. `Cancel` has none, whatever
+  is held.
 * `click_count` is the platform's multi-click count for `Down` and `Up`
   (1 for a single click, 2 for a double click; AppKit `clickCount`, GTK
   `n_press`, Win32 `WM_*DBLCLK` and the double-click time). The `Up` reports
-  the same count as its `Down`. `Move` and `Cancel` report 0 or the
-  press's count; the core does not read it.
+  the same count as its `Down`, `Move` and `Cancel` report 0.
 
 **Hit testing.** A press goes to the topmost visible widget under the
 pointer that takes pointer input, and to that one alone: a surface around it
@@ -2529,7 +2562,14 @@ pane, and their frames are relative to that pane.
 
 Requires `split_views`. Without it the core lays the panes out as an
 ordinary row (the same sizes, collapsing and `collapse_below`) with no
-`SplitView` widget, no `SplitPane` parents and no draggable dividers. A
+`SplitView` widget and no `SplitPane` parents. With `pointer_events` it makes
+the dividers itself: over each line lies a `Surface` without paint, 7 points
+wide, that takes the pointer, the focus and the keys and has an
+`AccessibilityRange` on the role `Separator`. `split_dragged(panes, extent,
+divider, position)` is what a drag does, here and in the headless backend.
+With `SplitDividers::Fixed` a native split view gets each pane but the last with
+its size as both limits, and not collapsible; `collapse_below` still collapses it,
+and then the user cannot drag it out. A
 split view's pane count is fixed for its widget: a rebuild with another
 count mounts a new `SplitView`. The headless backend is the reference for
 clamping and collapse.
@@ -2820,6 +2860,29 @@ Without it, the core shows the URL as a label.
   web view takes the focus away from its page. Web Inspector
   requires iOS 16.4 or later, the `web-inspector` feature of
   `aluminium-mobile` (off by default) and debug assertions.
+* **Keys.** While a page has the focus, a key that edits is the page's:
+  what a text area consumes in step 2 of
+  [keyboard dispatch](#keyboard-dispatch), and Space and Return, plain or with
+  Shift. Any other key is the app's if steps 3 and 4 find an enabled button or
+  menu item for it, in reach of a modal surface if one is shown, and the page
+  hears nothing of its press. What nobody in the window uses is the page's.
+  The page is not asked whether it has a use for a key that the app has.
+  WebView2 documents no way to hear of that
+  ([`AcceleratorKeyPressed`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2controller#add_acceleratorkeypressed)).
+  WebKitGTK sends a key again that the page left unused (measured with
+  2.52.6), which this rule does not need.
+  * Where the window has a menu bar of its own (Windows), F10 and Alt with the
+    first letter of a title are the bar's, and F6 goes to the toolbar. While a
+    modal surface is shown, and without a bar, they are the page's.
+  * On Win32 the browser waits for the answer, so the command runs in a turn
+    after it. It does nothing if it, the window or the web view is gone or
+    cannot be used by then. Keys that are held repeat as in a text input. Alt
+    alone stays the page's: a mouse press in the page meanwhile, which makes
+    it no menu key, is not heard of.
+  * macOS differs, as WebKit gives back what a page leaves unused. Only
+    Command shortcuts that do not edit come before the page there. The page
+    gets all else first, Escape, Return and Control shortcuts too, and if it
+    does not cancel the key or use it in a field, steps 3 and 4 follow.
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.
@@ -3906,6 +3969,10 @@ limits, step and spoken text, and makes it adjustable. A client that sets or ste
 read back is the app's next `AccessibilityRange`.
 
 * A disabled surface, and one behind a blocking alert, refuses: no event.
+* Where the backend has no `split_views`, also on a surface with the
+  `Separator` role: the divider of a split view that the core composes. UI
+  Automation has one with a range as a `Thumb` with `RangeValue`, as W3C maps a
+  separator that takes the focus; without one it is a `Separator`.
 * The words are the value's description, never its name or its help:
   AppKit's `accessibilityValueDescription`, UIA's `Value` pattern (there
   only when there are words), the AT-SPI value text.

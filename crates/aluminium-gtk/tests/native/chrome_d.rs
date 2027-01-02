@@ -12,7 +12,7 @@ use aluminium_core::protocol::{FontWeight, Rect, SurfaceRole};
 use aluminium_core::protocol::{
     Icon, ToolbarItemId, ToolbarItemKind, ToolbarPlacement, WindowInsets, WindowStyle,
 };
-use aluminium_core::view::{Pane, SafeArea, SplitView, Toolbar, ToolbarItem};
+use aluminium_core::view::{Pane, SafeArea, SplitDividers, SplitView, Toolbar, ToolbarItem};
 use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
@@ -76,6 +76,10 @@ pub const CASES: &[Case] = &[
     (
         "split_view_dividers_drag_clamp_and_collapse_as_headless_does",
         split_view_dividers_drag_clamp_and_collapse_as_headless_does,
+    ),
+    (
+        "a_fixed_divider_stays_and_the_window_still_resizes",
+        a_fixed_divider_stays_and_the_window_still_resizes,
     ),
     (
         "layout_metrics_are_measured_from_libadwaitas_widgets",
@@ -613,6 +617,58 @@ fn split_view_dividers_drag_clamp_and_collapse_as_headless_does() {
         "shrunk for display: {shown}"
     );
     assert!(log.borrow().is_empty(), "not reported: {:?}", log.borrow());
+}
+
+/// `SplitDividers::Fixed`: the user moves nothing, the window's size is the user's as
+/// before, and the pane goes and comes with it and has the size that the app gives it.
+fn a_fixed_divider_stays_and_the_window_still_resizes() {
+    let width = signal(220.0);
+    let app = App::new().window(
+        Window::new("Fixed", move || {
+            let split = move || {
+                let sidebar = Pane::new(Text::new("sidebar")).size(width.get());
+                SplitView::new()
+                    .pane(sidebar.limits(150.0, 400.0).collapsible())
+                    .pane(Pane::new(Text::new("content")).limits(200.0, f32::INFINITY))
+                    .collapse_below(600.0)
+                    .dividers(SplitDividers::Fixed)
+                    .test_id("split")
+                    .into()
+            };
+            Dyn::new(split).into()
+        })
+        .size(800.0, 300.0),
+    );
+    let mut driver = boot(app);
+    let found = |driver: &GtkTestDriver| {
+        let mut all = (1..100).map(WidgetId);
+        all.find(|id| driver.split_frames(*id).is_some())
+            .expect("a split view")
+    };
+    let first = |driver: &GtkTestDriver| {
+        let (panes, _) = driver.split_frames(found(driver)).unwrap();
+        panes[0].map_or(0.0, |pane| pane.width)
+    };
+    for to in [300.0, 40.0] {
+        let split = found(&driver);
+        let _ = driver.drag_split_divider(split, 0, to);
+        driver.pump(SETTLE);
+        assert_eq!(first(&driver), 220.0);
+    }
+    for (wide, size) in [
+        (1000.0, 220.0),
+        (640.0, 220.0),
+        (500.0, 0.0),
+        (900.0, 220.0),
+    ] {
+        BackendTestDriver::resize_window(&mut driver, MAIN, wide, 300.0).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(first(&driver), size, "{wide} wide");
+    }
+    width.set(300.0);
+    driver.flush();
+    driver.pump(SETTLE);
+    assert_eq!(first(&driver), 300.0);
 }
 
 /// A label's numeric weight and line height reach Pango, and the frame the

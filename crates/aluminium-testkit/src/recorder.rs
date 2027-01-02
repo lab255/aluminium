@@ -18,9 +18,8 @@ use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
 use aluminium_core::headless::{headless_capabilities, never_resolves, WebMessages};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, ModalToolbar,
-    NativeStatusItem, NativeToolbar, SplitPane, StatusItemId, TextTabPress, ToolbarItemId,
-    ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
+    next_step, snap_to_step, split_dragged, split_pane_offsets_in, ModalToolbar, NativeStatusItem,
+    NativeToolbar, SplitPane, StatusItemId, TextTabPress, ToolbarItemId, ToolbarItemKind,
 };
 use aluminium_core::protocol::{
     DownloadsMissed, DownloadsMissedReason, WebDownloadAnswer, WebDownloadChange,
@@ -1933,41 +1932,13 @@ impl RecordingTarget {
         if w.kind != WidgetKind::SplitView {
             return Err(format!("{id} is a {:?}, not a split view", w.kind));
         }
-        let mut panes = w.split_panes.clone();
-        if divider + 1 >= panes.len() {
+        if divider + 1 >= w.split_panes.len() {
             return Err(format!("{id} has no divider {divider}"));
         }
         let total = w.frame.map_or(0.0, |f| f.width);
-        let offsets = split_pane_offsets_in(&panes, total);
-        let shown = split_shown_sizes(&panes, total);
-        let start = offsets[divider];
-        let wanted = (position - start).max(0.0);
-        let pane = &mut panes[divider];
-        if pane.collapsible && wanted < pane.min / 2.0 {
-            pane.collapsed = true;
-        } else {
-            pane.collapsed = false;
-            let last = panes.len() - 1;
-            let after: f32 = panes[divider + 1..]
-                .iter()
-                .enumerate()
-                .map(|(k, p)| {
-                    if p.collapsed {
-                        0.0
-                    } else if divider + 1 + k == last {
-                        p.min + SPLIT_DIVIDER_THICKNESS
-                    } else {
-                        shown[divider + 1 + k] + SPLIT_DIVIDER_THICKNESS
-                    }
-                })
-                .sum();
-            let pane = &mut panes[divider];
-            let room = (total - start - after).max(pane.min);
-            pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
-        }
-        if self.mirror.widgets[&id].split_panes == panes {
+        let Some(panes) = split_dragged(&w.split_panes, total, divider, position) else {
             return Ok(());
-        }
+        };
         let change = SplitChange::new(
             id,
             panes.iter().map(|p| p.size).collect(),

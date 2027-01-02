@@ -320,14 +320,22 @@ impl DevSession {
         inner.loading = Some((0, Version::default()));
         inner.next = 1;
         inner.state = State::Starting;
+        inner.failed = false;
         inner.errors.clear();
         Ok((dir, name))
     }
 
-    /// For the app's host: version 0 did not start, for this reason.
+    /// For the app's host: version 0 did not start, for this reason. Also if
+    /// the script said that it did: it may be given up on before the host has
+    /// its first frame.
     pub fn did_not_start(&self, error: DevError) {
         {
             let mut inner = self.shared.inner();
+            if !inner.applied.is_empty() {
+                let first = inner.applied.swap_remove(0);
+                inner.applied.clear();
+                inner.loading = Some((first.number, first.version));
+            }
             inner.errors.push(error.clone());
             inner.failed = true;
         }
