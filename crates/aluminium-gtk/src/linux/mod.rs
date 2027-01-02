@@ -367,6 +367,8 @@ pub(crate) struct WidgetState {
     tab_key: aluminium_core::protocol::TextTabKey,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
+    /// Surfaces: whether they have a focus ring (`Prop::FocusRing`).
+    focus_ring: aluminium_core::protocol::FocusRingVisibility,
     /// What the toolbar does behind it (`Prop::ModalToolbar`).
     modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// `Hoverable`.

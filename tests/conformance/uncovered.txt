@@ -28,6 +28,7 @@ Event::RowWanted: new in W6-A1 (wire 16); the headless reference refuses it unti
 Event::RowSelectionChanged: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowSelectIntent: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowsActivated: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
+Prop::FocusRing: new in wire 35; what it does is only to be seen, and no scenario step reads where a ring is drawn; covered by aluminium-core tests/typed_overrides.rs and, natively, by check_said of tests/common/ring_rule.rs
 Event::RowPressed: new in wire 34; the recorder builds no table rows, so the scenario that presses one (table-assistive-press) ends before it here; it runs on the headless reference and on every backend
 Event::LocateRow: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::RowMenuRequested: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)

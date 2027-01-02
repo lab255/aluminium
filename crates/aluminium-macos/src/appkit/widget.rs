@@ -844,6 +844,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // here until the AppKit field-chrome rule (WS-4D) reads this
         // marker instead of the interim "Group surface with paint".
         Prop::FieldChrome(_) => {}
+        // Not yet: a surface has the ring that its role has.
+        Prop::FocusRing(_) => {}
         // Keyboard dispatch reads it (`keyboard.rs`).
         Prop::Modal(modal) => match &entry.widget {
             NativeWidget::Surface(surface) => surface.set_modal(modal),

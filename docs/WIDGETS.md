@@ -1537,7 +1537,14 @@ role is a button), `.focusable(true)` puts it in the Tab order, and
 `.on_key_down(|key, modifiers| ...)` receives keys while it has focus. A
 surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
-which wins wherever it appears in the chain. `.a11y_range(..)` on a slider or
+which wins wherever it appears in the chain. Its focus ring is the platform's;
+`.focus_ring(FocusRingVisibility::Hidden)` takes it away, and then show in
+another way where the focus is, or people who use the keyboard cannot tell.
+`Shown` gives it one also where the platform would have none. Either way a ring
+shows after the keyboard was used, not after a press of the pointer. `List` and
+`Sidebar` have the same method (not a list of `BuildRows::Visible`, which is the
+platform's own table); in TypeScript it is `focusRing`. It does nothing on iPad.
+`.a11y_range(..)` on a slider or
 spin button gives its value, limits, step and spoken text, and is called with
 the value an assistive client sets. `.a11y_actions(..)` lets assistive
 technology press or select a row you draw yourself. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.

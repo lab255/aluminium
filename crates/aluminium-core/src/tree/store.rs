@@ -325,7 +325,7 @@ pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
 /// value. A view that no longer gives one of these keeps its widget; for any
 /// other it gets a new one.
 #[doc(hidden)]
-pub fn prop_defaults() -> [Prop; 10] {
+pub fn prop_defaults() -> [Prop; 11] {
     [
         Prop::Tooltip(String::new()),
         Prop::AccessibilityLabel(String::new()),
@@ -337,6 +337,7 @@ pub fn prop_defaults() -> [Prop; 10] {
         Prop::ControlSize(Default::default()),
         Prop::ContextMenu(false),
         Prop::TextTabKey(Default::default()),
+        Prop::FocusRing(Default::default()),
     ]
 }
 

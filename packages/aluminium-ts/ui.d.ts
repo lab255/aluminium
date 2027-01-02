@@ -1124,6 +1124,8 @@ export interface ListBaseProps extends CommonProps, LayoutProps {
   buildRows?: Dynamic<'all' | 'visible'>;
   /** The list's accessible name. */
   label?: Dynamic<string | null>;
+  /** Whether the list has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad, nor with `buildRows: 'Visible'`, where the list is the platform's own table. Default: `'platform'`. */
+  focusRing?: Dynamic<'platform' | 'shown' | 'hidden'>;
   /** The gap between rows (the theme's when unset). */
   gap?: Dynamic<LengthValue | null>;
   /** Another name for `gap`. */
@@ -1489,6 +1491,8 @@ export function Icon(props: IconProps): View;
 export interface SurfaceProps extends CommonProps, LayoutProps {
   /** What the surface is: a group unless set. `None` for a plain container, which is what Rust's `Surface::new()` makes. Default: `'group'`. */
   role?: Dynamic<'none' | 'group' | 'sidebar' | 'toolbar' | 'card' | 'banner' | 'popover'>;
+  /** Whether the surface has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad. Default: `'platform'`. */
+  focusRing?: Dynamic<'platform' | 'shown' | 'hidden'>;
   /** The fill (the role's when unset). */
   background?: Dynamic<ThemeColor | null>;
   /** The fill while the pointer is over it and a press would do something, instead of `background`. */
@@ -1636,6 +1640,8 @@ export interface SidebarProps extends CommonProps, LayoutProps {
   footer?: Dynamic<readonly { key?: string; title: string; icon?: IconName; badge?: string; section?: string; testId?: string }[] | null>;
   /** The sidebar's accessible name. */
   label?: Dynamic<string | null>;
+  /** Whether the section in use has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad. Default: `'platform'`. */
+  focusRing?: Dynamic<'platform' | 'shown' | 'hidden'>;
   /** The current destination's key; the user's choice writes it back. Two-way with a signal. */
   selected?: Bound<string | null>;
   /** Hide the view; it keeps no space. */

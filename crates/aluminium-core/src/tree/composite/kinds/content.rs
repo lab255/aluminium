@@ -1,6 +1,6 @@
 //! Kinds for the semantic components: forms, groups, lists and feedback.
 
-use super::{children, length, pick};
+use super::{children, focus_ring_prop, length, pick, FOCUS_RING};
 use crate::components::content::table::{
     factory_in, list_style_of, row_edit_fields, rows_props, single_of, ACTIVATION, AFTER_REORDER,
     INSERTION, LIST_STYLE, OVERSCAN, ROW_HEIGHT, SCROLL_TO, SEPARATORS, TYPE_SELECT,
@@ -445,6 +445,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             },
         )
         .style(list_style_of(c))
+        .focus_ring(pick(c, "focusRing", FOCUS_RING))
         .sizing(match (c.value("maxVisibleRows"), c.choice("sizing").as_str()) {
             (Value::Int(rows), _) if rows > 0 => {
                 ListSizing::MaxVisibleRows(rows.min(u16::MAX.into()) as u16)
@@ -526,6 +527,9 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "Which rows exist as widgets: all of them, or only those on screen (and a few beyond) for a long list.",
     ),
     PropSpec::opt_text("label", "The list's accessible name."),
+    focus_ring_prop(
+        "Whether the list has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad, nor with `buildRows: 'Visible'`, where the list is the platform's own table.",
+    ),
     PropSpec::choice(
         "selection",
         &["None", "Single", "Multiple"],

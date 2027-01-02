@@ -1497,6 +1497,8 @@ impl Capabilities {
 /// `PRESS` says that its enabled rows may be pressed
 /// ([`Event::RowPressed`]).
 ///
+/// Added in wave 7 (wire 35): `Surface` takes `FocusRing`.
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -1784,6 +1786,55 @@ pub enum Prop {
     /// when never sent. Only `Surface` takes it, and reports what is asked
     /// for with [`Event::AccessibilityAction`]. Added in version 33.
     AccessibilityActions(AccessibilityActions),
+    /// Whether a `Surface` has a focus ring ([`FocusRingVisibility`]); `Platform` when
+    /// never sent. Only `Surface` takes it. Of a list it is also the ring of
+    /// the row that shows the list's focus. Added in version 35.
+    FocusRing(FocusRingVisibility),
+}
+
+/// Whether a surface that can have the keyboard focus has a focus ring
+/// ([`Prop::FocusRing`], [`Surface::focus_ring`](crate::view::Surface::focus_ring),
+/// [`List::focus_ring`](crate::components::content::List::focus_ring),
+/// [`Sidebar::focus_ring`](crate::components::shell::Sidebar::focus_ring)).
+///
+/// It says whether there is one, not when: a ring that there is shows by the
+/// platform's rule, after the keyboard was used and not after a press of the
+/// pointer.
+///
+/// It has no effect on iPad, where Aluminium draws no ring.
+///
+/// More may be added, so the wire leaves room: a value this build does not
+/// know reads as `Platform`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum FocusRingVisibility {
+    /// As the platform has it for such a surface. The default.
+    #[default]
+    Platform,
+    /// It has one, also where the platform would have none. The ring still
+    /// shows only when a ring would: not after a press of the pointer.
+    Shown,
+    /// It has none. The app then has to show in another way where the focus
+    /// is, or people who use the keyboard cannot tell.
+    Hidden,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Platform`. Stays last: new variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl FocusRingVisibility {
+    /// Whether a surface has a ring where `platform` says whether the
+    /// platform gives it one.
+    pub fn or_platform(self, platform: bool) -> bool {
+        match self {
+            Self::Shown => true,
+            Self::Hidden => false,
+            _ => platform,
+        }
+    }
 }
 
 /// What the window's toolbar does while a modal surface is shown

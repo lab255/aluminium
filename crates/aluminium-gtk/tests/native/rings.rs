@@ -3,7 +3,7 @@
 //! seconds.
 
 use crate::harness::Case;
-use crate::ring_rule::{app, check, check_arrows, Over, Rings, MAIN};
+use crate::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Rect, WidgetId};
@@ -19,21 +19,24 @@ pub const CASES: &[Case] = &[
     ("the_ring_of_a_lists_row_follows_what_was_used_last", || {
         all(false)
     }),
+    ("a_surface_has_the_ring_that_the_app_says", || {
+        check_said(&mut driver(saying_app()));
+    }),
     (
         "the_ring_goes_after_gtks_time_and_a_key_brings_it_again",
         times_out,
     ),
 ];
 
-fn driver() -> GtkTestDriver {
-    let mut driver = GtkTestDriver::new(app()).expect("GTK driver");
+fn driver(app: App) -> GtkTestDriver {
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
     driver.activate_window(MAIN);
     driver.pump(Duration::from_millis(300));
     driver
 }
 
 fn all(side: bool) {
-    let mut driver = driver();
+    let mut driver = driver(app());
     check_arrows(&mut driver, side);
     for over in [Over::Dialog, Over::Popover, Over::Menu] {
         check(&mut driver, side, over);
@@ -72,7 +75,7 @@ impl Rings for GtkTestDriver {
 }
 
 fn times_out() {
-    let mut driver = driver();
+    let mut driver = driver(app());
     for _ in 0..2 {
         driver.key(Key::Tab, Modifiers::NONE);
         driver.pump(Duration::from_millis(300));

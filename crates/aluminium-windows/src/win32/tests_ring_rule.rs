@@ -7,7 +7,8 @@ use aluminium_core::components::content::{Cell, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, Rect, WidgetId, WidgetKind, WindowAppearance,
+    AccessibilityRole, Appearance, FocusRingVisibility, Rect, WidgetId, WidgetKind,
+    WindowAppearance,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_L
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
-use super::ring_rule::{app, check, check_arrows, Over, Rings, MAIN};
+use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::click_on;
 use super::tests_drawn_alerts::{ask, drawn, key, launch, save, wait, NEXT};
@@ -36,7 +37,14 @@ impl Rings for Win32TestDriver {
             return None;
         }
         let shared = &self.session().shared;
-        let role = shared.state.borrow().widgets[&id.0].a11y.role;
+        let (role, ring) = {
+            let st = shared.state.borrow();
+            let w = &st.widgets[&id.0];
+            (w.a11y.role, w.focus_ring)
+        };
+        if ring == FocusRingVisibility::Hidden {
+            return None;
+        }
         if role != Some(AccessibilityRole::List) {
             return Some(id);
         }
@@ -64,11 +72,11 @@ impl Rings for Win32TestDriver {
     }
 }
 
-fn rows() -> Option<Win32TestDriver> {
+fn rows(app: App) -> Option<Win32TestDriver> {
     if super::palette::high_contrast() {
         return None;
     }
-    let mut driver = start(app());
+    let mut driver = start(app);
     driver.set_system_appearance(Some(Appearance::Light));
     driver.pump(SETTLE);
     to_front(&mut driver);
@@ -77,7 +85,9 @@ fn rows() -> Option<Win32TestDriver> {
 
 fn all(side: bool) {
     let _serial = serial();
-    let Some(mut driver) = rows() else { return };
+    let Some(mut driver) = rows(app()) else {
+        return;
+    };
     check_arrows(&mut driver, side);
     for over in [Over::Dialog, Over::Popover, Over::Menu] {
         check(&mut driver, side, over);
@@ -92,6 +102,15 @@ fn the_ring_of_a_sidebars_row_follows_what_was_used_last() {
 #[test]
 fn the_ring_of_a_lists_row_follows_what_was_used_last() {
     all(false);
+}
+
+/// `Prop::FocusRing`, of a surface and of a list, whose row has the ring.
+#[test]
+fn a_surface_has_the_ring_that_the_app_says() {
+    let _serial = serial();
+    if let Some(mut driver) = rows(saying_app()) {
+        check_said(&mut driver);
+    }
 }
 
 /// Press and release the primary button over an alert's title.

@@ -19,9 +19,9 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::controls::Model;
 use crate::protocol::{
-    AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize, Icon,
-    Key, Modifiers, PointerButton, PointerEvent, PointerPhase, Prop, RowActivation, Truncation,
-    WidgetId,
+    AccessibilityAction, AccessibilityActions, AccessibilityRole, ColorValue, ControlSize,
+    FocusRingVisibility, Icon, Key, Modifiers, PointerButton, PointerEvent, PointerPhase, Prop,
+    RowActivation, Truncation, WidgetId,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::rows::click;
@@ -129,6 +129,8 @@ pub struct ListProps<K: 'static> {
     /// Which rows are built (`None`: every row, with the long-list warning;
     /// see [`List::build_rows`]).
     pub build_rows: Option<BuildRows>,
+    /// Whether the list has a focus ring (see [`List::focus_ring`]).
+    pub focus_ring: FocusRingVisibility,
 }
 
 /// How a [`List`] draws its rows.
@@ -176,6 +178,7 @@ impl<K: Clone + 'static> Clone for ListProps<K> {
             sizing: self.sizing,
             gap: self.gap,
             build_rows: self.build_rows,
+            focus_ring: self.focus_ring,
         }
     }
 }
@@ -301,6 +304,7 @@ struct Parts<K: 'static> {
     style: ListStyle,
     sizing: ListSizing,
     gap: Option<Length>,
+    focus_ring: FocusRingVisibility,
     selection: Selection<K>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
@@ -398,6 +402,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
                 sizing: ListSizing::Fill,
                 gap: None,
                 build_rows: None,
+                focus_ring: FocusRingVisibility::Platform,
             },
             on_activate: None,
             context_menu: None,
@@ -530,6 +535,18 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     /// [`Page`]: crate::components::layout::Page
     pub fn sizing(mut self, sizing: ListSizing) -> Self {
         self.props.sizing = sizing;
+        self
+    }
+
+    /// Whether the list has a focus ring while it has the keyboard focus,
+    /// round itself or the row that shows the focus: as the platform has it
+    /// unless said ([`FocusRingVisibility`]). Without one ([`FocusRingVisibility::Hidden`]) show
+    /// in another way where the focus is.
+    ///
+    /// Nothing on iPad, nor in a list of [`BuildRows::Visible`], which is the
+    /// platform's own table and has the ring that one has.
+    pub fn focus_ring(mut self, ring: FocusRingVisibility) -> Self {
+        self.props.focus_ring = ring;
         self
     }
 
@@ -1736,6 +1753,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             sizing,
             gap,
             build_rows,
+            focus_ring,
         } = props;
         // The props are the one source of truth (set by `build_rows` or
         // directly).
@@ -1753,6 +1771,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             style: list_style,
             sizing,
             gap,
+            focus_ring,
             selection,
             on_activate,
             context_menu,
@@ -1806,6 +1825,12 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         _ => {}
     }
     if visible && tables && parts.sizing != ListSizing::FitContent && !sidebar_only {
+        if parts.focus_ring != FocusRingVisibility::Platform {
+            table::warn(format!(
+                "aluminium: {name} builds the rows on screen only, so `.focus_ring(..)` does \
+                 nothing: it is the platform's own table, with the ring that one has."
+            ));
+        }
         return native_list(parts, options, items, store, key, row);
     }
     let needs_visible = [
@@ -2163,6 +2188,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         style: list_style,
         sizing,
         gap,
+        focus_ring,
         selection,
         on_activate,
         context_menu,
@@ -2315,6 +2341,9 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         .a11y_role(AccessibilityRole::List)
         .focus_handle(&state.focus)
         .child(body);
+    if focus_ring != FocusRingVisibility::Platform {
+        surface = surface.focus_ring(focus_ring);
+    }
     surface = match sizing {
         // Exactly as tall as it is given, so the rows scroll instead of
         // stretching the list.

@@ -3,10 +3,13 @@
 
 use super::layout::{ALIGNS, ALIGN_TABLE, JUSTIFIES, JUSTIFY_TABLE};
 use super::{
-    children, cursor, family, figures, pick, positive, CURSOR, FIGURES, FONT_FAMILY, FONT_SIZE,
+    children, cursor, family, figures, focus_ring_prop, pick, positive, CURSOR, FIGURES,
+    FOCUS_RING, FONT_FAMILY, FONT_SIZE,
 };
 use crate::controls::{gated, CLEAR};
-use crate::protocol::{FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation};
+use crate::protocol::{
+    FocusRingVisibility, FontWeight, Icon, Prop, SurfaceRole, TextAlign, Truncation,
+};
 use crate::reactive::{signal, untrack, Signal};
 use crate::theme::{use_theme, TextRole};
 use crate::tree::composite::{
@@ -379,6 +382,10 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(role) = role {
         surface = surface.role(role);
     }
+    let ring = pick(c, "focusRing", FOCUS_RING);
+    if ring != FocusRingVisibility::Platform {
+        surface = surface.focus_ring(ring);
+    }
     // A button for a client that listened as it was mounted, as
     // `Surface::on_click` makes one;
     // disabled, it is one that cannot be pressed. A disabled section around
@@ -465,6 +472,9 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
         "Group",
         "What the surface is: a group unless set. `None` for a plain container, which \
          is what Rust's `Surface::new()` makes.",
+    ),
+    focus_ring_prop(
+        "Whether the surface has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad.",
     ),
     PropSpec::color("background", "The fill (the role's when unset).").bound(),
     PropSpec::color(

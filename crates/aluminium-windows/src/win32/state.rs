@@ -207,6 +207,8 @@ pub(super) struct WidgetData {
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,
+    /// Whether a surface has a focus ring (`Prop::FocusRing`).
+    pub(super) focus_ring: aluminium_core::protocol::FocusRingVisibility,
     /// What the command bar does behind it (`Prop::ModalToolbar`).
     pub(super) modal_toolbar: ModalToolbar,
     pub(super) key_equivalent: Option<Shortcut>,

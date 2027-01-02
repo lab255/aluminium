@@ -630,6 +630,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 super::keys::refresh_default_later(shared, &entry.native.root());
             }
         }
+        // The batch ends with `ring::sync`.
+        Prop::FocusRing(ring) => entry.state.focus_ring = ring,
         Prop::ModalToolbar(toolbar) => entry.state.modal_toolbar = toolbar,
         Prop::SurfaceRole(role) => {
             // Declared with libadwaita only, whose stylesheet paints them.

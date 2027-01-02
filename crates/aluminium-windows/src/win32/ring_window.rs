@@ -149,7 +149,8 @@ struct Busy;
 fn control(shared: &Win32Content, focus: HWND) -> Option<Control> {
     let st = shared.try_state().ok()?;
     let id = *st.widget_ids.get(&key(focus))?;
-    let w = st.widgets.get(&id.0).filter(|w| has(w))?;
+    let shown = |w: &&WidgetData| has(w) && w.focus_ring.or_platform(true);
+    let w = st.widgets.get(&id.0).filter(shown)?;
     // SAFETY: plain queries on a live window.
     let there = unsafe { IsWindowVisible(focus).as_bool() && IsWindowEnabled(focus).as_bool() };
     let shows = there && w.a11y.themed.enabled && super::window::focus_cues_shown(focus);

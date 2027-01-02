@@ -579,6 +579,8 @@ fn set_prop(content: &WinUiContent, widget: &Widget, prop: Prop) -> Result<()> {
                 false => KeyboardNavigationMode::Local,
             })?;
         }
+        // Not yet: a surface has the ring that every one has (`ring.rs`).
+        Prop::FocusRing(_) => {}
         Prop::ModalToolbar(toolbar) => widget.modal_toolbar.set(toolbar),
         Prop::KeyEquivalent(shortcut) => widget.equivalent.set(Some(shortcut)),
         prop => {

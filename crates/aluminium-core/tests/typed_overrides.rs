@@ -763,3 +763,75 @@ fn a_toolbar_works_behind_a_dialog_only_where_that_says_so() {
         assert!(!ModalToolbar::lets_through(over, true), "{name}: {find:?}");
     }
 }
+
+// ---- the focus ring --------------------------------------------------------
+
+/// Whether a surface, a list and the lists of a sidebar have a focus ring is
+/// sent as it is said, and only then.
+#[test]
+fn a_ring_is_as_the_app_says_and_else_the_platforms() {
+    use aluminium_core::components::shell::{Sidebar, SidebarItem, SidebarSection};
+    use aluminium_core::protocol::AccessibilityRole;
+    let ring = signal(None::<FocusRingVisibility>);
+    let content = move || {
+        let ring = ring.get();
+        let mut surface = Surface::new().focusable(true).a11y_label("Box");
+        let item = |i: u32| SidebarItem::new(i, format!("Place {i}"));
+        let mut sidebar = Sidebar::new(signal(Some(0u32)))
+            .section(SidebarSection::new("One").item(item(0)))
+            .section(SidebarSection::new("Two").item(item(1)))
+            .footer(item(2));
+        let mut list = List::new(
+            || vec![1u32],
+            |i: &u32| *i,
+            |i: &u32| ListRow::new(format!("Row {i}")),
+        );
+        if let Some(ring) = ring {
+            surface = surface.focus_ring(ring);
+            sidebar = sidebar.focus_ring(ring);
+            list = list.focus_ring(ring);
+        }
+        Column::new()
+            .child(surface)
+            .child(sidebar)
+            .child(list)
+            .into()
+    };
+    let app =
+        App::new().window(Window::new("w", move || Dyn::new(content).into()).size(500.0, 400.0));
+    let mut ui = HeadlessUi::new(app);
+    let takes = |ui: &HeadlessUi| -> Vec<WidgetId> {
+        let of = |w: &aluminium_core::headless::FakeWidget| {
+            w.a11y_role == Some(AccessibilityRole::List) || w.a11y_label.as_deref() == Some("Box")
+        };
+        let found = ui.widgets.iter().filter(|(_, w)| of(w));
+        let mut ids: Vec<_> = found.map(|(id, _)| *id).collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    };
+    let all = takes(&ui);
+    assert_eq!(all.len(), 5, "a surface, three lists of a sidebar, a list");
+    for said in [
+        None,
+        Some(FocusRingVisibility::Hidden),
+        Some(FocusRingVisibility::Shown),
+        None,
+        Some(FocusRingVisibility::Hidden),
+        Some(FocusRingVisibility::Platform),
+    ] {
+        ring.set(said);
+        ui.flush();
+        assert_eq!(takes(&ui), all, "{said:?}: the widgets stay");
+        for id in &all {
+            let has = ui.widgets[id].chrome.focus_ring;
+            assert_eq!(has, said.unwrap_or_default(), "{said:?}");
+            ui.focus(*id);
+            let ringed = ui.focus_visual().is_some();
+            assert_eq!(
+                ringed,
+                said != Some(FocusRingVisibility::Hidden),
+                "{said:?}"
+            );
+        }
+    }
+}

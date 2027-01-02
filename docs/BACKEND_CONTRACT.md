@@ -234,6 +234,7 @@ debug; ignore in release).
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
 | `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `TextTabKey`    | TextArea                            | What Tab does: `MovesFocus` (also when never applied, and for a value the backend does not know) or `InsertsTab`. The rule is `TextTabKey::press`; see [Focus and keyboard](#focus-and-keyboard). |
+| `FocusRing`     | Surface                             | Whether it has a focus ring (`FocusRingVisibility`): `Platform` (also when never applied, and for a value the backend does not know), `Shown` or `Hidden`. See [Focus and keyboard](#focus-and-keyboard). |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -563,6 +564,14 @@ so the two can be compared.
   Known gaps: the keys and presses inside a native menu, file dialog or task
   dialog of Win32, and a press that closes a menu of GTK's menu bar, are not
   seen.
+* **Whether a surface has a ring at all** is the app's to say, with
+  `Prop::FocusRing` (`FocusRingVisibility::or_platform` has the rule): `Hidden`
+  gives it none, `Shown` one also where the platform would have none, and both
+  say nothing of when a ring shows. Of a list it goes for the ring of the row
+  that shows the focus too. It may change while the surface has the focus, and
+  the ring follows with that batch. Win32 and GTK do this; AppKit and the WinUI
+  preview do not yet. On iPad it has no effect: no ring is drawn there. A
+  native table has the platform's.
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
   previous. AppKit must rebuild the key-view loop from sibling order; Win32
@@ -3512,6 +3521,9 @@ say more; backends see none of it. Version 27 (KB-4) adds
 (WS-7M) makes the `flex_grow` of a `Style` optional; backends see none of it.
 Version 31 (WS-7M) adds `Event::WebDownloadsMissed`.
 Version 32 adds the capability `native_controls_preferred`.
+Version 33 (ROW-1) adds `Prop::AccessibilityActions` and
+`Event::AccessibilityAction`, and version 34 (ROW-2) `Event::RowPressed`.
+Version 35 adds `Prop::FocusRing`.
 A message with any other version is refused
 with a version error.
 
