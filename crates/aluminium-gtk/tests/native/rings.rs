@@ -109,14 +109,21 @@ fn times_out() {
 fn next_page() {
     for name in ["Button", "Surface"] {
         for key in [Key::Enter, Key::Space] {
-            ring_pages::check_next_page(&mut driver(ring_pages::app()), name, key);
+            ring_pages::check_next_page(
+                &mut driver(ring_pages::app(FocusRingVisibility::Platform)),
+                name,
+                key,
+            );
         }
     }
 }
 
 fn closes_and_goes() {
     for key in [Key::Escape, Key::Enter, Key::Space] {
-        ring_pages::check_close(&mut driver(ring_pages::closing_app()), key);
+        ring_pages::check_close(
+            &mut driver(ring_pages::closing_app(FocusRingVisibility::Platform)),
+            key,
+        );
     }
 }
 

@@ -12,16 +12,24 @@ use std::time::{Duration, Instant};
 use super::ring_rule::{find, Rings, EMPTY};
 
 /// A page with a button of the platform's and a surface that is pressed: both
-/// bring the next page, and focus its first part.
-pub fn app() -> App {
-    let window = || {
+/// bring the next page, and focus its first part. `ring`: of the surfaces.
+pub fn app(ring: FocusRingVisibility) -> App {
+    let window = move || {
         let next = signal(false);
         let page = move || {
             if next.get() {
-                let first = Surface::new().width(200.0).height(40.0).focusable(true);
+                let first = Surface::new()
+                    .width(200.0)
+                    .height(40.0)
+                    .focusable(true)
+                    .focus_ring(ring);
                 return first.a11y_label("First").autofocus().into();
             }
-            let go = Surface::new().width(200.0).height(40.0).focusable(true);
+            let go = Surface::new()
+                .width(200.0)
+                .height(40.0)
+                .focusable(true)
+                .focus_ring(ring);
             Column::new()
                 .gap(12.0)
                 .child(Button::new("Button").on_click(move || next.set(true)))
@@ -58,9 +66,10 @@ pub fn check_next_page(d: &mut impl Rings, name: &str, key: Key) {
     assert_eq!(d.ring(), Some(first), "{name}, {key:?}: the next page");
 }
 
-/// A dialog whose app moves the focus to a field as it closes.
-pub fn closing_app() -> App {
-    let window = || {
+/// A dialog whose app moves the focus to a field as it closes. `ring`: of the
+/// field.
+pub fn closing_app(ring: FocusRingVisibility) -> App {
+    let window = move || {
         let field = FocusHandle::new();
         let to = field.clone();
         let ask = move || {
@@ -70,7 +79,11 @@ pub fn closing_app() -> App {
             dialog.on_action(move |_| to.focus()).show();
         };
         let open = Surface::new().padding(6.0).child(Text::new("Open"));
-        let surface = Surface::new().width(200.0).height(40.0).focusable(true);
+        let surface = Surface::new()
+            .width(200.0)
+            .height(40.0)
+            .focusable(true)
+            .focus_ring(ring);
         Column::new()
             .padding(16.0)
             .gap(12.0)

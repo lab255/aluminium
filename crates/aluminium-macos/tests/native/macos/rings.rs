@@ -13,6 +13,7 @@ use objc2_app_kit::NSFocusRingType;
 use std::time::Duration;
 
 use super::common::{driver, macos_major, make_key};
+use super::ring_pages;
 use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -21,6 +22,20 @@ pub const TESTS: &[(&str, fn())] = &[
     ("rings::a_surface_has_what_the_app_says", || {
         check_said(&mut start(saying_app()));
     }),
+    ("rings::a_key_that_brings_the_next_page", || {
+        // (No focused control takes Return here.)
+        let mut d = start(ring_pages::app(FocusRingVisibility::Shown));
+        ring_pages::check_next_page(&mut d, "Surface", Key::Space);
+    }),
+    (
+        "rings::a_key_that_closes_a_dialog_of_an_app_that_goes_on",
+        || {
+            for key in [Key::Escape, Key::Enter, Key::Space] {
+                let mut d = start(ring_pages::closing_app(FocusRingVisibility::Shown));
+                ring_pages::check_close(&mut d, key);
+            }
+        },
+    ),
     (
         "rings::a_list_has_one_while_no_row_is_selected",
         none_selected,
