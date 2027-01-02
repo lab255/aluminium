@@ -184,7 +184,21 @@ struct Batch {
     names: NameChanges,
 }
 
+/// Give the core the metrics of Windows, from the system font and real
+/// controls.
+fn install_metrics(shell: &Shell) {
+    let (core, kit) = (&shell.shared.core, &shell.shared.kit);
+    let metrics = Win32Metrics::measure(kit.hinstance, &kit.face, kit.measure_dpi.get());
+    core.set_metrics(metrics);
+}
+
 impl Win32Content {
+    /// For a driver with a measurer of its own that runs on the metrics of
+    /// Windows all the same: before the app is built.
+    pub(super) fn install_metrics(&self) {
+        install_metrics(&self.shell);
+    }
+
     /// The content of a session that starts ([`run`](super::run)).
     pub(super) fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
         Ok(Self::make(shell, measuring)?)
@@ -200,8 +214,7 @@ impl Win32Content {
         // defaults so its frames match `HeadlessUi`.
         if measuring == Measuring::Platform {
             core.set_measurer(Win32Measurer::new(kit.face, kit.measure_dpi.clone())?);
-            let metrics = Win32Metrics::measure(kit.hinstance, &kit.face, kit.measure_dpi.get());
-            core.set_metrics(metrics);
+            install_metrics(&shell);
         }
         let state = ContentState {
             shell: shell.clone(),
