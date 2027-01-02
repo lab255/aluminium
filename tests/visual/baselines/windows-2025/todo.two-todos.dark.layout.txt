@@ -2,7 +2,7 @@ platform accent #0078D4
 window 1 "Todos" 400x520
   Scroll #1 [0,0 400x520]
     Surface #2 [24,24 293x32]
-      TextInput #3 "" [8,1 277x29]
+      TextInput #3 "" [8,0 277x32]
     Surface #4 [325,24 51x32] disabled
       Label #5 "Add" [12,7 27x19]
     Surface #6 [24,64 352x392]

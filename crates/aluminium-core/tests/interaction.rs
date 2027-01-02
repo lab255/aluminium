@@ -1666,35 +1666,69 @@ fn a_disabled_themed_default_button_ignores_return() {
     assert_eq!(n.save.get(), 1, "enabled again");
 }
 
-/// A themed default button ahead of a native one: role surfaces come
-/// first, topmost first. A hidden role surface is skipped.
+/// Return presses the first `Default` button in document order, drawn on a
+/// surface or native alike. A hidden one is skipped.
 #[test]
-fn a_role_surface_wins_over_a_native_default_button_unless_hidden() {
-    let shown = signal(true);
+fn of_several_default_buttons_the_first_has_return() {
     let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
-    let (h1, h2) = (hits.clone(), hits.clone());
+    for (first_drawn, second_drawn) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let shown = signal(true);
+        let log = hits.clone();
+        let mut ui = app(move || {
+            let button = |name: &'static str, drawn: bool, hidden: bool| -> View {
+                let log = log.clone();
+                let press = move || log.borrow_mut().push(name);
+                let hidden = move || hidden && !shown.get();
+                if drawn {
+                    let surface = Surface::new().button_role(ButtonRole::Default);
+                    let surface = surface.hidden(hidden).on_click(press);
+                    surface.child(Text::new(name)).into()
+                } else {
+                    let button = Button::new(name).role(ButtonRole::Default);
+                    button.hidden(hidden).on_click(press).into()
+                }
+            };
+            Column::new()
+                .child(button("first", first_drawn, true))
+                .child(button("second", second_drawn, false))
+                .into()
+        });
+        press(&mut ui, Key::Enter);
+        shown.set(false);
+        ui.flush();
+        press(&mut ui, Key::Enter);
+        let have = std::mem::take(&mut *hits.borrow_mut());
+        let drawn = (first_drawn, second_drawn);
+        assert_eq!(have, ["first", "second"], "drawn: {drawn:?}");
+    }
+}
+
+/// A surface with a role that is hidden from assistive technology, as a
+/// popover's scrim is, comes before every button, the last of them first.
+#[test]
+fn a_surface_that_is_no_button_has_its_key_before_all_buttons() {
+    let hits = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let shown = signal(true);
+    let log = hits.clone();
     let mut ui = app(move || {
-        let (h1, h2) = (h1.clone(), h2.clone());
+        let surface = |name: &'static str| {
+            let log = log.clone();
+            let surface = Surface::new().button_role(ButtonRole::Cancel);
+            surface.on_click(move || log.borrow_mut().push(name))
+        };
+        let scrim = |name| surface(name).a11y_hidden(true);
         Column::new()
-            .child(
-                Button::new("Native")
-                    .role(ButtonRole::Default)
-                    .on_click(move || h1.borrow_mut().push("native")),
-            )
-            .child(
-                Surface::new()
-                    .button_role(ButtonRole::Default)
-                    .hidden(move || !shown.get())
-                    .on_click(move || h2.borrow_mut().push("surface"))
-                    .child(Text::new("Themed")),
-            )
+            .child(surface("button").child(Text::new("Cancel")))
+            .child(scrim("lower"))
+            .child(scrim("upper").hidden(move || !shown.get()))
             .into()
     });
-    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Escape);
     shown.set(false);
     ui.flush();
-    press(&mut ui, Key::Enter);
-    assert_eq!(*hits.borrow(), ["surface", "native"]);
+    press(&mut ui, Key::Escape);
+    assert_eq!(*hits.borrow(), ["upper", "lower"]);
 }
 
 /// Without `surface_button_roles` a surface's role is not sent (and the
@@ -1762,7 +1796,7 @@ fn a_later_button_role_replaces_an_earlier_one() {
 }
 
 /// A disabled Default or Cancel role surface does not swallow Return or
-/// Escape: the next enabled one (here a native button) still gets it.
+/// Escape: the next one (here a native button) still gets it.
 #[test]
 fn a_disabled_role_surface_lets_the_key_through_to_the_enabled_default() {
     let enabled = signal(false);
@@ -1771,16 +1805,6 @@ fn a_disabled_role_surface_lets_the_key_through_to_the_enabled_default() {
     let mut ui = app(move || {
         let (h1, h2, h3, h4) = (h1.clone(), h2.clone(), h3.clone(), h4.clone());
         Column::new()
-            .child(
-                Button::new("Native OK")
-                    .role(ButtonRole::Default)
-                    .on_click(move || h1.borrow_mut().push("native ok")),
-            )
-            .child(
-                Button::new("Native Cancel")
-                    .role(ButtonRole::Cancel)
-                    .on_click(move || h2.borrow_mut().push("native cancel")),
-            )
             .child(
                 Button::new("Themed OK")
                     .role(ButtonRole::Default)
@@ -1794,6 +1818,16 @@ fn a_disabled_role_surface_lets_the_key_through_to_the_enabled_default() {
                     .control_style(ControlStyle::Themed)
                     .enabled(move || enabled.get())
                     .on_click(move || h4.borrow_mut().push("surface cancel")),
+            )
+            .child(
+                Button::new("Native OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || h1.borrow_mut().push("native ok")),
+            )
+            .child(
+                Button::new("Native Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || h2.borrow_mut().push("native cancel")),
             )
             .into()
     });
@@ -1941,13 +1975,9 @@ fn without_modal_surfaces_a_dialog_leaves_return_to_the_window() {
     ui.click("Open dialog");
     assert!(ui.widgets.values().all(|w| !w.chrome.modal), "not sent");
     press(&mut ui, Key::Enter);
-    // Return: the dialog's themed default is a role surface, so it still
-    // comes first (topmost) and closes the dialog. Reopened, Escape
-    // reaches the window's native Cancel, first in document order, as
-    // without modality.
-    ui.click("Open dialog");
+    // The window's own buttons are the first in document order.
     press(&mut ui, Key::Escape);
-    assert_eq!(*hits.borrow(), ["dialog ok", "window cancel"]);
+    assert_eq!(*hits.borrow(), ["window ok", "window cancel"]);
     assert_eq!(ui.alerts.len(), 0);
 }
 

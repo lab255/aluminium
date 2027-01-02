@@ -421,10 +421,10 @@ fn a_pointer_click_lands_on_the_native_frame() {
     assert_eq!(
         target.driver.presses,
         [(
-            shadow.x + shadow.width / 2.0,
-            shadow.y + 100.0 + shadow.height / 2.0
+            (shadow.x + shadow.width / 2.0).round(),
+            (shadow.y + 100.0 + shadow.height / 2.0).round()
         )],
-        "the press is at the native frame's centre"
+        "the press is at the native frame's centre, at a whole point"
     );
 }
 
@@ -921,6 +921,32 @@ fn a_drop_down_out_of_view_is_scrolled_to() {
     let error = result.expect_err("it never came into view");
     assert!(error.contains("the wheel does not bring it in"), "{error}");
     assert_eq!(presses, 0);
+}
+
+/// A drawn slider below the visible part of its scroll view (`gallery-rs`, on
+/// Windows) is scrolled to, and the press sets it in the reference too.
+#[test]
+fn a_drawn_slider_out_of_view_is_set_in_both() {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                let level = signal(0.2);
+                let slider = Slider::new(0.0, 1.0).bind(level).test_id("level");
+                let rows = Column::new()
+                    .child(Column::new().height(900.0))
+                    .child(slider)
+                    .child(Text::dynamic(move || format!("{:.1}", level.get())));
+                Scroll::new(ThemeScope::control_style(ControlStyle::Themed, rows)).into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let scenario = Scenario::new("level", app)
+        .set_value(Locator::test_id("level"), 0.8)
+        .expect_shown("0.8");
+    let mut target = DriverTarget::new(HeadlessDriver::new(app()), app());
+    run(&scenario, &mut target).expect("the same in both");
 }
 
 /// Astra's reproduction: a driver with a 14pt body font and a builder that

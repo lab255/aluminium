@@ -345,13 +345,16 @@ impl ClickCounter {
     }
 }
 
-/// A push button as keyboard dispatch sees it: visible and enabled ones
-/// only, in document order.
+/// A push button as keyboard dispatch sees it, native or drawn on a surface:
+/// visible and enabled ones only, in document order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyButton {
     pub id: WidgetId,
     pub equivalent: Option<Shortcut>,
     pub role: ButtonRole,
+    /// Hidden from assistive technology: no button to a user, but the surface
+    /// that has a popover's Escape.
+    pub unseen: bool,
 }
 
 /// WCAG relative luminance of an opaque colour.
@@ -459,7 +462,9 @@ pub fn role_button(buttons: &[KeyButton], key: Key, modifiers: Modifiers) -> Opt
         (Key::Escape, true) => ButtonRole::Cancel,
         _ => return None,
     };
-    buttons.iter().find(|b| b.role == role).map(|b| b.id)
+    let mut with_role = buttons.iter().filter(|b| b.role == role);
+    let unseen = with_role.clone().rev().find(|b| b.unseen);
+    unseen.or_else(|| with_role.next()).map(|b| b.id)
 }
 
 /// The protocol key for a Win32 virtual-key code. `mapped` is the
@@ -1237,6 +1242,7 @@ mod tests {
             id: WidgetId(id),
             equivalent,
             role,
+            unseen: false,
         };
         let buttons = [
             b(1, None, ButtonRole::Cancel),
@@ -1253,6 +1259,16 @@ mod tests {
             ),
             b(5, None, ButtonRole::Default),
         ];
+        // A popover's surface, and one over it, come before all buttons.
+        let unseen = |id| KeyButton {
+            unseen: true,
+            ..b(id, None, ButtonRole::Default)
+        };
+        let with_popovers = [buttons[2], unseen(6), unseen(7), buttons[4]];
+        assert_eq!(
+            activated_button(&with_popovers, Key::Enter, Modifiers::NONE),
+            Some(WidgetId(7))
+        );
         assert_eq!(
             activated_button(&buttons, Key::Enter, Modifiers::NONE),
             Some(WidgetId(2))
