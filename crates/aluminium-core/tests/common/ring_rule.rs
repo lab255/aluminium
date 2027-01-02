@@ -149,8 +149,9 @@ const CASES: [(By, bool, By, bool); 7] = [
     (By::Key, false, By::Pointer, false),
 ];
 
-/// Every case for the sidebar (`side`) or the list, and `over`.
-pub fn check(d: &mut impl Rings, side: bool, over: Over) {
+/// Every case for the sidebar (`side`) or the list, and `over`: the wrong ones.
+#[must_use]
+pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
     let row = if side { "Place 2" } else { "Row 2" };
     let other = if side { "Place 1" } else { "Row 1" };
     let up = |d: &mut _| click_row(d, other);
@@ -216,7 +217,7 @@ pub fn check(d: &mut impl Rings, side: bool, over: Over) {
             wrong.push(format!("{what}: ring {ring:?}, looks as clicked {same}"));
         }
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    wrong
 }
 
 /// An arrow key after a click shows it, and the next click hides it.

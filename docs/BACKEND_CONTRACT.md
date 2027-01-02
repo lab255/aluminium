@@ -557,7 +557,9 @@ so the two can be compared.
 
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
-  platform has a rule of its own beside it, that stays. Win32 does this; on
+  platform has a rule of its own beside it, that stays. What counts is what
+  the window itself saw: another program's input does not, though the
+  platform may remember it. Win32 does this; on
   GTK, AppKit and the WinUI preview it is not complete yet. Known gap: the
   keys and presses inside a native menu, file dialog or task dialog of Win32
   are not seen.

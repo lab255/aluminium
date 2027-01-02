@@ -2,8 +2,11 @@
 //! `docs/BACKEND_CONTRACT.md`.
 //!
 //! Windows keeps this per window (`UISF_HIDEFOCUS`), and everything drawn
-//! here asks for it (`window::focus_cues_shown`). The dialog manager only
-//! ever turns it on, and only for the keys it moves the focus with itself;
+//! here asks for it (`window::focus_cues_shown`). Windows' own dialog code
+//! and controls would change it too, and not by what this window saw: the
+//! dialog manager turns it on for a press of the pointer if the last input of
+//! the whole session was a key, another program's too. So a window and a drawn
+//! alert take it from this module only ([`refuse`]), and a new window has none.
 //! [`follow`] turns it off at a press of the pointer, and on for the keys
 //! that move the focus or a selection wherever they are taken, an open menu
 //! among them. [`KeyPress`] looks at what any other key did: one that moved
@@ -16,13 +19,14 @@
 
 use std::cell::Cell;
 
-use windows::Win32::Foundation::{HWND, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_F6, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
     VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, SendMessageW, GA_ROOT, MSG, WM_CHANGEUISTATE, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    DefWindowProcW, GetAncestor, SendMessageW, GA_ROOT, MSG, WM_CHANGEUISTATE, WM_KEYDOWN,
+    WM_KEYFIRST, WM_KEYLAST,
 };
 
 use aluminium_core::protocol::WindowId;
@@ -34,11 +38,14 @@ use super::window::is_pointer_press;
 
 const UIS_SET: usize = 1;
 const UIS_CLEAR: usize = 2;
+const UIS_INITIALIZE: usize = 3;
 const UISF_HIDEFOCUS: usize = 0x1;
 
 thread_local! {
     /// The key being delivered, if one is.
     static KEY: Cell<Option<Did>> = const { Cell::new(None) };
+    /// This module changes the state of a window.
+    static OURS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a key did that neither the focus nor the core tells.
@@ -154,22 +161,48 @@ impl Drop for KeyPress<'_> {
     }
 }
 
-fn set(hwnd: HWND, shown: bool) {
+/// A window is new: no focus visual until a key is used in it. Whether the
+/// letters of its mnemonics are underlined goes by Windows.
+pub(super) fn start(hwnd: HWND) {
+    change(hwnd, UIS_INITIALIZE);
+    set(hwnd, false);
+}
+
+/// A `WM_CHANGEUISTATE` that arrives at a top-level window. One that is not
+/// this module's leaves the focus visual as it is, and changes the rest.
+pub(super) fn refuse(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if OURS.get() {
+        return None;
+    }
+    let rest = wparam.0 & !(UISF_HIDEFOCUS << 16);
+    if rest == wparam.0 && rest & 0xFFFF != UIS_INITIALIZE {
+        return None;
+    }
+    if rest >> 16 == 0 {
+        return Some(LRESULT(0));
+    }
+    // SAFETY: standard forwarding, of a live window's own message.
+    Some(unsafe { DefWindowProcW(hwnd, WM_CHANGEUISTATE, WPARAM(rest), lparam) })
+}
+
+pub(super) fn set(hwnd: HWND, shown: bool) {
     if hwnd.0.is_null() || focus_cues_shown(hwnd) == shown {
         return;
     }
     let action = if shown { UIS_CLEAR } else { UIS_SET };
+    change(hwnd, action | (UISF_HIDEFOCUS << 16));
+}
+
+fn change(hwnd: HWND, what: usize) {
+    let outer = OURS.replace(true);
     // SAFETY: plain messages to live windows of this thread; the default
     // procedure records the state and tells every window inside
     // (`WM_UPDATEUISTATE`), which repaint.
     unsafe {
-        SendMessageW(
-            GetAncestor(hwnd, GA_ROOT),
-            WM_CHANGEUISTATE,
-            Some(WPARAM(action | (UISF_HIDEFOCUS << 16))),
-            None,
-        );
+        let root = GetAncestor(hwnd, GA_ROOT);
+        SendMessageW(root, WM_CHANGEUISTATE, Some(WPARAM(what)), None);
     }
+    OURS.set(outer);
 }
 
 /// Tab, F6 (between the command bar and the content), and the keys that
