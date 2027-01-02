@@ -538,13 +538,19 @@ define_class!(
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(focusRingMaskBounds))]
         fn focus_ring_mask_bounds(&self) -> NSRect {
-            self.bounds()
+            match self.focusRingType() {
+                NSFocusRingType::None => NSRect::ZERO,
+                _ => self.bounds(),
+            }
         }
 
         /// The focus ring follows the surface's rounded corners.
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(drawFocusRingMask))]
         fn draw_focus_ring_mask(&self) {
+            if self.focusRingType() == NSFocusRingType::None {
+                return;
+            }
             let radius: f64 = backing_layer(self)
                 // SAFETY: `cornerRadius` is a CGFloat property.
                 .map(|layer| unsafe { msg_send![&*layer, cornerRadius] })
@@ -1006,6 +1012,9 @@ impl SurfaceView {
         };
         if self.focusRingType() != ring {
             self.setFocusRingType(ring);
+            // While the view has the focus, AppKit keeps what it has drawn
+            // until the mask changes: with no ring there is none.
+            self.noteFocusRingMaskChanged();
         }
     }
 
