@@ -269,15 +269,24 @@ impl Window {
     }
 
     /// The focus on to the next control, or `back` to the one before, as Tab
-    /// moves it.
-    pub(super) fn step(&self, back: bool) -> Result<()> {
+    /// moves it. Whether the key was of use. It is not if XAML refuses the step:
+    /// then the focus stays.
+    pub(super) fn step(&self, back: bool) -> bool {
+        let from = self.focused();
+        match self.try_step(back) {
+            Ok(()) => true,
+            Err(why) => {
+                eprintln!("aluminium-winui: Tab did not move the focus: {why}");
+                self.focused().ok() != from.ok()
+            }
+        }
+    }
+
+    fn try_step(&self, back: bool) -> Result<()> {
         let options = FindNextElementOptions::new()?;
-        let scope = self.scope.borrow().clone();
-        let scope = match scope {
-            Some(scope) => scope.cast::<DependencyObject>()?,
-            None => self.root.cast()?,
-        };
-        options.SetSearchRoot(&scope)?;
+        // Of the window, also in a dialog, which keeps the focus by itself
+        // (`Prop::Modal`).
+        options.SetSearchRoot(&self.root.cast::<DependencyObject>()?)?;
         let to = match back {
             true => FocusNavigationDirection::Previous,
             false => FocusNavigationDirection::Next,
@@ -287,10 +296,15 @@ impl Window {
             return Ok(());
         }
         // XAML has not seen the key, and shows no ring by itself.
-        let root = self.root.cast::<IUIElement>()?.XamlRoot()?;
-        let now = FocusManager::GetFocusedElementWithRoot(&root)?;
-        now.cast::<IUIElement>()?.Focus(FocusState::Keyboard)?;
+        let now = self.focused()?.cast::<IUIElement>()?;
+        now.Focus(FocusState::Keyboard)?;
         Ok(())
+    }
+
+    /// What XAML keeps the focus on, also while another window has the keyboard.
+    fn focused(&self) -> Result<DependencyObject> {
+        let root = self.root.cast::<IUIElement>()?.XamlRoot()?;
+        FocusManager::GetFocusedElementWithRoot(&root)?.cast()
     }
 
     /// Where the pointer of `args` is, in the units of the core.
@@ -394,11 +408,7 @@ impl Window {
         if !self.has_keyboard(shell) {
             return Inside::Nothing;
         }
-        let element = || -> Result<DependencyObject> {
-            let root = self.root.cast::<IUIElement>()?.XamlRoot()?;
-            FocusManager::GetFocusedElementWithRoot(&root)?.cast()
-        };
-        let Ok(mut element) = element() else {
+        let Ok(mut element) = self.focused() else {
             return Inside::Nothing;
         };
         // The control itself, or the one it is a part of.
