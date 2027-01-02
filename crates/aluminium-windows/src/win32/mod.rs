@@ -97,6 +97,7 @@ pub(crate) mod driver_toolbar;
 mod driver_widgets;
 mod environment;
 mod field_frame;
+mod fingers;
 mod focus;
 mod fonts;
 mod frames;
@@ -231,6 +232,8 @@ mod tests_standard_and_steps;
 mod tests_states;
 #[cfg(test)]
 mod tests_text_service;
+#[cfg(test)]
+mod tests_touch;
 #[cfg(test)]
 mod tests_tray;
 #[cfg(test)]
