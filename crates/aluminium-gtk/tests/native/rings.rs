@@ -35,9 +35,11 @@ fn driver() -> GtkTestDriver {
 fn all(side: bool) {
     let mut driver = driver();
     check_arrows(&mut driver, side);
-    for over in [Over::Dialog, Over::Popover, Over::Menu] {
-        check(&mut driver, side, over);
-    }
+    let wrong: Vec<String> = [Over::Dialog, Over::Popover, Over::Menu]
+        .into_iter()
+        .flat_map(|over| check(&mut driver, side, over))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 impl Rings for GtkTestDriver {
