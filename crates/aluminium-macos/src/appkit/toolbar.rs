@@ -42,8 +42,10 @@ use aluminium_core::protocol::{
 };
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{
+    define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSButtonType, NSCellImagePosition, NSControl,
     NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType,
@@ -56,7 +58,7 @@ use objc2_app_kit::{
     NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
+    NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSSize, NSString,
 };
 
 use super::app::Shared;
@@ -138,6 +140,11 @@ impl Tracking<'_> {
     }
 }
 
+/// How long after its last step a search field's closing is over, and how
+/// long the focus has to be gone for the toolbar to notice, in seconds.
+/// Without the second the field stays closed.
+const TOOLBAR_RESTS: f64 = 0.05;
+
 define_class!(
     // SAFETY: NSSearchField has no subclassing requirements; no `Drop` impl.
     #[unsafe(super(NSSearchField, NSTextField, NSControl, NSView, NSResponder, NSObject))]
@@ -151,7 +158,7 @@ define_class!(
     /// without the focus as a button, and the focus opens it again; but as
     /// it opens, or while it was still closing, its layout hides the field
     /// for a moment, which takes the focus from it. What the app asked for
-    /// then stands ([`ToolbarSearchField::ask_again`]).
+    /// then stands ([`ToolbarSearchField::lost_focus`]).
     struct ToolbarSearchField;
 
     impl ToolbarSearchField {
@@ -173,16 +180,25 @@ define_class!(
         fn text_did_end_editing(&self, notification: &NSNotification) {
             // Before the delegate hears of it, which then finds the search
             // going on and leaves the item where it is (`conceal`).
-            self.ask_again();
+            self.lost_focus(notification);
             // SAFETY: the superclass implementation, same argument.
             let _: () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
         }
 
-        /// See [`ToolbarSearchField::ask_again`].
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            if self.shut() && self.asked().is_some() {
+                self.later(sel!(aluOpenAgain:), TOOLBAR_RESTS);
+            }
+        }
+
+        /// See [`ToolbarSearchField::lost_focus`].
         #[unsafe(method(aluFocusAgain:))]
         fn alu_focus_again(&self, _: Option<&AnyObject>) {
-            let window = self.window().filter(|_| self.still_asked());
-            if window.is_none_or(|window| !window.makeFirstResponder(Some(self))) {
+            if !self.take_focus_back() {
                 // `conceal_now` may have waited for this.
                 // SAFETY: NSTextField's property, an object or nil.
                 let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
@@ -191,34 +207,107 @@ define_class!(
                 }
             }
         }
+
+        /// See [`ToolbarSearchField::open_again`].
+        #[unsafe(method(aluOpenAgain:))]
+        fn alu_open_again(&self, _: Option<&AnyObject>) {
+            self.open_again();
+        }
     }
 );
 
 impl ToolbarSearchField {
-    /// The focus the app asked for (`focus_search`) left the field. If no
-    /// one chose that, it comes back: on the run loop's next turn, as AppKit
-    /// is in the middle of a layout.
-    fn ask_again(&self) {
-        if !self.asked() {
+    /// The editing ends. If the toolbar hid the field while the app's focus
+    /// of it (`focus_search`) stands, the focus comes back: on the run
+    /// loop's next turn, as AppKit is in the middle of a layout. Otherwise
+    /// somebody wanted it so, and the app's focus is history.
+    fn lost_focus(&self, notification: &NSNotification) {
+        let Some(window) = self.asked() else {
+            return;
+        };
+        if !self.isHiddenOrHasHiddenAncestor() {
+            window.search_focus_over();
             return;
         }
-        // SAFETY: the method is defined on this class and takes an object
-        // or nil; the run loop retains this until then.
+        let editor = notification
+            .object()
+            .and_then(|editor| editor.downcast::<NSTextView>().ok());
+        window.keep_search_selection(editor.map(|editor| editor.selectedRange()));
+        self.later(sel!(aluFocusAgain:), 0.0);
+    }
+
+    /// Whether the field has the focus again.
+    fn take_focus_back(&self) -> bool {
+        let Some(window) = self.asked().filter(|_| self.still_asked()) else {
+            return false;
+        };
+        let selected = window.keep_search_selection(None);
+        let back = window.makeFirstResponder(Some(self));
+        let editor = self.currentEditor();
+        if let (Some(selected), Some(editor)) = (selected, editor) {
+            // What was typed so far is not selected, for the next key to
+            // replace.
+            if selected.location + selected.length <= editor.string().length() {
+                editor.setSelectedRange(selected);
+            }
+        }
+        back
+    }
+
+    /// A field focused while the toolbar was closing it keeps the focus and
+    /// closes all the same, to a width nobody can read in. Closed, it opens
+    /// for the focus, if that was gone long enough for the toolbar to notice.
+    fn open_again(&self) {
+        let Some(window) = self.asked().filter(|_| self.shut()) else {
+            return;
+        };
+        let Some(editor) = self.currentEditor() else {
+            return; // hidden: `lost_focus` sees to it
+        };
+        if marked_editor(self).is_some() {
+            return;
+        }
+        let selected = editor.selectedRange();
+        window.search_focus_rests(|| {
+            window.makeFirstResponder(None);
+        });
+        window.keep_search_selection(Some(selected));
+        self.later(sel!(aluFocusAgain:), TOOLBAR_RESTS);
+        self.later(sel!(aluOpenAgain:), TOOLBAR_RESTS + 0.3);
+    }
+
+    /// Whether the field is as narrow as the button the toolbar closes it
+    /// to. An open one is at least four times as wide as it is high.
+    fn shut(&self) -> bool {
+        let size = self.frame().size;
+        size.width < 2.0 * size.height
+    }
+
+    /// Send `self` the message `action` in `delay` seconds, once.
+    fn later(&self, action: Sel, delay: f64) {
+        // SAFETY: the callers' methods are defined on this class and take an
+        // object or nil; the run loop retains this until then.
         unsafe {
             let _: () = msg_send![
+                NSObject::class(),
+                cancelPreviousPerformRequestsWithTarget: self,
+                selector: action,
+                object: None::<&AnyObject>
+            ];
+            let _: () = msg_send![
                 self,
-                performSelector: sel!(aluFocusAgain:),
+                performSelector: action,
                 withObject: None::<&AnyObject>,
-                afterDelay: 0.0f64
+                afterDelay: delay
             ];
         }
     }
 
-    /// Whether the app's wish for the focus to be here stands.
-    fn asked(&self) -> bool {
+    /// The window, if the app's wish for the focus to be here stands.
+    fn asked(&self) -> Option<Retained<super::window::AluWindow>> {
         self.window()
             .and_then(|window| window.downcast::<super::window::AluWindow>().ok())
-            .is_some_and(|window| window.search_focus_stands(self))
+            .filter(|window| window.search_focus_stands(self))
     }
 
     /// The same once the focus is gone: nothing else has it since.
@@ -228,7 +317,7 @@ impl ToolbarSearchField {
                 .firstResponder()
                 .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*window))
         });
-        free && self.isEnabled() && self.asked()
+        free && self.isEnabled() && self.asked().is_some()
     }
 
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
@@ -538,6 +627,13 @@ impl ToolbarDelegate {
     pub(super) fn set_covered(&self, covered: Option<ModalToolbar>) {
         if self.ivars().covered.replace(covered) == covered {
             return;
+        }
+        if covered.is_some() {
+            let shared = self.ivars().shared.upgrade();
+            let window = shared.and_then(|shared| shared.native_window(self.ivars().window));
+            if let Some(ours) = window.and_then(|w| w.downcast::<super::window::AluWindow>().ok()) {
+                ours.search_focus_over();
+            }
         }
         for item in self.model() {
             if let Some(native) = self.native_item(item.id) {

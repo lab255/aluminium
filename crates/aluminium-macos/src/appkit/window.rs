@@ -18,7 +18,7 @@ use objc2_app_kit::{
     NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{
-    NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUndoManager,
+    NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSUndoManager,
 };
 
 use super::app::Shared;
@@ -703,9 +703,11 @@ struct SearchFocus {
     began: Instant,
     /// `beginSearchInteraction` is bringing it on screen.
     revealed: bool,
-    /// Something else took focus since, which the end of the animation must
-    /// not undo.
+    /// The app or the user wanted something else since, which the end of the
+    /// animation must not undo.
     superseded: bool,
+    /// The selection to restore with the focus.
+    selected: Option<NSRange>,
 }
 
 /// How long after the app's focus the field's animation may still end (it
@@ -871,6 +873,7 @@ define_class!(
         fn resign_key_window(&self) {
             // SAFETY: the superclass implementation takes no arguments.
             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+            self.search_focus_over();
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.window_resigned_key(self);
                 if self.ivars().popover {
@@ -923,6 +926,9 @@ define_class!(
                 return;
             };
             shared.state.borrow_mut().in_event += 1;
+            if super::keyboard::turns_away(event) {
+                self.search_focus_over();
+            }
             let before = shared.begin_input(self, event);
             // WebKit sends a key the page left unhandled back here: the
             // same event, dispatched again on purpose.
@@ -1006,7 +1012,31 @@ impl AluWindow {
             began: Instant::now(),
             revealed: false,
             superseded: false,
+            selected: None,
         });
+    }
+
+    /// The app or the user wants something else than the search field the
+    /// app focused: another window is key, a menu or dialog is open, the
+    /// user pressed Escape, Tab or the mouse.
+    pub(super) fn search_focus_over(&self) {
+        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
+            search.superseded = true;
+        }
+    }
+
+    /// Run `change`, which is no end of the app's focus of the search field.
+    pub(super) fn search_focus_rests(&self, change: impl FnOnce()) {
+        let search = self.ivars().search.take();
+        change();
+        self.ivars().search.replace(search);
+    }
+
+    /// Keep the search field's selection for when it has the focus again,
+    /// and return the one kept so far.
+    pub(super) fn keep_search_selection(&self, range: Option<NSRange>) -> Option<NSRange> {
+        let mut search = self.ivars().search.borrow_mut();
+        std::mem::replace(&mut search.as_mut()?.selected, range)
     }
 
     /// `beginSearchInteraction` is about to bring that field on screen. When
