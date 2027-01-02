@@ -25,6 +25,10 @@ In TypeScript it is the handle's `focus()` (`handle: createHandle()`), in React 
 ref's. The text keeps its caret and its selection. On macOS the click does not
 take the focus, and the same code does no harm.
 
+Return goes with the focus, as on Windows: after a click on the `7` of a calculator it
+presses `7` again, and not the window's default button, `=`. Shortcuts such as a
+digit's are the window's and work as before.
+
 `docs/WIDGETS.md` says what a click gives the focus on each system.
 
 ## Tab goes through one row of a table on Windows
