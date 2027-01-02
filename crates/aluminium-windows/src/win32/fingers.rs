@@ -9,7 +9,8 @@
 //! * the pull goes to the innermost of what is round the finger that has more than it
 //!   shows, and only in the directions that it has more in;
 //! * what pulls by itself (a slider, a divider, a scroll indicator) keeps the finger, and
-//!   so does a text area for a pull sideways, which selects;
+//!   so does a text area for a pull sideways, which selects; one that shows all its
+//!   lines leaves a pull up or down to what is round it;
 //! * what does not pull gets the finger as the mouse, as before.
 
 use std::rc::Rc;
@@ -56,8 +57,10 @@ fn pulled_from(
     mut at: HWND,
     point: POINTS,
 ) -> Result<Option<(Pulled, Ways)>, Kept> {
+    let mut selects = false;
     while !at.is_invalid() {
-        if let Some((id, ways)) = table::pulls(shared, at, (point.x.into(), point.y.into()))? {
+        if let Some((id, mut ways)) = table::pulls(shared, at, (point.x.into(), point.y.into()))? {
+            ways.along &= !selects;
             if ways != Ways::default() {
                 return Ok(Some((Pulled::Table(id), ways)));
             }
@@ -89,16 +92,16 @@ fn pulled_from(
                 | WidgetKind::WebView
                 | WidgetKind::CellGrid,
             )) => return Err(Kept),
-            // Sideways a finger selects there.
             Some((id, WidgetKind::TextArea)) => {
-                let more = super::overlay_scroll::has_more_lines(shared, id);
-                let ways = Ways {
-                    down: more,
-                    along: false,
-                };
-                return more
-                    .then_some(Some((Pulled::Lines(id, 0), ways)))
-                    .ok_or(Kept);
+                if super::overlay_scroll::has_more_lines(shared, id) {
+                    let ways = Ways {
+                        down: true,
+                        along: false,
+                    };
+                    return Ok(Some((Pulled::Lines(id, 0), ways)));
+                }
+                // Sideways a finger selects in it, also where what is round it goes along.
+                selects = true;
             }
             _ => {}
         }

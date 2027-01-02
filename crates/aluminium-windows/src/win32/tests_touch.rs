@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+    BuildRows, Cell, List, ListRow, RowHeight, Table, TableColumn, TableColumnWidth,
 };
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -215,6 +215,54 @@ fn a_text_area_follows_a_finger() {
     let chosen = ask(EM_GETSEL);
     assert!((chosen >> 16) & 0xffff > chosen & 0xffff, "{chosen:x}");
     assert!(driver.take_error().is_none());
+}
+
+/// A page scrolls from a text area in it that shows all its lines, and a pull sideways
+/// selects in that, also in a table that goes sideways.
+#[test]
+fn a_page_scrolls_from_a_text_area_that_shows_all_its_lines() {
+    let _serial = serial();
+    let area = || TextArea::new().text(|| "Some words".to_string());
+    for name in ["scroll view", "table"] {
+        let mut driver = start(window(move || match name {
+            "table" => rows(100)
+                .row_height(RowHeight::Fixed(90.0.into()))
+                .column(TableColumn::new("b", "B", move |_: &u32| Cell::view(area)))
+                .column(
+                    TableColumn::new("far", "Far", |_: &u32| Cell::text("x"))
+                        .width(TableColumnWidth::Fixed(900.0.into())),
+                )
+                .into(),
+            _ => Scroll::new((0..20).fold(Column::new(), |all, _| all.child(area()))).into(),
+        }));
+        in_front(&mut driver);
+        let table = |d: &Win32TestDriver| nth(d, WidgetKind::Table, 0);
+        let moved = |d: &Win32TestDriver| match name {
+            "table" => offset(d, table(d)),
+            _ => f64::from(scrolled(d, nth(d, WidgetKind::Scroll, 0))),
+        };
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextArea, 1)).unwrap();
+        let r = screen_rect(hwnd);
+        let from = POINT {
+            x: r.left + 14,
+            y: r.top + 14,
+        };
+        pull(&mut driver, from, (50, 0));
+        // SAFETY: a plain query of a live window.
+        let chosen = unsafe { SendMessageW(hwnd, EM_GETSEL, None, None) }.0;
+        assert!(
+            (chosen >> 16) & 0xffff > chosen & 0xffff,
+            "{name}: {chosen:x}"
+        );
+        assert_eq!(moved(&driver), 0.0, "{name}");
+        if name == "table" {
+            assert_eq!(super::table::tests::sideways(&driver, table(&driver)), 0.0);
+        }
+        pull(&mut driver, from, (0, -90));
+        let down = moved(&driver);
+        assert!(down >= 30.0, "{name}: {down}");
+        assert!(driver.take_error().is_none());
+    }
 }
 
 /// A table whose rows have a button, a field and a slider each.

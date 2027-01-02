@@ -2131,7 +2131,8 @@ pulls in the directions that there is more in (`fingers.rs`): Windows then sends
 either the pull, with its swing, or the mouse messages once the finger has shown
 that it is none. A native slider, a log view, a split view's divider, a web
 view, a cell grid and a scroll indicator keep the finger, and a text area a pull
-sideways, which selects. (Not yet: the choices of a native `Select` do not
+sideways, which selects. One that shows all its lines leaves a pull up or down to what
+is round it. (Not yet: the choices of a native `Select` do not
 scroll by a finger there.) A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
