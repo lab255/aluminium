@@ -445,9 +445,12 @@ unsafe extern "system" fn restructured(
     _runtime_id: *const windows::Win32::System::Com::SAFEARRAY,
 ) -> windows::core::HRESULT {
     // SAFETY: the element is the caller's for the length of the call.
-    let id = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }
-        .and_then(|sender| unsafe { sender.CurrentAutomationId() }.ok());
-    let line = format!("{} structure {}", id.unwrap_or_default(), change.0);
+    let of = unsafe { IUIAutomationElement::from_raw_borrowed(&sender) }.and_then(|sender| {
+        let id = unsafe { sender.CurrentAutomationId() }.ok();
+        let id = id.filter(|id| !id.is_empty());
+        id.or_else(|| unsafe { sender.CurrentName() }.ok())
+    });
+    let line = format!("{} structure {}", of.unwrap_or_default(), change.0);
     println!("HEARD {line}");
     windows::Win32::Foundation::S_OK
 }
@@ -509,7 +512,7 @@ pub(super) fn is_heard(start: &str, end: &str) -> bool {
 }
 
 /// A client hears `line`, once.
-fn once(what: &str, line: &str) {
+pub(super) fn once(what: &str, line: &str) {
     let told = wait(|| heard(line) > 0);
     // A second one would be there by then.
     std::thread::sleep(Duration::from_millis(100));
@@ -552,6 +555,7 @@ pub fn listen() {
             UIA_SelectionItem_ElementSelectedEventId,
             UIA_SelectionItem_ElementAddedToSelectionEventId,
             UIA_SelectionItem_ElementRemovedFromSelectionEventId,
+            UIA_Selection_InvalidatedEventId,
         ] {
             automation
                 .AddAutomationEventHandler(event, &root, TreeScope_Subtree, None, &choice)
