@@ -34,7 +34,7 @@ const VIEWS = {
     parent: true,
     props: {
       background: ['#112233', { system: 'accent' }], borderColor: ['#112233', '#44556677'], borderWidth: [1, 2.5], cornerRadius: [4, { topLeft: 8 }], material: ['sidebar', null],
-      shadow: [{ color: '#112233', y: 2, blur: 4 }, null], opacity: [0.5, 0.25], focusable: [true, false], pointerEvents: [{ press: true }, { hover: true }],
+      shadow: [{ color: '#112233', y: 2, blur: 4 }, null], opacity: [0.5, 0.25], focusable: [true, false], focusRing: ['hidden', 'shown'], pointerEvents: [{ press: true }, { hover: true }],
       a11yRole: anew('slider', 'group'), a11yRange: [{ value: 1, min: 0, max: 5 }, { value: 2, min: 0, max: 5, step: 0.5, text: 'two' }],
       padding: [8, { top: 4 }], gap: [4, 8], align: ['center', 'end'], justify: ['center', 'space-between'],
     },

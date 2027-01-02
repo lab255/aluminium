@@ -543,6 +543,12 @@ export type FocusRingStyle =
   | 'two_tone'
   | 'inset';
 
+export type FocusRingVisibility =
+  | 'Platform'
+  | 'Shown'
+  | 'Hidden'
+  | 'Unknown';
+
 export type FontFamily =
   | 'System'
   | 'Mono'
@@ -1197,7 +1203,8 @@ export type Prop =
   | { Figures: Figures }
   | { TextTabKey: TextTabKey }
   | { ModalToolbar: ModalToolbar }
-  | { AccessibilityActions: number };
+  | { AccessibilityActions: number }
+  | { FocusRing: FocusRingVisibility };
 
 export interface RadiusScale {
   base: number;

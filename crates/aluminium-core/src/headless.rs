@@ -2088,9 +2088,13 @@ impl HeadlessUi {
 
     /// What the focus ring is drawn round: the widget with keyboard focus,
     /// or, for a list, the row [`focused_row`](crate::theme::focused_row)
-    /// chooses. There is never a second ring.
+    /// chooses. There is never a second ring, and none for a surface that
+    /// is to have none ([`FocusRingVisibility::Hidden`](crate::protocol::FocusRingVisibility)).
     pub fn focus_visual(&self) -> Option<WidgetId> {
         let focused = self.focused?;
+        if !self.widgets[&focused].chrome.focus_ring.or_platform(true) {
+            return None;
+        }
         if self.widgets[&focused].a11y_role != Some(AccessibilityRole::List) {
             return Some(focused);
         }

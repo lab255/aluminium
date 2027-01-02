@@ -87,6 +87,8 @@ pub struct MirrorWidget {
     pub button_role: ButtonRole,
     /// `Prop::Modal`: a surface that keeps the keyboard to itself.
     pub modal: bool,
+    /// `Prop::FocusRing`.
+    pub focus_ring: aluminium_core::protocol::FocusRingVisibility,
     /// `Prop::ModalToolbar`: what the toolbar does behind it.
     pub modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// An input method has marked text in this input.
@@ -384,6 +386,7 @@ impl Mirror {
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         modal: false,
+                        focus_ring: Default::default(),
                         modal_toolbar: Default::default(),
                         composing: false,
                         deferred_text: None,
@@ -1281,6 +1284,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Modal(on) => w.modal = *on,
+        Prop::FocusRing(ring) => w.focus_ring = *ring,
         Prop::ModalToolbar(toolbar) => w.modal_toolbar = *toolbar,
         Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
         Prop::Selectable(on) => w.selectable = *on,

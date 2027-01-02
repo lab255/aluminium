@@ -168,6 +168,12 @@ struct WinUiContent {
     web: RefCell<WebViews<WinUiContent>>,
     /// The user's last input was a key, and whether XAML knows nothing of it.
     by_key: Cell<bool>,
+    key: Cell<ring::Pressed>,
+    /// The last input was a key, whatever was done since.
+    keyed: Cell<bool>,
+    /// What the app asked the focus for after that key, and whether XAML knows
+    /// nothing of the key.
+    to_focus: Cell<Option<(WidgetId, bool)>>,
     by_own_key: Cell<bool>,
     /// That key was Tab, and whether it was back.
     tab: Cell<Option<bool>>,
@@ -226,6 +232,24 @@ impl Drop for InHandler {
 }
 
 impl WinUiContent {
+    /// `by_own_key`: for a key that XAML knows nothing of.
+    fn give_focus(&self, widget: WidgetId, by_own_key: bool) -> Focused {
+        // Also where the app answers Tab with it: a table has the keys at its rows.
+        self.tab.set(None);
+        let Some(widget) = self.widget(widget) else {
+            return Focused::Moved;
+        };
+        if modals::ask(self, &widget) {
+            return Focused::SetAside;
+        }
+        // XAML shows its ring after a key, if it knows of it.
+        let state = match by_own_key {
+            true => FocusState::Keyboard,
+            false => FocusState::Programmatic,
+        };
+        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
+    }
+
     fn start(shell: Shell, measuring: Measuring) -> Result<Rc<dyn Content>, AluError> {
         Ok(Self::make(shell, measuring)?)
     }
@@ -266,8 +290,11 @@ impl WinUiContent {
             ring: Default::default(),
             web: Default::default(),
             by_key: Cell::new(false),
+            key: Cell::default(),
             menu_keys: MenuKeys::default(),
             by_own_key: Cell::new(false),
+            keyed: Cell::new(false),
+            to_focus: Cell::new(None),
             tab: Cell::default(),
             asked: Cell::new(None),
             shell,
@@ -692,6 +719,7 @@ impl Content for WinUiContent {
         keys::see(msg);
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             self.by_key.set(true);
+            ring::key_down(self, msg);
             self.by_own_key.set(false);
             let is_tab = msg.wParam.0 == usize::from(VK_TAB.0);
             self.tab.set(is_tab.then(windows::is_shift_down));
@@ -699,8 +727,7 @@ impl Content for WinUiContent {
             msg.message,
             WM_POINTERDOWN | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
         ) {
-            self.by_key.set(false);
-            self.by_own_key.set(false);
+            ring::no_key(self);
             self.menu_keys.pressed();
         }
         let alt_alone = self.menu_keys.see(msg, key);
@@ -748,7 +775,7 @@ impl Content for WinUiContent {
                         if used {
                             self.by_own_key.set(true);
                             if let Some(window) = self.window(window) {
-                                ring::used(&window);
+                                ring::used(self, &window);
                             }
                             return Offered::Used;
                         }
@@ -824,6 +851,9 @@ impl Content for WinUiContent {
                 window.step(back);
             }
             return;
+        }
+        if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
+            return asks::by_key(self, id);
         }
         menu_keys::command(window.hwnd, key, modifiers);
     }
@@ -923,20 +953,8 @@ impl Content for WinUiContent {
     }
 
     fn focus(&self, widget: WidgetId) -> Focused {
-        // Also where the app answers Tab with it: a table has the keys at its rows.
-        self.tab.set(None);
-        let Some(widget) = self.widget(widget) else {
-            return Focused::Moved;
-        };
-        if modals::ask(self, &widget) {
-            return Focused::SetAside;
-        }
-        // XAML shows its ring after a key, if it knows of it.
-        let state = match self.by_own_key.get() {
-            true => FocusState::Keyboard,
-            false => FocusState::Programmatic,
-        };
-        widget.focus(&self.shell, state).unwrap_or(Focused::Moved)
+        let by_own_key = ring::asked(self, widget);
+        self.give_focus(widget, by_own_key)
     }
 
     fn enter(&self, window: WindowId, at: Enter, _from: HWND) -> bool {

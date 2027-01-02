@@ -9,7 +9,8 @@ use crate::components::content::{
 };
 use crate::controls::{Model, Segmented};
 use crate::protocol::{
-    AccessibilityRole, ButtonStyle, Icon, Key, SurfaceRole, SPLIT_DIVIDER_THICKNESS,
+    AccessibilityRole, ButtonStyle, FocusRingVisibility, Icon, Key, SurfaceRole,
+    SPLIT_DIVIDER_THICKNESS,
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Justify};
@@ -195,6 +196,8 @@ pub struct Sidebar<K: 'static> {
     /// The `actions` slot: controls at the very foot of the sidebar ("New
     /// Folder"), after the footer items.
     pub actions: Vec<View>,
+    /// Whether its lists have a focus ring (see [`Sidebar::focus_ring`]).
+    pub focus_ring: FocusRingVisibility,
     /// Every destination is shown as disabled (`Op::SetRecord`).
     pub(crate) unavailable: bool,
 }
@@ -208,6 +211,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             footer: Vec::new(),
             context_menu: None,
             actions: Vec::new(),
+            focus_ring: FocusRingVisibility::Platform,
             unavailable: false,
         }
     }
@@ -230,6 +234,16 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
     /// items: a "New Folder" button.
     pub fn footer_action(mut self, action: impl Into<View>) -> Self {
         self.actions.push(action.into());
+        self
+    }
+
+    /// Whether the section that has the keyboard focus has a focus ring,
+    /// round itself or the destination that shows the focus: as the platform
+    /// has it unless said ([`FocusRingVisibility`]). Without one
+    /// ([`FocusRingVisibility::Hidden`]) show in another way where the focus is.
+    /// Nothing on iPad.
+    pub fn focus_ring(mut self, ring: FocusRingVisibility) -> Self {
+        self.focus_ring = ring;
         self
     }
 
@@ -267,6 +281,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             footer,
             context_menu,
             actions,
+            focus_ring,
             unavailable,
         } = self;
         let of = context_menu.is_some().then(|| Collection::new(source));
@@ -356,6 +371,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             let mut list = List::from_items(items)
                 .selection(selection)
                 .style(ListStyle::Sidebar)
+                .focus_ring(focus_ring)
                 .sizing(ListSizing::FitContent);
             // An untitled section's list is named by the sidebar.
             if let Some(title) = section.title.or_else(|| label.clone()) {
@@ -395,6 +411,7 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             let mut list = List::from_items(items)
                 .selection(selection)
                 .style(ListStyle::Sidebar)
+                .focus_ring(focus_ring)
                 .sizing(ListSizing::FitContent);
             if let Some(menu) = menu_for.clone() {
                 list = list.context_menu(menu).part_of(of.clone());

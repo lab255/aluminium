@@ -35,7 +35,7 @@ use aluminium_core::inspect::{
     WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    AccessibilityAction, Appearance, Environment, Event, Key, Modifiers, PointerButton,
+    AccessibilityAction, Appearance, Environment, Event, Key, Modifiers, PointerButton, Rect,
     StatusItemId, TextMeasurer, ToolbarItemId, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
@@ -43,7 +43,7 @@ use aluminium_windows::line::{Content, Measuring, ShellDriver};
 use aluminium_windows::web_view;
 use windows_core::Interface;
 
-use super::widgets::Widget;
+use super::widgets::{self, Widget};
 use super::WinUiContent;
 use crate::bindings::{ITextProvider, IUIElement, PatternInterface};
 use crate::xaml::text::Metrics;
@@ -135,6 +135,17 @@ impl WinUiTestDriver {
     /// The window widget `id` is in.
     pub fn window_of(&self, id: WidgetId) -> Option<WindowId> {
         self.content.widget(id).map(|widget| widget.window)
+    }
+
+    /// The surface that shows its focus ring.
+    pub fn focus_ring(&self) -> Option<WidgetId> {
+        self.content.ring.borrow().shows()
+    }
+
+    /// Where widget `id` is in the content of its window.
+    pub fn in_window(&self, id: WidgetId) -> Option<Rect> {
+        let widget = self.content.widget(id)?;
+        Some(widgets::in_window(&self.content, &widget))
     }
 
     fn widget(&self, id: WidgetId) -> Result<Rc<Widget>, String> {

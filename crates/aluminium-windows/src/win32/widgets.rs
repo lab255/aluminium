@@ -374,6 +374,7 @@ pub(super) fn create_widget(
                 button_role: ButtonRole::Normal,
                 button_style: ButtonStyle::Bordered,
                 modal: false,
+                focus_ring: Default::default(),
                 modal_toolbar: ModalToolbar::default(),
                 key_equivalent: None,
                 truncation: Truncation::None,
@@ -1218,6 +1219,15 @@ pub(super) fn apply_prop(shared: &Rc<Win32Content>, id: WidgetId, prop: Prop) {
                 };
                 super::widget_keys::sync_default_emphasis(shared);
             }
+        }
+        Prop::FocusRing(ring) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.focus_ring = ring;
+            }
+            // A list's, and one in a window of its own, follow with the
+            // batch (`list_focus.rs`).
+            // SAFETY: a live window of this thread.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         Prop::ModalToolbar(toolbar) => {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {

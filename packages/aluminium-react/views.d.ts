@@ -3,7 +3,7 @@
 // the props here. `Box` is the builder `Surface()`.
 import type { ReactElement } from 'react';
 import type {
-  AccessibilityRange, AccessibilityRole, Alignment, Color, ControlSize, CornerRadii, Cursor, Dynamic, Edges, Figures, FontFamily, Handle, ImageFit,
+  AccessibilityRange, AccessibilityRole, Alignment, Color, ControlSize, CornerRadii, Cursor, Dynamic, Edges, Figures, FocusRingVisibility, FontFamily, Handle, ImageFit,
   Justification, KeyEvent, LinearGradient, Material, MenuEntry, PointerEvent, PointerEvents, ReadonlySignal, ScrollBars, Shadow, ShapeOutline, Stroke,
   TextTabKey, ui,
 } from '@able.online/aluminium';
@@ -120,6 +120,8 @@ export interface BoxProps extends ViewProps {
   opacity?: Dynamic<number>;
   /** Whether it takes the keyboard. Default: with `onInvoke` or `onKeyDown`, yes. */
   focusable?: Dynamic<boolean>;
+  /** Whether it has a focus ring while it has the keyboard. With `'hidden'`, show in another way where the focus is. Default: `'platform'`. */
+  focusRing?: Dynamic<FocusRingVisibility>;
   /** Which pointer interactions it tells of. */
   pointerEvents?: Dynamic<PointerEvents>;
   /** What assistive technology says it is. On Linux the first one stays. */

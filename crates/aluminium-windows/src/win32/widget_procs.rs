@@ -439,6 +439,7 @@ fn paint_surface(shared: &Rc<Win32Content>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             Some((list, ..)) if list == id => None,
             _ => focused.then_some((id, 0)),
         };
+        let focus_visual = focus_visual.filter(|_| w.focus_ring.or_platform(true));
         // `ring_window.rs` shows that one.
         let apart = super::ring_window::has(w);
         (job, shape, w.radii, dpi, palette, focus_visual, apart)

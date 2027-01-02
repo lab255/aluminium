@@ -461,6 +461,7 @@ const PROPS: Record<string, [string, unknown[]]> = {
   ScrollBars: ['Scroll', ['classic']],
   Figures: ['Text', ['tabular']],
   TextTabKey: ['TextArea', ['insertsTab']],
+  FocusRing: ['Surface', ['hidden']],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {

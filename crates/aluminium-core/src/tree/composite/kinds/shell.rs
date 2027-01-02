@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use super::pick;
+use super::{focus_ring_prop, pick, FOCUS_RING};
 use crate::components::shell::{
     Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs,
     TabsStyle,
@@ -189,6 +189,7 @@ pub(crate) static SIDEBAR: CompositeSpec =
         });
         let mut sidebar = Sidebar::new(selected);
         sidebar.unavailable = c.is_unavailable();
+        sidebar.focus_ring = pick(c, "focusRing", FOCUS_RING);
         // Consecutive items with the same `section` share a section; an
         // item without one is in an untitled section.
         let mut current: Option<(Option<String>, SidebarSection<String>)> = None;
@@ -248,6 +249,9 @@ pub(crate) static SIDEBAR: CompositeSpec =
             "Destinations pinned at the foot of the sidebar, sharing the selection.",
         ),
         PropSpec::opt_text("label", "The sidebar's accessible name."),
+        focus_ring_prop(
+            "Whether the section in use has a focus ring while it has the keyboard focus: as the platform has it, also where the platform would have none (`Shown`: still not after a press of the pointer), or none at all (`Hidden`: then show in another way where the focus is). Nothing on iPad.",
+        ),
         PropSpec::opt_text(
             "selected",
             "The current destination's key; the user's choice writes it back.",

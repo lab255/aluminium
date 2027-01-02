@@ -500,6 +500,7 @@ impl Shared {
                 self.activate_for_alert(mtm);
             }
         }
+        super::cues::opened(self, None);
         window.makeKeyAndOrderFront(None);
         let cancellable = buttons.iter().any(|b| b.role == ButtonRole::Cancel);
         let monitor = self.app_alert_monitor(&window, cancellable);

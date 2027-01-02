@@ -3,7 +3,7 @@
 CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Filter by surname"), AccessibilityLabel("Filter by surname"), Text("")], before: None }
-Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
+Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), FocusRing(Platform), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
 Create { id: WidgetId(4), kind: Scroll, parent: SurfaceContent(WidgetId(3)), props: [], before: None }
 Create { id: WidgetId(5), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("John Doe"), AccessibilityActions(AccessibilityActions(2)), PointerEvents(PointerMask(3)), AccessibilitySelected(false), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: None }
 Create { id: WidgetId(6), kind: Label, parent: SurfaceContent(WidgetId(5)), props: [Text("John Doe"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
@@ -124,6 +124,7 @@ SetProp { id: WidgetId(44), prop: Enabled(true) }
 # step 8: expect "Create" Enabled(true)
 # step 9: Click on "Create"
 > Clicked { id: WidgetId(44) }
+SetProp { id: WidgetId(3), prop: FocusRing(Hidden) }
 Create { id: WidgetId(45), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [AccessibilityRole(ListItem), AccessibilityLabel("Ada Lovelace"), AccessibilityActions(AccessibilityActions(2)), PointerEvents(PointerMask(3)), AccessibilitySelected(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 31 })), CornerRadius(4.0), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0)], before: Some(WidgetId(9)) }
 Create { id: WidgetId(46), kind: Label, parent: SurfaceContent(WidgetId(45)), props: [Text("Ada Lovelace"), LineLimit(1), Truncation(End), AccessibilityHidden(true), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(Label)))], before: None }
 SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
@@ -154,6 +155,7 @@ ScrollToVisible { id: WidgetId(20) }
 # step 14: expect placeholder "Name" Text("John")
 # step 15: SetText("Muster") on placeholder "Filter by surname"
 > TextChanged { id: WidgetId(2), text: "Muster" }
+SetProp { id: WidgetId(3), prop: FocusRing(Platform) }
 Destroy { id: WidgetId(21) }
 Destroy { id: WidgetId(20) }
 Destroy { id: WidgetId(23) }
@@ -215,6 +217,7 @@ SetFrame { id: WidgetId(57), frame: Rect { x: 8.0, y: 5.0, width: 200.0, height:
 # step 19: Focus on Surface[0]
 # step 20: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+SetProp { id: WidgetId(3), prop: FocusRing(Hidden) }
 Destroy { id: WidgetId(47) }
 Destroy { id: WidgetId(48) }
 Destroy { id: WidgetId(49) }
@@ -281,6 +284,7 @@ ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(false) }
 > AlertCompleted { id: 2, button: Some(0), suppressed: false }
+SetProp { id: WidgetId(3), prop: FocusRing(Platform) }
 Destroy { id: WidgetId(51) }
 Destroy { id: WidgetId(50) }
 Destroy { id: WidgetId(58) }
@@ -319,6 +323,7 @@ SetFrame { id: WidgetId(79), frame: Rect { x: 387.0, y: 234.0, width: 107.0, hei
 # step 32: Focus on Surface[0]
 # step 33: key Modifiers(0)+Home in window 1
 > KeyDown { id: WidgetId(3), key: Home, modifiers: Modifiers(0) }
+SetProp { id: WidgetId(3), prop: FocusRing(Hidden) }
 Destroy { id: WidgetId(77) }
 Destroy { id: WidgetId(78) }
 Destroy { id: WidgetId(79) }

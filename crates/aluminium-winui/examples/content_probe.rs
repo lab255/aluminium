@@ -44,6 +44,11 @@ mod probe {
     mod press_cases;
     mod read_cases;
     mod review_cases;
+    #[path = "../../../aluminium-core/tests/common/ring_pages.rs"]
+    mod ring_pages;
+    #[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
+    mod ring_rule;
+    mod ring_rule_cases;
     mod scroll_cases;
     mod select_cases;
     mod state_cases;
@@ -241,6 +246,12 @@ mod probe {
             "surface-off" => surface_cases::disabled(),
             "surface-keys" => surface_cases::keys(),
             "surface-ring" => surface_cases::ring(),
+            "ring-sidebar" => ring_rule_cases::rows(true),
+            "ring-list" => ring_rule_cases::rows(false),
+            "ring-said" => ring_rule_cases::said(),
+            "ring-page" => ring_rule_cases::page(),
+            "ring-close" => ring_rule_cases::close(),
+            "ring-held" => ring_rule_cases::held(),
             "surface-states" => state_cases::states(),
             "surface-pickers" => state_cases::picking(),
             "surface-told" => state_cases::told(),

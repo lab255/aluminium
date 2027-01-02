@@ -67,6 +67,8 @@ pub struct WidgetChrome {
     pub backdrop: bool,
     /// A modal surface (`Prop::Modal`).
     pub modal: bool,
+    /// Whether the surface has a focus ring (`Prop::FocusRing`).
+    pub focus_ring: crate::protocol::FocusRingVisibility,
     /// What the toolbar does behind it (`Prop::ModalToolbar`).
     pub modal_toolbar: crate::protocol::ModalToolbar,
     /// A themed text field's chrome (`Prop::FieldChrome`).
@@ -259,6 +261,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Modal(modal) => {
             expect_kind(w, "Modal", &[WidgetKind::Surface]);
             w.chrome.modal = modal;
+        }
+        Prop::FocusRing(ring) => {
+            expect_kind(w, "FocusRing", &[WidgetKind::Surface]);
+            w.chrome.focus_ring = ring;
         }
         Prop::ModalToolbar(toolbar) => {
             expect_kind(w, "ModalToolbar", &[WidgetKind::Surface]);

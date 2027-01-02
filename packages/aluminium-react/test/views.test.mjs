@@ -151,7 +151,7 @@ test('however a box changes, what is in it stays; only its role cannot be taken 
   const inside = () => widgets(s).find((w) => w.a11yLabel === 'Inside');
   const { id } = inside();
   const all = {
-    background: '#112233', borderColor: '#112233', borderWidth: 2, cornerRadius: 4, material: 'sidebar', shadow: { color: '#000000', blur: 2 }, opacity: 0.5, focusable: true, onInvoke: true,
+    background: '#112233', borderColor: '#112233', borderWidth: 2, cornerRadius: 4, material: 'sidebar', shadow: { color: '#000000', blur: 2 }, opacity: 0.5, focusable: true, focusRing: 'hidden', onInvoke: true,
     pointerEvents: { hover: true }, padding: 8, gap: 4, align: 'center', justify: 'end', cursor: 'grab', tooltip: 'tip', hidden: true, width: 100, contextMenu: true,
   };
   for (const props of [all, {}, { cornerRadius: { topLeft: 8 } }, { cornerRadius: 3 }, {}]) {

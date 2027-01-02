@@ -20,7 +20,7 @@ use std::rc::Weak;
 
 use aluminium_core::protocol::{
     AccessibilityAction, AccessibilityActions, AccessibilityRange, AccessibilityRole, CornerRadii,
-    Event, ModalToolbar, PointerMask, Prop, Shadow, WidgetId,
+    Event, FocusRingVisibility, ModalToolbar, PointerMask, Prop, Shadow, WidgetId,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -47,7 +47,7 @@ use super::color::{ns_color, set_layer_color, LayerColor};
 use super::hover::Why;
 use super::image::backing_layer;
 use super::widget::{NativeWidget, WidgetEntry};
-use super::window::FlippedView;
+use super::window::{AluWindow, FlippedView};
 
 pub(super) fn create_surface(
     mtm: MainThreadMarker,
@@ -129,15 +129,14 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::SurfaceRole(role) => {
             view.ivars().role.set(role);
-            let ring = view.role_look().is_none_or(|look| look.focus_ring);
-            view.setFocusRingType(if ring {
-                NSFocusRingType::Default
-            } else {
-                NSFocusRingType::None
-            });
+            view.ring_changed();
             view.update_visual();
             view.update_shape();
             view.refresh_colors();
+        }
+        Prop::FocusRing(ring) => {
+            view.ivars().focus_ring.set(ring);
+            view.ring_changed();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
         Prop::AccessibilityActions(actions) => view.ivars().actions.set(actions),
@@ -261,6 +260,10 @@ pub(super) struct SurfaceViewIvars {
     /// The `AccessibilityRole` prop, overriding group (or button, when
     /// clickable).
     explicit_role: Cell<Option<AccessibilityRole>>,
+    /// `FocusRing`: whether it has a focus ring.
+    focus_ring: Cell<FocusRingVisibility>,
+    /// Whether the ring shows while the surface has the focus.
+    ring: Cell<bool>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
     /// `AccessibilityActions`: what assistive technology may do.
@@ -537,13 +540,19 @@ define_class!(
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(focusRingMaskBounds))]
         fn focus_ring_mask_bounds(&self) -> NSRect {
-            self.bounds()
+            match self.ivars().ring.get() {
+                false => NSRect::ZERO,
+                true => self.bounds(),
+            }
         }
 
         /// The focus ring follows the surface's rounded corners.
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(drawFocusRingMask))]
         fn draw_focus_ring_mask(&self) {
+            if !self.ivars().ring.get() {
+                return;
+            }
             let radius: f64 = backing_layer(self)
                 // SAFETY: `cornerRadius` is a CGFloat property.
                 .map(|layer| unsafe { msg_send![&*layer, cornerRadius] })
@@ -676,6 +685,8 @@ impl SurfaceView {
             background: RefCell::new(None),
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
+            focus_ring: Cell::default(),
+            ring: Cell::new(true),
             a11y_hidden: Cell::new(false),
             actions: Cell::new(AccessibilityActions::NONE),
             explicit_help: Cell::new(false),
@@ -929,6 +940,7 @@ impl SurfaceView {
 
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
         self.ivars().explicit_role.set(role);
+        self.ring_changed();
     }
 
     pub(super) fn set_explicit_help(&self, help: bool) {
@@ -970,6 +982,48 @@ impl SurfaceView {
             .get()
             .or_else(|| self.role_look()?.material)
             .filter(|_| !opaque_materials())
+    }
+
+    /// Something that [`sync_ring`](Self::sync_ring) goes by changed.
+    fn ring_changed(&self) {
+        let window = self.window().and_then(|w| w.downcast::<AluWindow>().ok());
+        match window {
+            Some(window) => self.sync_ring(&window),
+            None => self.set_ring(self.has_ring()),
+        }
+    }
+
+    /// Have AppKit draw the focus ring, in `window`, or not. A list's, and
+    /// one that the app asks for where the platform has none, shows only
+    /// after the keyboard was used (`cues.rs`).
+    pub(super) fn sync_ring(&self, window: &AluWindow) {
+        let ivars = self.ivars();
+        let by_rule = ivars.explicit_role.get() == Some(AccessibilityRole::List)
+            || ivars.focus_ring.get() == FocusRingVisibility::Shown;
+        self.set_ring(self.has_ring() && (!by_rule || window.cues().by_key()));
+    }
+
+    fn has_ring(&self) -> bool {
+        let platform = self.role_look().is_none_or(|look| look.focus_ring);
+        self.ivars().focus_ring.get().or_platform(platform)
+    }
+
+    /// A ring that is to come or go while the view has the focus does so by its
+    /// mask, which is empty or full: AppKit keeps what it has drawn until that
+    /// changes, and draws none for a `focusRingType` that is set later. So the
+    /// type only says whether the surface ever has one.
+    fn set_ring(&self, ring: bool) {
+        let ever = match self.has_ring() {
+            true => NSFocusRingType::Default,
+            false => NSFocusRingType::None,
+        };
+        let changed = self.ivars().ring.replace(ring) != ring;
+        if self.focusRingType() != ever {
+            self.setFocusRingType(ever);
+        }
+        if changed {
+            self.noteFocusRingMaskChanged();
+        }
     }
 
     /// The look of the surface's `SurfaceRole`, if it has one.
