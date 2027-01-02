@@ -9,11 +9,13 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction, PointerPress, Win
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
 use aluminium_macos::MacosTestDriver;
-use objc2_app_kit::NSFocusRingType;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSFocusRingType};
 use std::time::Duration;
 
 use super::common::{driver, macos_major, make_key};
-use super::ring_pages;
+use super::focus::{key_down, PLAIN};
+use super::ring_pages::{self, Part};
 use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -36,6 +38,12 @@ pub const TESTS: &[(&str, fn())] = &[
             }
         },
     ),
+    ("rings::a_key_held_on_after_it_closed_a_dialog", || {
+        for key in [Key::Escape, Key::Enter, Key::Space] {
+            let mut d = start(ring_pages::closing_app(FocusRingVisibility::Shown));
+            ring_pages::check_held(&mut d, key, part_of_a_key);
+        }
+    }),
     (
         "rings::a_list_has_one_while_no_row_is_selected",
         none_selected,
@@ -82,6 +90,23 @@ impl Rings for MacosTestDriver {
     fn menu_is_open(&self) -> bool {
         false
     }
+}
+
+/// As the keyboard sends it to the window.
+fn part_of_a_key(d: &mut MacosTestDriver, key: Key, part: Part) {
+    let (characters, code) = match key {
+        Key::Escape => ("\u{1b}", 53),
+        Key::Enter => ("\r", 36),
+        Key::Space => (" ", 49),
+        _ => ("\t", 48),
+    };
+    if part != Part::Up {
+        let window = d.window(MAIN).expect("the window");
+        let event = key_down(&window, characters, code, PLAIN, part == Part::Repeat);
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm).sendEvent(&event);
+    }
+    d.run_for(Duration::from_millis(50));
 }
 
 fn start(app: App) -> MacosTestDriver {
