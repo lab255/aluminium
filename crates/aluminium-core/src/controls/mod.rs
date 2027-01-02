@@ -116,6 +116,7 @@ pub use indicator::{RadioProps, ToggleProps};
 pub use progress::ProgressProps;
 pub use segmented::{Segmented, SegmentedProps};
 pub use select::SelectProps;
+pub(crate) use shell::pressed_control_needs_focus;
 pub use slider::SliderProps;
 pub(crate) use state::{gated, EnabledGate, Model, CLEAR};
 

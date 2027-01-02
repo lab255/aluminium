@@ -408,6 +408,20 @@ Tab order is document order. The controls also have
 and GNOME, or as high as its text needs, below their usual minimum target of
 32 and 34.
 
+**What a click gives the focus.** A control does as the system's own like it does,
+drawn by the kit or not:
+
+| | Takes the focus from a click |
+|---|---|
+| macOS, iPad | fields and text areas only |
+| Windows | every control |
+| GNOME | every control but a switch |
+
+Lists, tables and cell grids take it on every platform. Nothing scrolls under the
+pointer then, and a click shows no focus ring. On GNOME a `Surface` of the
+app's own takes none, also with `.on_click(..)` and `.focusable(true)`: focus it
+from its `.on_pointer_events(..)`.
+
 ## Virtual containers
 
 ### Column
