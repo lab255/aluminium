@@ -915,6 +915,8 @@ impl Content for WinUiContent {
     }
 
     fn focus(&self, widget: WidgetId) -> Focused {
+        // Also where the app answers Tab with it: a table has the keys at its rows.
+        self.tab.set(None);
         let Some(widget) = self.widget(widget) else {
             return Focused::Moved;
         };

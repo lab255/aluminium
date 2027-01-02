@@ -731,6 +731,173 @@ fn tab_reaches_the_controls_of_disabled_rows() {
     check_way(&mut driver, &all);
 }
 
+/// A table with a header that sorts is two stops: its header, where Left and Right go
+/// from title to title and Space or Return ask for the order, and then its rows.
+#[test]
+fn tab_goes_to_the_header_of_a_table_before_its_rows() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = |i: &u32| Cell::text(format!("Machine {i}"));
+        let table = Table::new(|| (0..5).collect(), |i: &u32| *i)
+            .label("table")
+            .column(TableColumn::new("a", "A", text).sort_by(u32::cmp))
+            .column(TableColumn::new("b", "B", text))
+            .column(TableColumn::new("c", "C", text).sort_by(u32::cmp))
+            .selection(signal(None::<u32>));
+        Column::new()
+            .child(TextInput::new().a11y_label("before"))
+            .child(table)
+            .child(TextInput::new().a11y_label("after"))
+            .into()
+    }));
+    let table = labelled(&driver, "table");
+    let title = |d: &Win32TestDriver| super::table::tests::title(d, table);
+    let lead = |d: &Win32TestDriver| d.table_selection(table).unwrap().lead;
+    let sorts = |d: &mut Win32TestDriver| {
+        let events = d.take_events().into_iter();
+        events
+            .filter(|e| matches!(e, Event::SortRequested { id, .. } if *id == table))
+            .count()
+    };
+    let press = |d: &mut Win32TestDriver, key: Key, held: Modifiers| {
+        d.key_press(WindowId(1), key, held).unwrap();
+        d.pump(SETTLE);
+    };
+    const NONE: Modifiers = Modifiers::NONE;
+
+    assert_eq!(
+        tab_from(&mut driver, "before", NONE).as_deref(),
+        Some("table")
+    );
+    assert_eq!(title(&driver), Some(0));
+    driver.take_events();
+    press(&mut driver, Key::ArrowDown, NONE);
+    assert_eq!(lead(&driver), None, "the keys are the header's");
+    press(&mut driver, Key::ArrowLeft, NONE);
+    assert_eq!(title(&driver), Some(0));
+    press(&mut driver, Key::ArrowRight, NONE);
+    assert_eq!(title(&driver), Some(1));
+    press(&mut driver, Key::Space, NONE);
+    assert_eq!(sorts(&mut driver), 0, "a column that does not sort");
+    press(&mut driver, Key::ArrowRight, NONE);
+    press(&mut driver, Key::ArrowRight, NONE);
+    assert_eq!(title(&driver), Some(2));
+    press(&mut driver, Key::Space, NONE);
+    press(&mut driver, Key::Enter, NONE);
+    assert_eq!(sorts(&mut driver), 2);
+    assert_eq!(title(&driver), Some(2));
+
+    press(&mut driver, Key::Tab, NONE);
+    assert_eq!((driver.focused(), title(&driver)), (Some(table), None));
+    press(&mut driver, Key::ArrowDown, NONE);
+    assert_eq!(lead(&driver), Some(0));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    // The sorted one.
+    assert_eq!((driver.focused(), title(&driver)), (Some(table), Some(2)));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(driver.focused(), Some(labelled(&driver, "before")));
+
+    // Back from what is after it: to the rows first.
+    let back = tab_from(&mut driver, "after", Modifiers::SHIFT);
+    assert_eq!((back.as_deref(), title(&driver)), (Some("table"), None));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(title(&driver), Some(2));
+    driver.click_table_row(table, 1, NONE).unwrap();
+    assert_eq!((lead(&driver), title(&driver)), (Some(1), None), "a click");
+    assert!(driver.take_error().is_none());
+}
+
+/// A table whose header is a stop of Tab, labelled `label`.
+pub(super) fn sorting_table(label: &'static str) -> Table<u32, u32> {
+    let text = |i: &u32| Cell::text(format!("Machine {i}"));
+    Table::new(|| (0..5).collect(), |i: &u32| *i)
+        .label(label)
+        .column(TableColumn::new("a", "A", text).sort_by(u32::cmp))
+        .column(TableColumn::new("b", "B", text))
+        .selection(signal(None::<u32>))
+}
+
+/// Only Tab goes to the header first: a window opens with the keyboard on no title, and
+/// any other focus, also one that comes back with the window, has the keys at the rows.
+#[test]
+fn only_tab_goes_to_the_header_first() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE};
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let open = || {
+            show_modal_overlay(OverlayPlacement::Center, || sorting_table("dialog").into());
+        };
+        Column::new()
+            .child(sorting_table("table"))
+            .child(Button::new("Open").a11y_label("open").on_click(open))
+            .into()
+    }));
+    let table = labelled(&driver, "table");
+    let title = |d: &Win32TestDriver, id| super::table::tests::title(d, id);
+    let lead = |d: &Win32TestDriver, id| d.table_selection(id).unwrap().lead;
+    let press = |d: &mut Win32TestDriver, key: Key| {
+        d.key_press(WindowId(1), key, Modifiers::NONE).unwrap();
+        d.pump(SETTLE);
+    };
+    let top = {
+        let st = driver.session().shared.shell_state();
+        st.windows[&1].hwnd
+    };
+
+    // No control has the keyboard as the window opens, and no title.
+    assert_eq!((driver.focused(), title(&driver, table)), (None, None));
+    driver.perform(table, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(
+        (driver.focused(), title(&driver, table)),
+        (Some(table), None)
+    );
+    press(&mut driver, Key::ArrowDown);
+    assert_eq!(lead(&driver, table), Some(0), "the first row");
+
+    // From the window itself, Tab is the user's.
+    // SAFETY: this thread's own live window.
+    let _ = unsafe { SetFocus(Some(top)) };
+    driver.pump(SETTLE);
+    press(&mut driver, Key::Tab);
+    assert_eq!(
+        (driver.focused(), title(&driver, table)),
+        (Some(table), Some(0))
+    );
+
+    // The window is left, and comes back.
+    // SAFETY: messages to this thread's own live window.
+    unsafe {
+        SendMessageW(top, WM_ACTIVATE, Some(WPARAM(WA_INACTIVE as usize)), None);
+        let _ = SetFocus(None);
+        SendMessageW(top, WM_ACTIVATE, Some(WPARAM(WA_ACTIVE as usize)), None);
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        (driver.focused(), title(&driver, table)),
+        (Some(table), None)
+    );
+    press(&mut driver, Key::ArrowDown);
+    assert_eq!(lead(&driver, table), Some(1), "the next row");
+
+    // A dialog, whose first control is a table.
+    let open = labelled(&driver, "open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    let dialog = labelled(&driver, "dialog");
+    assert_eq!(title(&driver, dialog), None);
+    driver.perform(dialog, NativeAction::Focus);
+    driver.pump(SETTLE);
+    press(&mut driver, Key::ArrowDown);
+    assert_eq!(
+        lead(&driver, dialog),
+        Some(0),
+        "the first row of the dialog"
+    );
+    assert!(driver.take_error().is_none());
+}
+
 // ---- tooltips --------------------------------------------------------------
 
 #[test]

@@ -2,6 +2,8 @@
 //! reach of the topmost modal surface, which button has the default look, and
 //! the walk of Tab. In which order a key is offered is `keyboard.rs`.
 
+use std::rc::Rc;
+
 use std::collections::{HashMap, HashSet};
 
 use aluminium_core::protocol::{
@@ -431,7 +433,7 @@ pub(super) fn next_stop(
 /// should: while the top-level window itself has it (no control focused), in a
 /// window with a focusable surface ([`tab_order`]), and behind a modal one,
 /// whose stops are the only ones. Returns whether the key was handled.
-pub(super) fn tab(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
+pub(super) fn tab(shared: &Rc<Win32Content>, root: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
     }
@@ -462,18 +464,24 @@ pub(super) fn tab(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
 
 /// Move the focus of the window `root` to its next tab stop, or to the one
 /// before. Returns whether there is one, or the only one has the focus.
-pub(super) fn move_on(shared: &Win32Content, root: HWND, backwards: bool) -> bool {
+pub(super) fn move_on(shared: &Rc<Win32Content>, root: HWND, backwards: bool) -> bool {
     let modal = modal_scope(shared, root);
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     let order = tab_order(shared, modal.unwrap_or(root), modal.is_some(), Some(focus));
     let from = (focus != root).then_some(focus);
+    let here = order.iter().any(|(h, _)| *h == focus);
+    if here && super::table::head::steps(shared, focus, backwards) {
+        return true;
+    }
     let Some(target) = stop_after(&order, from, backwards) else {
+        super::table::head::entering(shared, focus, backwards);
         // The only stop keeps the focus.
         return focus != root;
     };
     // SAFETY: a live window of this thread. A field reached by Tab has its
     // text selected, as the dialog manager does.
+    super::table::head::entering(shared, target, backwards);
     unsafe {
         let _ = SetFocus(Some(target));
         let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;

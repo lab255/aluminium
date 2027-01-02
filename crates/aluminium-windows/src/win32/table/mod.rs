@@ -36,6 +36,7 @@
 //!   its rows and cells.
 
 pub(super) mod driver;
+pub(super) mod head;
 pub(super) mod input;
 mod paint;
 pub(super) mod uia;
@@ -49,7 +50,7 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::FrameTime;
 use aluminium_core::protocol::{
-    CellKey, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
+    CellKey, ColumnId, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
 };
 use aluminium_core::rows::{TablePolicy, TableState};
 
@@ -107,6 +108,8 @@ pub(super) struct Table {
     pub(super) press: Option<input::RowPress>,
     /// The header under the pointer, pressed, or being resized.
     pub(super) header: input::HeaderState,
+    /// The column whose title the keys go to; `None`: they go to the rows (`head.rs`).
+    pub(super) on_title: Option<ColumnId>,
     /// The pointer is over the body (a `WM_MOUSELEAVE` is tracked).
     pub(super) tracking: bool,
     /// Whether the table has the keyboard focus.
@@ -258,6 +261,7 @@ pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, windo
             clicks: Default::default(),
             press: None,
             header: Default::default(),
+            on_title: None,
             tracking: false,
             focused: false,
             cues: false,
