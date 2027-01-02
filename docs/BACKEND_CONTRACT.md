@@ -558,12 +558,13 @@ so the two can be compared.
 
   `UiCore::surface_counts` tells a backend whether a key opened or closed a
   dialog or a popover. A toolbar's items follow the same rule. Where the
-  platform has a rule of its own beside it, that stays. Win32 and
-  GTK (`linux/cues.rs`) do this; on AppKit and the WinUI preview it is not
-  complete yet. GTK's ring also goes by itself, 3 seconds after the last key.
-  Known gaps: the keys and presses inside a native menu, file dialog or task
-  dialog of Win32, and a press that closes a menu of GTK's menu bar, are not
-  seen.
+  platform has a rule of its own beside it, that stays. What counts is what the
+  window itself saw: another program's input does not, though the platform may
+  remember it. Win32 and GTK (`linux/cues.rs`) do this; on AppKit and the WinUI
+  preview it is not complete yet. GTK's ring also goes by itself, 3 seconds
+  after the last key. Known gaps: the keys and presses inside a native menu,
+  file dialog or task dialog of Win32, and a press that closes a menu of GTK's
+  menu bar, are not seen.
 * **Whether a surface has a ring at all** is the app's to say, with
   `Prop::FocusRing` (`FocusRingVisibility::or_platform` has the rule): `Hidden`
   gives it none, `Shown` one also where the platform would have none, and both
