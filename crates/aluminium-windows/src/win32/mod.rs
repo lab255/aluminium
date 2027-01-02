@@ -241,8 +241,6 @@ mod tests_states;
 #[cfg(test)]
 mod tests_text_service;
 #[cfg(test)]
-mod tests_touch;
-#[cfg(test)]
 mod tests_tray;
 #[cfg(test)]
 mod tests_type;
@@ -256,6 +254,8 @@ mod tests_web_view_focus;
 mod tests_web_view_keys;
 #[cfg(test)]
 mod tests_window_controls;
+#[cfg(test)]
+mod tests_with_fingers;
 mod text;
 mod tooltip;
 mod transactions;
