@@ -13,6 +13,11 @@ of all rows in view. Nothing in the source changes. A test that counts Tab press
 through a table may need an arrow key first. `docs/COMPONENTS.md` has the whole rule
 ("Tab and the controls in cells").
 
+The header is a stop of its own before the rows now, if a column sorts: Left and Right go
+from title to title, and Space or Return sort. So a test that goes into such a table by
+Tab and then presses an arrow key needs one Tab more. A table that takes the focus from
+the app or by a click has the keys at its rows, as before.
+
 ## Dev mode takes the imports that `run` takes
 
 Dev mode found files that the same app without it did not. Now it looks for what

@@ -35,9 +35,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMessageTime, GetSystemMetrics, GetWindowRect, LoadCursorW, SetCursor,
-    WindowFromPoint, DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_SIZEWE,
-    SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND,
+    GetAncestor, GetClientRect, GetMessageTime, GetSystemMetrics, GetWindowRect, LoadCursorW,
+    SetCursor, WindowFromPoint, DLGC_WANTARROWS, DLGC_WANTCHARS, GA_ROOT, HTCLIENT, IDC_ARROW,
+    IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE,
     WM_UPDATEUISTATE,
@@ -102,6 +102,11 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     (r.right, r.bottom)
 }
 
+fn root_of(hwnd: HWND) -> HWND {
+    // SAFETY: plain query.
+    unsafe { GetAncestor(hwnd, GA_ROOT) }
+}
+
 fn track_leave(hwnd: HWND) {
     let mut track = TRACKMOUSEEVENT {
         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -142,7 +147,10 @@ fn focus_for_press(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some(hwnd) = read(shared, id, |t| t.hwnd) else {
         return;
     };
-    let _ = with(shared, id, |t| t.cues = false);
+    let _ = with(shared, id, |t| {
+        t.cues = false;
+        t.on_title = None;
+    });
     // SAFETY: a live window of this thread.
     unsafe {
         let _ = SetFocus(Some(hwnd));
@@ -181,8 +189,14 @@ pub(super) fn table_message(
         WM_GETDLGCODE => Some(LRESULT((DLGC_WANTARROWS | DLGC_WANTCHARS) as isize)),
         WM_SETFOCUS | WM_KILLFOCUS => {
             let focused = msg == WM_SETFOCUS;
+            // It comes back to the header only with the window.
+            let to = HWND(wparam.0 as *mut std::ffi::c_void);
+            let leaves = !focused && !to.is_invalid() && root_of(to) == root_of(hwnd);
             let _ = with(shared, id, |t| {
                 t.focused = focused;
+                if leaves {
+                    t.on_title = None;
+                }
                 // A focus that came by the keyboard shows its ring.
                 if focused {
                     t.cues = !shared.shell.is_by_pointer();
@@ -796,6 +810,9 @@ pub(in super::super) fn key(
 ) -> bool {
     if !enabled(shared, id) {
         return false;
+    }
+    if let Some(used) = super::head::key(shared, id, key, modifiers) {
+        return used;
     }
     let now = super::since_start(shared).as_millis() as u64;
     let outcome = with(shared, id, |t| {

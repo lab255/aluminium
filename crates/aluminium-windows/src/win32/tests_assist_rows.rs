@@ -204,6 +204,26 @@ fn a_cell_has_the_title_of_its_column() {
     driver.pump(SETTLE);
     let sorts = |event: &Event| matches!(event, Event::SortRequested { id: on, .. } if *on == id);
     assert_eq!(driver.take_events().iter().filter(|e| sorts(e)).count(), 1);
+
+    // Each can have the keyboard, and then it is what has it.
+    let has =
+        |of: &IUIAutomationElement| unsafe { of.CurrentHasKeyboardFocus() }.unwrap().as_bool();
+    let can = |of: &IUIAutomationElement| {
+        unsafe { of.CurrentIsKeyboardFocusable() }
+            .unwrap()
+            .as_bool()
+    };
+    assert!(heads.iter().all(can) && !can(&header));
+    assert!(!heads.iter().any(has));
+    unsafe { heads[1].SetFocus() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(id));
+    assert_eq!([0, 1, 2].map(|n| has(&heads[n])), [false, true, false]);
+    let now = unsafe { client.GetFocusedElement() }.unwrap();
+    assert_eq!(name(&now), "CPU");
+    unsafe { row.SetFocus() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert!(has(&row) && !heads.iter().any(has));
 }
 
 #[test]

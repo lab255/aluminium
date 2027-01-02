@@ -721,6 +721,82 @@ fn tab_reaches_the_controls_of_disabled_rows() {
     check_way(&mut driver, &all);
 }
 
+/// A table with a header that sorts is two stops: its header, where Left and Right go
+/// from title to title and Space or Return ask for the order, and then its rows.
+#[test]
+fn tab_goes_to_the_header_of_a_table_before_its_rows() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = |i: &u32| Cell::text(format!("Machine {i}"));
+        let table = Table::new(|| (0..5).collect(), |i: &u32| *i)
+            .label("table")
+            .column(TableColumn::new("a", "A", text).sort_by(u32::cmp))
+            .column(TableColumn::new("b", "B", text))
+            .column(TableColumn::new("c", "C", text).sort_by(u32::cmp))
+            .selection(signal(None::<u32>));
+        Column::new()
+            .child(TextInput::new().a11y_label("before"))
+            .child(table)
+            .child(TextInput::new().a11y_label("after"))
+            .into()
+    }));
+    let table = labelled(&driver, "table");
+    let title = |d: &Win32TestDriver| super::table::tests::title(d, table);
+    let lead = |d: &Win32TestDriver| d.table_selection(table).unwrap().lead;
+    let sorts = |d: &mut Win32TestDriver| {
+        let events = d.take_events().into_iter();
+        events
+            .filter(|e| matches!(e, Event::SortRequested { id, .. } if *id == table))
+            .count()
+    };
+    let press = |d: &mut Win32TestDriver, key: Key, held: Modifiers| {
+        d.key_press(WindowId(1), key, held).unwrap();
+        d.pump(SETTLE);
+    };
+    const NONE: Modifiers = Modifiers::NONE;
+
+    assert_eq!(
+        tab_from(&mut driver, "before", NONE).as_deref(),
+        Some("table")
+    );
+    assert_eq!(title(&driver), Some(0));
+    driver.take_events();
+    press(&mut driver, Key::ArrowDown, NONE);
+    assert_eq!(lead(&driver), None, "the keys are the header's");
+    press(&mut driver, Key::ArrowLeft, NONE);
+    assert_eq!(title(&driver), Some(0));
+    press(&mut driver, Key::ArrowRight, NONE);
+    assert_eq!(title(&driver), Some(1));
+    press(&mut driver, Key::Space, NONE);
+    assert_eq!(sorts(&mut driver), 0, "a column that does not sort");
+    press(&mut driver, Key::ArrowRight, NONE);
+    press(&mut driver, Key::ArrowRight, NONE);
+    assert_eq!(title(&driver), Some(2));
+    press(&mut driver, Key::Space, NONE);
+    press(&mut driver, Key::Enter, NONE);
+    assert_eq!(sorts(&mut driver), 2);
+    assert_eq!(title(&driver), Some(2));
+
+    press(&mut driver, Key::Tab, NONE);
+    assert_eq!((driver.focused(), title(&driver)), (Some(table), None));
+    press(&mut driver, Key::ArrowDown, NONE);
+    assert_eq!(lead(&driver), Some(0));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    // The sorted one.
+    assert_eq!((driver.focused(), title(&driver)), (Some(table), Some(2)));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(driver.focused(), Some(labelled(&driver, "before")));
+
+    // Back from what is after it: to the rows first.
+    let back = tab_from(&mut driver, "after", Modifiers::SHIFT);
+    assert_eq!((back.as_deref(), title(&driver)), (Some("table"), None));
+    press(&mut driver, Key::Tab, Modifiers::SHIFT);
+    assert_eq!(title(&driver), Some(2));
+    driver.click_table_row(table, 1, NONE).unwrap();
+    assert_eq!((lead(&driver), title(&driver)), (Some(1), None), "a click");
+    assert!(driver.take_error().is_none());
+}
+
 // ---- tooltips --------------------------------------------------------------
 
 #[test]

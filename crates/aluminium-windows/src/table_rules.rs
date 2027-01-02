@@ -326,6 +326,28 @@ pub fn row_step(session: &impl Steps) {
     }
 }
 
+/// Whether the keyboard has something to do in the header.
+pub fn header_takes_keys(table: &TableState) -> bool {
+    let model = table.model.as_ref().filter(|model| model.header);
+    model.is_some_and(|model| model.columns.iter().any(|column| column.sortable))
+}
+
+/// The column that the keyboard begins with: the sorted one, or the first.
+pub fn first_title(table: &TableState) -> usize {
+    let sort = table.model.as_ref().and_then(|model| model.sort);
+    sort.and_then(|sort| table.column_at(sort.column))
+        .unwrap_or(0)
+}
+
+/// How far sideways the table has to be for column `index` to show, or as much of it
+/// as there is room for.
+pub fn title_shown_at(table: &TableState, index: usize) -> f64 {
+    let left: f64 = (0..index).map(|i| f64::from(table.width_of(i))).sum();
+    let right = left + f64::from(table.width_of(index));
+    let (now, width) = (table.sideways(), table.viewport().0);
+    now.max(right - width).min(left)
+}
+
 /// The rows whose controls Tab goes through between the table and what is after it, in
 /// order, while the focus is in row `from`, if it is in one (`docs/design/WAVE6.md`,
 /// 3.5): those of one row, which are of the row with the focus or else of the lead row.
@@ -385,8 +407,8 @@ fn with_disabled(table: &TableState, row: u32) -> Vec<u32> {
 mod tests {
     use super::*;
     use aluminium_core::protocol::{
-        AnchorRule, ColumnId, RowEdit, RowId, RowRange, TableCell, TableColumnSpec, TableModel,
-        TableRow,
+        AnchorRule, ColumnId, RowEdit, RowId, RowRange, SortDirection, TableCell, TableColumnSpec,
+        TableModel, TableRow, TableSort,
     };
     use aluminium_core::rows::TablePolicy;
     use std::cell::{Cell, RefCell};
@@ -492,6 +514,49 @@ mod tests {
         assert_eq!(ring_row(&t, 1.0), None);
         t.scroll_to_offset(20.0);
         assert_eq!(ring_row(&t, 1.0), Some(5));
+    }
+
+    /// Columns of 100, 50 and 150 in a view of 200, none of which sorts.
+    fn three_columns() -> TableState {
+        let mut t = TableState::new(TablePolicy::WIN32);
+        let columns = [(1, 100.0), (2, 50.0), (3, 150.0)];
+        let columns = columns.map(|(id, width)| TableColumnSpec::new(ColumnId(id), "abc", width));
+        let mut model = TableModel::new(columns.into(), 40.0);
+        model.header = true;
+        t.set_model(ID, model);
+        t.set_viewport(200.0, 100.0);
+        t
+    }
+
+    fn change(t: &mut TableState, change: impl FnOnce(&mut TableModel)) {
+        let mut model = t.model.clone().unwrap();
+        change(&mut model);
+        t.set_model(ID, model);
+    }
+
+    #[test]
+    fn the_keyboard_has_a_header_that_sorts() {
+        let mut t = three_columns();
+        assert!(!header_takes_keys(&t));
+        change(&mut t, |model| model.columns[1].sortable = true);
+        assert!(header_takes_keys(&t));
+        assert_eq!(first_title(&t), 0);
+        let sort = TableSort::new(ColumnId(2), SortDirection::Ascending);
+        change(&mut t, |model| model.sort = Some(sort));
+        assert_eq!(first_title(&t), 1);
+        change(&mut t, |model| model.header = false);
+        assert!(!header_takes_keys(&t));
+    }
+
+    #[test]
+    fn a_column_is_shown_with_as_little_scrolling_as_it_takes() {
+        let mut t = three_columns();
+        assert_eq!([0, 1, 2].map(|i| title_shown_at(&t, i)), [0.0, 0.0, 100.0]);
+        t.scroll_sideways_to(70.0);
+        assert_eq!([0, 1, 2].map(|i| title_shown_at(&t, i)), [0.0, 70.0, 100.0]);
+        // No room for all of it: from its beginning.
+        t.set_viewport(120.0, 100.0);
+        assert_eq!(title_shown_at(&t, 2), 150.0);
     }
 
     /// Forty rows of 20, of which the viewport has five, the first 20 of them built.
