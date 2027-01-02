@@ -165,6 +165,9 @@ pub(super) fn update(content: &WinUiContent) {
                 (Some(on), None)
             }
             None => {
+                if (content.to_focus.get()).is_some_and(|(to, _)| to == widget.id) {
+                    content.to_focus.set(None);
+                }
                 // A control of XAML's keeps its press to itself.
                 let new = content.ring.borrow().control != Some(widget.id);
                 if new && widget.is_focused_by_pointer() {
