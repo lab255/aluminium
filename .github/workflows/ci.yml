@@ -602,6 +602,8 @@ jobs:
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
           ALUMINIUM_CONFORMANCE: headless
+          # Two AppKit tests take a picture of their own window on the screen.
+          ALUMINIUM_TEST_SCREEN: ${{ runner.os == 'macOS' && '1' || '' }}
           # Recorded in the headless visual report, for bless-headless.sh: a
           # pull request's head, not the merge commit checked out here.
           ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1047,6 +1049,8 @@ jobs:
       - name: Run the AppKit backend's native tests
         if: ${{ !cancelled() }}
         working-directory: crates/aluminium-macos
+        env:
+          ALUMINIUM_TEST_SCREEN: "1"
         run: |
           chmod +x ../../conformance-bin/appkit_native
           # Set aside here, not on macOS 26: now and then (about once in 100
