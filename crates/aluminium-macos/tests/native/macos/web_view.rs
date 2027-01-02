@@ -318,7 +318,9 @@ pub const TESTS: &[(&str, fn())] = &[
 const WAIT: Duration = Duration::from_secs(15);
 
 /// A page with a same-window link, a `target="_blank"` link, and a script
-/// answering messages with `"<name>:<message>"`.
+/// answering messages with `"<name>:<message>"`. Its field is not corrected:
+/// AppKit's correction bubble keeps the main thread in a loop until the next
+/// key or click, which does not come in a test.
 fn page(name: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>{name}</title>
@@ -326,7 +328,7 @@ fn page(name: &str) -> String {
 </head><body>
 <a id="same" href="b.html">to b</a>
 <a id="blank" href="b.html" target="_blank">b in a new window</a>
-<input id="field" style="margin: 8px">
+<input id="field" autocorrect="off" spellcheck="false" style="margin: 8px">
 <script>
   window.clicks = 0;
   document.addEventListener("click", function () {{ window.clicks += 1; }});
@@ -1170,7 +1172,7 @@ fn a_url_whose_host_webkit_lowercases_loads_without_asking() {
 /// `#field` replaced with a textarea.
 fn open_with_default_button() -> (Page, Rc<std::cell::Cell<u32>>) {
     let mut p = open_with_role(None, ButtonRole::Default);
-    p.js("document.getElementById('field').outerHTML = '<textarea id=\"field\"></textarea>'");
+    p.js("document.getElementById('field').outerHTML = '<textarea id=\"field\" spellcheck=\"false\"></textarea>'");
     let pressed = Rc::new(std::cell::Cell::new(0));
     let count = pressed.clone();
     *p.action.borrow_mut() = Some(Box::new(move || count.set(count.get() + 1)));
