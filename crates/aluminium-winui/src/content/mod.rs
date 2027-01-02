@@ -853,6 +853,9 @@ impl Content for WinUiContent {
             }
             return;
         }
+        if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
+            return asks::by_key(self, id);
+        }
         menu_keys::command(window.hwnd, key, modifiers);
     }
 

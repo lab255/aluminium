@@ -36,8 +36,7 @@ impl Rings for WinUiTestDriver {
         WinUiTestDriver::in_window(self, id).expect("a widget")
     }
     fn key(&mut self, key: Key, modifiers: Modifiers) {
-        // Windows has F10 as a system key, which the driver's is not, and XAML
-        // asks for a menu with no other.
+        // A real one, as Windows has F10 as a system key and the driver's is none.
         if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
             // SAFETY: plain queries.
             desk::keys_to(unsafe { GetAncestor(GetFocus(), GA_ROOT) });
