@@ -280,6 +280,15 @@ export type ScrollBars = 'auto' | 'overlay' | 'classic';
  */
 export type TextTabKey = 'movesFocus' | 'insertsTab';
 
+/**
+ * Whether a surface has a focus ring while it has the keyboard: as the platform
+ * has it (`platform`, the default), also where the platform would have none
+ * (`shown`, by the platform's rule still: not after a press of the pointer), or
+ * none at all (`hidden`). With `hidden`, show in another way where the focus
+ * is. It has no effect on iPad.
+ */
+export type FocusRingVisibility = 'platform' | 'shown' | 'hidden';
+
 /** Where a label that does not fit is cut. */
 export type Truncation = 'none' | 'end' | 'middle';
 
@@ -769,6 +778,8 @@ export interface SurfaceMethods extends DrawnMethods, FocusMethod {
   shadow(s: Reactive<Shadow | null>): this;
   /** Whether the surface takes keyboard focus. */
   focusable(b?: Reactive<boolean>): this;
+  /** Whether the surface has a focus ring while it has the keyboard. */
+  focusRing(r: Reactive<FocusRingVisibility>): this;
   /** The pointer entered (`true`) or left (`false`) the surface. */
   onHover(f: (hovered: boolean) => void): this;
   /** A key was pressed while the surface had focus. */

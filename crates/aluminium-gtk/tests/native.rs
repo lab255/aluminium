@@ -45,6 +45,9 @@ mod cell_grid;
 #[path = "native/chrome_d.rs"]
 mod chrome_d;
 #[cfg(target_os = "linux")]
+#[path = "native/click_focus.rs"]
+mod click_focus;
+#[cfg(target_os = "linux")]
 #[path = "native/composition.rs"]
 mod composition;
 #[cfg(target_os = "linux")]
@@ -152,6 +155,7 @@ fn main() {
                 menu_focus::CASES,
                 left_press::CASES,
                 press_cut::CASES,
+                click_focus::CASES,
                 conformance::CASES,
                 after_dialog::CASES,
                 primitives::CASES,

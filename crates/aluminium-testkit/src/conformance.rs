@@ -1666,6 +1666,8 @@ fn key_down() -> Scenario {
                 .child(
                     Surface::new()
                         .focusable(true)
+                        // (Drawn only: no step reads where a ring is.)
+                        .focus_ring(FocusRingVisibility::Shown)
                         .a11y_label("Canvas")
                         .test_id("canvas")
                         .height(80.0)

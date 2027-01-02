@@ -184,6 +184,9 @@ pub(crate) struct Shared {
     /// The widget last reported focused (`FocusChanged { focused: true }`
     /// without a matching `false` yet).
     focus_reported: Cell<Option<WidgetId>>,
+    /// The last widget with text in it that had the focus: its caret and selection
+    /// are where the user left them, whatever button was clicked since.
+    last_text: Cell<Option<WidgetId>>,
     /// The focused surface's focus ring.
     /// Number inputs to measure at the end of the batch.
     changed_numbers: RefCell<Vec<WidgetId>>,
@@ -367,6 +370,8 @@ pub(crate) struct WidgetState {
     tab_key: aluminium_core::protocol::TextTabKey,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
+    /// Surfaces: whether they have a focus ring (`Prop::FocusRing`).
+    focus_ring: aluminium_core::protocol::FocusRingVisibility,
     /// What the toolbar does behind it (`Prop::ModalToolbar`).
     modal_toolbar: aluminium_core::protocol::ModalToolbar,
     /// `Hoverable`.
@@ -662,6 +667,7 @@ impl Shared {
             insets_queued: Cell::new(false),
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
+            last_text: Cell::new(None),
             changed_numbers: RefCell::default(),
             ring: RefCell::new(None),
             ring_searches: Cell::new(0),

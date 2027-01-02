@@ -269,10 +269,17 @@ impl GtkTestDriver {
     }
 
     /// What the focus ring is drawn round: the widget with the focus, or
-    /// the row of a focused list that has the ring.
+    /// the row of a focused list that has the ring. None for a surface that
+    /// is to have none.
     pub fn focus_ring(&self) -> Option<WidgetId> {
         let ring = self.shared.ring.borrow().as_ref().map(|r| r.round());
-        ring.or_else(|| self.focused())
+        // GTK's own controls draw theirs.
+        let own = |id: &WidgetId| {
+            let state = self.shared.state.borrow();
+            let widget = state.widgets.get(id);
+            widget.is_some_and(|w| !matches!(w.native, Native::Surface { .. }))
+        };
+        ring.or_else(|| self.focused().filter(own))
     }
 
     /// The backend's stylesheet now, as text.

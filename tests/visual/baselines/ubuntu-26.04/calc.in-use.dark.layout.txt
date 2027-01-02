@@ -24,7 +24,7 @@ window 1 "Calculator" 300x420
       Label #21 "4" [26,21 13x16]
     Surface #22 [83,213 64x57]
       Label #23 "5" [26,21 12x16]
-    Surface #24 [153,213 65x57]
+    Surface #24 [153,213 65x57] focused
       Label #25 "6" [26,21 13x16]
     Surface #26 [224,213 64x57]
       Label #27 "−" [25,21 13x16]

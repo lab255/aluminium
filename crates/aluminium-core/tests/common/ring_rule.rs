@@ -20,6 +20,10 @@ pub const EMPTY: (f32, f32) = (560.0, 380.0);
 
 /// What a backend's driver has under a name of its own.
 pub trait Rings: BackendTestDriver {
+    /// Whether a capture has the ring: not where the platform draws it.
+    const SEEN: bool = true;
+    /// Whether a list has one while the selected row shows its focus.
+    const LISTS: bool = true;
     fn ids(&self) -> Vec<WidgetId>;
     fn focus(&self) -> Option<WidgetId>;
     /// What the ring is drawn round, if it is drawn.
@@ -28,6 +32,9 @@ pub trait Rings: BackendTestDriver {
     /// A key press in the main window, or in its open menu.
     fn key(&mut self, key: Key, modifiers: Modifiers);
     fn menu_is_open(&self) -> bool;
+    /// The next context menu stays open, for a driver that closes one that it
+    /// was given no answer for.
+    fn hold_menu(&mut self) {}
     fn click(&mut self, (x, y): (f32, f32)) {
         let press = PointerPress::new(PointerButton::Primary);
         self.pointer_down(MAIN, x, y, press).expect("down");
@@ -36,8 +43,9 @@ pub trait Rings: BackendTestDriver {
     }
 }
 
-pub fn app() -> App {
-    let window = || {
+/// `ring`: of the sidebar and of the list.
+pub fn app(ring: FocusRingVisibility) -> App {
+    let window = move || {
         let (place, picked) = (signal(Some(1u32)), signal(Some(1u32)));
         let menu = || {
             Menu::new("")
@@ -48,6 +56,7 @@ pub fn app() -> App {
         let section = SidebarSection::new("Places");
         let sidebar = Sidebar::new(place)
             .label("Places")
+            .focus_ring(ring)
             .section((0..4).fold(section, |s, i| s.item(item(i))))
             .context_menu(move |_| menu());
         let list = List::new(
@@ -56,6 +65,7 @@ pub fn app() -> App {
             |i: &u32| ListRow::new(format!("Row {i}")),
         )
         .label("Rows")
+        .focus_ring(ring)
         .style(ListStyle::Plain)
         .sizing(ListSizing::FitContent)
         .selection(picked)
@@ -86,10 +96,15 @@ pub fn app() -> App {
 }
 
 fn inner() -> View {
+    // (Tab passes over macOS's buttons, as the system is set at first.)
+    let part = |name: &str| match cfg!(target_os = "macos") {
+        true => View::from(TextInput::new().width(80.0).a11y_label(name)),
+        false => Button::new(name).into(),
+    };
     Row::new()
         .gap(8.0)
-        .child(Button::new("First"))
-        .child(Button::new("Second"))
+        .child(part("First"))
+        .child(part("Second"))
         .into()
 }
 
@@ -151,7 +166,7 @@ const CASES: [(By, bool, By, bool); 7] = [
 
 /// Every case for the sidebar (`side`) or the list, and `over`: the wrong ones.
 #[must_use]
-pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
+pub fn check<T: Rings>(d: &mut T, side: bool, over: Over) -> Vec<String> {
     let row = if side { "Place 2" } else { "Row 2" };
     let other = if side { "Place 1" } else { "Row 1" };
     let up = |d: &mut _| click_row(d, other);
@@ -170,6 +185,9 @@ pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
             Over::Menu => Rings::menu_is_open(d),
             _ => find(d, "Second").is_some(),
         };
+        if over == Over::Menu {
+            d.hold_menu();
+        }
         match (over, open) {
             (Over::Menu, By::Pointer) => {
                 let id = find(d, row).expect("the row");
@@ -213,7 +231,7 @@ pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
         aside(d);
         let ring = d.ring();
         let same = d.capture(MAIN).expect("a capture").rgba == bare.rgba;
-        if ring.is_some() != want || same == want {
+        if ring.is_some() != want || T::SEEN && same == want {
             wrong.push(format!("{what}: ring {ring:?}, looks as clicked {same}"));
         }
     }
@@ -251,4 +269,92 @@ fn primary() -> Modifiers {
     } else {
         Modifiers::CONTROL
     }
+}
+
+/// A surface and a list that say by themselves whether they have a ring.
+pub fn saying_app() -> App {
+    let window = || {
+        let ring = signal(FocusRingVisibility::Platform);
+        let picked = signal(Some(1u32));
+        let say = move |title: &str, key, to| {
+            let button = Button::new(title).shortcut(Shortcut::primary(key));
+            button.on_click(move || ring.set(to))
+        };
+        let of = move || {
+            let surface = Surface::new().width(200.0).height(40.0).focusable(true);
+            let list = List::new(
+                || (0..3u32).collect::<Vec<_>>(),
+                |i: &u32| *i,
+                |i: &u32| ListRow::new(format!("Row {i}")),
+            );
+            Column::new()
+                .gap(12.0)
+                .child(surface.a11y_label("Box").focus_ring(ring.get()))
+                .child(
+                    list.label("Rows")
+                        .sizing(ListSizing::FitContent)
+                        .selection(picked)
+                        .focus_ring(ring.get()),
+                )
+                .into()
+        };
+        Column::new()
+            .padding(16.0)
+            .gap(12.0)
+            .child(say("Hide", 'd', FocusRingVisibility::Hidden))
+            .child(say("Show", 'l', FocusRingVisibility::Shown))
+            .child(Dyn::new(of))
+            .into()
+    };
+    App::new().window(Window::new("Ring", window).size(600.0, 420.0))
+}
+
+/// What has the keyboard loses its ring and gets it again as it says so, and
+/// says it before it has the keyboard.
+pub fn check_said<D: Rings>(d: &mut D) {
+    let (hide, show) = (Key::Character('d'), Key::Character('l'));
+    for name in ["Box", "Rows"] {
+        reach(d, name);
+        let platform = name == "Box" || D::LISTS;
+        let ring = d.ring().is_some();
+        assert_eq!(ring, platform, "{name}: as the platform has it");
+    }
+    for name in ["Box", "Rows"] {
+        let id = reach(d, name);
+        let say = |d: &mut D, key| {
+            d.key(key, primary());
+            d.pump(SETTLE);
+            assert_eq!(d.focus(), Some(id), "{name}: it keeps the keyboard");
+            let ring = d.ring().is_some();
+            assert_eq!(ring, key == show, "{name}: as the app says");
+            d.capture(MAIN).expect("a capture").rgba
+        };
+        let ringed = say(d, show);
+        let without = say(d, hide);
+        assert!(!D::SEEN || without != ringed, "{name}: hidden, to look at");
+        assert!(say(d, show) == ringed, "{name}: shown, to look at");
+        let _ = say(d, hide);
+        d.key(Key::Tab, Modifiers::SHIFT);
+        d.pump(SETTLE);
+        reach(d, name);
+        assert_eq!(d.ring(), None, "{name}: hidden before it had the keyboard");
+        assert!(
+            d.capture(MAIN).expect("a capture").rgba == without,
+            "{name}: hidden before, to look at"
+        );
+    }
+}
+
+/// Go to what is called so with Tab.
+fn reach(d: &mut impl Rings, name: &str) -> WidgetId {
+    let id = find(d, name).expect("it");
+    for _ in 0..8 {
+        if d.focus() == Some(id) {
+            aside(d);
+            return id;
+        }
+        d.key(Key::Tab, Modifiers::NONE);
+        d.pump(SETTLE);
+    }
+    panic!("Tab does not reach {name}");
 }

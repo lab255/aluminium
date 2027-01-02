@@ -23,6 +23,7 @@ use objc2_foundation::{
 
 use super::app::Shared;
 use super::color::ns_color;
+use super::surface::SurfaceView;
 use super::violation;
 
 pub(super) struct WindowEntry {
@@ -689,6 +690,8 @@ pub(super) struct AluWindowIvars {
     /// through nested calls; only the state after the outermost one
     /// counts.
     responder_depth: Cell<u32>,
+    /// When a list in it shows its focus ring (`cues.rs`).
+    cues: super::cues::Cues,
     /// The toolbar search field the app last focused (see
     /// [`AluWindow::search_focus_asked`]).
     search: RefCell<Option<SearchFocus>>,
@@ -744,6 +747,9 @@ define_class!(
                 if let Some(target) = responder.and_then(|r| r.downcast_ref::<NSView>()) {
                     self.dismiss_calendar_before_focus(target);
                 }
+            }
+            if let Some(surface) = responder.and_then(|r| r.downcast_ref::<SurfaceView>()) {
+                surface.sync_ring(self);
             }
             let shared = self.ivars().shared.upgrade();
             let shared = shared.filter(|_| depth.get() == 1);
@@ -935,6 +941,7 @@ define_class!(
             if super::keyboard::turns_away(event) {
                 self.search_focus_over();
             }
+            let key = super::cues::begin(&shared, self, event);
             let before = shared.begin_input(self, event);
             // WebKit sends a key the page left unhandled back here: the
             // same event, dispatched again on purpose.
@@ -948,6 +955,7 @@ define_class!(
             }
             shared.finish_input(self, event, before);
             shared.event_done();
+            super::cues::finish(&shared, self, key);
         }
 
         // SAFETY: as above.
@@ -960,16 +968,20 @@ define_class!(
             if event.r#type() == NSEventType::KeyDown {
                 self.search_focus_for_key();
             }
-            // AppKit offers Command keys here before `sendEvent:`; other
-            // keys arrive here only from inside `sendEvent:`'s handling.
+            // AppKit offers Command keys here before `sendEvent:`. Function
+            // keys too, and a page would have F6 before it can lead out of
+            // it. Of other keys `sendEvent:` decides.
             let ours = event.r#type() == NSEventType::KeyDown
-                && super::keyboard::is_command_key(event)
+                && (super::keyboard::is_command_key(event)
+                    || (super::keyboard::is_f6(event) && self.web_focus().is_some()))
                 && (super::keyboard::is_web_resend(event) || !self.already_seen(event));
             match self.ivars().shared.upgrade().filter(|_| ours) {
                 Some(shared) => {
                     shared.state.borrow_mut().in_event += 1;
+                    let key = super::cues::begin(&shared, self, event);
                     let handled = shared.handle_key(self, event, &native);
                     shared.event_done();
+                    super::cues::finish(&shared, self, key);
                     handled
                 }
                 None => native(),
@@ -979,6 +991,10 @@ define_class!(
 );
 
 impl AluWindow {
+    pub(super) fn cues(&self) -> &super::cues::Cues {
+        &self.ivars().cues
+    }
+
     fn web_focus(&self) -> Option<WidgetId> {
         if !self.isKeyWindow() {
             return None;
@@ -1162,6 +1178,7 @@ impl AluWindow {
             controls,
             seen: RefCell::new(None),
             responder_depth: Cell::new(0),
+            cues: Default::default(),
             search: RefCell::new(None),
             popover,
         });

@@ -88,9 +88,6 @@ impl Window {
         let pressed = ui.PointerPressed(handler!(move |args: PointerRoutedEventArgs| {
             let _ = args.SetHandled(true);
             let Some(of) = of.upgrade() else { return };
-            if let Some(window) = of.window(id) {
-                ring::pressed(&of, &window);
-            }
             // The move there may be in it.
             hover::passed(&of, id, args);
             // An event XAML cannot say anything about any more is no event.
@@ -117,6 +114,9 @@ impl Window {
         let any_press = source.PointerPressed(handler!(move |args: PointerEventArgs| {
             if let Some(of) = of.upgrade() {
                 of.menu_keys.pressed();
+                if let Some(window) = of.window(id) {
+                    ring::pressed(&of, &window);
+                }
                 of.shell.pressed(id);
                 let at = args.CurrentPoint().and_then(|point| point.Position());
                 if let Ok(at) = at {
@@ -266,6 +266,32 @@ impl Window {
         let object = scope.cast::<DependencyObject>().ok()?;
         let found = FocusManager::FindFirstFocusableElement(&object).ok()?;
         found.cast().ok()
+    }
+
+    /// What the keyboard gets to: its dialog, or all of it.
+    fn reach(&self) -> Result<DependencyObject> {
+        match self.scope.borrow().clone() {
+            Some(scope) => scope.cast(),
+            None => self.root.cast(),
+        }
+    }
+
+    /// Whether something in it, or in its dialog, can have the focus that is not
+    /// `element` or in it.
+    pub(super) fn has_more_than(&self, element: &UIElement) -> bool {
+        let Ok(scope) = self.reach() else {
+            return false;
+        };
+        let ends = [
+            FocusManager::FindFirstFocusableElement(&scope),
+            FocusManager::FindLastFocusableElement(&scope),
+        ];
+        let inside = |end: DependencyObject| {
+            let up = |at: &DependencyObject| VisualTreeHelper::GetParent(at).ok();
+            let mut way = std::iter::successors(Some(end), up);
+            way.any(|at| at.cast::<UIElement>().is_ok_and(|at| at == *element))
+        };
+        ends.into_iter().flatten().any(|end| !inside(end))
     }
 
     /// The focus on to the next control, or `back` to the one before, as Tab

@@ -553,7 +553,7 @@ mod text;
 mod value;
 pub(crate) mod web;
 
-pub use crate::protocol::ModalToolbar;
+pub use crate::protocol::{FocusRingVisibility, ModalToolbar};
 pub use crate::runtime::FocusHandle;
 pub use cells::CellGrid;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};

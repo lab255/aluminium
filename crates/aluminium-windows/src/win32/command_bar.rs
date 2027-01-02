@@ -87,7 +87,7 @@ use crate::command_bar_logic::{
     CORNER_RADIUS, ICON_LABEL_GAP, ICON_SIZE, SEARCH_HEIGHT, SEPARATOR_HEIGHT,
 };
 use crate::drawn_menu_logic::Anchor;
-use crate::logic::{to_pt, to_px};
+use crate::logic::{next_part, to_pt, to_px};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -3134,7 +3134,7 @@ pub(super) fn route_key(
             Offered::Used
         });
     }
-    if is_f6(key, modifiers) {
+    if next_part(key, modifiers).is_some() {
         f6(shared, window, root, focus);
         return Some(Offered::Used);
     }
@@ -3147,22 +3147,23 @@ pub(super) fn route_key(
     None
 }
 
-fn is_f6(key: Key, modifiers: Modifiers) -> bool {
-    key == Key::F(6) && (modifiers.is_empty() || modifiers == Modifiers::SHIFT)
-}
-
-/// Whether [`route_key`] takes the key from the content to the bar of `window`.
+/// Whether [`route_key`] takes the key from the content to the bar of `window`,
+/// in which something can have the focus.
 pub(super) fn goes_to_bar(
     shared: &Shared,
     window: WindowId,
     key: Key,
     modifiers: Modifiers,
 ) -> bool {
-    let has_bar = || {
+    let enters = || {
         let state = shared.try_state();
-        state.is_ok_and(|st| bar_of(&st, window).is_some())
+        state.is_ok_and(|st| {
+            bar_of(&st, window).is_some_and(|bar| {
+                !bar.layout.focus_order(&bar.items).is_empty() || !bar.open_fields().is_empty()
+            })
+        })
     };
-    is_f6(key, modifiers) && has_bar() && !blocked(shared, window)
+    next_part(key, modifiers).is_some() && enters() && !blocked(shared, window)
 }
 
 /// Whether `hwnd` is a search field whose input method is composing: its

@@ -54,6 +54,13 @@ mod macos {
     mod popover;
     mod primitives;
     mod props;
+    #[path = "../../../../aluminium-core/tests/common/ring_pages.rs"]
+    mod ring_pages;
+    // (A menu is over when what opened it returns: `rings.rs` has its own.)
+    #[allow(dead_code)]
+    #[path = "../../../../aluminium-core/tests/common/ring_rule.rs"]
+    mod ring_rule;
+    mod rings;
     mod screenshots;
     mod sidebar;
     #[path = "../../../../aluminium-core/tests/common/split_toolbar.rs"]
@@ -175,6 +182,7 @@ mod macos {
         tests.extend_from_slice(popover::TESTS);
         tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
+        tests.extend_from_slice(rings::TESTS);
         tests.extend_from_slice(sidebar::TESTS);
         tests.extend_from_slice(menu_choice::TESTS);
         tests.extend_from_slice(status_item::TESTS);

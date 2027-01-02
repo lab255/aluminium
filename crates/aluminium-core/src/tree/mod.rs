@@ -241,7 +241,11 @@ pub(crate) use store::{moves_focus, TextOutcome, Tree};
 /// Version 34 (wave 7, ROW-2): assistive technology presses a row of a native
 /// table. `Event::RowPressed` is new in the backend protocol, and a `Table`
 /// takes `Prop::AccessibilityActions`; the ops vocabulary is unchanged.
-pub const PROTOCOL_VERSION: u32 = 34;
+///
+/// Version 35 (wave 7): whether a surface has a focus ring. `Prop::FocusRing`
+/// (`Platform`, the default, `Shown` or `Hidden`) is new in the backend
+/// protocol, and the kinds `Surface`, `List` and `Sidebar` take `focusRing`.
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Names a batch of an ops client ([`Op::Batch`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

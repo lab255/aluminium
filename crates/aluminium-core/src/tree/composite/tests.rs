@@ -7381,3 +7381,67 @@ fn a_child_that_moves_to_the_end_of_a_surface_stays_in_it() {
     // Headless panics on an anchor that is not a sibling.
     assert_eq!(anchors.last(), Some(&None), "{anchors:?}");
 }
+
+/// A list or a sidebar whose `focusRing` changes while it has the keyboard
+/// keeps that, its selection, its place and every widget.
+#[test]
+fn a_new_focus_ring_leaves_the_focus_the_selection_and_the_place() {
+    use crate::protocol::{AccessibilityRole, FocusRingVisibility};
+    let many = || {
+        let row = |i: u32| {
+            let field = |name: &str, value: String| (name.to_string(), Value::Text(value));
+            Value::Record(vec![
+                field("key", format!("k{i}")),
+                field("title", format!("Row {i}")),
+            ])
+        };
+        Value::List((0..60).map(row).collect())
+    };
+    // The client draws as macOS on every system, where a list with a selected
+    // row has none by itself.
+    let own = FocusRingVisibility::Hidden;
+    for kind in ["List", "Sidebar"] {
+        let mut ops = vec![create(1, kind), prop(1, "items", many())];
+        if kind == "List" {
+            ops.push(prop(1, "selection", text("Single")));
+        }
+        ops.push(open(1));
+        let mut ui = client(&ops);
+        click_row(&mut ui, "Row 2");
+        let list = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_role == Some(AccessibilityRole::List))
+            .map(|(id, _)| *id)
+            .expect("the list");
+        assert_eq!(ui.focused(), Some(list), "{kind}");
+        let scroll = ui.only(WidgetKind::Scroll);
+        ui.scroll_to(scroll, 0.0, 120.0);
+        let ids = |ui: &HeadlessUi| {
+            let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
+            ids.sort();
+            ids
+        };
+        let chosen = |ui: &HeadlessUi| {
+            let on = |w: &&crate::headless::FakeWidget| w.chrome.a11y_selected;
+            ui.widgets.values().filter(on).count()
+        };
+        let all = ids(&ui);
+        assert_eq!(chosen(&ui), 1, "{kind}");
+        for (say, is) in [
+            (text("Hidden"), FocusRingVisibility::Hidden),
+            (text("Shown"), FocusRingVisibility::Shown),
+            (Value::Null, own),
+            (text("Hidden"), FocusRingVisibility::Hidden),
+        ] {
+            ui.core().apply_ops(&[prop(1, "focusRing", say)]).unwrap();
+            ui.flush();
+            let what = format!("{kind} {is:?}");
+            assert_eq!(ids(&ui), all, "{what}: the widgets stay");
+            assert_eq!(ui.widget(list).chrome.focus_ring, is, "{what}");
+            assert_eq!(ui.focused(), Some(list), "{what}: the focus");
+            assert_eq!(chosen(&ui), 1, "{what}: the selection");
+            assert_eq!(ui.scroll_offset(scroll).1, 120.0, "{what}: its place");
+        }
+    }
+}

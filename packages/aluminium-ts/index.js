@@ -1529,6 +1529,7 @@ class V {
   clickable(b = true) { return this._set('Clickable', b, (v) => !!v); }
   hoverable(b = true) { return this._set('Hoverable', b, (v) => !!v); }
   focusable(b = true) { return this._set('Focusable', b, (v) => !!v); }
+  focusRing(r) { return this._set('FocusRing', r, (v) => wireEnum('FocusRingVisibility', v, 'focus ring')); }
   cursor(c) { return this._set('Cursor', c, (v) => wireEnum('CursorKind', v, 'cursor')); }
   pointerEvents(m) {
     return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
@@ -2046,6 +2047,7 @@ const BUILDERS = {
       shadow: ['shadow', 'Shadow', null],
       opacity: ['opacity', 'Opacity', 1],
       focusable: ['focusable', 'Focusable', false],
+      focusRing: ['focusRing', 'FocusRing', 'Platform'],
       pointerEvents: ['pointerEvents', 'PointerEvents', 0],
       a11yRole: ['accessibilityRole', 'AccessibilityRole'],
       a11yRange: ['accessibilityRange', 'AccessibilityRange', null],
@@ -4519,6 +4521,7 @@ export const __coverage = {
     ScrollBars: 'scrollBars',
     Figures: 'figures',
     TextTabKey: 'tabKey',
+    FocusRing: 'focusRing',
     Gradient: 'gradient',
     AccessibilityRange: 'accessibilityRange',
   },

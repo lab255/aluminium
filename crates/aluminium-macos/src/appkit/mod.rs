@@ -52,6 +52,7 @@ mod choice;
 mod color;
 mod container;
 mod context_menu;
+mod cues;
 mod delegate;
 mod dialog;
 mod downloads;

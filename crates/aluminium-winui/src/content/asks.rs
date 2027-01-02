@@ -39,16 +39,30 @@ pub(super) fn asked(
     };
     // Behind a dialog too: nothing else shows a menu there.
     args.SetHandled(true)?;
+    ask(content, id, at);
+    Ok(())
+}
+
+/// Shift+F10 in the surface `on`, which the app had first and did not use: XAML
+/// has not seen it, and asks for nothing.
+pub(super) fn by_key(content: &WinUiContent, on: WidgetId) {
+    if let Some(id) = with_menu(content, on) {
+        ask(content, id, None);
+    }
+}
+
+/// The menu of widget `id`, at `at` in its window. `None`: the keyboard asks.
+fn ask(content: &WinUiContent, id: WidgetId, at: Option<(f32, f32)>) {
     let Some(widget) = content.widget(id) else {
-        return Ok(());
+        return;
     };
     let table = widget.control.as_table();
     if !widgets::is_unblocked(content, &widget) || (table.is_some() && !widget.enabled.get()) {
-        return Ok(());
+        return;
     }
     // A finger that is still down has pressed no surface. XAML's controls hear
     // of it when it goes up ([`tapped`]).
-    for (_, widget) in content.widgets_in(window) {
+    for (_, widget) in content.widgets_in(widget.window) {
         if widget.control.pointer().is_some_and(|p| p.is_held()) {
             widget.control.cancel(false);
         }
@@ -63,7 +77,6 @@ pub(super) fn asked(
         }
     };
     content.shell.menu_asked(event, at.is_none());
-    Ok(())
 }
 
 /// The button or the finger of [`asked`] goes up. A control of XAML's that

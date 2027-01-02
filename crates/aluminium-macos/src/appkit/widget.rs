@@ -794,6 +794,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::CornerRadius(_)
         | Prop::Material(_)
         | Prop::SurfaceRole(_)
+        | Prop::FocusRing(_)
         | Prop::Clickable(_)
         | Prop::Focusable(_)
         | Prop::Hoverable(_)

@@ -25,6 +25,8 @@
 //! * **on which row** a list shows it ([`focused_row`]): a list takes the
 //!   focus as one control, and its rows never do.
 //!
+//! A surface that is to have none (`Prop::FocusRing`) has none.
+//!
 //! One widget at a time has a ring, so [`sync`] looks at the focused one
 //! only: after a focus change and after a batch. As a scroll view moves, a
 //! row's ring goes to the list once the row is cut ([`scrolled`]): which row
@@ -76,7 +78,11 @@ pub(super) fn sync(shared: &Shared) {
     let focused = || {
         let state = shared.state.borrow();
         let id = shared.focus_reported.get()?;
-        let list = state.widgets.get(&id)?.state.a11y_role == Some(AccessibilityRole::List);
+        let entry = &state.widgets.get(&id)?.state;
+        if !entry.focus_ring.or_platform(true) {
+            return None;
+        }
+        let list = entry.a11y_role == Some(AccessibilityRole::List);
         Some((id, list.then(|| row(shared, &state, id)).flatten()))
     };
     let ring = focused().and_then(|(id, row)| ring(shared, id, row));

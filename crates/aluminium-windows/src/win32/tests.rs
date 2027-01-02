@@ -1995,6 +1995,7 @@ fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
     let mut s = WidgetSnapshot::new(w.kind, w.frame);
     s.enabled = w.enabled;
     s.focused = ui.focused() == Some(id);
+    s.a11y_label = w.a11y_label.clone().filter(|label| !label.is_empty());
     use WidgetKind as K;
     match w.kind {
         K::Label | K::Button | K::TextInput | K::SecureInput | K::TextArea => {

@@ -1910,7 +1910,7 @@ fn message(
         WM_GESTURENOTIFY | WM_GESTURE => {
             let now = with_drawn(shared, hwnd, |d| (d.scroll, d.layout.overflow > 0));
             let (scroll, more) = now?;
-            let by = super::pan::in_popup(msg, lparam, || more)?;
+            let by = super::pan::in_popup(hwnd, msg, lparam, || more)?;
             scroll_to(shared, hwnd, scroll + by);
             result(hwnd, 0)
         }

@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{WidgetId, WidgetKind};
 
-use super::pan::{ask, step, Ways};
+use super::pan::{ask, step, Finger, Ways};
 use super::table::input::{self as table, Scroll};
 use super::util::key;
 use super::Win32Content;
@@ -46,8 +46,7 @@ pub(super) struct Kept;
 #[derive(Clone, Copy)]
 pub(super) struct Pull {
     of: Pulled,
-    /// Where the finger was last, pixels.
-    at: POINTS,
+    finger: Finger,
     ways: Ways,
 }
 
@@ -132,9 +131,11 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
         },
     };
     let ways = pulled.map_or(Ways::default(), |(_, ways)| ways);
-    shared
-        .pull
-        .set(pulled.map(|(of, ways)| Pull { of, at, ways }));
+    shared.pull.set(pulled.map(|(of, ways)| Pull {
+        of,
+        finger: Finger::lands(at),
+        ways,
+    }));
     // SAFETY: a live window of this thread, and a mark that is never followed and goes
     // with it.
     let _ = unsafe { SetPropW(target, ASKED, Some(HANDLE(std::ptr::dangling_mut()))) };
@@ -144,8 +145,8 @@ pub(super) fn lands(shared: &Rc<Win32Content>, lparam: LPARAM) {
 /// `WM_GESTURE`: the finger pulls, or its swing goes on. `None`: it is not ours.
 pub(super) fn pulls(shared: &Rc<Win32Content>, lparam: LPARAM) -> Option<LRESULT> {
     let pull = shared.pull.get()?;
-    let (now, by) = step(pull.at, lparam)?;
-    shared.pull.set(now.map(|at| Pull { at, ..pull }));
+    let (now, by) = step(pull.finger, lparam)?;
+    shared.pull.set(now.map(|finger| Pull { finger, ..pull }));
     let down = if pull.ways.down { by.1 } else { 0 };
     let along = if pull.ways.along { by.0 } else { 0 };
     go(shared, pull.of, down, along);
