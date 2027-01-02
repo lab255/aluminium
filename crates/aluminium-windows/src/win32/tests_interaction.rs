@@ -669,8 +669,18 @@ fn tab_goes_through_the_controls_of_the_row_with_the_arrow_keys() {
         );
         presses_down(&mut driver, 1);
         check_way(&mut driver, &["table", "first 3", "last 3", "after"]);
-        // From a control of another row through those of that one.
-        check_way(&mut driver, &["first 1", "last 1", "after"]);
+        // From a control of another row through those of that one; from outside to the
+        // row with the arrow keys again.
+        for (from, held, to) in [
+            ("first 1", Modifiers::NONE, "last 1"),
+            ("last 1", Modifiers::NONE, "after"),
+            ("last 1", Modifiers::SHIFT, "first 1"),
+            ("first 1", Modifiers::SHIFT, "table"),
+            ("after", Modifiers::SHIFT, "last 3"),
+        ] {
+            let now = tab_from(&mut driver, from, held);
+            assert_eq!(now.as_deref(), Some(to), "{held:?} from {from}");
+        }
         assert!(driver.take_error().is_none());
     }
 }
