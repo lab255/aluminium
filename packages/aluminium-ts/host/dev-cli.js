@@ -140,8 +140,7 @@ async function runApp(name, given, client, { run, open, devMode }) {
     const save = new Promise((resolve) => (saved = resolve));
     code = given.headless ? await runHeadless(open, file, dev) : await run(file, { dev, windows: given.windows });
     // An app that never started has not ended either: wait for a save.
-    if (code !== 1 || !(await dev.failedToStart())) break;
-    if (given.bench > 0) break;
+    if (!dev.waiting || given.bench > 0) break;
     await save;
   }
   // What it still has to print.
@@ -158,7 +157,7 @@ async function runHeadless(open, file, dev) {
   try {
     session = await open(file, { dev });
   } catch (e) {
-    if (!(await dev.failedToStart())) process.stderr.write(`alu: ${e.message}\n`);
+    if (!dev.waiting) process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
   while (!session.command({ cmd: 'quit?' })) await new Promise((done) => setTimeout(done, 5));

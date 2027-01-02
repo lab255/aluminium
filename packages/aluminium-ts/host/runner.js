@@ -116,11 +116,14 @@ function startWorker(native, entryUrl, handle, state, { headless, winui, dev }) 
         };
         waiters.push(waiter);
         if (ms !== undefined) {
-          timer = setTimeout(() => {
+          // Where this thread was held up, the message may be there already, but
+          // the timer comes first: what is there is read before it counts.
+          timer = setTimeout(() => setImmediate(() => {
             const i = waiters.indexOf(waiter);
-            if (i >= 0) waiters.splice(i, 1);
+            if (i < 0) return;
+            waiters.splice(i, 1);
             done({ type: 'timeout' });
-          }, ms);
+          }), ms);
         }
       });
     },
@@ -183,6 +186,7 @@ async function stopWorker(native, channel) {
  * running parts, or throws with the reason the app cannot start.
  */
 async function prepare(native, entry, { headless, windows, dev }) {
+  if (dev) dev.waiting = false;
   const url = entryUrl(entry);
   const winui = startWinUi(native, url, { windows, headless });
   const state = new Int32Array(new SharedArrayBuffer(8));
@@ -215,6 +219,7 @@ async function prepare(native, entry, { headless, windows, dev }) {
     native.free(app);
     await channel.end();
     native.closeHandle(handle);
+    if (dev) dev.waiting = await dev.failedToStart();
     const why = ready.type === 'exit' ? `the app's worker exited with code ${ready.code}` : ready.message;
     throw new Error(why);
   }
@@ -263,7 +268,7 @@ export async function runEntry(native, entry, { headless = false, windows, dev }
     parts = await prepare(native, entry, { headless, windows, dev });
   } catch (e) {
     // In dev mode the session says it, to whoever drives it, if it can.
-    if (!dev || !(await dev.failedToStart())) process.stderr.write(`alu: ${e.message}\n`);
+    if (!dev?.waiting) process.stderr.write(`alu: ${e.message}\n`);
     return 1;
   }
   const { app, handle, channel, state, winui } = parts;

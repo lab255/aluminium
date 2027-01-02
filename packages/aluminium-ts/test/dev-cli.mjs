@@ -15,11 +15,26 @@ import { label } from './label.ts';
 run({ title: 'Dev' }, () => ui.Text({ text: label }));
 `;
 
+/** Says that it started, and then never hands its first frame over. */
+const STUCK = `const { stringify } = JSON;
+const { splice } = Array.prototype;
+let told = false;
+JSON.stringify = (value, ...rest) => {
+  told ||= value?.type === 'started';
+  return stringify(value, ...rest);
+};
+Array.prototype.splice = function (...args) {
+  while (told);
+  return splice.apply(this, args);
+};
+export const label = 'stuck';
+`;
+
 /** The environment as a user has it: Bun's suite runs with this set. */
 const { BUN_JSC_useTailCalls: _, ...PLAIN } = process.env;
 
 class Dev {
-  constructor(cli, label, args, { linked = false } = {}) {
+  constructor(cli, label, args, { linked = false, mode = ['--headless'] } = {}) {
     this.dir = mkdtempSync(join(tmpdir(), 'alu dev cli '));
     mkdirSync(join(this.dir, 'pinned'));
     this.save('app.ts', APP);
@@ -30,7 +45,7 @@ class Dev {
       mkdirSync(join(this.dir, 'links'));
       symlinkSync(entry, (entry = join(this.dir, 'links', 'start.ts')));
     }
-    this.child = spawn(process.execPath, [cli, 'dev', '--headless', '--poll', '20', ...args, entry], {
+    this.child = spawn(process.execPath, [cli, 'dev', ...mode, '--poll', '20', ...args, entry], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: PLAIN,
     });
@@ -72,7 +87,10 @@ class Dev {
   /** The next event of this name (`--json`). */
   async event(name) {
     for (;;) {
-      const { event, data } = JSON.parse(await this.line());
+      const line = await this.line();
+      // With `--json`, a line that is none is a fault of `dev`.
+      assert.ok(line.startsWith('{'), `not an event: ${this.read.join('\n')}`);
+      const { event, data } = JSON.parse(line);
       if (event === name) return data;
     }
   }
@@ -183,6 +201,46 @@ export function devCliTests(test, cli) {
         await dev.runs();
         dev.save('label.ts', "export const label = 'two';");
         assert.equal((await dev.event('result')).version, 1);
+      },
+    )),
+    ...[['--headless'], []].map((mode) => test(`dev waits for a first version that started and gave no frame ${mode}`.trimEnd(), withDev(
+      STUCK,
+      ['--json', '--load-timeout', '300'],
+      async (dev) => {
+        await dev.runs();
+        const error = await dev.event('error');
+        assert.deepEqual([error.kind, error.version], ['timeout', 0], JSON.stringify(error));
+        // No window opens: this one does not start either.
+        dev.save('label.ts', "throw new Error('the second'); export const label = 1;");
+        assert.match((await dev.event('error')).message, /the second/);
+        if (mode.length === 0) return;
+        dev.save('label.ts', "export const label = 'one';");
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'two';");
+        assert.equal((await dev.event('result')).version, 1);
+      },
+      { mode },
+    ))),
+    test('dev takes a repair that was saved before it gave up on the first version', withDev(
+      STUCK,
+      ['--json', '--load-timeout', '1000'],
+      async (dev) => {
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'one';");
+        assert.equal((await dev.event('error')).kind, 'timeout');
+        await dev.runs();
+        dev.save('label.ts', "export const label = 'two';");
+        for (;;) if ((await dev.event('result')).outcome === 'applied') break;
+      },
+    )),
+    test('dev ends when the worker of a repaired version does', withDev(
+      'export const label = ;',
+      ['--json'],
+      async (dev) => {
+        await dev.event('error');
+        dev.save('label.ts', 'process.exit(3); export const label = 1;');
+        await dev.until("alu: the app's worker exited with code 3");
+        assert.equal(await dev.ended, 1);
       },
     )),
     test('dev starts again for a pinned file, and for an endless loop', withDev(
