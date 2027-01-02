@@ -544,7 +544,9 @@ so the two can be compared.
   key shows it that moves the focus or a list's selection, or that opens a
   surface (a dialog, a popover, a menu, an alert). The key that closes a
   surface, Escape or the one that presses a button in it, does not count,
-  either way, though the focus moves back. Keys and presses inside the
+  either way, though the focus moves back. Nor do its repeats while it is held
+  on, whatever has the focus then, unless one opens a surface. The repeats of a
+  key that closed nothing count, each of them. Keys and presses inside the
   surface count like any other, in a menu that takes its keys itself too. So
   for a row that was clicked, once what opened over it has closed:
 
