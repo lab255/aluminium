@@ -351,6 +351,8 @@ pub(crate) struct WidgetState {
     a11y_identifier: Option<String>,
     /// Surfaces: takes keyboard focus and reports keys.
     focusable: bool,
+    /// Has had the focus, so its caret and selection are where the user left them.
+    had_focus: bool,
     /// Surfaces: has a click handler.
     clickable: bool,
     key_equivalent: Option<Shortcut>,

@@ -2,6 +2,31 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## On GNOME a click gives a drawn control the focus
+
+A click on a button, a checkbox, a slider, a drop-down or a tab that the kit draws now
+gives it the focus, as GTK's own controls take it. (A switch still takes none.) So
+a button beside a text field or an editor, such as Bold or Insert, takes the focus
+from it, as it does on Windows, and what the user types next does not go into the
+text. Give the focus back in the click:
+
+```rust
+let editor = FocusHandle::new();
+let back = editor.clone();
+Row::new()
+    .child(Button::new("Bold").on_click(move || {
+        make_bold();
+        back.focus();
+    }))
+    .child(TextArea::new().bind(text).focus_handle(&editor))
+```
+
+In TypeScript it is the handle's `focus()` (`handle: createHandle()`), in React the
+ref's. The text keeps its caret and its selection. On macOS the click does not
+take the focus, and the same code does no harm.
+
+`docs/WIDGETS.md` says what a click gives the focus on each system.
+
 ## Dev mode takes the imports that `run` takes
 
 Dev mode found files that the same app without it did not. Now it looks for what

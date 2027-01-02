@@ -81,6 +81,9 @@ pub(super) fn sync(shared: &Rc<Shared>) {
         }
         if let Some(new) = actual {
             shared.focus_reported.set(Some(new));
+            if let Some(entry) = shared.state.borrow_mut().widgets.get_mut(&new) {
+                entry.state.had_focus = true;
+            }
             dispatch(
                 shared,
                 Event::FocusChanged {
@@ -129,7 +132,7 @@ pub(super) fn clear_inside(root: &gtk4::Widget) {
 /// Apply a `Focus` request: ignored for a widget that is gone, hidden,
 /// disabled or cannot take focus.
 pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
-    let target = {
+    let (target, had_focus) = {
         let state = shared.state.borrow();
         let Some(entry) = state.widgets.get(&id) else {
             return;
@@ -137,7 +140,7 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
         if !can_take_focus(entry) {
             return;
         }
-        focus_target(entry)
+        (focus_target(entry), entry.state.had_focus)
     };
     let Some(target) = target else {
         return;
@@ -165,7 +168,18 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
     for viewport in &still {
         viewport.set_scroll_to_focus(false);
     }
-    if !target.grab_focus() {
+    // `grab_focus` selects all of a field: what the user selected is gone then,
+    // and the next letter takes the text away. So only for the first time.
+    let field = target.downcast_ref::<gtk4::Editable>();
+    let text = field.filter(|_| had_focus).and_then(|field| {
+        let inner = field.delegate().and_downcast::<gtk4::Text>();
+        inner.or_else(|| target.downcast_ref::<gtk4::Text>().cloned())
+    });
+    let takes = match text {
+        Some(text) => text.grab_focus_without_selecting(),
+        None => target.grab_focus(),
+    };
+    if !takes {
         target.child_focus(gtk4::DirectionType::TabForward);
     }
     for viewport in &still {

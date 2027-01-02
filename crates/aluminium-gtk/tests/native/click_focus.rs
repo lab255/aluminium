@@ -16,6 +16,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 pub const CASES: &[Case] = &[
     ("a_click_gives_a_drawn_control_the_focus", drawn),
     ("a_click_on_gtks_own_controls", gtks_own),
+    ("focus_given_back_keeps_the_selection", given_back),
 ];
 
 /// What a control is, and whether a click gives it the focus.
@@ -91,6 +92,87 @@ fn drawn() {
         let text = driver.snapshot(field).and_then(|field| field.text);
         assert_eq!(text.as_deref(), Some("kept"), "{name}");
     }
+}
+
+/// A button beside a field that gives it the focus back, as the app's Bold would:
+/// the field has its selection as before.
+fn given_back() {
+    for style in [ControlStyle::Themed, ControlStyle::Native] {
+        let window = move || {
+            let (field, area) = (FocusHandle::new(), FocusHandle::new());
+            let back = |name: &str, to: &FocusHandle| {
+                let to = to.clone();
+                Button::new(name)
+                    .control_style(style)
+                    .on_click(move || to.focus())
+            };
+            Column::new()
+                .gap(8.0)
+                .child(back("Field", &field))
+                .child(back("Area", &area))
+                .child(TextInput::new().focus_handle(&field))
+                .child(TextArea::new().height(80.0).focus_handle(&area))
+                .into()
+        };
+        let app = App::new().window(Window::new("Back", window).size(360.0, 300.0));
+        let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+        driver.pump(SETTLE);
+        for (kind, name) in [
+            (WidgetKind::TextInput, "Field"),
+            (WidgetKind::TextArea, "Area"),
+        ] {
+            let mut all = driver.widgets().into_iter();
+            let id = all.find(|(_, k)| *k == kind).expect("the field").0;
+            driver.perform(id, NativeAction::SetText("one two".into()));
+            driver.perform(id, NativeAction::Focus);
+            driver.pump(SETTLE);
+            let native = driver.native_widget(id).expect("its widget");
+            select(&native, 4, 7);
+            driver.pump(SETTLE);
+            let button = labelled(&driver, name);
+            let widget = driver.native_widget(button).expect("its widget");
+            let at = place(&widget, &page_of(&widget));
+            let held = click(&mut driver, at, |driver| driver.focused());
+            assert_eq!(held, Some(button), "{style:?} {name}");
+            assert_eq!(driver.focused(), Some(id), "{style:?} {name}");
+            assert_eq!(selected(&native), Some((4, 7)), "{style:?} {name}");
+        }
+    }
+}
+
+fn labelled(driver: &GtkTestDriver, name: &str) -> WidgetId {
+    let mut ids = driver.widgets().into_iter().map(|(id, _)| id);
+    let named = |id: &WidgetId| {
+        let seen = driver.snapshot(*id).expect("a widget");
+        matches!(seen.kind, WidgetKind::Surface | WidgetKind::Button)
+            && (seen.a11y_label.as_deref() == Some(name) || seen.text.as_deref() == Some(name))
+    };
+    ids.find(named).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn view_in(widget: &gtk4::Widget) -> Option<gtk4::TextView> {
+    let down = std::iter::successors(Some(widget.clone()), |w| w.first_child());
+    down.filter_map(|w| w.downcast::<gtk4::TextView>().ok())
+        .next()
+}
+
+fn select(widget: &gtk4::Widget, from: i32, to: i32) {
+    if let Some(field) = widget.downcast_ref::<gtk4::Editable>() {
+        return field.select_region(from, to);
+    }
+    let buffer = view_in(widget).expect("a text view").buffer();
+    buffer.select_range(&buffer.iter_at_offset(to), &buffer.iter_at_offset(from));
+}
+
+fn selected(widget: &gtk4::Widget) -> Option<(i32, i32)> {
+    if let Some(field) = widget.downcast_ref::<gtk4::Editable>() {
+        return field.selection_bounds();
+    }
+    let bounds = view_in(widget)
+        .expect("a text view")
+        .buffer()
+        .selection_bounds();
+    bounds.map(|(from, to)| (from.offset(), to.offset()))
 }
 
 /// The window's content, which `widget` is in.
