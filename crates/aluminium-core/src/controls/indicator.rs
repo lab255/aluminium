@@ -4,7 +4,7 @@
 use super::button::label_text;
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
-use super::shell::{Keys, Shell};
+use super::shell::{press_takes_focus, Keys, Shell};
 use super::state::{painted_background, Flags, Machine, Painter};
 use crate::protocol::{
     AccessibilityRole, Appearance, ColorValue, ControlSize, Key, Prop, Rgba, Stroke, SystemColor,
@@ -14,7 +14,7 @@ use crate::style::{Align, Dim};
 use crate::theme::kit::color_space::{composite, contrast_ratio};
 use crate::theme::{use_theme, Color, ColorToken, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
-    Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
+    Dyn, Element, ElementBuilder, FocusHandle, Reactive, Row, Shape, Spacer, Surface, Text, View,
 };
 use std::rc::Rc;
 
@@ -522,13 +522,16 @@ impl Choice {
     }
 }
 
-fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
+fn radio(props: RadioProps, events: ChoiceEvents, mut common: Common) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
     let choice = Choice::new(props.items, props.selected, events);
     let size = props.size;
     // The app's font (`.font_size(..)` and the like) is the rows' text's.
     let font = Rc::new(common.font.clone());
+    let group = &mut common.interaction.focus_handle;
+    let group = group.get_or_insert_with(FocusHandle::new).clone();
+    let group = press_takes_focus().then_some(group);
     let rows = {
         let choice = choice.clone();
         let machine = machine.clone();
@@ -538,7 +541,7 @@ fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
             let mut column = crate::view::Column::new().gap(Space::Related);
             for (index, item) in items.into_iter().enumerate() {
                 column = column.child(radio_row(
-                    &theme, &machine, &choice, index, item, size, &font,
+                    &theme, &machine, &choice, &group, index, item, size, &font,
                 ));
             }
             column.into()
@@ -562,12 +565,15 @@ fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
     surface.into()
 }
 
-/// One radio button: its circle and its text. Clicking it picks it; it is
-/// part of the group's one accessibility element.
+/// One radio button: its circle and its text. A press on it gives `group`, if any,
+/// the focus, and a click picks it. It is part of the group's one accessibility
+/// element.
+#[allow(clippy::too_many_arguments)]
 fn radio_row(
     theme: &ThemeHandle,
     machine: &Machine,
     choice: &Choice,
+    group: &Option<FocusHandle>,
     index: usize,
     item: String,
     size: ControlSize,
@@ -644,13 +650,19 @@ fn radio_row(
     let c = choice.clone();
     let enabled = machine.enabled.clone();
     let hover = own.clone();
+    let group = group.clone();
     Surface::new()
         .focusable(false)
         .a11y_hidden(true)
         .on_hover(move |h| hover.hover(h, &None))
         .on_pointer_events(crate::protocol::PointerMask::PRESS, move |e| {
             if e.button == Some(crate::protocol::PointerButton::Primary) {
-                own.pointer(&e)
+                own.pointer(&e);
+                if e.phase == crate::protocol::PointerPhase::Down && own.is_enabled() {
+                    if let Some(group) = &group {
+                        group.focus();
+                    }
+                }
             }
         })
         .on_click(move || {

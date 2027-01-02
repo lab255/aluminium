@@ -645,6 +645,9 @@ pub fn scenarios() -> Vec<Scenario> {
         text_input(),
         scroll(),
         form(),
+        radio_click_focus(),
+        radio_press_cut("radio-press-cut-bottom", Cut::Bottom),
+        radio_press_cut("radio-press-cut-top", Cut::Top),
         window_resize_and_close(),
         text_styles(),
         images(),
@@ -1153,6 +1156,131 @@ fn form() -> Scenario {
     .expect(Locator::nth(WidgetKind::Select, 0), Expect::Selected(2))
     .expect(Locator::nth(WidgetKind::RadioGroup, 0), Expect::Selected(1))
     .snapshot("end")
+}
+
+/// A click on an option of a drawn radio group gives the group the focus on Windows
+/// and GNOME: the next arrow key chooses in it. On Apple's systems, where a click
+/// takes the focus from no control, the key goes to the one that had it.
+fn radio_click_focus() -> Scenario {
+    Scenario::new("radio-click-focus", || {
+        window("Click and key", || {
+            let (volume, size) = (signal(5.0), signal(0));
+            let after_key = match click_takes_focus() {
+                true => (4.0, 2),
+                false => (3.0, 1),
+            };
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(
+                    Slider::new(0.0, 10.0)
+                        .step(1.0)
+                        .bind(volume)
+                        .control_style(ControlStyle::Themed)
+                        .test_id("before"),
+                )
+                .child(
+                    RadioGroup::new(["Small", "Medium", "Large"])
+                        .bind(size)
+                        .control_style(ControlStyle::Themed)
+                        .test_id("group"),
+                )
+                .child(Text::dynamic(move || {
+                    format!("volume {} size {}", volume.get(), size.get())
+                }))
+                .child(Text::dynamic(move || {
+                    let went = (volume.get(), size.get()) == after_key;
+                    let text = if went {
+                        "as the system does"
+                    } else {
+                        "not yet"
+                    };
+                    text.to_string()
+                }))
+                .into()
+        })
+    })
+    .focus(Locator::test_id("before"))
+    .key(Key::ArrowDown)
+    .expect_shown("volume 4 size 0")
+    .pointer_click(Locator::text("Medium"))
+    .expect_shown("volume 4 size 1")
+    .key(Key::ArrowDown)
+    .expect_shown("as the system does")
+}
+
+/// What a [`radio_press_cut`] group has out of sight.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Top,
+    Bottom,
+}
+
+/// A press on a row of a radio group of which a scroll view hides two rows: the
+/// group gets the focus, where a press gives it, and stays where it is under the
+/// pointer, which comes up on the row it went down on.
+fn radio_press_cut(name: &str, cut: Cut) -> Scenario {
+    const VIEW: f32 = 200.0;
+    const ROWS: [&str; 6] = ["Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6"];
+    let app = move || {
+        window("Press on a part", move || {
+            let picked = signal(5 * usize::from(cut == Cut::Bottom));
+            // From one row to the next.
+            let row = use_theme().with(|t| match t.idiom.platform {
+                aluminium_core::Platform::Windows => 28.0,
+                aluminium_core::Platform::Linux => 25.0,
+                _ => 24.0,
+            });
+            let group = RadioGroup::new(ROWS)
+                .bind(picked)
+                .control_style(ControlStyle::Themed)
+                .test_id("group");
+            // Four rows of the group are in sight, or come after it.
+            let rest = VIEW - 4.0 * row;
+            let space = || Surface::new().height(rest - 30.0);
+            let handle = FocusHandle::new();
+            let stop = Surface::new()
+                .height(30.0)
+                .focus_handle(&handle)
+                .test_id("stop");
+            let page = Column::new();
+            let page = match cut {
+                Cut::Bottom => page.child(stop).child(space()).child(group),
+                Cut::Top => page.child(group).child(space()).child(stop),
+            };
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(Scroll::new(page).height(VIEW))
+                .child(Button::new("Show").on_click(move || handle.scroll_to_visible()))
+                .child(Text::dynamic(move || {
+                    format!("picked {}", ROWS[picked.get()])
+                }))
+                .into()
+        })
+    };
+    let primary = PointerPress::new(PointerButton::Primary);
+    // The last row in sight, or the first: two rows from its like out of sight.
+    let (y, row) = match cut {
+        Cut::Bottom => (16.0 + VIEW - 14.0, "picked Row 4"),
+        Cut::Top => (16.0 + 14.0, "picked Row 3"),
+    };
+    Scenario::new(name, app)
+        .click("Show")
+        .expect_scrolled_into_view(Locator::test_id("stop"), true)
+        .pointer_down(30.0, y, primary)
+        // As long as a slow click, and as a scroll that is animated.
+        .wait(600)
+        .pointer_up(30.0, y, primary)
+        .expect_shown(row)
+        .expect_scrolled_into_view(Locator::test_id("stop"), true)
+}
+
+/// Whether a click gives a control that is not for text the focus on the system
+/// that the app runs on.
+fn click_takes_focus() -> bool {
+    let platform = use_theme().with(|t| t.idiom.platform);
+    platform != aluminium_core::Platform::MacOS
 }
 
 /// `WindowResized` and `WindowCloseRequested` through the native window.
@@ -4925,12 +5053,20 @@ mod tests {
     use super::*;
 
     /// Scenarios whose steps go by what the platform has of its own: the
-    /// heights of controls and rows, and who has Return.
+    /// heights of controls and rows, who has Return, and what a click gives the
+    /// focus.
     #[test]
     fn what_goes_by_the_platform_passes_on_each_ones_metrics() {
         use crate::{DriverTarget, HeadlessDriver};
         use aluminium_core::Platform;
-        for name in ["modal-dialog", "color-picker-flyout", "table-sort"] {
+        for name in [
+            "modal-dialog",
+            "color-picker-flyout",
+            "table-sort",
+            "radio-click-focus",
+            "radio-press-cut-bottom",
+            "radio-press-cut-top",
+        ] {
             let all = scenarios();
             let scenario = all.iter().find(|s| s.name == name).expect(name);
             for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
