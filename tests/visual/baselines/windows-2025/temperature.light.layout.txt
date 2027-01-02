@@ -7,7 +7,7 @@ window 1 "Temperature" 440x220
     Label #5 "Celsius" [99,24 0x0] hidden
     Label #6 "Celsius" [99,24 0x0] hidden
     Surface #7 [99,24 317x32]
-      TextInput #8 "" [8,1 301x29]
+      TextInput #8 "" [8,0 301x32]
     Shape #9 [99,24 0x0] hidden
     Label #10 "" [99,24 0x0] hidden
     Shape #11 [24,24 0x0] hidden
@@ -18,7 +18,7 @@ window 1 "Temperature" 440x220
     Label #16 "Fahrenheit" [99,64 0x0] hidden
     Label #17 "Fahrenheit" [99,64 0x0] hidden
     Surface #18 [99,64 317x32]
-      TextInput #19 "" [8,1 301x29]
+      TextInput #19 "" [8,0 301x32]
     Shape #20 [99,64 0x0] hidden
     Label #21 "" [99,64 0x0] hidden
     Shape #22 [24,24 0x0] hidden

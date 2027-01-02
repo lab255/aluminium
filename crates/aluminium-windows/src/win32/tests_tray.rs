@@ -1137,18 +1137,27 @@ fn escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else() {
     assert_eq!((dismissed.get(), cancelled.get()), (1, 1));
 }
 
-/// Return goes to an enabled, shown surface with the Default role before
-/// the default button, and skips one that is hidden or disabled.
+/// Return goes to the first with the Default role, a surface or a button, and
+/// skips one that is hidden or disabled.
 #[test]
 fn return_skips_a_hidden_or_disabled_default_role_surface() {
     let _serial = serial();
     let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (s, b) = (surface.clone(), button.clone());
+    // The last of them: it never has Return.
+    let later = Rc::new(Cell::new(0));
+    let l = later.clone();
     let app = App::new().window(
         Window::new("Roles", move || {
-            let (s, b) = (s.clone(), b.clone());
+            let (s, b, l) = (s.clone(), b.clone(), l.clone());
             Column::new()
                 .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(30.0)
+                        .on_click(move || s.set(s.get() + 1)),
+                )
                 .child(
                     Button::new("OK")
                         .role(ButtonRole::Default)
@@ -1156,9 +1165,10 @@ fn return_skips_a_hidden_or_disabled_default_role_surface() {
                 )
                 .child(
                     Surface::new()
-                        .width(80.0)
+                        .width(70.0)
                         .height(30.0)
-                        .on_click(move || s.set(s.get() + 1)),
+                        .on_click(move || l.set(l.get() + 1))
+                        .button_role(ButtonRole::Default),
                 )
                 .into()
         })
@@ -1218,6 +1228,7 @@ fn return_skips_a_hidden_or_disabled_default_role_surface() {
         (1, 2),
         "a disabled surface is skipped"
     );
+    assert_eq!(later.get(), 0, "the last one");
 }
 
 #[test]

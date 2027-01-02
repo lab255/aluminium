@@ -16,8 +16,3 @@ web-download-limit: step 1 expectation — WebView2 still handles downloads itse
 
 # Where WinUI's controls differ.
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
-scroll-bars: step 0 mismatch #2.frame — WinUI's text field is 32 points high at least, and the scenario's text area is lower (owner WS-5)
-color-picker-flyout: step 7 expectation — the scenario presses where controls 24 points high have the hue, and WinUI's are 32 (owner WS-5, WS-7)
-modal-dialog: step 4 expectation — the scenario has Return press the dialog's default button, by the core's own metrics; this content runs on those of Windows, where the dialog's first button has the focus and Return is its (`content_probe modal` checks that) (owner WS-5)
-color-picker-low-window: step 6 mismatch #15.frame,#22.text — XAML scrolls a field that gets the focus two points further into view than the core does (owner WS-5)
-table-sort: step 2 expectation — WinUI's rows are 40 points high, so with the last one at the bottom another is at the top (m8) than the scenario asks for (m12) (owner WS-5, WS-7)

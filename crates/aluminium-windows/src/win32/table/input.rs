@@ -143,7 +143,10 @@ fn focus_for_press(shared: &Rc<Win32Content>, id: WidgetId) {
     let Some(hwnd) = read(shared, id, |t| t.hwnd) else {
         return;
     };
-    let _ = with(shared, id, |t| t.cues = false);
+    let _ = with(shared, id, |t| {
+        t.cues = false;
+        t.on_title = None;
+    });
     // SAFETY: a live window of this thread.
     unsafe {
         let _ = SetFocus(Some(hwnd));
@@ -184,6 +187,10 @@ pub(super) fn table_message(
             let focused = msg == WM_SETFOCUS;
             let _ = with(shared, id, |t| {
                 t.focused = focused;
+                // Only the user's Tab brings it to the header, also when it comes back.
+                if !focused {
+                    t.on_title = None;
+                }
                 // A focus that came by the keyboard shows its ring.
                 if focused {
                     t.cues = !shared.shell.is_by_pointer();
@@ -838,6 +845,9 @@ pub(in super::super) fn key(
 ) -> bool {
     if !enabled(shared, id) {
         return false;
+    }
+    if let Some(used) = super::head::key(shared, id, key, modifiers) {
+        return used;
     }
     let now = super::since_start(shared).as_millis() as u64;
     let outcome = with(shared, id, |t| {

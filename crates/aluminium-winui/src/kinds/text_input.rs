@@ -19,13 +19,13 @@ use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Key, Modifiers, Prop, TextEdit, TextTabKey, TextTabPress, WidgetId,
+    Event, Key, Modifiers, Prop, ScrollBars, TextEdit, TextTabKey, TextTabPress, WidgetId,
 };
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
-use super::{lines, middle, Control, Made, Read, Tell};
+use super::{lines, middle, Across, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::{usable, Result};
@@ -62,6 +62,8 @@ pub struct TextInput {
 #[derive(Default)]
 struct Area {
     tab_key: Cell<TextTabKey>,
+    /// As the app asked for them.
+    bars: Cell<ScrollBars>,
 }
 
 /// An edit in the queue.
@@ -105,7 +107,37 @@ impl End {
 }
 
 pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
-    make_with(id, tell, None)
+    let mut made = make_with(id, tell.clone(), None)?;
+    let shown = shown_by_us(&made.kind.field, tell)?;
+    made.events.push(shown);
+    Ok(made)
+}
+
+/// A field asks to be seen when it has the focus or is typed in, and for some
+/// points around its caret too, which scrolls further than needed. So the
+/// content shows it, by the core's rule, and XAML's scroll views do nothing.
+pub(super) fn shown_by_us(field: &impl Interface, tell: Tell) -> Result<EventRevoker> {
+    let to = field.cast::<IUIElement>()?;
+    let to = to.cast::<DependencyObject>()?.downgrade()?;
+    (field.cast::<IUIElement>()?).BringIntoViewRequested(handler!(
+        move |args: BringIntoViewRequestedEventArgs| {
+            let _ = args.SetHandled(true);
+            let part = to.upgrade().and_then(|field| asked_for(args, &field).ok());
+            tell.show(part.unwrap_or_default());
+        }
+    ))
+}
+
+/// The part of `field` that XAML wishes to see: about the caret, or all of it.
+fn asked_for(args: &BringIntoViewRequestedEventArgs, field: &DependencyObject) -> Result<Across> {
+    let (of, part) = (args.TargetElement()?, args.TargetRect()?);
+    let way = of.cast::<IUIElement>()?;
+    let way = way.TransformToVisual(&field.cast::<UIElement>()?)?;
+    let at = way.cast::<IGeneralTransform>()?.TransformPoint(Point {
+        x: part.x,
+        y: part.y,
+    })?;
+    Ok((at.x, part.width))
 }
 
 /// A `TextArea`.
@@ -168,7 +200,9 @@ impl Control for TextInput {
             // The bar over the text is the only one: `Classic` is `Auto` then,
             // as the capabilities say, and a change to `Overlay` or back shows
             // what was there.
-            Prop::ScrollBars(_) if self.area.is_some() => {}
+            Prop::ScrollBars(bars) if self.area.is_some() => {
+                (self.area.iter()).for_each(|area| area.bars.set(bars.known()));
+            }
             Prop::Placeholder(text) => {
                 (self.field.cast::<ITextBox>()?).SetPlaceholderText(&text)?;
             }
@@ -186,6 +220,7 @@ impl Control for TextInput {
     fn read(&self) -> Result<Read> {
         Ok(Read {
             text: Some(self.lines(&self.field.cast::<ITextBox>()?.Text()?).into()),
+            scroll_bars: self.area.as_ref().map(|area| area.bars.get()),
             ..Read::default()
         })
     }
