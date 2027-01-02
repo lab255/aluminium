@@ -1,27 +1,54 @@
 //! A finger on what scrolls: real touches (`InjectTouchInput`) in the middle of it.
+//!
+//! Every case that puts a finger on the screen is here, and they must come after the cases
+//! of native menus. Once the machine has had a finger, an open native menu can leave the
+//! keys that a test sends it within milliseconds, in this process and in later ones. What
+//! Windows does there is unknown. At a person's pace such a menu took every choice.
+//!
+//! The test harness knows no order but that of the names. So the cases of native menus
+//! call [`no_finger_yet`], which fails with the reason where a finger came first.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aluminium_core::components::content::{
-    BuildRows, Cell, List, ListRow, Table, TableColumn, TableColumnWidth,
+    BuildRows, Cell, List, ListRow, RowHeight, Table, TableColumn, TableColumnWidth,
 };
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
+use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
-use super::tests::{nth, screen_rect, serial, start, window};
-use super::tests_drawn_menus::to_front;
+use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
+use super::tests_drawn_alerts::{alive, ask, launch, save, wait};
+use super::tests_drawn_menus::{centre, left, move_to, open_menu, shown, to_front};
+use crate::alert_layout::Area;
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
     POINTER_TOUCH_INFO, TOUCH_FEEDBACK_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetWindowPos, PT_TOUCH, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
 };
+
+/// Whether this process has put a finger on the screen.
+static HAD_FINGER: AtomicBool = AtomicBool::new(false);
+
+/// For a case that answers a native menu: it has to come before all fingers.
+#[track_caller]
+pub(super) fn no_finger_yet() {
+    assert!(
+        !HAD_FINGER.load(Ordering::SeqCst),
+        "a finger came before a case of a native menu: see the top of tests_touch.rs"
+    );
+}
 
 /// How long a window is up before a finger comes.
 const OPEN: Duration = Duration::from_secs(1);
@@ -47,9 +74,16 @@ fn touch(at: POINT, flags: POINTER_FLAGS) -> windows::core::Result<()> {
     unsafe { InjectTouchInput(&[contact]) }
 }
 
+/// [`stroke`], and what comes of it, with no double click by the next one.
+fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+    stroke(driver, from, by, steps, swings);
+    driver.run_for(Duration::from_millis(600));
+}
+
 /// A finger goes down at `from` and is let go `by` pixels further, after `steps` frames
 /// and, unless it `swings`, a rest.
-fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+fn stroke(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32, swings: bool) {
+    HAD_FINGER.store(true, Ordering::SeqCst);
     static READY: std::sync::Once = std::sync::Once::new();
     READY.call_once(|| {
         // SAFETY: input on a test machine.
@@ -83,8 +117,6 @@ fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32,
         driver.pump(FRAME);
     }
     moves.join().unwrap().expect("a touch is injected");
-    // What comes of it, and no double click with the next one.
-    driver.run_for(Duration::from_millis(600));
 }
 
 fn pull(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32)) {
@@ -171,6 +203,144 @@ fn what_scrolls_follows_a_finger() {
         let back = at(&driver, id);
         assert!(back < down, "{name}: {back} after {down}");
     }
+}
+
+/// A text area goes by whole lines, and a pull sideways selects in it. So does one down
+/// once it has no more lines than it shows.
+#[test]
+fn a_text_area_follows_a_finger() {
+    let _serial = serial();
+    let lines = signal(60);
+    let mut driver = start(window(move || {
+        let text = move || (0..lines.get()).map(|i| format!("Line {i} has words\n"));
+        TextArea::new().text(move || text().collect()).into()
+    }));
+    in_front(&mut driver);
+    let id = nth(&driver, WidgetKind::TextArea, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain queries of a live window.
+    let ask = |msg| unsafe { SendMessageW(hwnd, msg, None, None) }.0;
+    let r = screen_rect(hwnd);
+    let from = POINT {
+        x: r.left + 30,
+        y: middle(hwnd).y,
+    };
+    pull(&mut driver, from, (0, -120));
+    let down = ask(EM_GETFIRSTVISIBLELINE);
+    assert!(down >= 3, "{down}");
+    pull(&mut driver, from, (0, 50));
+    assert!(ask(EM_GETFIRSTVISIBLELINE) < down);
+    let top = ask(EM_GETFIRSTVISIBLELINE);
+    pull(&mut driver, from, (60, 0));
+    let chosen = ask(EM_GETSEL);
+    assert!((chosen >> 16) & 0xffff > chosen & 0xffff, "{chosen:x}");
+    assert_eq!(ask(EM_GETFIRSTVISIBLELINE), top);
+
+    driver.core().handle().setter(&lines).set(2);
+    driver.pump(Duration::from_millis(200));
+    let from = POINT {
+        y: r.top + 12,
+        ..from
+    };
+    pull(&mut driver, from, (0, 24));
+    let chosen = ask(EM_GETSEL);
+    assert!((chosen >> 16) & 0xffff > chosen & 0xffff, "{chosen:x}");
+    assert!(driver.take_error().is_none());
+}
+
+/// A page scrolls from a text area in it that shows all its lines, and a pull sideways
+/// selects in that, also in a table that goes sideways.
+#[test]
+fn a_page_scrolls_from_a_text_area_that_shows_all_its_lines() {
+    let _serial = serial();
+    let area = || TextArea::new().text(|| "Some words".to_string());
+    for name in ["scroll view", "table"] {
+        let mut driver = start(window(move || match name {
+            "table" => rows(100)
+                .row_height(RowHeight::Fixed(90.0.into()))
+                .column(TableColumn::new("b", "B", move |_: &u32| Cell::view(area)))
+                .column(
+                    TableColumn::new("far", "Far", |_: &u32| Cell::text("x"))
+                        .width(TableColumnWidth::Fixed(900.0.into())),
+                )
+                .into(),
+            _ => Scroll::new((0..20).fold(Column::new(), |all, _| all.child(area()))).into(),
+        }));
+        in_front(&mut driver);
+        let table = |d: &Win32TestDriver| nth(d, WidgetKind::Table, 0);
+        let moved = |d: &Win32TestDriver| match name {
+            "table" => offset(d, table(d)),
+            _ => f64::from(scrolled(d, nth(d, WidgetKind::Scroll, 0))),
+        };
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextArea, 1)).unwrap();
+        let r = screen_rect(hwnd);
+        let from = POINT {
+            x: r.left + 14,
+            y: r.top + 14,
+        };
+        pull(&mut driver, from, (50, 0));
+        // SAFETY: a plain query of a live window.
+        let chosen = unsafe { SendMessageW(hwnd, EM_GETSEL, None, None) }.0;
+        assert!(
+            (chosen >> 16) & 0xffff > chosen & 0xffff,
+            "{name}: {chosen:x}"
+        );
+        assert_eq!(moved(&driver), 0.0, "{name}");
+        if name == "table" {
+            assert_eq!(super::table::tests::sideways(&driver, table(&driver)), 0.0);
+        }
+        pull(&mut driver, from, (0, -90));
+        let down = moved(&driver);
+        assert!(down >= 30.0, "{name}: {down}");
+        assert!(driver.take_error().is_none());
+    }
+}
+
+/// Where a finger that goes straight down scrolls the page, the text area can still be
+/// selected in: a word by a double tap, and from line to line by the mouse and the keys.
+#[test]
+fn a_text_area_in_a_page_is_still_selected_in() {
+    let _serial = serial();
+    let area = || TextArea::new().text(|| "One two\nThree four".to_string());
+    let mut driver = start(window(move || {
+        Scroll::new((0..20).fold(Column::new(), |all, _| all.child(area()))).into()
+    }));
+    in_front(&mut driver);
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextArea, 0)).unwrap();
+    // SAFETY: a plain query of a live window.
+    let chosen = || unsafe { SendMessageW(hwnd, EM_GETSEL, None, None) }.0;
+    let ends = |chosen: isize| (chosen & 0xffff, (chosen >> 16) & 0xffff);
+    let r = screen_rect(hwnd);
+    let at = POINT {
+        x: r.left + 20,
+        y: r.top + 14,
+    };
+    for _ in 0..2 {
+        stroke(&mut driver, at, (0, 0), 3, true);
+    }
+    driver.run_for(Duration::from_millis(600));
+    let (from, to) = ends(chosen());
+    assert!(from == 0 && (3..=4).contains(&to), "a word: {from} to {to}");
+
+    // To the second line, which begins at 8 (or 9, with a carriage return).
+    move_to(&mut driver, (at.x, at.y));
+    left(&mut driver, true);
+    move_to(&mut driver, (at.x + 20, at.y + 20));
+    left(&mut driver, false);
+    let (from, to) = ends(chosen());
+    assert!(from < 7 && to > 9, "the mouse: {from} to {to}");
+
+    // SAFETY: a message to a live window of this thread.
+    unsafe { SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0))) };
+    driver
+        .key_press(WindowId(1), Key::ArrowDown, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    let (from, to) = ends(chosen());
+    assert!(from == 0 && to >= 8, "the keys: {from} to {to}");
+    assert_eq!(scrolled(&driver, scroll), 0);
+    assert!(driver.take_error().is_none());
 }
 
 /// A table whose rows have a button, a field and a slider each.
@@ -391,4 +561,65 @@ fn a_finger_pulls_wide_columns_sideways() {
     pull(&mut driver, from, (-120, 0));
     let to = super::table::tests::sideways(&driver, table);
     assert!(to >= 60.0, "{to}");
+}
+
+/// A finger scrolls it, and a pull chooses nothing and leaves it open. A tap chooses.
+#[test]
+fn a_finger_scrolls_a_menu_taller_than_the_screen() {
+    let _serial = serial();
+    let log = Rc::new(RefCell::new(Vec::<String>::new()));
+    let l = log.clone();
+    let mut driver = start(window(move || {
+        let l = l.clone();
+        Surface::new()
+            .padding(8.0)
+            .child(Text::new("row"))
+            .context_menu(move || {
+                (0..100).fold(Menu::new(""), |menu, i| {
+                    let l = l.clone();
+                    menu.item(MenuItem::new(format!("Item {i}"), move || {
+                        l.borrow_mut().push(i.to_string())
+                    }))
+                })
+            })
+            .into()
+    }));
+    to_front(&mut driver);
+    open_menu(&mut driver);
+    let (x, y) = centre(shown(&driver)[0].area);
+    let at = POINT { x, y };
+    driver.run_for(OPEN);
+    pull(&mut driver, at, (0, -120));
+    let menu = shown(&driver).first().cloned().expect("it is still open");
+    assert!(menu.scroll >= 60, "{menu:?}");
+    assert!(log.borrow().is_empty());
+    let under = |(_, r): &&(String, Area)| y >= r.y && y < r.bottom();
+    let (item, _) = menu.rows.iter().find(under).expect("an item").clone();
+    tap(&mut driver, at);
+    assert!(shown(&driver).is_empty());
+    assert_eq!(*log.borrow(), [item.trim_start_matches("Item ")]);
+}
+
+/// An alert drawn in a window too short for it scrolls, and nothing is pressed.
+#[test]
+fn a_finger_scrolls_an_alert_in_a_short_window() {
+    let _serial = serial();
+    let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    driver.resize_window(WindowId(1), 320.0, 180.0).unwrap();
+    driver.pump(SETTLE);
+    let long = save()
+        .message("Your changes will be lost if you don't save them. ".repeat(3))
+        .suppression(AlertSuppression::new("Don't ask again"));
+    let popup = ask(&mut driver, long).expect("drawn");
+    let shared = driver.session().shared.clone();
+    let (layout, parts) = parts_of(&shared, popup).unwrap();
+    assert!(layout.overflow > 0, "{layout:?}");
+    driver.run_for(OPEN);
+    pull(&mut driver, middle(parts[1]), (0, -60));
+    let (pulled, _) = parts_of(&shared, popup).unwrap();
+    assert!(pulled.title.y < layout.title.y, "{pulled:?}");
+    assert!(alive(popup));
+    assert!(answers.borrow().is_empty());
+    driver.respond_to_next_alert(Some(2));
+    wait(&mut driver, &answers, 1);
 }

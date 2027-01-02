@@ -2166,13 +2166,17 @@ composes) follows one rule. A native control handles its own.
 GTK sends fingers as events of their own, and the backend follows this rule
 (`touch.rs`). Windows turns a finger and a pen into mouse messages for a
 window that does not ask for them, a long press into a secondary click; the
-Win32 backend relies on that. For tables, lists and scroll views it asks for the
+Win32 backend relies on that. For tables, lists, scroll views, text areas, open menus
+and alerts drawn in the window it asks for the
 pulls in the directions that there is more in (`fingers.rs`): Windows then sends
 either the pull, with its swing, or the mouse messages once the finger has shown
-that it is none. A native slider, a text area, a log view, a split view's
-divider, a web view, a cell grid and a scroll indicator keep the finger. (Not
-yet: a text area, an open menu, an alert drawn in the window and the choices of
-a `Select` do not scroll by a finger there.) A Mac has no touch screen.
+that it is none. A native slider, a log view, a split view's divider, a web
+view, a cell grid and a scroll indicator keep the finger, and a text area a pull
+sideways, which selects. One that shows all its lines leaves a pull up or down to what
+is round it. Known limit: where that scrolls, a finger that goes straight down in such a
+text area does not select from line to line. A double tap still selects a word, a pull
+sideways in its line, and the mouse and Shift with the arrow keys across lines. (Not yet: the choices of a native `Select` do not
+scroll by a finger there.) A Mac has no touch screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`

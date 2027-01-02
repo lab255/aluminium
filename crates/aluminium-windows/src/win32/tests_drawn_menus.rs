@@ -287,7 +287,7 @@ pub(super) fn spot(driver: &Win32TestDriver, level: usize, title: &str) -> (i32,
 }
 
 /// Open the row's menu with a click of the right button.
-fn open_menu(driver: &mut Win32TestDriver) {
+pub(super) fn open_menu(driver: &mut Win32TestDriver) {
     let at = area_of(row(driver));
     right_click_at(driver, (at.x + 6, at.y + 6));
     until(driver, "the menu opens", |d| shown(d).len() == 1);
@@ -1517,13 +1517,16 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
 }
 
 /// Ends a native menu that waits for a user for too long, so that the test
-/// fails and does not hang: its loop is Windows' own.
+/// fails and does not hang: its loop is Windows' own. Such a case comes
+/// before every finger (`tests_touch.rs`).
 pub(super) struct Rescue {
     _done: std::sync::mpsc::Sender<()>,
 }
 
 impl Rescue {
+    #[track_caller]
     pub(super) fn start(driver: &Win32TestDriver) -> Rescue {
+        super::tests_touch::no_finger_yet();
         let hwnd = driver.window_hwnd(W).unwrap().0 as isize;
         let (done, wait) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {

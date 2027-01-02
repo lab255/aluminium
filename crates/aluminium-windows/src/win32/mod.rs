@@ -122,6 +122,7 @@ mod outside;
 mod outside_text;
 mod overlay_scroll;
 mod palette;
+mod pan;
 mod placeholder;
 mod pointer;
 mod procs;
