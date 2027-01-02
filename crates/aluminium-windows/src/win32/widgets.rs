@@ -563,6 +563,7 @@ pub(super) fn create_widget(
         }
         WidgetKind::WebView if web_host => super::web_host::created(shared, id, hwnd),
         WidgetKind::LogView => super::log_view::created(shared, id, hwnd),
+        WidgetKind::Select => super::select_list::install(hwnd),
         _ => {}
     }
 

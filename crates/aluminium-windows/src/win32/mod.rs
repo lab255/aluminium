@@ -134,6 +134,7 @@ mod ring_pages;
 #[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
 mod ring_rule;
 mod ring_window;
+mod select_list;
 mod selected_state;
 mod services;
 mod set_aside;
