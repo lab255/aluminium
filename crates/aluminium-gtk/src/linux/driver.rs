@@ -48,6 +48,8 @@ pub struct GtkTestDriver {
     pub(super) bars_hidden: Option<super::driver_e::ScrollBarsHidden>,
     /// The fingers on the touch screen.
     pub(super) fingers_down: std::collections::HashSet<i32>,
+    /// The key codes that [`hold_key`](Self::hold_key) has down.
+    keys_down: Vec<u8>,
 }
 
 impl GtkTestDriver {
@@ -109,6 +111,7 @@ impl GtkTestDriver {
             hover_return: None,
             bars_hidden: None,
             fingers_down: Default::default(),
+            keys_down: Vec::new(),
         })
     }
 
@@ -252,6 +255,10 @@ impl GtkTestDriver {
         let input = xtest::Pointer::open(&display.name()).ok_or("no XTEST")?;
         let code = input.keycode(keysym::of(key)).ok_or("no such key")?;
         input.key(code, pressed);
+        self.keys_down.retain(|down| *down != code);
+        if pressed {
+            self.keys_down.push(code);
+        }
         deliver(&display);
         Ok(())
     }
@@ -1736,6 +1743,17 @@ impl Drop for GtkTestDriver {
             window.destroy();
         }
         shared.system_appearance.restore();
+        // What is still held would be down for whatever comes next on this
+        // display.
+        let display = gtk4::gdk::Display::default();
+        if let Some(pointer) = display.and_then(|d| xtest::Pointer::open(&d.name())) {
+            for button in 1..=3 {
+                pointer.button(button, false);
+            }
+            for code in std::mem::take(&mut self.keys_down) {
+                pointer.key(code, false);
+            }
+        }
         // Let GTK finish the teardown it queued.
         let context = glib::MainContext::default();
         while context.pending() {
