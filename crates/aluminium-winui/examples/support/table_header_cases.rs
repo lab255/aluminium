@@ -374,7 +374,14 @@ pub fn sideways() {
             let by = || begin.0 - d.text_at("Size");
             check(what, wait(|| good(by())), by());
             d.settle();
-            let (head, cell) = (by(), begin.1 - d.text_at("7 kB"));
+            // It slides to its place: only what was read while it stood is compared.
+            let (mut head, mut cell) = (by(), f64::NAN);
+            wait(|| {
+                let before = std::mem::replace(&mut head, f64::NAN);
+                cell = begin.1 - d.text_at("7 kB");
+                head = by();
+                head == before
+            });
             check(
                 "the header with the rows",
                 (head - cell).abs() < 1.1,
