@@ -6,14 +6,14 @@ window 1 "First frame" 640x640
     Label #4 "Add one" [12,7 54x19]
   Label #5 "Count: 0" [110,162 55x19]
   Surface #6 [173,156 200x32]
-    NumberInput #7 "0" [8,1 184x29] value=0
+    NumberInput #7 "0" [8,0 184x32] value=0
   Label #8 "Amount: 0" [381,162 67x19]
   Surface #9 [456,156 122x32]
     Label #10 "Open a window" [12,7 98x19]
   Surface #11 [24,218 592x32]
     Label #12 "Open a page" [256,7 81x19]
   Surface #13 [24,280 180x32]
-    TextInput #14 "" [8,1 164x29]
+    TextInput #14 "" [8,0 164x32]
   Label #15 "Type a name above." [24,342 592x19]
   Scroll #16 [24,391 592x225]
     Label #17 "Row 1" [0,0 583x19]
@@ -79,4 +79,4 @@ window 1 "First frame" 640x640
     Surface #77 [0,2940 583x32]
       Label #78 "Reset the count" [243,7 98x19]
     Surface #79 [0,3002 180x32]
-      TextInput #80 "" [8,1 164x29]
+      TextInput #80 "" [8,0 164x32]

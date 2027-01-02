@@ -33,7 +33,7 @@ window 1 "Advanced" 820x600
     Label #100 "Server URL *" [40,96 0x0] hidden
     Label #101 "Server URL *" [40,116 79x19]
     Surface #102 [254,110 205x32]
-      TextInput #103 "not a url" [8,1 189x29]
+      TextInput #103 "not a url" [8,0 189x32]
     Shape #104 [40,144 16x16]
     Label #105 "Enter a URL that starts with https://" [60,144 399x16]
     Shape #106 [24,69 0x0] hidden
@@ -44,7 +44,7 @@ window 1 "Advanced" 820x600
     Label #111 "Port *" [40,168 0x0] hidden
     Label #112 "Port *" [40,202 37x19]
     Surface #113 [254,196 205x32]
-      TextInput #114 "99999" [8,1 189x29]
+      TextInput #114 "99999" [8,0 189x32]
     Shape #115 [40,230 16x16]
     Label #116 "Enter a port between 1 and 65535." [60,230 399x16]
     Shape #117 [24,69 0x0] hidden
