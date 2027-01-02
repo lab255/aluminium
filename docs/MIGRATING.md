@@ -2,6 +2,17 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## Tab goes through one row of a table on Windows
+
+With the drawn Windows backend Tab went from a table through the controls in the cells
+of every row that was built: 38 stops for a table that shows eight rows with three
+controls each. Now it goes through those of the row that has the arrow keys, and then on
+from the table, as in the WinUI preview. Every control is still reached: by the arrow
+keys to its row, and then Tab. Without such a row in view Tab goes through the controls
+of all rows in view. Nothing in the source changes. A test that counts Tab presses
+through a table may need an arrow key first. `docs/COMPONENTS.md` has the whole rule
+("Tab and the controls in cells").
+
 ## Dev mode takes the imports that `run` takes
 
 Dev mode found files that the same app without it did not. Now it looks for what

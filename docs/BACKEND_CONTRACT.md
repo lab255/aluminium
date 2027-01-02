@@ -544,7 +544,12 @@ so the two can be compared.
   (`theme::FocusRingBands`).
 * **Focus order** is sibling (document) order: Tab moves to the next
   focusable widget in a depth-first walk of the native tree, Shift-Tab to the
-  previous. AppKit must rebuild the key-view loop from sibling order; Win32
+  previous. On Windows only the controls of one row of a table are stops,
+  which is the row with the focus or else the lead row; without a lead row in
+  view, those of all rows in view, in the order of the rows, whichever was
+  built first (Win32: `table_rules::tab_rows`). No control may be lost by it:
+  those of a disabled row, which the arrow keys pass by, come with the row
+  before it. AppKit must rebuild the key-view loop from sibling order; Win32
   uses `WS_TABSTOP` and `IsDialogMessage` (or equivalent) over z-order; GTK
   follows child order.
 * **Tab in a text area** leaves it, though the platforms' own multi-line

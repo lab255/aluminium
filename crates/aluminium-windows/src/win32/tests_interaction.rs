@@ -599,6 +599,138 @@ fn tab_leaves_an_editor_in_a_cell_of_a_table() {
     }
 }
 
+/// A table of `count` rows with two fields each, of which those at `disabled` are, and
+/// which can be selected if `selects`, between two fields.
+fn fields_in_a_table(count: u32, selects: bool, disabled: &'static [u32]) -> App {
+    let input = |name: &'static str| {
+        move |i: &u32| {
+            let label = format!("{name} {i}");
+            Cell::view(move || TextInput::new().a11y_label(label.clone()))
+        }
+    };
+    App::new().window(
+        Window::new("Cells", move || {
+            let table = Table::new(move || (0..count).collect(), |i: &u32| *i)
+                .label("table")
+                .column(TableColumn::new("a", "A", input("first")))
+                .column(TableColumn::new("b", "B", input("last")))
+                .disabled(|i: &u32| disabled.contains(i));
+            let table = match selects {
+                true => table.selection(signal(None::<u32>)),
+                false => table,
+            };
+            Column::new()
+                .child(TextInput::new().a11y_label("before"))
+                .child(table)
+                .child(TextInput::new().a11y_label("after"))
+                .into()
+        })
+        .size(600.0, 400.0),
+    )
+}
+
+/// Tab goes from `way`'s first widget through the others, and Shift+Tab back.
+fn check_way(driver: &mut Win32TestDriver, way: &[&str]) {
+    let first = labelled(driver, way[0]);
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let back = way.iter().rev().skip(1);
+    let steps = way[1..].iter().map(|to| (Modifiers::NONE, to));
+    for (held, to) in steps.chain(back.map(|to| (Modifiers::SHIFT, to))) {
+        driver.key_press(WindowId(1), Key::Tab, held).unwrap();
+        driver.pump(SETTLE);
+        let now = driver.focused().and_then(|id| name_of(driver, id));
+        assert_eq!(now.as_deref(), Some(*to), "{held:?} of {way:?}");
+    }
+}
+
+fn presses_down(driver: &mut Win32TestDriver, times: usize) {
+    let table = labelled(driver, "table");
+    driver.perform(table, NativeAction::Focus);
+    for _ in 0..times {
+        driver
+            .key_press(WindowId(1), Key::ArrowDown, Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+}
+
+/// From a table Tab goes through the controls of the row that has the arrow keys, and
+/// then on from the table: also where no row can be selected.
+#[test]
+fn tab_goes_through_the_controls_of_the_row_with_the_arrow_keys() {
+    let _serial = serial();
+    for selects in [true, false] {
+        let mut driver = start(fields_in_a_table(100, selects, &[]));
+        presses_down(&mut driver, 3);
+        check_way(
+            &mut driver,
+            &["before", "table", "first 2", "last 2", "after"],
+        );
+        presses_down(&mut driver, 1);
+        check_way(&mut driver, &["table", "first 3", "last 3", "after"]);
+        // From a control of another row through those of that one; from outside to the
+        // row with the arrow keys again.
+        for (from, held, to) in [
+            ("first 1", Modifiers::NONE, "last 1"),
+            ("last 1", Modifiers::NONE, "after"),
+            ("last 1", Modifiers::SHIFT, "first 1"),
+            ("first 1", Modifiers::SHIFT, "table"),
+            ("after", Modifiers::SHIFT, "last 3"),
+        ] {
+            let now = tab_from(&mut driver, from, held);
+            assert_eq!(now.as_deref(), Some(to), "{held:?} from {from}");
+        }
+        assert!(driver.take_error().is_none());
+    }
+}
+
+/// Without such a row it goes through the controls of all rows in view, row by row, also
+/// when the upper ones were built last.
+#[test]
+fn tab_goes_through_the_rows_in_view_in_their_order() {
+    let _serial = serial();
+    let mut driver = start(fields_in_a_table(100, true, &[]));
+    check_way(
+        &mut driver,
+        &["table", "first 0", "last 0", "first 1", "last 1"],
+    );
+    let table = labelled(&driver, "table");
+    driver.scroll_table(table, 60).unwrap();
+    driver.pump(SETTLE);
+    driver.scroll_table(table, 40).unwrap();
+    driver.pump(SETTLE);
+    let first = driver.table_rows_in_view(table).unwrap()[0];
+    assert!((36..=41).contains(&first), "{first}");
+    let names: Vec<String> = (first..first + 3)
+        .flat_map(|row| [format!("first {row}"), format!("last {row}")])
+        .collect();
+    let mut way = vec!["table"];
+    way.extend(names.iter().map(String::as_str));
+    check_way(&mut driver, &way);
+}
+
+/// The arrow keys pass a disabled row by: its controls come with those of the row before
+/// it. Where all rows are disabled, those of each are there.
+#[test]
+fn tab_reaches_the_controls_of_disabled_rows() {
+    let _serial = serial();
+    let mut driver = start(fields_in_a_table(6, true, &[0, 2, 3]));
+    presses_down(&mut driver, 1);
+    let with_1 = [
+        "table", "first 0", "last 0", "first 1", "last 1", "first 2", "last 2", "first 3",
+        "last 3", "after",
+    ];
+    check_way(&mut driver, &with_1);
+    presses_down(&mut driver, 1);
+    check_way(&mut driver, &["table", "first 4", "last 4", "after"]);
+    drop(driver);
+    let mut driver = start(fields_in_a_table(2, true, &[0, 1]));
+    presses_down(&mut driver, 1);
+    let all = ["table", "first 0", "last 0", "first 1", "last 1", "after"];
+    check_way(&mut driver, &all);
+}
+
 // ---- tooltips --------------------------------------------------------------
 
 #[test]

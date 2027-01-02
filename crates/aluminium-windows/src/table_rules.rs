@@ -326,6 +326,61 @@ pub fn row_step(session: &impl Steps) {
     }
 }
 
+/// The rows whose controls Tab goes through between the table and what is after it, in
+/// order, while the focus is in row `from`, if it is in one (`docs/design/WAVE6.md`,
+/// 3.5): those of one row, which are of the row with the focus or else of the lead row.
+/// Without a lead row in view, those of all rows in view.
+///
+/// The arrow keys pass a disabled row by, and its controls may still work: they come with
+/// those of the next enabled row above it, or below it if there is none above.
+pub fn tab_rows(table: &TableState, from: Option<u32>) -> Vec<u32> {
+    let shown: Vec<u32> = table.visible().map_or_else(Vec::new, |view| {
+        (view.first..view.first + view.count).collect()
+    });
+    let lead = table.lead.filter(|lead| shown.contains(lead));
+    if let Some(row) = table.lead.and(from).or(lead) {
+        return with_disabled(table, row);
+    }
+    // Without an enabled row no arrow key brings the others into view.
+    let any = table.lead.is_some() || table.rows().any(|row| row.enabled);
+    let mut rows = match any {
+        true => shown,
+        false => table.rows().map(|row| row.index).collect(),
+    };
+    if let Some(from) = from.filter(|from| !rows.contains(from)) {
+        rows.push(from);
+        rows.sort_unstable();
+    }
+    rows
+}
+
+/// Row `row`, and the disabled ones that come with the same enabled row as it does.
+fn with_disabled(table: &TableState, row: u32) -> Vec<u32> {
+    let is = |row: u32, enabled: bool| table.row(row).is_some_and(|r| r.enabled == enabled);
+    // From the nearest enabled row above, or the first that there is.
+    let mut first = row;
+    while !is(first, true) && first > 0 && table.row(first - 1).is_some() {
+        first -= 1;
+    }
+    let above = (0..first).rev().take_while(|row| is(*row, false)).count() as u32;
+    let is_top = above == first;
+    if is_top {
+        first = 0;
+    }
+    let mut end = first;
+    // Those before the first enabled row come with it.
+    while is_top && is(end, false) {
+        end += 1;
+    }
+    if is(end, true) {
+        end += 1;
+    }
+    while is(end, false) {
+        end += 1;
+    }
+    (first..end.max(row + 1)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +492,66 @@ mod tests {
         assert_eq!(ring_row(&t, 1.0), None);
         t.scroll_to_offset(20.0);
         assert_eq!(ring_row(&t, 1.0), Some(5));
+    }
+
+    /// Forty rows of 20, of which the viewport has five, the first 20 of them built.
+    fn with_rows(disabled: &[u32]) -> TableState {
+        let mut t = table(40);
+        let Mutation::PutRows { id, mut rows } = put(RowRange::new(0, 20).unwrap(), 20.0) else {
+            unreachable!()
+        };
+        for row in &mut rows {
+            row.enabled = !disabled.contains(&row.index);
+        }
+        apply(&mut t, &Mutation::PutRows { id, rows });
+        t
+    }
+
+    fn lead(t: &mut TableState, row: u32) {
+        t.select(ID, Vec::new(), Some(row));
+    }
+
+    #[test]
+    fn tab_goes_through_the_controls_of_the_lead_row() {
+        let mut t = with_rows(&[]);
+        assert_eq!(tab_rows(&t, None), [0, 1, 2, 3, 4], "no lead row yet");
+        assert_eq!(tab_rows(&t, Some(3)), [0, 1, 2, 3, 4]);
+        // One that was scrolled away from under the focus.
+        assert_eq!(tab_rows(&t, Some(9)), [0, 1, 2, 3, 4, 9]);
+        lead(&mut t, 2);
+        assert_eq!(tab_rows(&t, None), [2]);
+        assert_eq!(
+            tab_rows(&t, Some(4)),
+            [4],
+            "a control clicked in another row"
+        );
+        t.scroll_to_offset(100.0);
+        assert_eq!(tab_rows(&t, None), [5, 6, 7, 8, 9], "out of view");
+        assert_eq!(tab_rows(&t, Some(2)), [2]);
+    }
+
+    #[test]
+    fn each_row_comes_with_one_that_the_arrow_keys_reach() {
+        let disabled = [0, 1, 4, 5, 9, 19];
+        let t = with_rows(&disabled);
+        let groups: Vec<Vec<u32>> = (0..20).map(|row| with_disabled(&t, row)).collect();
+        for (row, group) in (0..).zip(&groups) {
+            assert!(group.contains(&row), "{row}: {group:?}");
+            let enabled: Vec<_> = group.iter().filter(|r| !disabled.contains(r)).collect();
+            assert_eq!(enabled.len(), 1, "{row}: {group:?}");
+            // And it is the same group from each of its rows.
+            assert!(group.iter().all(|r| groups[*r as usize] == *group), "{row}");
+        }
+        assert_eq!(groups[2], [0, 1, 2]);
+        assert_eq!(groups[3], [3, 4, 5]);
+    }
+
+    #[test]
+    fn without_an_enabled_row_tab_goes_through_all_there_are() {
+        let all: Vec<u32> = (0..20).collect();
+        let t = with_rows(&all);
+        assert_eq!(tab_rows(&t, None), all);
+        assert_eq!(tab_rows(&t, Some(7)), all);
     }
 
     /// A session of one table, whose core answers with rows of `height`.
