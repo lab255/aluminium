@@ -706,6 +706,9 @@ struct SearchFocus {
     /// The app or the user wanted something else since, which the end of the
     /// animation must not undo.
     superseded: bool,
+    /// The toolbar took the focus from the field, and it is about to come
+    /// back.
+    away: bool,
     /// The selection to restore with the focus.
     selected: Option<NSRange>,
 }
@@ -926,6 +929,9 @@ define_class!(
                 return;
             };
             shared.state.borrow_mut().in_event += 1;
+            if event.r#type() == NSEventType::KeyDown {
+                self.search_focus_for_key();
+            }
             if super::keyboard::turns_away(event) {
                 self.search_focus_over();
             }
@@ -951,6 +957,9 @@ define_class!(
                 // SAFETY: the superclass implementation, same argument.
                 unsafe { msg_send![super(self), performKeyEquivalent: event] }
             };
+            if event.r#type() == NSEventType::KeyDown {
+                self.search_focus_for_key();
+            }
             // AppKit offers Command keys here before `sendEvent:`; other
             // keys arrive here only from inside `sendEvent:`'s handling.
             let ours = event.r#type() == NSEventType::KeyDown
@@ -1012,6 +1021,7 @@ impl AluWindow {
             began: Instant::now(),
             revealed: false,
             superseded: false,
+            away: false,
             selected: None,
         });
     }
@@ -1025,18 +1035,27 @@ impl AluWindow {
         }
     }
 
-    /// Run `change`, which is no end of the app's focus of the search field.
-    pub(super) fn search_focus_rests(&self, change: impl FnOnce()) {
-        let search = self.ivars().search.take();
-        change();
-        self.ivars().search.replace(search);
+    /// The search field the app focused loses the focus, which comes back to
+    /// it, with the selection `selected`.
+    pub(super) fn search_focus_away(&self, selected: Option<NSRange>) {
+        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
+            search.away = true;
+            search.selected = selected;
+        }
     }
 
-    /// Keep the search field's selection for when it has the focus again,
-    /// and return the one kept so far.
-    pub(super) fn keep_search_selection(&self, range: Option<NSRange>) -> Option<NSRange> {
-        let mut search = self.ivars().search.borrow_mut();
-        std::mem::replace(&mut search.as_mut()?.selected, range)
+    /// A key goes to this window: to the search field, if the focus is about
+    /// to come back to it, and not to the window, where a letter is lost and
+    /// Return presses the default button.
+    fn search_focus_for_key(&self) {
+        let field = {
+            let search = self.ivars().search.borrow();
+            let away = search.as_ref().filter(|search| search.away);
+            away.map(|search| search.field.clone())
+        };
+        if let Some(field) = field.filter(|_| self.isKeyWindow()) {
+            super::toolbar::take_focus_back(&field);
+        }
     }
 
     /// `beginSearchInteraction` is about to bring that field on screen. When
@@ -1055,8 +1074,13 @@ impl AluWindow {
         self.ivars().search.borrow().as_ref().is_some_and(|search| {
             !search.superseded
                 && std::ptr::eq(&*search.field, field)
-                && search.began.elapsed() < REVEAL_LIMIT
+                && (search.away || search.began.elapsed() < REVEAL_LIMIT)
         })
+    }
+
+    /// The selection to restore, as the focus is back.
+    pub(super) fn search_focus_back(&self) -> Option<NSRange> {
+        self.ivars().search.borrow_mut().as_mut()?.selected.take()
     }
 
     /// `field` is asked to take focus (`selectText:`). Whether that is
@@ -1117,6 +1141,7 @@ impl AluWindow {
             let field: &NSResponder = &search.field;
             if responder.is_some_and(|r| std::ptr::eq(r, field)) {
                 search.superseded = false;
+                search.away = false;
             } else if chosen {
                 search.superseded = true;
             }

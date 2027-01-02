@@ -3,6 +3,7 @@
 //! from AppKit's containers, and the baseline and alignment-rect readbacks.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -161,6 +162,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::focusing_a_search_field_that_closed_to_a_button_opens_it",
         focusing_a_search_field_that_closed_to_a_button_opens_it,
+    ),
+    (
+        "chrome::letters_typed_while_a_search_field_opens_all_arrive",
+        letters_typed_while_a_search_field_opens_all_arrive,
+    ),
+    (
+        "chrome::a_key_while_a_search_field_waits_for_the_focus_is_the_fields",
+        a_key_while_a_search_field_waits_for_the_focus_is_the_fields,
     ),
     (
         "chrome::a_search_field_that_opens_gives_way_to_what_comes_after_it",
@@ -565,13 +574,25 @@ fn search_control_app(width: f32, buttons: usize) -> App {
 
 /// [`search_control_app`] with the search field at `placement`.
 fn search_app_at(width: f32, buttons: usize, placement: ToolbarPlacement) -> App {
+    search_app_over(width, buttons, placement, || {
+        TextInput::new().test_id("body").into()
+    })
+}
+
+/// [`search_app_at`] with `content` in the window.
+fn search_app_over(
+    width: f32,
+    buttons: usize,
+    placement: ToolbarPlacement,
+    content: fn() -> View,
+) -> App {
     take_log();
     let find = FocusHandle::new();
     FIND.with(|f| *f.borrow_mut() = Some(find.clone()));
     App::new().window(
-        Window::new("Notes", || {
+        Window::new("Notes", move || {
             QUERY.with(|q| *q.borrow_mut() = Some(signal("start".to_string())));
-            TextInput::new().test_id("body").into()
+            content()
         })
         .style(WindowStyle::Unified)
         .size(width, 300.0)
@@ -1415,14 +1436,22 @@ impl Drop for RevealAlways {
 }
 
 /// A narrow window whose search was used and left empty `gap` ago, or until
-/// macOS 26 closed its field to a button. It is key, or else the second
+/// its field has closed to a button. It is key, or else the second
 /// window is. Returns the field's width when open, too.
 fn left_search(
     placement: ToolbarPlacement,
     key: bool,
     gap: Option<Duration>,
 ) -> (MacosTestDriver, Retained<NSWindow>, f64) {
-    let mut driver = driver(search_app_at(260.0, 6, placement));
+    let content = || {
+        let body = TextInput::new().test_id("body");
+        let ok = Button::new("OK").role(ButtonRole::Default);
+        Column::new()
+            .child(body.on_focus(|has| log(format!("body {has}"))))
+            .child(ok.on_click(|| log("OK")))
+            .into()
+    };
+    let mut driver = driver(search_app_over(260.0, 6, placement, content));
     make_key(&mut driver, WindowId(1));
     let native = driver.window(WindowId(1)).unwrap();
     let field = search_field(&driver);
@@ -1443,12 +1472,13 @@ fn left_search(
     match gap {
         Some(gap) => driver.run_for(gap),
         None => {
-            if macos_major() >= 26 {
-                wait_for(&mut driver, "the field to close to a button", |_| {
-                    field.isHiddenOrHasHiddenAncestor() && field.frame().size.width < 50.0
-                });
-            }
-            driver.run_for(QUIET);
+            // Or back into the overflow menu, where it came from.
+            wait_for(&mut driver, "the field to close to a button", |_| {
+                let shut = field.isHiddenOrHasHiddenAncestor();
+                field.window().is_none() || shut && field.frame().size.width < 60.0
+            });
+            // Focused before the closing is over it may stay narrow.
+            driver.run_for(REVEAL);
         }
     }
     (driver, other, open)
@@ -1462,43 +1492,138 @@ fn search_now(driver: &mut MacosTestDriver) {
 }
 
 /// `FocusToolbarItem` for a field that was left empty in a narrow window,
-/// where macOS 26 closes it to a button: it opens with the focus and keeps
-/// it, and takes typing. So does one that is still closing. The window is key
-/// in one round, and in the other a second window is, and both stay so.
+/// where the toolbar closes it to a button: it opens with the focus and keeps
+/// it, and takes typing. (macOS 26 takes the focus from it on the way.) The window is key in one round, and in the other a
+/// second window is, and both stay so.
 fn focusing_a_search_field_that_closed_to_a_button_opens_it() {
     for placement in [ToolbarPlacement::Primary, ToolbarPlacement::Search] {
         for key in [true, false] {
-            for gap in [None, Some(30), Some(60), Some(120), Some(180)] {
-                let what = format!("{placement:?}, key: {key}, left for {gap:?} ms");
-                // A new window each time: one whose field has opened once
-                // more may not close it again.
-                let gap = gap.map(Duration::from_millis);
-                let (mut driver, other, open) = left_search(placement, key, gap);
-                let native = driver.window(WindowId(1)).unwrap();
-                let field = search_field(&driver);
-                let query = QUERY.with(|q| q.borrow().unwrap());
+            let what = format!("{placement:?}, key: {key}");
+            // A new window each time: one whose field has opened once
+            // more may not close it again.
+            let (mut driver, other, open) = left_search(placement, key, None);
+            let native = driver.window(WindowId(1)).unwrap();
+            let field = search_field(&driver);
+            let query = QUERY.with(|q| q.borrow().unwrap());
 
-                search_now(&mut driver);
-                // Typed while the field opens: it is not selected later.
-                let editor = field.currentEditor().expect("an editor");
-                // SAFETY: a field editor takes a string.
-                unsafe { editor.insertText(ns_string!("eg")) };
-                wait_for(&mut driver, "the field to open with the focus", |_| {
-                    !field.isHiddenOrHasHiddenAncestor()
-                        && field.frame().size.width == open
-                        && field.currentEditor().is_some()
-                });
-                driver.run_for(REVEAL);
-                assert_eq!(native.isKeyWindow(), key, "{what}: key as before");
-                assert_eq!(field.frame().size.width, open, "{what}: it is open");
-                let editor = field.currentEditor().expect("the focus");
-                // SAFETY: as above.
-                unsafe { editor.insertText(ns_string!("gs")) };
-                driver.pump(SETTLE);
-                assert_eq!(query.get(), "eggs", "{what}");
-                other.close();
-            }
+            search_now(&mut driver);
+            // Typed while the field opens: it is not selected later.
+            let editor = field.currentEditor().expect("an editor");
+            // SAFETY: a field editor takes a string.
+            unsafe { editor.insertText(ns_string!("eg")) };
+            wait_for(&mut driver, "the field to open with the focus", |_| {
+                !field.isHiddenOrHasHiddenAncestor()
+                    && field.frame().size.width == open
+                    && field.currentEditor().is_some()
+            });
+            driver.run_for(REVEAL);
+            assert_eq!(native.isKeyWindow(), key, "{what}: key as before");
+            assert_eq!(field.frame().size.width, open, "{what}: it is open");
+            let editor = field.currentEditor().expect("the focus");
+            // SAFETY: as above.
+            unsafe { editor.insertText(ns_string!("gs")) };
+            driver.pump(SETTLE);
+            assert_eq!(query.get(), "eggs", "{what}");
+            other.close();
         }
+    }
+}
+
+/// Every letter typed from the app's `focus()` on arrives once and in order,
+/// through the closing and the opening of the field, and the app hears of
+/// nothing else. The item stays in the toolbar. (A field that was still
+/// closing may stay narrow.)
+fn letters_typed_while_a_search_field_opens_all_arrive() {
+    for placement in [
+        ToolbarPlacement::Navigation,
+        ToolbarPlacement::Primary,
+        ToolbarPlacement::Search,
+    ] {
+        for gap in [None, Some(30), Some(60), Some(120), Some(180)] {
+            let what = format!("{placement:?}, left for {gap:?} ms");
+            let gap = gap.map(Duration::from_millis);
+            let (mut driver, other, _) = left_search(placement, true, gap);
+            let native = driver.window(WindowId(1)).unwrap();
+            let field = search_field(&driver);
+            take_log();
+            search_now(&mut driver);
+            let (mut typed, mut heard, mut away) = (String::new(), Vec::new(), 0);
+            for letter in ('a'..='z').cycle().take(60) {
+                away += usize::from(has_no_focus(&native));
+                press(&mut driver, Key::Character(letter));
+                typed.push(letter);
+                heard.push(format!("search {typed}"));
+                assert!(field.window().is_some(), "{what}: the item is there");
+                driver.run_for(Duration::from_millis(10));
+            }
+            driver.run_for(REVEAL);
+            println!("  {what}: {away} letters while the field was without the focus");
+            assert_eq!(QUERY.with(|q| q.borrow().unwrap()).get(), typed, "{what}");
+            // (The body's loss of the focus is the app's own doing.)
+            let log: Vec<_> = take_log()
+                .into_iter()
+                .filter(|l| l != "body false")
+                .collect();
+            assert_eq!(log, heard, "{what}");
+            assert!(field.currentEditor().is_some(), "{what}: the focus");
+            other.close();
+        }
+    }
+}
+
+/// Whether nothing in `window` has the focus.
+fn has_no_focus(window: &NSWindow) -> bool {
+    window
+        .firstResponder()
+        .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), window))
+}
+
+fn press(driver: &mut MacosTestDriver, key: Key) {
+    driver
+        .key_press(WindowId(1), key, Modifiers::default())
+        .unwrap();
+}
+
+/// A key that comes while the focus is on its way back to a search field does
+/// what it does in the field: a letter goes behind what was typed, and Return
+/// and Escape are not the window's.
+fn a_key_while_a_search_field_waits_for_the_focus_is_the_fields() {
+    let letter = Key::Character('x');
+    let keys = [letter, Key::Character(' '), Key::Enter, Key::Escape];
+    for key in keys {
+        let mut told = Vec::new();
+        for way in ["none", "hidden"] {
+            let what = format!("{key:?}, {way}");
+            let (mut driver, other, _) = left_search(ToolbarPlacement::Primary, true, None);
+            let native = driver.window(WindowId(1)).unwrap();
+            let field = search_field(&driver);
+            search_now(&mut driver);
+            wait_for(&mut driver, "the field to open with the focus", |_| {
+                !field.isHiddenOrHasHiddenAncestor()
+                    && field.frame().size.width > 100.0
+                    && field.currentEditor().is_some()
+            });
+            press(&mut driver, Key::Character('e'));
+            press(&mut driver, Key::Character('g'));
+            take_log();
+            // As the toolbar does.
+            field.setHidden(way == "hidden");
+            assert_eq!(has_no_focus(&native), way != "none", "{what}: the focus");
+            assert!(field.window().is_some(), "{what}: the item is there");
+            assert_eq!(take_log(), Vec::<String>::new(), "{what}: the app hears");
+            press(&mut driver, key);
+            field.setHidden(false);
+            driver.run_for(REVEAL);
+            let log = take_log();
+            println!(
+                "  {what}: {log:?}, focus {}",
+                field.currentEditor().is_some()
+            );
+            told.push((log, field.currentEditor().is_some()));
+            other.close();
+        }
+        assert_eq!(told[1].0, told[0].0, "{key:?}: as with the focus there");
+        assert!(key != letter || told[0].0 == ["search egx"], "{told:?}");
     }
 }
 
@@ -1507,17 +1632,13 @@ fn focusing_a_search_field_that_closed_to_a_button_opens_it() {
 /// Neither does one that loses the focus once it is open.
 fn a_search_field_that_opens_gives_way_to_what_comes_after_it() {
     type Next = fn(&mut MacosTestDriver, &NSWindow);
-    fn press(driver: &mut MacosTestDriver, key: Key) {
-        driver
-            .key_press(WindowId(1), key, Modifiers::default())
-            .unwrap();
-    }
-    let cases: [(&str, Next); 8] = [
-        ("the app focuses a widget", |driver, _| {
+    // What takes the focus by itself (`true`), and what only ends the wish.
+    let cases: [(&str, bool, Next); 8] = [
+        ("the app focuses a widget", true, |driver, _| {
             let body = by_test_id(driver, "body");
             driver.perform(body, NativeAction::Focus);
         }),
-        ("the user clicks a widget", |driver, _| {
+        ("the user clicks a widget", true, |driver, _| {
             let body = by_test_id(driver, "body");
             let frame = driver.snapshot(body).unwrap().frame;
             let (x, y) = (frame.x + 5.0, frame.y + 5.0);
@@ -1525,20 +1646,20 @@ fn a_search_field_that_opens_gives_way_to_what_comes_after_it() {
             driver.pointer_down(WindowId(1), x, y, button).unwrap();
             driver.pointer_up(WindowId(1), x, y, button).unwrap();
         }),
-        ("Escape", |driver, _| {
+        ("Escape", false, |driver, _| {
             press(driver, Key::Escape);
         }),
-        ("Tab", |driver, _| {
+        ("Tab", true, |driver, _| {
             press(driver, Key::Tab);
         }),
-        ("another window", |_, other| {
+        ("another window", false, |_, other| {
             other.makeKeyAndOrderFront(None)
         }),
-        ("a dialog", |driver, other| {
+        ("a dialog", false, |driver, other| {
             let native = driver.window(WindowId(1)).unwrap();
             native.beginSheet_completionHandler(other, None);
         }),
-        ("a menu", |_, _| {
+        ("a menu", false, |_, _| {
             // What AppKit says when one opens and closes: opening it would
             // wait here for the user.
             let menu = objc2_app_kit::NSMenu::new(MainThreadMarker::new().unwrap());
@@ -1553,7 +1674,7 @@ fn a_search_field_that_opens_gives_way_to_what_comes_after_it() {
                 }
             }
         }),
-        ("the focus goes once it is open", |driver, _| {
+        ("the focus goes once it is open", true, |driver, _| {
             let field = search_field(driver);
             wait_for(driver, "the field to open with the focus", |_| {
                 !field.isHiddenOrHasHiddenAncestor() && field.currentEditor().is_some()
@@ -1563,39 +1684,51 @@ fn a_search_field_that_opens_gives_way_to_what_comes_after_it() {
             native.makeFirstResponder(None);
         }),
     ];
-    for (what, next) in cases {
+    // Whether the toolbar takes the focus as it opens the field, as macOS 26
+    // does and 15 does not.
+    let lends = {
+        let (mut driver, other, _) = left_search(ToolbarPlacement::Primary, true, None);
+        let ends = Rc::new(std::cell::Cell::new(0));
+        let count = ends.clone();
+        let ended = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            count.set(count.get() + 1);
+        });
+        search_now(&mut driver);
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: AppKit's constant; posted and run on this thread.
+        let observer = unsafe {
+            let name = Some(NSTextDidEndEditingNotification);
+            center.addObserverForName_object_queue_usingBlock(name, None, None, &ended)
+        };
+        driver.run_for(REVEAL);
+        // SAFETY: the token the center returned.
+        unsafe { center.removeObserver((*observer).as_ref()) };
+        other.close();
+        ends.get() > 0
+    };
+    println!("  the toolbar takes the focus for a moment: {lends}");
+    assert!(lends || macos_major() != 26, "what macOS 26 does");
+    for (what, takes, next) in cases {
         for after in [0, 30] {
             let what = format!("{what}, after {after} ms");
             let (mut driver, other, _) = left_search(ToolbarPlacement::Primary, true, None);
             let native = driver.window(WindowId(1)).unwrap();
             let field = search_field(&driver);
             search_now(&mut driver);
-            let hidden = std::cell::Cell::new(false);
-            let editing = |_: &MacosTestDriver| {
-                hidden.set(hidden.get() || field.isHiddenOrHasHiddenAncestor());
-                field.currentEditor().is_some()
-            };
-            editing(&driver);
+            let opens = after == 0 && lends;
             driver.run_for(Duration::from_millis(after));
             next(&mut driver, &other);
-            let (mut gone, mut back) = (!editing(&driver), false);
+            let editing = || field.currentEditor().is_some();
+            let (mut gone, mut back) = (!editing(), false);
             let start = std::time::Instant::now();
             while start.elapsed() < Duration::from_millis(2600) {
                 driver.run_for(Duration::from_millis(5));
-                let has = editing(&driver);
-                back |= gone && has;
-                gone |= !has;
+                back |= gone && editing();
+                gone |= !editing();
             }
-            let has = editing(&driver);
-            println!(
-                "  {what}: hidden {}, gone {gone}, back {back}, has it {has}",
-                hidden.get()
-            );
+            println!("  {what}: opens {opens}, gone {gone}, back {back}");
             assert!(!back, "{what}: the field took the focus back");
-            // Escape alone leaves the focus in an empty field. Where the
-            // toolbar hides the field as it opens, the focus goes with that.
-            let stays = what.starts_with("Escape") && !hidden.get();
-            assert_eq!(has, stays, "{what}: the field has the focus");
+            assert!(gone || !(takes || opens), "{what}: the focus went");
             if native.attachedSheet().is_some() {
                 native.endSheet(&other);
             }
