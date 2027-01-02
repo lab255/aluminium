@@ -556,7 +556,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        let (kind, min, max, radio_buttons, value) = {
+        let (kind, min, max, radio_buttons, value, label) = {
             let st = self.session.shared.state.borrow();
             let w = st.widgets.get(&id.0)?;
             (
@@ -565,6 +565,7 @@ impl BackendTestDriver for Win32TestDriver {
                 w.max,
                 w.radio.as_ref().map(|r| r.buttons.clone()),
                 w.value,
+                w.a11y.label.clone(),
             )
         };
         let hwnd = self.hwnd(id)?;
@@ -575,6 +576,7 @@ impl BackendTestDriver for Win32TestDriver {
             snap.hidden = !IsWindowVisible(hwnd).as_bool();
         }
         snap.focused = self.focused() == Some(id);
+        snap.a11y_label = Some(label).filter(|label| !label.is_empty());
         let checked =
             |h: HWND| unsafe { SendMessageW(h, BM_GETCHECK, None, None) }.0 == BST_CHECKED.0 as isize;
         let scaled = |tick: f64, ticks: f64| {
