@@ -732,6 +732,104 @@ fn a_listening_client_hears_a_surfaces_name_change_with_its_text() {
     }
 }
 
+/// A client that listens hears each part of a range that changes, and nothing of
+/// the others: its limits, its steps and its value.
+#[test]
+fn a_listening_client_hears_a_ranges_limits_and_steps() {
+    use adjustable::Assistive as _;
+    use std::sync::{Arc, Mutex};
+    use windows::core::{implement, Ref};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationPropertyChangedEventHandler,
+        IUIAutomationPropertyChangedEventHandler_Impl, TreeScope_Element,
+        UIA_RangeValueLargeChangePropertyId, UIA_RangeValueMaximumPropertyId,
+        UIA_RangeValueMinimumPropertyId, UIA_RangeValueSmallChangePropertyId,
+        UIA_RangeValueValuePropertyId, UIA_PROPERTY_ID,
+    };
+
+    const PARTS: [(UIA_PROPERTY_ID, &str); 5] = [
+        (UIA_RangeValueMinimumPropertyId, "min"),
+        (UIA_RangeValueMaximumPropertyId, "max"),
+        (UIA_RangeValueSmallChangePropertyId, "step"),
+        (UIA_RangeValueLargeChangePropertyId, "large"),
+        (UIA_RangeValueValuePropertyId, "value"),
+    ];
+    #[implement(IUIAutomationPropertyChangedEventHandler)]
+    struct Parts(Arc<Mutex<Vec<String>>>);
+    impl IUIAutomationPropertyChangedEventHandler_Impl for Parts_Impl {
+        fn HandlePropertyChangedEvent(
+            &self,
+            _sender: Ref<IUIAutomationElement>,
+            property: UIA_PROPERTY_ID,
+            new: &VARIANT,
+        ) -> windows::core::Result<()> {
+            let part = PARTS.iter().find(|(id, _)| *id == property);
+            let line = format!("{} {}", part.expect("asked for").1, f64::try_from(new)?);
+            self.0.lock().unwrap().push(line);
+            Ok(())
+        }
+    }
+
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    // Value, least, greatest, step.
+    let range = signal((5.0, 0.0, 10.0, 1.0));
+    let mut client = Client::start(window(move || {
+        Surface::new()
+            .a11y_role(AccessibilityRole::Slider)
+            .a11y_range(
+                move || {
+                    let (value, min, max, step) = range.get();
+                    aluminium_core::protocol::AccessibilityRange::new(value, min, max, step)
+                },
+                |_| {},
+            )
+            .width(100.0)
+            .height(20.0)
+            .test_id("range")
+            .into()
+    }));
+    let id = client.find("range").expect("the surface");
+    let hwnd = client.driver.hwnd(id).expect("a window");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let handler: IUIAutomationPropertyChangedEventHandler = Parts(heard.clone()).into();
+    // SAFETY: COM calls on live objects of this thread.
+    unsafe {
+        let element = client.automation.ElementFromHandle(hwnd).expect("element");
+        client
+            .automation
+            .AddPropertyChangedEventHandlerNativeArray(
+                &element,
+                TreeScope_Element,
+                None,
+                &handler,
+                &PARTS.map(|(id, _)| id),
+            )
+            .expect("listen");
+    }
+    let ui = client.driver.core().handle();
+    let steps: [(_, &[&str]); 5] = [
+        ((6.0, 0.0, 10.0, 1.0), &["value 6"]),
+        ((6.0, 0.0, 30.0, 1.0), &["max 30", "large 3"]),
+        ((6.0, 0.0, 30.0, 5.0), &["step 5"]),
+        ((6.0, 0.0, 30.0, 5.0), &[]),
+        (
+            (9.0, 8.0, 18.0, 2.0),
+            &["min 8", "max 18", "step 2", "large 1", "value 9"],
+        ),
+    ];
+    for (to, parts) in steps {
+        heard.lock().unwrap().clear();
+        ui.setter(&range).set(to);
+        client.driver.run_for(Duration::from_millis(300));
+        let told = std::mem::take(&mut *heard.lock().unwrap());
+        assert_eq!(told, parts, "{to:?}");
+    }
+    // SAFETY: as above.
+    let _ = unsafe { client.automation.RemoveAllEventHandlers() };
+}
+
 /// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
 /// steps and sets the value, and `Value` reads its words.
 #[test]
