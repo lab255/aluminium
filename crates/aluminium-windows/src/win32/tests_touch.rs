@@ -14,6 +14,9 @@ use super::tests::{nth, screen_rect, serial, start, window};
 use super::tests_drawn_menus::to_front;
 
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::Pointer::{
     InitializeTouchInjection, InjectTouchInput, POINTER_FLAGS, POINTER_FLAG_DOWN,
     POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -42,6 +45,8 @@ fn finger(driver: &mut Win32TestDriver, from: POINT, by: (i32, i32), steps: i32,
     // On a thread of its own: Windows gives a finger up that it does not hear of for a
     // while, which the window's thread may need for a frame.
     let moves = std::thread::spawn(move || {
+        // SAFETY: this very thread.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         let held = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
         touch(from, POINTER_FLAG_DOWN | held)?;
         let rest = if swings { 0 } else { 8 };
