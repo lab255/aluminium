@@ -492,6 +492,9 @@ pub(super) fn on_key(
         target.click(shared);
         return true;
     }
+    if leaves_page(shared, window, key, modifiers) {
+        return true;
+    }
     // The widgets may have changed since: what a handler above did.
     if let Some(scope) = self::scope(shared, window) {
         let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
@@ -567,6 +570,41 @@ pub(super) fn over_toolbar(shared: &Shared, window: WindowId) -> Option<ModalToo
     let shown = order.iter().filter_map(|id| state.widgets.get(id));
     let modal = shown.filter(|entry| entry.state.modal);
     ModalToolbar::together(modal.map(|entry| entry.state.modal_toolbar))
+}
+
+/// F6 in a web page goes where Tab goes from it, and with Shift to what is
+/// before it. Whether it did: a page that is all there is keeps the key.
+fn leaves_page(shared: &Rc<Shared>, window: WindowId, key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    if key != Key::F(6) || !shift_only {
+        return false;
+    }
+    let page = || {
+        let view = focus::focused_content_view(shared, window);
+        view.filter(|(_, kind)| *kind == WidgetKind::WebView)
+    };
+    let Some((id, _)) = page() else {
+        return false;
+    };
+    let scope = scope(shared, window);
+    if scope.as_ref().is_some_and(|scope| !scope.holds(id)) {
+        return false;
+    }
+    let at = || native_focus(shared, window).map(|(widget, _)| widget);
+    let from = at();
+    // WebKit's view has stops of its own, which the user has no use for. Once
+    // round, and nothing else here takes the focus.
+    loop {
+        let before = at();
+        leave(shared, window, scope.as_ref(), modifiers.is_empty());
+        if page().is_none_or(|(now, _)| now != id) {
+            return true;
+        }
+        let now = at();
+        if now == from || now == before {
+            return false;
+        }
+    }
 }
 
 /// GTK's focus widget in `window`, and the core's widget it is in.

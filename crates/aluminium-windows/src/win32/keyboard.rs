@@ -212,14 +212,14 @@ fn steps(
 
 /// `key` comes to the page of a web view that has the focus. Whether the app
 /// has it: an enabled command, F6 to the toolbar, or the menu bar's F10 or Alt
-/// and a title's letter, but nothing that one types or edits with. It is done
-/// in its turn, as the browser waits for the answer and no other program may
+/// and a title's letter, or if it `leaves` the page for another stop, but
+/// nothing that one types or edits with. It is done in its turn, as the browser waits for the answer and no other program may
 /// be called until then.
 pub(super) fn page_key(
     shared: &Rc<Shared>,
     (window, page): (WindowId, WidgetId),
-    key: Key,
-    modifiers: Modifiers,
+    (key, modifiers): (Key, Modifiers),
+    leaves: bool,
 ) -> bool {
     let Some(root) = root_of(shared, window) else {
         return false;
@@ -227,7 +227,8 @@ pub(super) fn page_key(
     let apps = !page_owns(key, modifiers)
         && (super::command_bar::goes_to_bar(shared, window, key, modifiers)
             || find(shared, &*shared.content(), window, key, modifiers).is_some()
-            || super::menus::bar_key(shared, (window, root), key, modifiers).is_some());
+            || super::menus::bar_key(shared, (window, root), key, modifiers).is_some()
+            || leaves);
     if apps {
         let pressed = (key, modifiers);
         let waiting = Waiting::now(shared, (window, page), None, pressed, Rest::OfPage);
@@ -241,14 +242,16 @@ fn do_page_key(
     shared: &Rc<Shared>,
     content: &dyn Content,
     (window, root): (WindowId, HWND),
-    key: Key,
-    modifiers: Modifiers,
+    page: WidgetId,
+    (key, modifiers): (Key, Modifiers),
 ) {
     if super::command_bar::goes_to_bar(shared, window, key, modifiers) {
         super::command_bar::route_key(shared, root, key, modifiers, || Offered::Used);
     } else if !steps(shared, content, window, key, modifiers) {
         if let Some(key) = super::menus::bar_key(shared, (window, root), key, modifiers) {
             super::menus::post_bar_key(root, key);
+        } else {
+            content.untaken(page, key, modifiers);
         }
     }
 }
@@ -272,6 +275,13 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
+    /// The key, if a page had it: the window it is for, and whether it is
+    /// Escape.
+    pub(super) fn of_page(&self, shared: &Shared) -> Option<(HWND, bool)> {
+        let root = matches!(self.rest, Rest::OfPage).then(|| root_of(shared, self.window));
+        Some((root.flatten()?, self.key == Key::Escape))
+    }
+
     /// What there is to tell with the key.
     pub(super) fn event(&self) -> Option<&Event> {
         self.event.as_ref()
@@ -338,7 +348,7 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     let after = shared.pending.take();
     if rest == Rest::OfPage {
         if content.can_focus(widget) == Ok(true) {
-            do_page_key(shared, content, (window, root), key, modifiers);
+            do_page_key(shared, content, (window, root), widget, (key, modifiers));
         }
         shared.pending.borrow_mut().extend(after);
         return;

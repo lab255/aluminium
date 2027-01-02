@@ -268,6 +268,32 @@ impl Window {
         found.cast().ok()
     }
 
+    /// What the keyboard gets to: its dialog, or all of it.
+    fn reach(&self) -> Result<DependencyObject> {
+        match self.scope.borrow().clone() {
+            Some(scope) => scope.cast(),
+            None => self.root.cast(),
+        }
+    }
+
+    /// Whether something in it, or in its dialog, can have the focus that is not
+    /// `element` or in it.
+    pub(super) fn has_more_than(&self, element: &UIElement) -> bool {
+        let Ok(scope) = self.reach() else {
+            return false;
+        };
+        let ends = [
+            FocusManager::FindFirstFocusableElement(&scope),
+            FocusManager::FindLastFocusableElement(&scope),
+        ];
+        let inside = |end: DependencyObject| {
+            let up = |at: &DependencyObject| VisualTreeHelper::GetParent(at).ok();
+            let mut way = std::iter::successors(Some(end), up);
+            way.any(|at| at.cast::<UIElement>().is_ok_and(|at| at == *element))
+        };
+        ends.into_iter().flatten().any(|end| !inside(end))
+    }
+
     /// The focus on to the next control, or `back` to the one before, as Tab
     /// moves it. Whether the key was of use. It is not if XAML refuses the step:
     /// then the focus stays.

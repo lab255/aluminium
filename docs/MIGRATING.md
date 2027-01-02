@@ -2,6 +2,18 @@
 
 Source changes needed when upgrading Aluminium across a breaking change.
 
+## A page in a `WebView` hears no shortcuts of the app's on Windows, and no F6
+
+With the drawn Windows backend a page with the focus got every key, and the app's
+shortcuts did nothing there. Now a key that is an enabled shortcut of the app's (of a menu
+item or a button) is the app's, and the page does not hear it. What one types and edits
+with stays the page's. A page that used such a key itself needs another one, or the app
+disables its command meanwhile.
+
+On every desktop backend F6 leads out of a page now, to the toolbar or to the next stop,
+and Shift+F6 to the one before. The page hears it only if nothing else in the window, or
+in the dialog it is in, can have the focus.
+
 ## A finger scrolls tables, lists and scroll views on Windows
 
 With the drawn Windows backend a finger that pulled a table, a list or a scroll view

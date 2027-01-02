@@ -12,6 +12,7 @@ use aluminium_core::AluError;
 
 use super::appearance::{apply_backdrop, update_window};
 use super::batch::apply_batch;
+use super::cues::KeyPress;
 use super::focus::{
     apply_focus_request, apply_window_focus_requests, bring_to_front, next_focus_event,
 };
@@ -203,6 +204,9 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     shared.turn_refused.set(false);
     let _dispatching = Dispatching::enter(shared);
     let content = shared.content();
+    // A command that a page's key starts is told after the key, so the key
+    // lasts until the queue is empty, as one whose message is being delivered.
+    let mut pages_key = None;
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let batch = if let Some(next) = next {
@@ -217,6 +221,10 @@ pub(super) fn pump(shared: &Rc<Shared>) {
                     continue;
                 }
                 Queued::Key(key) => {
+                    if let Some((window, escape)) = key.of_page(shared) {
+                        drop(pages_key.take());
+                        pages_key = Some(KeyPress::begin(shared, window, escape));
+                    }
                     super::keyboard::take_up(shared, &*content, key);
                     continue;
                 }
@@ -248,6 +256,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
         };
         apply(shared, batch);
     }
+    drop(pages_key);
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
         shared.untold.take();

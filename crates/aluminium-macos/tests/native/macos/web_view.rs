@@ -47,6 +47,12 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("web_view::web_shortcuts_fallback", web_shortcuts_fallback),
     ("web_view::web_keys_order", web_keys_order),
+    ("web_view::web_f6_leaves_the_page", web_f6_leaves_the_page),
+    (
+        "web_view::web_f6_stays_in_the_dialog",
+        web_f6_stays_in_the_dialog,
+    ),
+    ("web_view::web_f6_of_a_page_alone", web_f6_of_a_page_alone),
     (
         "web_view::web_shortcuts_composition",
         web_shortcuts_composition,
@@ -1991,6 +1997,122 @@ fn web_keys_order() {
         expect_keys(&mut p, "");
         assert_eq!(saved.get(), 1, "Command+S");
     }
+}
+
+/// The page hears `keys` of what is pressed from now on.
+fn hear_keys(p: &mut Page) {
+    p.js(
+        "(() => { window.keys = []; document.addEventListener('keydown',
+            e => keys.push(e.key)); return 'ok'; })()",
+    );
+}
+
+/// F6 goes where Tab would go from the page, and with Shift back; a command of
+/// the app's has it first.
+fn web_f6_leaves_the_page() {
+    use aluminium_core::Shortcut;
+    let (enabled, called) = (signal(false), Rc::new(std::cell::Cell::new(0)));
+    let n = called.clone();
+    let app = App::new().menu_bar(move || {
+        let n = n.clone();
+        let item = MenuItem::new("Item", move || n.set(n.get() + 1));
+        let item = item.shortcut(Shortcut::new(Key::F(6), Modifiers::NONE));
+        MenuBar::new().menu(Menu::new("File").item(item.enabled(enabled.get())))
+    });
+    let mut p = open_with_app(None, ButtonRole::Normal, app, true);
+    *p.action.borrow_mut() = Some(Box::new(move || enabled.set(true)));
+    let run = only(&p.driver, WidgetKind::Button);
+    let ours = only(&p.driver, WidgetKind::TextInput);
+    let has = |p: &Page| [run, ours].map(|id| p.driver.snapshot(id).unwrap().focused);
+    hear_keys(&mut p);
+    // Tab stops at buttons only if the system is set so.
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let buttons = app.isFullKeyboardAccessEnabled();
+    for (modifiers, to) in [
+        (Modifiers::NONE, [buttons, !buttons]),
+        (Modifiers::SHIFT, [false, true]),
+    ] {
+        p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+        p.settle(Duration::from_millis(200));
+        assert_eq!(has(&p), [false, false]);
+        p.driver.key_press(p.window, Key::F(6), modifiers).unwrap();
+        p.settle(Duration::from_millis(300));
+        let responder = p.driver.window(p.window).unwrap().firstResponder();
+        let what = responder.map(|r| r.class().name().to_owned());
+        assert_eq!(has(&p), to, "{modifiers:?}, {what:?}, buttons: {buttons}");
+        expect_keys(&mut p, "");
+    }
+    p.driver.perform(run, NativeAction::Click);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.driver
+        .key_press(p.window, Key::F(6), Modifiers::NONE)
+        .unwrap();
+    p.settle(Duration::from_millis(300));
+    assert_eq!(called.get(), 1);
+    send(&mut p, 'x', Modifiers::NONE);
+    expect_keys(&mut p, "x");
+}
+
+/// From a page in a dialog F6 goes to what is in the dialog, both ways.
+fn web_f6_stays_in_the_dialog() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let dir = pages();
+    let url = signal(file_url(&dir, "a.html"));
+    let seen = Rc::new(Seen::default());
+    let s = seen.clone();
+    let window = Window::new("Web", move || {
+        let s = s.clone();
+        let _ = show_modal_overlay(OverlayPlacement::Center, move || {
+            let s = s.clone();
+            let page = WebView::new(move || url.get())
+                .on_navigated(move |u| s.navigated.borrow_mut().push(u))
+                .width(300.0)
+                .height(200.0);
+            let inside = TextInput::new().text(|| "inside".into());
+            Column::new().child(inside).child(page).into()
+        });
+        let behind = || TextInput::new().text(|| "behind".into());
+        Column::new().child(behind()).child(behind()).into()
+    });
+    let driver = driver(App::new().window(window.size(480.0, 360.0)));
+    let id = only(&driver, WidgetKind::WebView);
+    let mut p = Page {
+        driver,
+        action: Rc::default(),
+        seen,
+        url,
+        handle: WebViewHandle::new(),
+        id,
+        window: WindowId(1),
+        dir,
+    };
+    p.wait_loaded("a.html");
+    hear_keys(&mut p);
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+        p.settle(Duration::from_millis(200));
+        p.driver.key_press(p.window, Key::F(6), modifiers).unwrap();
+        p.settle(Duration::from_millis(300));
+        let all = p.driver.widget_ids().into_iter();
+        let focused = all.filter_map(|id| p.driver.snapshot(id).filter(|s| s.focused));
+        let focused: Vec<_> = focused.map(|s| s.text.unwrap_or_default()).collect();
+        assert_eq!(focused, ["inside"], "{modifiers:?}");
+        expect_keys(&mut p, "");
+    }
+}
+
+/// With nothing beside it the page has the key, and the keyboard still.
+fn web_f6_of_a_page_alone() {
+    let mut p = open_default();
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    hear_keys(&mut p);
+    p.driver
+        .key_press(p.window, Key::F(6), Modifiers::NONE)
+        .unwrap();
+    expect_keys(&mut p, "F6");
+    send(&mut p, 'x', Modifiers::NONE);
+    expect_keys(&mut p, "x");
+    assert!(p.js("field.value").ends_with('x'));
 }
 
 fn web_shortcuts_native_history() {

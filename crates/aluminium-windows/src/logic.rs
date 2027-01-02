@@ -266,6 +266,18 @@ pub fn page_owns(key: Key, modifiers: Modifiers) -> bool {
     edits || (presses && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT)
 }
 
+/// F6 goes to the next part of a window, and with Shift to the one before.
+/// Whether it goes back, if `key` is that.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn next_part(key: Key, modifiers: Modifiers) -> Option<bool> {
+    match modifiers {
+        _ if key != Key::F(6) => None,
+        Modifiers::NONE => Some(false),
+        Modifiers::SHIFT => Some(true),
+        _ => None,
+    }
+}
+
 // Exercised on macOS only by the reference comparison, which runs off Apple
 // platforms (Apple editing keys differ).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

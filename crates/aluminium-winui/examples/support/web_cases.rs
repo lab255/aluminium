@@ -2,12 +2,13 @@
 //! mouse, typing and Tab), `web-ask` (who decides where a page goes), `web-fails`
 //! (a page that is not there, and a browser that ends), `web-place` (what is
 //! over the page, what cuts it, a menu, a dialog, hidden and gone), `web-keys`
-//! (whose a key is) and `web-edit` (whose the Edit menu is).
+//! (whose a key is), `web-f6`, `web-f6-alone` and `web-f6-dialog` (the way out of a page) and
+//! `web-edit` (whose the Edit menu is).
 
 use std::path::PathBuf;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_A, VK_DOWN, VK_F, VK_F10, VK_MENU, VK_V, VK_X,
+    VK_A, VK_DOWN, VK_F, VK_F10, VK_F6, VK_MENU, VK_V, VK_X,
 };
 
 use super::*;
@@ -611,6 +612,83 @@ pub fn keys() {
         check("Return is the page's", !clicked, d.since(at));
     });
     check("the app ends well", done.is_ok(), done);
+}
+
+/// F6 goes where Tab would go from the page, and with Shift back.
+pub fn f6() {
+    drive(view, |d| {
+        d.page_says("a loaded", 0);
+        d.settle();
+        for (shift, to) in [(false, "after"), (true, "before")] {
+            let at = d.mark();
+            desk::click(d.in_page(60.0, 22.0));
+            d.page_says("a focus", at);
+            d.settle();
+            match shift {
+                false => d.key(VK_F6),
+                true => d.key_with(VK_F6, VK_SHIFT),
+            }
+            d.until(&format!("F6 to {to}"), || d.focused() == to);
+            d.page_says("a blur", at);
+        }
+    });
+}
+
+fn alone() -> View {
+    let address = url("edit.html");
+    web(&WebViewHandle::new(), move || address.clone()).into()
+}
+
+/// A page with nothing beside it has the key.
+pub fn f6_alone() {
+    drive(alone, |d| {
+        d.page_says("edit loaded", 0);
+        d.settle();
+        desk::click(d.in_page(60.0, 22.0));
+        d.settle();
+        let at = d.mark();
+        d.key(VK_F6);
+        d.page_says("edit key [F6F6]", at);
+        desk::type_text("x");
+        d.page_says("edit has x", at);
+    });
+}
+
+fn in_dialog() -> View {
+    let address = url("a.html");
+    let _ = show_modal_overlay(OverlayPlacement::Center, move || {
+        let address = address.clone();
+        let page = web(&WebViewHandle::new(), move || address.clone());
+        Column::new()
+            .width(300.0)
+            .child(plain("inside"))
+            .child(page)
+            .into()
+    });
+    Column::new()
+        .child(plain("before"))
+        .child(plain("after"))
+        .into()
+}
+
+/// From a page in a dialog it stays in there, both ways.
+pub fn f6_dialog() {
+    drive(in_dialog, |d| {
+        d.page_says("a loaded", 0);
+        d.settle();
+        for shift in [false, true] {
+            let at = d.mark();
+            desk::click(d.in_page(60.0, 22.0));
+            d.page_says("a focus", at);
+            d.settle();
+            match shift {
+                false => d.key(VK_F6),
+                true => d.key_with(VK_F6, VK_SHIFT),
+            }
+            let what = format!("in the dialog, with Shift: {shift}");
+            d.until(&what, || d.focused() == "inside");
+        }
+    });
 }
 
 fn with_field() -> View {

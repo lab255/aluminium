@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_F6, VK_TAB};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_POINTERDOWN,
     WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_UPDATEUISTATE,
@@ -58,9 +58,9 @@ use aluminium_core::protocol::{
 use aluminium_core::theme::ReturnKey;
 use aluminium_core::{AluError, UiCore};
 use aluminium_windows::line::{
-    equivalent_button, focused_key, page_owns, role_button, Began, Bounds, Content, Deliver, Edit,
-    Enter, Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal, Offered, Place,
-    Rest, Shell, Strips, Turn,
+    equivalent_button, focused_key, next_part, page_owns, role_button, Began, Bounds, Content,
+    Deliver, Edit, Enter, Focused, FocusedKey, Held, Hold, InUse, KeyStep, Lent, Measuring, Modal,
+    Offered, Place, Rest, Shell, Strips, Turn,
 };
 
 use self::menu_keys::MenuKeys;
@@ -863,9 +863,19 @@ impl Content for WinUiContent {
                 }
             }
         }
-        let of_page = matches!(self.focus_in(id), Inside::Widget(id)
-            if self.widget(id).is_some_and(|widget| widget.kind == WidgetKind::WebView));
-        if of_page && self.menu_keys.page_key(window.hwnd) {
+        let page = match self.focus_in(id) {
+            Inside::Widget(id) => self.widget(id).filter(|w| w.kind == WidgetKind::WebView),
+            _ => None,
+        };
+        // A page keeps F6 only if nothing else here can have the focus.
+        let f6 = msg.message == WM_KEYDOWN && msg.wParam.0 == usize::from(VK_F6.0);
+        let back = f6.then(|| next_part(Key::F(6), windows::tab_modifiers()));
+        if let (Some(page), Some(back)) = (&page, back.flatten()) {
+            if window.has_more_than(&page.element) && window.step(back) {
+                return true;
+            }
+        }
+        if page.is_some() && self.menu_keys.page_key(window.hwnd) {
             // The page has the key and not the character, which it would type.
             // SAFETY: a message of this thread's queue.
             unsafe { DispatchMessageW(msg) };
