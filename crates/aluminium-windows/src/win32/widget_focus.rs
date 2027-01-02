@@ -74,8 +74,8 @@ pub(super) fn focus_window(w: &WidgetData) -> HWND {
     row.copied().unwrap_or(w.hwnd)
 }
 
-/// Whether a pointer button is held on widget `id` or on something it is
-/// in, from the press until its release, its cancellation or the loss of
+/// Whether a pointer button is held on widget `id`, on something it is in or
+/// on something in it, from the press until its release, its cancellation or the loss of
 /// the capture: the capture says so, whichever message is being handled.
 pub(super) fn pointer_holds(shared: &Win32Content, id: WidgetId) -> bool {
     let Some(hwnd) = shared.state.borrow().widgets.get(&id.0).map(|w| w.hwnd) else {
@@ -83,6 +83,6 @@ pub(super) fn pointer_holds(shared: &Win32Content, id: WidgetId) -> bool {
     };
     // SAFETY: plain queries.
     let capture = Some(unsafe { GetCapture() }).filter(|held| !held.is_invalid());
-    let around = std::iter::successors(Some(hwnd), |hwnd| unsafe { GetParent(*hwnd) }.ok());
-    crate::logic::held_on(capture, around)
+    let from = |hwnd| std::iter::successors(hwnd, |hwnd| unsafe { GetParent(*hwnd) }.ok());
+    crate::logic::held_on(from(capture), from(Some(hwnd)))
 }

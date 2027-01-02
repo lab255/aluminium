@@ -128,7 +128,7 @@ pub fn wait_for_closing_animations(limit: Duration) {
 }
 
 thread_local! {
-    /// What `+[NSEvent pressedMouseButtons]` answers during `hold_button`.
+    /// What `+[NSEvent pressedMouseButtons]` answers during `drag_tracked`.
     static HELD_BUTTONS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -136,34 +136,6 @@ type PressedButtons = unsafe extern "C-unwind" fn(&AnyClass, Sel) -> usize;
 
 unsafe extern "C-unwind" fn held_buttons(_: &AnyClass, _: Sel) -> usize {
     HELD_BUTTONS.get()
-}
-
-/// Until this drops, the system says that the primary button is down.
-pub struct HeldButton(&'static Method, Imp);
-
-impl Drop for HeldButton {
-    fn drop(&mut self) {
-        HELD_BUTTONS.set(0);
-        // SAFETY: the implementation the method had.
-        unsafe { self.0.set_implementation(self.1) };
-    }
-}
-
-/// Have `+[NSEvent pressedMouseButtons]` answer that the primary button is
-/// down, as macOS 15's `NSSlider` asks while it tracks: with events the test
-/// makes up it would end the drag at once. The system's own answer is back
-/// when the result drops, after a panic too.
-pub fn hold_button() -> HeldButton {
-    let class = AnyClass::get(c"NSEvent").expect("NSEvent");
-    let method = class
-        .class_method(sel!(pressedMouseButtons))
-        .expect("pressedMouseButtons");
-    HELD_BUTTONS.set(1);
-    // SAFETY: the replacement has the method's signature.
-    let original = unsafe {
-        method.set_implementation(std::mem::transmute::<PressedButtons, Imp>(held_buttons))
-    };
-    HeldButton(method, original)
 }
 
 /// Press the primary button at the first of `points` (in `view`), drag
@@ -200,7 +172,25 @@ pub fn drag_tracked(driver: &mut MacosTestDriver, view: &NSView, points: &[NSPoi
         .collect();
     later.push(event(NSEventType::LeftMouseUp, points[last], last + 1));
 
-    let _held = hold_button();
+    let class = AnyClass::get(c"NSEvent").expect("NSEvent");
+    let method = class
+        .class_method(sel!(pressedMouseButtons))
+        .expect("pressedMouseButtons");
+    /// Puts the system's answer back, after a panic too.
+    struct Restore<'a>(&'a Method, Imp);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            HELD_BUTTONS.set(0);
+            // SAFETY: the implementation the method had.
+            unsafe { self.0.set_implementation(self.1) };
+        }
+    }
+    HELD_BUTTONS.set(1);
+    // SAFETY: the replacement has the method's signature.
+    let original = unsafe {
+        method.set_implementation(std::mem::transmute::<PressedButtons, Imp>(held_buttons))
+    };
+    let _restore = Restore(method, original);
 
     let left = Rc::new(Cell::new(later.len()));
     for (i, event) in later.into_iter().enumerate() {

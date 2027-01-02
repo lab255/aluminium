@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 use windows_core::{EventRevoker, Interface};
 
-use super::text_input::{dress, is_enter, shown_by_us, strip};
+use super::text_input::{dress, is_enter, strip};
 use super::{Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
@@ -73,8 +73,7 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<SecureInput>> {
         Ok(kept) => _ = kind.kept.set(kept),
         Err(why) => kind.refuse(&why.to_string()),
     }
-    let mut events = kind.listen()?;
-    events.push(shown_by_us(&kind.field, kind.tell.clone())?);
+    let events = kind.listen()?;
     Ok(Made { events, kind })
 }
 

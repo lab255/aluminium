@@ -23,11 +23,11 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::rows::TableState;
 use aluminium_windows::table_reading::{self, Amount, RowKey, RowRead, Sought};
-use aluminium_windows::table_rules::header_takes_keys;
 use windows_collections::{IIterable, IVector, IVectorView};
 use windows_core::{implement_decl, Array, IInspectable, IUnknownImpl, Interface, Ref, HSTRING};
 use windows_reference::IReference;
 
+use super::columns;
 use super::windows_only::Table;
 use crate::bindings::*;
 use crate::kinds::Control;
@@ -989,7 +989,7 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
             Part::Table => self.base()?.IsKeyboardFocusableCore(),
             Part::Row(_) => Ok(table.look.is_enabled() && self.read()?.enabled),
             Part::Title(_) => {
-                let takes_keys = table.reading(header_takes_keys)?;
+                let takes_keys = table.reading(columns::takes_keys)?;
                 Ok(table.look.is_enabled() && takes_keys)
             }
             _ => Ok(false),
@@ -1025,7 +1025,7 @@ impl IAutomationPeerOverrides_Impl for Peer_Impl {
                 table.lead_to(line)
             }
             Part::Title(column) => {
-                let takes_keys = table.reading(header_takes_keys)?;
+                let takes_keys = table.reading(columns::takes_keys)?;
                 let index = table.reading(|state| state.column_at(*column))?;
                 match takes_keys {
                     true => table.focus_on(Some(index.ok_or_else(gone)?)),

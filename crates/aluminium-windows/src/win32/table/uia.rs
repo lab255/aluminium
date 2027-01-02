@@ -42,7 +42,7 @@ use super::paint::header_height_px;
 use super::{read, step_now, table_dpi, with, Table};
 pub(in super::super) use crate::table_reading::RowKey;
 use crate::table_reading::{self, Amount, RowRead, Sought, NO_SCROLL};
-use crate::table_rules::{header_at, header_takes_keys};
+use crate::table_rules::header_at;
 use crate::win32::state::A11yData;
 use crate::win32::Win32Content;
 
@@ -207,7 +207,7 @@ fn read_row(shared: &Rc<Win32Content>, id: WidgetId, key: RowKey) -> Result<Show
         };
         Shown {
             row,
-            focused: t.focused && t.state.lead == Some(index) && super::head::title(t).is_none(),
+            focused: t.focused && t.state.lead == Some(index),
             rect,
         }
     })
@@ -438,7 +438,6 @@ impl IRawElementProviderFragment_Impl for Root_Impl {
                 return Err(not_enabled());
             }
             let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
-            super::head::leave(shared, id);
             // SAFETY: a live window of this thread.
             unsafe { SetFocus(Some(hwnd)) }
                 .map(|_| ())
@@ -500,9 +499,6 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
 
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
         let table = self.table;
-        if let Some(column) = table.run(|shared, id| Ok(title_with_focus(shared, id)))? {
-            return Ok(table.head(Some(column)).into());
-        }
         let key = table.run(|shared, id| {
             let lead = read(shared, id, |t| t.state.lead.filter(|_| t.focused)).flatten();
             Ok(lead.and_then(|i| key_at(shared, id, i)))
@@ -975,7 +971,6 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
             }
             let began = Began::now(shared);
             let hwnd = read(shared, id, |t| t.hwnd).ok_or_else(gone)?;
-            super::head::leave(shared, id);
             // SAFETY: a live window of this thread.
             unsafe {
                 let _ = SetFocus(Some(hwnd));
@@ -1168,16 +1163,7 @@ impl IRawElementProviderSimple_Impl for Head_Impl {
                 let place = self.BoundingRectangle()?;
                 VARIANT::from(!(place.width > 0.0 && place.height > 0.0))
             }
-            p if p == UIA_IsKeyboardFocusablePropertyId => {
-                let takes = self.table.run(|shared, id| Ok(takes_keys(shared, id)))?;
-                VARIANT::from(takes && self.column.is_some())
-            }
-            p if p == UIA_HasKeyboardFocusPropertyId => {
-                let on = self
-                    .table
-                    .run(|shared, id| Ok(title_with_focus(shared, id)))?;
-                VARIANT::from(on.is_some() && on == self.column)
-            }
+            p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(false),
             p if p == UIA_IsControlElementPropertyId => VARIANT::from(true),
             // It is read with the cells.
             p if p == UIA_IsContentElementPropertyId => VARIANT::from(false),
@@ -1268,24 +1254,9 @@ impl IRawElementProviderFragment_Impl for Head_Impl {
         Ok(std::ptr::null_mut())
     }
 
-    /// The keyboard goes to the table, on this title, if the header takes it.
+    /// The keyboard does not go to the header of a drawn table.
     fn SetFocus(&self) -> Result<()> {
-        let column = self.column.ok_or_else(invalid)?;
-        self.table.run(move |shared, id| {
-            if !takes_keys(shared, id) {
-                return Err(invalid());
-            }
-            if !enabled(shared, id) {
-                return Err(not_enabled());
-            }
-            let found = read(shared, id, |t| (t.hwnd, t.state.column_at(column)));
-            let (hwnd, at) = found.ok_or_else(gone)?;
-            super::head::go(shared, id, Some(at.ok_or_else(gone)?));
-            // SAFETY: a live window of this thread.
-            unsafe { SetFocus(Some(hwnd)) }
-                .map(|_| ())
-                .map_err(|_| E_FAIL.into())
-        })
+        Err(invalid())
     }
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
@@ -1305,44 +1276,6 @@ impl IInvokeProvider_Impl for Head_Impl {
                 false => Err(invalid()),
             })
         })
-    }
-}
-
-fn takes_keys(shared: &Win32Content, id: WidgetId) -> bool {
-    read(shared, id, |t| header_takes_keys(&t.state)).unwrap_or(false)
-}
-
-/// The column whose title has the keyboard.
-fn title_with_focus(shared: &Win32Content, id: WidgetId) -> Option<ColumnId> {
-    read(shared, id, |t| {
-        let at = super::head::title(t).filter(|_| t.focused)?;
-        Some(t.state.model.as_ref()?.columns.get(at)?.id)
-    })
-    .flatten()
-}
-
-/// Tell that the keyboard is at another title of table `id`, or at its rows again, while
-/// the table keeps the focus.
-pub(super) fn focus_moved(shared: &Rc<Win32Content>, id: WidgetId) {
-    // SAFETY: plain query.
-    if !unsafe { UiaClientsAreListening() }.as_bool() {
-        return;
-    }
-    let Some(hwnd) = read(shared, id, |t| t.hwnd) else {
-        return;
-    };
-    let table = TableRef {
-        hwnd: hwnd.0 as isize,
-        session: session_ref(shared),
-        id,
-    };
-    let root: IRawElementProviderFragmentRoot = table.root().into();
-    // SAFETY: providers of this thread; UI Automation takes its own reference.
-    unsafe {
-        let now: Result<IRawElementProviderSimple> = root.GetFocus().and_then(|on| on.cast());
-        if let Ok(now) = now.or_else(|_| root.cast()) {
-            let _ = UiaRaiseAutomationEvent(&now, UIA_AutomationFocusChangedEventId);
-        }
     }
 }
 

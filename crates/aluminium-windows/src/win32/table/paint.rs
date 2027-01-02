@@ -307,8 +307,7 @@ pub(super) fn paint_table(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
     let Some(t) = tables.tables.get(&id) else {
         return;
     };
-    let at = ring_at(t, dpi);
-    let around = at == Some(RingAt::Table);
+    let around = ring_at(t, dpi) == Some(RingAt::Table);
     let under = behind.clone().inside();
     paint_clipped(shared, hdc, &all, &behind, |dc| {
         super::super::draw::paint_layers(shared, dc, &all, &under);
@@ -320,10 +319,6 @@ pub(super) fn paint_table(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
         if around {
             let edge = rect_f(0.0, 0.0, all.right as f32, all.bottom as f32);
             paint_marks(shared, dc, &all, &[table_ring(t, edge, dpi, ring)]);
-        }
-        if let Some(RingAt::Title(index)) = at {
-            let ring = title_ring(t, index, all.right as f32, dpi, ring);
-            paint_marks(shared, dc, &all, &[ring]);
         }
         true
     });
@@ -517,7 +512,7 @@ pub(super) fn paint_body(shared: &Win32Content, hwnd: HWND, hdc: HDC) {
             Some(RingAt::Table) => {
                 bars.push(table_ring(t, whole, dpi, ring));
             }
-            Some(RingAt::Title(_)) | None => {}
+            None => {}
         }
         indicator_marks(t, &all, dpi, palette, &mut bars);
         paint_marks(shared, dc, &all, &bars);
@@ -543,8 +538,6 @@ pub(super) enum RingAt {
     Row(u32),
     /// Round the table: no such row, or not all of it in view.
     Table,
-    /// Round the title of this column, which has the keyboard.
-    Title(usize),
 }
 
 /// Table `id`'s ring. Its theme is read: not while tables are borrowed.
@@ -563,9 +556,6 @@ pub(super) fn ring_at(t: &Table, dpi: u32) -> Option<RingAt> {
     if !(t.focused && t.cues) {
         return None;
     }
-    if let Some(title) = super::head::title(t) {
-        return Some(RingAt::Title(title));
-    }
     let row = ring_row(&t.state, f64::from(dpi) / 96.0);
     Some(row.map_or(RingAt::Table, RingAt::Row))
 }
@@ -581,29 +571,6 @@ fn table_ring(t: &Table, rect: D2D_RECT_F, dpi: u32, ring: Ring) -> Mark {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     let radii = table_radii(t, dpi).fitted(w, h);
     Mark::Focus { rect, radii, ring }
-}
-
-/// The ring round the title of column `index`, as much of it as shows in the table
-/// window `w` pixels wide. It is rounder in a corner of the table.
-fn title_ring(t: &Table, index: usize, w: f32, dpi: u32, ring: Ring) -> Mark {
-    let s = dpi as f32 / 96.0;
-    let before: f32 = (0..index).map(|i| t.state.width_of(i)).sum();
-    let left = (before - t.state.sideways() as f32) * s;
-    let right = left + t.state.width_of(index) * s;
-    let (left, right) = (left.round().clamp(0.0, w), right.round().clamp(0.0, w));
-    let high = header_height_px(t, dpi) as f32;
-    let own = 4.0 * s;
-    let corner = table_radii(t, dpi).top_left.max(own);
-    Mark::Focus {
-        rect: rect_f(left, 0.0, right, high),
-        radii: CornerRadii {
-            top_left: if left <= 0.0 { corner } else { own },
-            top_right: if right >= w { corner } else { own },
-            bottom_right: own,
-            bottom_left: own,
-        },
-        ring,
-    }
 }
 
 /// The ring round row `index`: short of the scroll indicators at their
@@ -653,7 +620,7 @@ fn host_strips(
     let mark = match at {
         Some(RingAt::Row(index)) => row_ring(t, index, all, dpi, ring),
         Some(RingAt::Table) => table_ring(t, whole, dpi, ring),
-        Some(RingAt::Title(_)) | None => return Vec::new(),
+        None => return Vec::new(),
     };
     let Mark::Focus { rect, .. } = mark else {
         return Vec::new();

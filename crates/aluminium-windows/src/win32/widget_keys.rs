@@ -2,8 +2,6 @@
 //! reach of the topmost modal surface, which button has the default look, and
 //! the walk of Tab. In which order a key is offered is `keyboard.rs`.
 
-use std::rc::Rc;
-
 use std::collections::{HashMap, HashSet};
 
 use aluminium_core::protocol::{
@@ -329,41 +327,31 @@ pub(super) fn modal_scope(shared: &Win32Content, root: HWND) -> Option<HWND> {
 /// list, a table) stops it and then its contents do. The dialog manager looks
 /// for stops only *inside* such a window (`WS_EX_CONTROLPARENT`): it passes
 /// the surface itself by, and never returns where it finds no other stop.
-/// Of a table's controls only some are among them, by where the `focus` is
-/// ([`tab_hosts`](super::table::tab_hosts)).
 /// `modal`: `scope` is a surface, which may take the focus too, first.
-fn tab_order(
-    shared: &Win32Content,
-    scope: HWND,
-    modal: bool,
-    focus: Option<HWND>,
-) -> Vec<(HWND, bool)> {
+pub(super) fn tab_order(scope: HWND, modal: bool) -> Vec<(HWND, bool)> {
     // SAFETY: plain window-manager queries on live windows of this thread.
     unsafe {
-        let real = |hwnd: &HWND| !hwnd.0.is_null();
-        let children = |of: HWND| -> Vec<HWND> {
-            if let Some(table) = super::table::rows_in(shared, of) {
-                return super::table::tab_hosts(shared, table, focus);
-            }
-            let first = GetWindow(of, GW_CHILD).ok().filter(real);
-            let next = |at: &HWND| GetWindow(*at, GW_HWNDNEXT).ok().filter(real);
-            std::iter::successors(first, next).collect()
-        };
+        let first_child = |of: HWND| GetWindow(of, GW_CHILD).ok().filter(|h| !h.0.is_null());
         let is_stop = |of: HWND| GetWindowLongW(of, GWL_STYLE) as u32 & WS_TABSTOP.0 != 0;
         // The bit is the maximize button's on a top-level window.
         let mut found = match modal && is_stop(scope) {
             true => vec![(scope, true)],
             false => Vec::new(),
         };
-        let mut ahead = children(scope);
-        ahead.reverse();
-        while let Some(hwnd) = ahead.pop() {
+        let mut above = Vec::new();
+        let mut at = first_child(scope);
+        while let Some(hwnd) = at.or_else(|| above.pop()) {
+            let next = GetWindow(hwnd, GW_HWNDNEXT);
+            at = next.ok().filter(|h| !h.0.is_null());
             if !IsWindowVisible(hwnd).as_bool() || !IsWindowEnabled(hwnd).as_bool() {
                 continue;
             }
             found.push((hwnd, is_stop(hwnd)));
             if is_container(hwnd) {
-                ahead.extend(children(hwnd).into_iter().rev());
+                if let Some(child) = first_child(hwnd) {
+                    above.extend(at);
+                    at = Some(child);
+                }
             }
         }
         found
@@ -412,7 +400,7 @@ pub(super) fn next_stop(
     backwards: bool,
 ) -> Option<HWND> {
     let modal = modal_scope(shared, root);
-    let order = tab_order(shared, modal.unwrap_or(root), modal.is_some(), Some(from));
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
     stop_after(&order, Some(from), backwards)
 }
 
@@ -421,7 +409,7 @@ pub(super) fn next_stop(
 /// should: while the top-level window itself has it (no control focused), in a
 /// window with a focusable surface ([`tab_order`]), and behind a modal one,
 /// whose stops are the only ones. Returns whether the key was handled.
-pub(super) fn tab(shared: &Rc<Win32Content>, root: HWND, msg: &MSG) -> bool {
+pub(super) fn tab(shared: &Win32Content, root: HWND, msg: &MSG) -> bool {
     if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
         return false;
     }
@@ -433,7 +421,7 @@ pub(super) fn tab(shared: &Rc<Win32Content>, root: HWND, msg: &MSG) -> bool {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     let modal = modal_scope(shared, root);
-    let order = tab_order(shared, modal.unwrap_or(root), modal.is_some(), Some(focus));
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
     if focus != root {
         let ours = modal.is_some() || order.iter().any(|(h, stops)| *stops && is_container(*h));
         // SAFETY: a query of a live window; `msg` outlives it.
@@ -452,24 +440,18 @@ pub(super) fn tab(shared: &Rc<Win32Content>, root: HWND, msg: &MSG) -> bool {
 
 /// Move the focus of the window `root` to its next tab stop, or to the one
 /// before. Returns whether there is one, or the only one has the focus.
-pub(super) fn move_on(shared: &Rc<Win32Content>, root: HWND, backwards: bool) -> bool {
+pub(super) fn move_on(shared: &Win32Content, root: HWND, backwards: bool) -> bool {
     let modal = modal_scope(shared, root);
+    let order = tab_order(modal.unwrap_or(root), modal.is_some());
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
-    let order = tab_order(shared, modal.unwrap_or(root), modal.is_some(), Some(focus));
     let from = (focus != root).then_some(focus);
-    let here = order.iter().any(|(h, _)| *h == focus);
-    if here && super::table::head::steps(shared, focus, backwards) {
-        return true;
-    }
     let Some(target) = stop_after(&order, from, backwards) else {
-        super::table::head::entering(shared, focus, backwards);
         // The only stop keeps the focus.
         return focus != root;
     };
     // SAFETY: a live window of this thread. A field reached by Tab has its
     // text selected, as the dialog manager does.
-    super::table::head::entering(shared, target, backwards);
     unsafe {
         let _ = SetFocus(Some(target));
         let code = SendMessageW(target, WM_GETDLGCODE, None, None).0 as u32;

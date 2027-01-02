@@ -220,7 +220,7 @@ pub(super) fn offer(
 /// Whether `msg`, on its way to a control in window `root`, moves the focus
 /// instead: Tab, an arrow in a group, a mnemonic. `menu_has_it`: it is the key
 /// of the window's menu bar, not the dialog manager's.
-pub(super) fn walk(shared: &Rc<Win32Content>, root: HWND, msg: &MSG, menu_has_it: bool) -> bool {
+pub(super) fn walk(shared: &Win32Content, root: HWND, msg: &MSG, menu_has_it: bool) -> bool {
     if selects_by_letter(shared, root, msg) {
         super::cues::show(root);
     }

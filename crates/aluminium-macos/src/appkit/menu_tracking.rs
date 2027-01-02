@@ -162,15 +162,6 @@ impl Shared {
             tracking.open.push(menu.retain());
             st.mtm
         };
-        let windows: Vec<_> = {
-            let st = self.state.borrow();
-            st.windows.values().map(|w| w.window.clone()).collect()
-        };
-        for window in windows {
-            if let Ok(window) = window.downcast::<super::window::AluWindow>() {
-                window.search_focus_over();
-            }
-        }
         let first = |menus: &[NativeMenu]| -> Option<MenuItemId> {
             menus
                 .iter()

@@ -3391,7 +3391,7 @@ fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
                 && IsWindowEnabled(back_to).as_bool();
             if usable {
                 let _ = SetFocus(Some(back_to));
-            } else if !shared.content().enter(window, Enter::Jump, bar_hwnd) {
+            } else if !shared.content().enter(window, Enter::First, bar_hwnd) {
                 // Nothing in the content takes focus: the window keeps it.
                 let _ = SetFocus(Some(root));
             }

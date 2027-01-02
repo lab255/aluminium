@@ -396,7 +396,6 @@ fn move_focus_requested(
         let root = GetAncestor(host, GA_ROOT);
         if let Some(next) = super::widget_keys::next_stop(shared, root, host, previous) {
             let _ = args.SetHandled(true);
-            super::table::head::entering(shared, next, previous);
             let _ = SetFocus(Some(next));
         }
     }

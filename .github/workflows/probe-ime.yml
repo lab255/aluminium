@@ -1,0 +1,47 @@
+name: Scenarios on Win32
+on:
+  push:
+    branches: ["probe/w-two"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  win32:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [native]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1 | Out-Null
+      - shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1 | Out-Null
+      - name: Undo
+        if: endsWith(matrix.way, 'undone')
+        shell: bash
+        run: |
+          u() { cp $1 keep.rs; sed -i "$2" $1; cmp -s keep.rs $1 && { echo "not undone"; exit 1; }; echo "undone"; }
+          u crates/aluminium-core/src/controls/segmented.rs 's/^ *control\.focus();$/let _ = \&control;/'
+      - name: Driver tests
+        if: startsWith(matrix.way, 'tests')
+        shell: bash
+        run: cargo test -q --locked -p aluminium-windows --lib -- a_held_key tests_drawn_alert tests_alerts
+      - name: Build and run
+        if: ${{ !startsWith(matrix.way, 'tests') }}
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: ${{ matrix.way == 'undone' && 'native' || matrix.way }}
+        run: |
+          cargo test -q --locked --no-run -p aluminium-testkit --test conformance --message-format json > built.json || { echo "no build"; exit 1; }
+          exe=$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)
+          date +%s > t0
+          "$exe" probe-yard > out.txt 2>&1 || true
+          echo "== $ALUMINIUM_CONFORMANCE $(( $(date +%s) - $(cat t0) )) s"
+          grep -E "^conformance |^ *scenario|picked|RadioGroup|selected" out.txt | cut -c1-260
+          grep "^conformance on " out.txt || tail -5 out.txt

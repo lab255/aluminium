@@ -405,48 +405,6 @@ pub fn is_row_in_view(table: &TableState, row: u32) -> bool {
     table.visible().is_some_and(shows)
 }
 
-/// How far a table has to scroll, sideways and down, to show the widget at `frame` in
-/// cell `key`: its row, if that fits into the view, and the widget. One that is wider
-/// than the view fills it, with `part` of it, from its left edge, in view.
-pub fn to_show(
-    table: &TableState,
-    dress: &Dress,
-    key: CellKey,
-    frame: &Rect,
-    part: (f32, f32),
-) -> Option<(f64, f64)> {
-    let (left, top) = cell_at(table, dress, key)?;
-    let row = table.index_of(key.row)?;
-    let (width, height) = table.viewport();
-    let (x, wide) = (left + f64::from(frame.x), f64::from(frame.width));
-    let across = match wide <= width {
-        true => least(width, x, wide),
-        false => {
-            let caret = least(width, x + f64::from(part.0), f64::from(part.1));
-            caret.clamp(x, x + wide - width)
-        }
-    };
-    let high = f64::from(table.height_of(row));
-    let down = match high <= height {
-        true => least(height, table.top_of(row) - table.offset(), high),
-        false => {
-            let at = top - f64::from(dress.sizes.header) + f64::from(frame.y);
-            least(height, at, frame.height.into())
-        }
-    };
-    Some((across, down))
-}
-
-/// The least way to show what begins at `start`, from the edge of a view `page` long.
-/// Of what is longer than that, its start.
-fn least(page: f64, start: f64, extent: f64) -> f64 {
-    if start < 0.0 {
-        start
-    } else {
-        (start + extent - page).min(start).max(0.0)
-    }
-}
-
 /// Whose menu is asked for, and where: for the row under the pointer, `at`, or by
 /// the keyboard (`None`) for the one it moves from. In the table, and in its view.
 pub fn menu_at(
@@ -1154,39 +1112,6 @@ pub(super) mod tests {
             under = Some(top + high);
         }
         assert_eq!(plan.fills.len(), 3);
-    }
-
-    /// The least way: of a row all of it, and of a widget too, or the part that is
-    /// asked for if it is wider than the view.
-    #[test]
-    fn a_widget_in_a_cell_is_shown() {
-        let mut t = table(TableSemantics::Table);
-        change(&mut t, |row| {
-            row.cells[1].hosted = Some(HostedCell::new(5, 90.0, 20.0, HostedPlacement::Fill));
-        });
-        // The cell is from 100 to 200 in a view of 150, its row from 0 to 40.
-        t.set_viewport(150.0, 100.0);
-        let dress = dress(1.0);
-        let shown = |t: &TableState, x, width, part| {
-            let frame = Rect::new(x, 5.0, width, 20.0);
-            let key = CellKey::new(ID, RowId(100), ColumnId(2), 5);
-            to_show(t, &dress, key, &frame, part)
-        };
-        let all = (0.0, 90.0);
-        assert_eq!(shown(&t, 10.0, 40.0, all), Some((0.0, 0.0)), "in view");
-        assert_eq!(shown(&t, 5.0, 90.0, all), Some((45.0, 0.0)));
-        let caret = (80.0, 8.0);
-        assert_eq!(shown(&t, 5.0, 90.0, caret), Some((45.0, 0.0)), "it fits");
-        let caret = (180.0, 8.0);
-        assert_eq!(shown(&t, 0.0, 200.0, caret), Some((138.0, 0.0)));
-        let all = (0.0, 200.0);
-        assert_eq!(shown(&t, 0.0, 200.0, all), Some((100.0, 0.0)), "its start");
-        let caret = (0.0, 8.0);
-        assert_eq!(shown(&t, 0.0, 200.0, caret), Some((100.0, 0.0)), "it fills");
-        // Out of view at the left and at the top.
-        t.scroll_sideways_to(50.0);
-        t.scroll_to_offset(30.0);
-        assert_eq!(shown(&t, -60.0, 40.0, all), Some((-10.0, -30.0)));
     }
 
     #[test]

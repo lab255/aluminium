@@ -36,7 +36,6 @@
 //!   its rows and cells.
 
 pub(super) mod driver;
-pub(super) mod head;
 pub(super) mod input;
 mod paint;
 pub(super) mod uia;
@@ -50,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::FrameTime;
 use aluminium_core::protocol::{
-    CellKey, ColumnId, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
+    CellKey, HostedPlacement, Mutation, NativeParent, Prop, WidgetId, WindowId,
 };
 use aluminium_core::rows::{TablePolicy, TableState};
 
@@ -108,8 +107,6 @@ pub(super) struct Table {
     pub(super) press: Option<input::RowPress>,
     /// The header under the pointer, pressed, or being resized.
     pub(super) header: input::HeaderState,
-    /// The column whose title the keys go to; `None`: they go to the rows (`head.rs`).
-    pub(super) on_title: Option<ColumnId>,
     /// The pointer is over the body (a `WM_MOUSELEAVE` is tracked).
     pub(super) tracking: bool,
     /// Whether the table has the keyboard focus.
@@ -168,14 +165,6 @@ unsafe extern "system" fn body_proc(
     // SAFETY: registered only for the body class, created below with the
     // shared state as its creation params.
     unsafe { class_proc(hwnd, msg, wparam, lparam, input::body_message) }
-}
-
-/// The table whose rows are in window `hwnd`, which its controls are in.
-pub(super) fn rows_in(shared: &Win32Content, hwnd: HWND) -> Option<WidgetId> {
-    let id = table_of(shared, hwnd)?;
-    read(shared, id, |t| t.body == hwnd)
-        .filter(|is| *is)
-        .map(|_| id)
 }
 
 /// The table `hwnd` (its window or its body) belongs to.
@@ -261,7 +250,6 @@ pub(super) fn created(shared: &Rc<Win32Content>, id: WidgetId, hwnd: HWND, windo
             clicks: Default::default(),
             press: None,
             header: Default::default(),
-            on_title: None,
             tracking: false,
             focused: false,
             cues: false,
@@ -593,54 +581,12 @@ pub(super) fn hosted_in_view(
     st: &ContentState,
     id: WidgetId,
 ) -> Vec<WidgetId> {
-    let view = read(shared, id, |t| t.state.visible()).flatten();
-    hosted_in(shared, st, id, |row| {
-        view.is_some_and(|view| row >= view.first && row - view.first < view.count)
-    })
-}
-
-/// The widgets in the cells of table `id` that Tab goes through while `focus` has the
-/// focus, in reading order, by [`tab_rows`](crate::table_rules::tab_rows).
-pub(super) fn tab_hosts(shared: &Win32Content, id: WidgetId, focus: Option<HWND>) -> Vec<HWND> {
-    let Ok(st) = shared.try_state() else {
-        return Vec::new();
-    };
-    let mut at = focus.and_then(|focus| super::widget_focus::focus_owner(&st, focus));
-    let mut from = None;
-    while let Some(w) = at.and_then(|at| st.widgets.get(&at.0)) {
-        at = match w.parent {
-            NativeParent::TableCell(key) if key.table == id => {
-                from = Some(key.row);
-                None
-            }
-            NativeParent::TableCell(key) => Some(key.table),
-            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
-            _ => None,
-        };
-    }
-    let rows = read(shared, id, |t| {
-        let from = from.and_then(|row| t.state.index_of(row));
-        crate::table_rules::tab_rows(&t.state, from)
-    });
-    let rows = rows.unwrap_or_default();
-    let hosted = hosted_in(shared, &st, id, |row| rows.contains(&row)).into_iter();
-    hosted
-        .filter_map(|id| Some(st.widgets.get(&id.0)?.hwnd))
-        .collect()
-}
-
-/// The widgets in the cells of table `id` in the rows that are `in_rows`, in reading
-/// order.
-fn hosted_in(
-    shared: &Win32Content,
-    st: &ContentState,
-    id: WidgetId,
-    in_rows: impl Fn(u32) -> bool,
-) -> Vec<WidgetId> {
     let place = |t: &Table, key: &CellKey| {
-        let row = t.state.index_of(key.row).filter(|row| in_rows(*row))?;
+        let view = t.state.visible()?;
+        let row = t.state.index_of(key.row)?;
+        let shown = row >= view.first && row - view.first < view.count;
         let column = t.state.column_at(key.column)?;
-        Some((row, column, key.mount))
+        shown.then_some((row, column, key.mount))
     };
     let hosted = |t: &Table| {
         let of_cells = st.widgets.iter().filter_map(|(raw, w)| match w.parent {

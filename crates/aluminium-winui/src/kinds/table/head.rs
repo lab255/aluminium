@@ -7,9 +7,7 @@
 //! ask for: Left and Right go from title to title, and Space or Return click one.
 
 use aluminium_core::protocol::{ColumnId, Event, Key, Modifiers};
-use aluminium_windows::table_rules::{
-    first_title, header_at, header_takes_keys, title_shown_at, Resize,
-};
+use aluminium_windows::table_rules::{header_at, Resize};
 
 use super::columns::{self, Head};
 use super::windows_only::Table;
@@ -196,9 +194,9 @@ impl Table {
     pub(super) fn head_focus(&self) -> Option<usize> {
         let column = self.on_head.get()?;
         let state = self.state.borrow();
-        let has = header_takes_keys(&state);
+        let has = columns::takes_keys(&state);
         // The app may have taken it away.
-        has.then(|| (state.column_at(column)).unwrap_or_else(|| first_title(&state)))
+        has.then(|| (state.column_at(column)).unwrap_or_else(|| columns::first(&state)))
     }
 
     /// The keyboard goes to title `index`, which shows then, or with `None` to the
@@ -207,7 +205,7 @@ impl Table {
         let column = index.and_then(|index| self.column(index, |_| true));
         self.on_head.set(column);
         if let Some(index) = index {
-            let to = title_shown_at(&self.state.borrow(), index);
+            let to = columns::shown_at(&self.state.borrow(), index);
             self.scroll.stop();
             self.state.borrow_mut().scroll_sideways_to(to);
         }
@@ -219,7 +217,7 @@ impl Table {
     pub(super) fn enter(&self, back: bool) {
         let first = {
             let state = self.state.borrow();
-            (!back && header_takes_keys(&state)).then(|| first_title(&state))
+            (!back && columns::takes_keys(&state)).then(|| columns::first(&state))
         };
         let _ = self.focus_head(first);
     }
@@ -231,7 +229,7 @@ impl Table {
         let Some(at) = self.head_focus() else {
             let first = {
                 let state = self.state.borrow();
-                (back && header_takes_keys(&state)).then(|| first_title(&state))
+                (back && columns::takes_keys(&state)).then(|| columns::first(&state))
             };
             if first.is_some() {
                 self.focus_head(first)?;

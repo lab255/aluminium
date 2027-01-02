@@ -18,7 +18,7 @@ use objc2_app_kit::{
     NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{
-    NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, NSUndoManager,
+    NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUndoManager,
 };
 
 use super::app::Shared;
@@ -689,32 +689,25 @@ pub(super) struct AluWindowIvars {
     /// through nested calls; only the state after the outermost one
     /// counts.
     responder_depth: Cell<u32>,
-    /// The toolbar search field the app last focused (see
-    /// [`AluWindow::search_focus_asked`]).
-    search: RefCell<Option<SearchFocus>>,
+    /// The toolbar search field AppKit is revealing, if one is (see
+    /// [`AluWindow::search_reveal_began`]).
+    reveal: RefCell<Option<SearchReveal>>,
     /// A status item's popover panel: borderless, yet it becomes key
     /// (`status_popover.rs`).
     popover: bool,
 }
 
-/// A toolbar search field the app gave the focus, which may still be opening.
-struct SearchFocus {
+/// A toolbar search field `beginSearchInteraction` is bringing on screen.
+struct SearchReveal {
     field: Retained<NSView>,
     began: Instant,
-    /// `beginSearchInteraction` is bringing it on screen.
-    revealed: bool,
-    /// The app or the user wanted something else since, which the end of the
-    /// animation must not undo.
+    /// Something else took focus since, which the end of the reveal must
+    /// not undo.
     superseded: bool,
-    /// The toolbar took the focus from the field, and it is about to come
-    /// back.
-    away: bool,
-    /// The selection to restore with the focus.
-    selected: Option<NSRange>,
 }
 
-/// How long after the app's focus the field's animation may still end (it
-/// takes about 0.2 s on an idle machine).
+/// How long after `beginSearchInteraction` its animation may still end
+/// (it takes about 0.2 s on an idle machine).
 const REVEAL_LIMIT: Duration = Duration::from_secs(2);
 
 define_class!(
@@ -737,7 +730,7 @@ define_class!(
         fn make_first_responder(&self, responder: Option<&NSResponder>) -> bool {
             let depth = &self.ivars().responder_depth;
             if depth.get() == 0 {
-                self.search_focus_moves(responder);
+                self.reveal_focus_moves(responder);
             }
             depth.set(depth.get() + 1);
             if depth.get() == 1 {
@@ -876,7 +869,6 @@ define_class!(
         fn resign_key_window(&self) {
             // SAFETY: the superclass implementation takes no arguments.
             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
-            self.search_focus_over();
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.window_resigned_key(self);
                 if self.ivars().popover {
@@ -929,12 +921,6 @@ define_class!(
                 return;
             };
             shared.state.borrow_mut().in_event += 1;
-            if event.r#type() == NSEventType::KeyDown {
-                self.search_focus_for_key();
-            }
-            if super::keyboard::turns_away(event) {
-                self.search_focus_over();
-            }
             let before = shared.begin_input(self, event);
             // WebKit sends a key the page left unhandled back here: the
             // same event, dispatched again on purpose.
@@ -957,9 +943,6 @@ define_class!(
                 // SAFETY: the superclass implementation, same argument.
                 unsafe { msg_send![super(self), performKeyEquivalent: event] }
             };
-            if event.r#type() == NSEventType::KeyDown {
-                self.search_focus_for_key();
-            }
             // AppKit offers Command keys here before `sendEvent:`; other
             // keys arrive here only from inside `sendEvent:`'s handling.
             let ours = event.r#type() == NSEventType::KeyDown
@@ -1013,74 +996,21 @@ impl AluWindow {
             .is_some_and(|r| r.performKeyEquivalent(&event))
     }
 
-    /// The app gives the toolbar search field `field` the focus; an earlier
-    /// such request is history.
-    pub(super) fn search_focus_asked(&self, field: Retained<NSView>) {
-        *self.ivars().search.borrow_mut() = Some(SearchFocus {
+    /// `beginSearchInteraction` is about to bring the toolbar search field
+    /// `field` on screen. When its animation ends AppKit focuses the field
+    /// (again), even if something else took focus in the meantime; the
+    /// field asks [`late_reveal_focus`](Self::late_reveal_focus) first.
+    pub(super) fn search_reveal_began(&self, field: Retained<NSView>) {
+        *self.ivars().reveal.borrow_mut() = Some(SearchReveal {
             field,
             began: Instant::now(),
-            revealed: false,
             superseded: false,
-            away: false,
-            selected: None,
         });
     }
 
-    /// The app or the user wants something else than the search field the
-    /// app focused: another window is key, a menu or dialog is open, the
-    /// user pressed Escape, Tab or the mouse.
-    pub(super) fn search_focus_over(&self) {
-        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
-            search.superseded = true;
-        }
-    }
-
-    /// The search field the app focused loses the focus, which comes back to
-    /// it, with the selection `selected`.
-    pub(super) fn search_focus_away(&self, selected: Option<NSRange>) {
-        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
-            search.away = true;
-            search.selected = selected;
-        }
-    }
-
-    /// A key goes to this window: to the search field, if the focus is about
-    /// to come back to it, and not to the window, where a letter is lost and
-    /// Return presses the default button.
-    fn search_focus_for_key(&self) {
-        let field = {
-            let search = self.ivars().search.borrow();
-            let away = search.as_ref().filter(|search| search.away);
-            away.map(|search| search.field.clone())
-        };
-        if let Some(field) = field.filter(|_| self.isKeyWindow()) {
-            super::toolbar::take_focus_back(&field);
-        }
-    }
-
-    /// `beginSearchInteraction` is about to bring that field on screen. When
-    /// its animation ends AppKit focuses the field (again), even if
-    /// something else took focus in the meantime; the field asks
-    /// [`late_reveal_focus`](Self::late_reveal_focus) first.
-    pub(super) fn search_reveal_began(&self) {
-        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
-            search.revealed = true;
-        }
-    }
-
-    /// Whether the app focused `field` so lately that it may still be
-    /// opening, and no one focused anything else since.
-    pub(super) fn search_focus_stands(&self, field: &NSView) -> bool {
-        self.ivars().search.borrow().as_ref().is_some_and(|search| {
-            !search.superseded
-                && std::ptr::eq(&*search.field, field)
-                && (search.away || search.began.elapsed() < REVEAL_LIMIT)
-        })
-    }
-
-    /// The selection to restore, as the focus is back.
-    pub(super) fn search_focus_back(&self) -> Option<NSRange> {
-        self.ivars().search.borrow_mut().as_mut()?.selected.take()
+    /// Focus goes to the search field anew: an earlier reveal is history.
+    pub(super) fn search_reveal_over(&self) {
+        *self.ivars().reveal.borrow_mut() = None;
     }
 
     /// `field` is asked to take focus (`selectText:`). Whether that is
@@ -1091,12 +1021,11 @@ impl AluWindow {
         if self.ivars().responder_depth.get() > 0 {
             return false;
         }
-        let mut slot = self.ivars().search.borrow_mut();
-        let late = slot.as_ref().is_some_and(|search| {
-            search.revealed
-                && search.superseded
-                && std::ptr::eq(&*search.field, field)
-                && search.began.elapsed() < REVEAL_LIMIT
+        let mut slot = self.ivars().reveal.borrow_mut();
+        let late = slot.as_ref().is_some_and(|reveal| {
+            reveal.superseded
+                && std::ptr::eq(&*reveal.field, field)
+                && reveal.began.elapsed() < REVEAL_LIMIT
         });
         if late {
             *slot = None; // it comes once
@@ -1128,22 +1057,20 @@ impl AluWindow {
     }
 
     /// `responder` is about to become first responder. A widget of ours, or
-    /// whatever a user's event focuses, supersedes the app's focus of a
-    /// search field (AppKit's own moves do not); the field itself chosen
-    /// again makes it good.
-    fn search_focus_moves(&self, responder: Option<&NSResponder>) {
+    /// whatever a user's event focuses, supersedes a reveal (AppKit's own
+    /// moves do not); the field itself chosen again makes it good.
+    fn reveal_focus_moves(&self, responder: Option<&NSResponder>) {
         let Some(shared) = self.ivars().shared.upgrade() else {
             return;
         };
         let chosen = shared.state.borrow().in_event > 0
             || responder.is_some_and(|r| shared.widget_for_responder(r).is_some());
-        if let Some(search) = self.ivars().search.borrow_mut().as_mut() {
-            let field: &NSResponder = &search.field;
+        if let Some(reveal) = self.ivars().reveal.borrow_mut().as_mut() {
+            let field: &NSResponder = &reveal.field;
             if responder.is_some_and(|r| std::ptr::eq(r, field)) {
-                search.superseded = false;
-                search.away = false;
+                reveal.superseded = false;
             } else if chosen {
-                search.superseded = true;
+                reveal.superseded = true;
             }
         }
     }
@@ -1162,7 +1089,7 @@ impl AluWindow {
             controls,
             seen: RefCell::new(None),
             responder_depth: Cell::new(0),
-            search: RefCell::new(None),
+            reveal: RefCell::new(None),
             popover,
         });
         // SAFETY: NSWindow's designated initializer; we disable

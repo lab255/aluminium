@@ -16,13 +16,13 @@ use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
     AlertBehavior, AlertOptions, AlertSuppression, WidgetKind, WindowAppearance,
 };
-use aluminium_core::show_alert_with_answer;
+use aluminium_core::{show_alert, show_alert_with_answer};
 
 use super::drawn_alert::{parts_of, PRINTS};
 use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_drawn_alerts::{
-    alive, ask, client_on_screen, enabled, key, launch, save, wait, Answers, NEXT, W,
+    alive, ask, client_on_screen, drawn, enabled, key, launch, save, wait, Answers, NEXT, W,
 };
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -68,6 +68,75 @@ fn bar_app(answers: Answers, log: Log) -> App {
                 )
         }),
     )
+}
+
+/// A key held down is one press, which answers one alert: its repeats do not answer
+/// the alert that this answer opened, nor does its release. The next press does.
+#[test]
+fn a_held_key_answers_one_alert() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_ESCAPE, VK_RETURN, VK_SPACE};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP};
+    let _serial = serial();
+    let post = |driver: &mut Win32TestDriver, message, vk: u16, state: u32| {
+        // SAFETY: a query, and a post to a live window of this thread.
+        unsafe {
+            let focus = GetFocus();
+            assert!(!focus.0.is_null(), "something has the focus");
+            let (w, l) = (WPARAM(vk.into()), LPARAM(state as isize));
+            let _ = PostMessageW(Some(focus), message, w, l);
+        }
+        driver.pump(SETTLE);
+    };
+    for (vk, answer) in [(VK_RETURN, 0), (VK_ESCAPE, 1), (VK_SPACE, 0)] {
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let app = {
+            let answers = answers.clone();
+            let options = || {
+                AlertOptions::new("Sure?")
+                    .button(AlertButton::new("OK").role(ButtonRole::Default))
+                    .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
+            };
+            App::new().window(
+                Window::new("Twice", move || {
+                    let answers = answers.clone();
+                    Button::new("Ask")
+                        .on_click(move || {
+                            let answers = answers.clone();
+                            show_alert(options(), move |first| {
+                                answers.borrow_mut().push(first);
+                                let answers = answers.clone();
+                                show_alert(options(), move |a| answers.borrow_mut().push(a));
+                            });
+                        })
+                        .into()
+                })
+                .size(400.0, 300.0),
+            )
+        };
+        let mut driver = start(app);
+        driver.leave_unarmed_dialogs_open();
+        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+        driver.pump(SETTLE * 2);
+        let first = drawn(&driver).expect("the first alert");
+        // Space answers as it is let go; the others as they go down.
+        post(&mut driver, WM_KEYDOWN, vk.0, 1);
+        if vk == VK_SPACE {
+            post(&mut driver, WM_KEYUP, vk.0, 0xC000_0001);
+        }
+        driver.pump(SETTLE * 2);
+        let second = drawn(&driver).expect("the second alert");
+        assert!(second != first, "{vk:?}: another alert");
+        for _ in 0..3 {
+            post(&mut driver, WM_KEYDOWN, vk.0, 0x4000_0001);
+        }
+        post(&mut driver, WM_KEYUP, vk.0, 0xC000_0001);
+        driver.pump(SETTLE * 2);
+        assert_eq!(*answers.borrow(), [Some(answer)], "{vk:?}: held");
+        assert!(alive(second), "{vk:?}: the second alert is there");
+        key(&mut driver, vk.0);
+        driver.pump(SETTLE * 2);
+        assert_eq!(*answers.borrow(), [Some(answer); 2], "{vk:?}: again");
+    }
 }
 
 /// Review round 1: behind a blocking alert UI Automation runs nothing in

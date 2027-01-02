@@ -286,10 +286,6 @@ impl Table {
     pub(crate) fn has_focus(&self, has: bool, tab: Option<bool>) {
         if self.is_focused.replace(has) != has {
             self.is_stale.set(true);
-            // Only the user's Tab brings it to the header, also when it comes back.
-            if !has {
-                self.on_head.set(None);
-            }
             if let Some(back) = tab.filter(|_| has) {
                 self.enter(back);
             }
