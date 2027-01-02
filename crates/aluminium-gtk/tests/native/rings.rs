@@ -6,7 +6,7 @@ use crate::harness::Case;
 use crate::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, Rings, MAIN};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Rect, WidgetId};
+use aluminium_core::protocol::{FocusRingVisibility, Rect, WidgetId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::time::Duration;
@@ -36,7 +36,7 @@ fn driver(app: App) -> GtkTestDriver {
 }
 
 fn all(side: bool) {
-    let mut driver = driver(app());
+    let mut driver = driver(app(FocusRingVisibility::Platform));
     check_arrows(&mut driver, side);
     let wrong: Vec<String> = [Over::Dialog, Over::Popover, Over::Menu]
         .into_iter()
@@ -77,7 +77,7 @@ impl Rings for GtkTestDriver {
 }
 
 fn times_out() {
-    let mut driver = driver(app());
+    let mut driver = driver(app(FocusRingVisibility::Platform));
     for _ in 0..2 {
         driver.key(Key::Tab, Modifiers::NONE);
         driver.pump(Duration::from_millis(300));

@@ -666,6 +666,7 @@ impl Shared {
                 // A key the surface's handler consumed goes no further: not
                 // a click, key equivalent or button role.
                 if self.core.key_consumed() {
+                    super::cues::used(&surface);
                     return Focused::Consumed;
                 }
                 // The reply ran app code: click only if the surface still

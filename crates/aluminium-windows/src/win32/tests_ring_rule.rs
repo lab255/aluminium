@@ -97,7 +97,7 @@ fn rows(app: App) -> Option<Win32TestDriver> {
 
 fn all(side: bool) {
     let _serial = serial();
-    let Some(mut driver) = rows(app()) else {
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
         return;
     };
     check_arrows(&mut driver, side);
@@ -256,7 +256,7 @@ fn a_tables_ring_follows_what_was_used_last() {
 fn nothing_but_the_windows_own_input_brings_the_ring() {
     use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
     let _serial = serial();
-    let Some(mut driver) = rows(app()) else {
+    let Some(mut driver) = rows(app(FocusRingVisibility::Platform)) else {
         return;
     };
     let window = driver.window_hwnd(MAIN).unwrap();

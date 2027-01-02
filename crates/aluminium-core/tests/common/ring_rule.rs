@@ -20,6 +20,10 @@ const EMPTY: (f32, f32) = (560.0, 380.0);
 
 /// What a backend's driver has under a name of its own.
 pub trait Rings: BackendTestDriver {
+    /// Whether a capture has the ring: not where the platform draws it.
+    const SEEN: bool = true;
+    /// Whether a list has one while the selected row shows its focus.
+    const LISTS: bool = true;
     fn ids(&self) -> Vec<WidgetId>;
     fn focus(&self) -> Option<WidgetId>;
     /// What the ring is drawn round, if it is drawn.
@@ -36,8 +40,9 @@ pub trait Rings: BackendTestDriver {
     }
 }
 
-pub fn app() -> App {
-    let window = || {
+/// `ring`: of the sidebar and of the list.
+pub fn app(ring: FocusRingVisibility) -> App {
+    let window = move || {
         let (place, picked) = (signal(Some(1u32)), signal(Some(1u32)));
         let menu = || {
             Menu::new("")
@@ -48,6 +53,7 @@ pub fn app() -> App {
         let section = SidebarSection::new("Places");
         let sidebar = Sidebar::new(place)
             .label("Places")
+            .focus_ring(ring)
             .section((0..4).fold(section, |s, i| s.item(item(i))))
             .context_menu(move |_| menu());
         let list = List::new(
@@ -56,6 +62,7 @@ pub fn app() -> App {
             |i: &u32| ListRow::new(format!("Row {i}")),
         )
         .label("Rows")
+        .focus_ring(ring)
         .style(ListStyle::Plain)
         .sizing(ListSizing::FitContent)
         .selection(picked)
@@ -86,10 +93,15 @@ pub fn app() -> App {
 }
 
 fn inner() -> View {
+    // (Tab passes over macOS's buttons, as the system is set at first.)
+    let part = |name: &str| match cfg!(target_os = "macos") {
+        true => View::from(TextInput::new().width(80.0).a11y_label(name)),
+        false => Button::new(name).into(),
+    };
     Row::new()
         .gap(8.0)
-        .child(Button::new("First"))
-        .child(Button::new("Second"))
+        .child(part("First"))
+        .child(part("Second"))
         .into()
 }
 
@@ -151,7 +163,7 @@ const CASES: [(By, bool, By, bool); 7] = [
 
 /// Every case for the sidebar (`side`) or the list, and `over`: the wrong ones.
 #[must_use]
-pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
+pub fn check<T: Rings>(d: &mut T, side: bool, over: Over) -> Vec<String> {
     let row = if side { "Place 2" } else { "Row 2" };
     let other = if side { "Place 1" } else { "Row 1" };
     let up = |d: &mut _| click_row(d, other);
@@ -213,7 +225,7 @@ pub fn check(d: &mut impl Rings, side: bool, over: Over) -> Vec<String> {
         aside(d);
         let ring = d.ring();
         let same = d.capture(MAIN).expect("a capture").rgba == bare.rgba;
-        if ring.is_some() != want || same == want {
+        if ring.is_some() != want || T::SEEN && same == want {
             wrong.push(format!("{what}: ring {ring:?}, looks as clicked {same}"));
         }
     }
@@ -296,43 +308,47 @@ pub fn saying_app() -> App {
 pub fn check_said<D: Rings>(d: &mut D) {
     let (hide, show) = (Key::Character('d'), Key::Character('l'));
     for name in ["Box", "Rows"] {
-        let id = find(d, name).expect("it");
-        let on = |d: &mut D| {
-            // By a key, from the one before it or, at first, from the start.
-            for _ in 0..8 {
-                if d.focus() == Some(id) {
-                    return;
-                }
-                d.key(Key::Tab, Modifiers::NONE);
-                d.pump(SETTLE);
-            }
-            panic!("Tab does not reach {name}");
-        };
-        on(d);
-        aside(d);
-        assert!(d.ring().is_some(), "{name}: as the platform has it");
-        let ringed = d.capture(MAIN).expect("a capture").rgba;
+        reach(d, name);
+        let platform = name == "Box" || D::LISTS;
+        let ring = d.ring().is_some();
+        assert_eq!(ring, platform, "{name}: as the platform has it");
+    }
+    for name in ["Box", "Rows"] {
+        let id = reach(d, name);
         let say = |d: &mut D, key| {
             d.key(key, primary());
             d.pump(SETTLE);
             assert_eq!(d.focus(), Some(id), "{name}: it keeps the keyboard");
+            let ring = d.ring().is_some();
+            assert_eq!(ring, key == show, "{name}: as the app says");
             d.capture(MAIN).expect("a capture").rgba
         };
+        let ringed = say(d, show);
         let without = say(d, hide);
-        assert_eq!(d.ring(), None, "{name}: hidden");
-        assert!(without != ringed, "{name}: hidden, to look at");
-        assert!(say(d, show) == ringed, "{name}: shown");
-        assert!(d.ring().is_some(), "{name}: shown");
+        assert!(!D::SEEN || without != ringed, "{name}: hidden, to look at");
+        assert!(say(d, show) == ringed, "{name}: shown, to look at");
         let _ = say(d, hide);
         d.key(Key::Tab, Modifiers::SHIFT);
         d.pump(SETTLE);
-        on(d);
-        aside(d);
+        reach(d, name);
         assert_eq!(d.ring(), None, "{name}: hidden before it had the keyboard");
         assert!(
             d.capture(MAIN).expect("a capture").rgba == without,
             "{name}: hidden before, to look at"
         );
-        let _ = say(d, show);
     }
+}
+
+/// Go to what is called so with Tab.
+fn reach(d: &mut impl Rings, name: &str) -> WidgetId {
+    let id = find(d, name).expect("it");
+    for _ in 0..8 {
+        if d.focus() == Some(id) {
+            aside(d);
+            return id;
+        }
+        d.key(Key::Tab, Modifiers::NONE);
+        d.pump(SETTLE);
+    }
+    panic!("Tab does not reach {name}");
 }
