@@ -1,0 +1,65 @@
+name: Scenarios on WinUI
+on:
+  push:
+    branches: ["probe/w-win32"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  winui:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { way: [mended-late-frame, undone-late-frame] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1 | Out-Null
+      - shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1 | Out-Null
+      - name: Build and run
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: winui
+        run: |
+          stage=target/winui-conformance
+          p=crates/aluminium-winui/src/content/pointer.rs; m=crates/aluminium-winui/src/content/mod.rs
+          f=crates/aluminium-winui/examples/support/cell_cases.rs
+          case "${{ matrix.way }}" in undone*) sed -i 's/let stands = since.elapsed() >= Duration::from_millis(200);/let stands = since.elapsed() > Duration::ZERO;/' $f; git diff --quiet && echo "MARK not undone";; esac
+          # two pictures of one frame, soon after the wheel: the second is the first
+          perl -0pi -e 's/        self\.away\(\);\n(        let \(mut strip, mut since\))/$1/; s/            let now = self\.strip\(\);\n            if now != strip/            let now = match strip.is_empty() { true => self.strip(), false if since.elapsed() < Duration::from_millis(12) => strip.clone(), false => self.strip() };\n            if now != strip/' $f
+          grep -q "false if since" $f || echo "MARK not late"; git diff --stat | tail -1
+          cargo build -q --locked -p aluminium-winui-sdk --bins && target/debug/winui-sdk.exe stage "$stage" x64 en-us > /dev/null
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          man() { MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' "-outputresource:target\\winui-conformance\\$1;1" > /dev/null; }
+          probe() {
+            cargo build -q --locked -p aluminium-winui --example content_probe || return 1
+            cp target/debug/examples/content_probe.exe "$stage/" && man content_probe.exe
+          }
+          put() {
+            cargo test -q --locked --no-run -p aluminium-testkit --features winui --test conformance --message-format json > built.json || return 1
+            cp "$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)" "$stage/conformance.exe"
+            man conformance.exe && probe
+          }
+          case_() { timeout 120 "$stage/content_probe.exe" "$1" > case.txt 2>&1 && grep -q "RESULT total: 0 wrong" case.txt; }
+          # the numbers of our own checks that fail, of how many
+          which_() { grep "^RESULT " case.txt | grep -v "^RESULT total" | awk '/: WRONG/{printf " %d", NR} END{printf " of %d\n", NR}'; }
+          bad=0
+          probe || { echo "no build"; exit 1; }
+          set +e +o pipefail
+          many() { for i in $(seq 1 $2); do
+            timeout 120 "$stage/content_probe.exe" cells > case.txt 2>&1
+            if grep -q "RESULT total: 0 wrong" case.txt; then echo "MARK ${{ matrix.way }} $1 ok"; else echo "MARK ${{ matrix.way }} $1 wrong: $(grep -aoE '^RESULT [^:]*: WRONG' case.txt | tr '\n' ' ')"; fi
+          done; }
+          many quiet 20
+          for i in $(seq 1 $(nproc)); do (while [ ! -f stop ]; do :; done) & done
+          many loaded 20; touch stop
+          exit 0
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target

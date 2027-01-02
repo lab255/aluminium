@@ -80,14 +80,18 @@ impl Driver {
     }
 
     /// Once the view stands: whole rows of one height, one line after the other. The
-    /// first may show in part, and under the last there may be nothing.
+    /// first may show in part, and under the last there may be nothing. The wheel
+    /// scrolls smoothly and a frame may be late, so it stands when nothing moved for
+    /// several of them.
     fn rows_are_right(&self, what: &str) -> Vec<(usize, usize)> {
         self.away();
-        let mut strip = Vec::new();
+        let (mut strip, mut since) = (Vec::new(), Instant::now());
         let good = wait(|| {
             let now = self.strip();
-            let stands = now == strip;
-            strip = now;
+            if now != strip {
+                (strip, since) = (now, Instant::now());
+            }
+            let stands = since.elapsed() >= Duration::from_millis(200);
             let mut lines = strip.clone();
             lines.retain(|run| run.0 != usize::MAX);
             let whole = &lines[1.min(lines.len())..];
