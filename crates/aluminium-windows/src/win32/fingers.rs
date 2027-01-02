@@ -87,7 +87,6 @@ fn pulled_from(
                 _,
                 WidgetKind::Slider
                 | WidgetKind::LogView
-                | WidgetKind::SplitView
                 | WidgetKind::WebView
                 | WidgetKind::CellGrid,
             )) => return Err(Kept),
