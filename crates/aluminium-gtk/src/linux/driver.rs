@@ -726,6 +726,11 @@ impl GtkTestDriver {
                 action => Err(format!("{action:?} is not supported on cell grid {id}")),
             };
         }
+        if let (NativeAction::Click, Some(window)) =
+            (&action, super::cues::window_of(&self.shared, &root))
+        {
+            super::cues::clicked(&self.shared, window);
+        }
         match (action, native) {
             (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
             (
