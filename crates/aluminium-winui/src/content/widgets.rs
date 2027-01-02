@@ -26,7 +26,7 @@ use crate::bindings::{
     UIElement, UIElementCollection, Visibility,
 };
 use crate::handler;
-use crate::kinds::{self, Control, Own, Tell};
+use crate::kinds::{self, Across, Control, Own, Tell};
 use crate::xaml::fonts::{Font, Installed};
 use crate::xaml::{boxed, cursor, usable, Result};
 
@@ -448,9 +448,9 @@ fn tongue(content: &WinUiContent, window: WindowId, id: WidgetId) -> Tell {
                 .is_some_and(|window| window.is_usable()),
         }
     });
-    tell.when_to_show(move || {
+    tell.when_to_show(move |part| {
         if let Some(content) = shown.upgrade() {
-            content.show_by_xaml(id);
+            content.show_by_xaml(id, part);
         }
     })
 }
@@ -760,6 +760,8 @@ pub(super) fn is_unblocked(content: &WinUiContent, widget: &Widget) -> bool {
 /// The app asks to see a widget.
 pub(super) struct Wish {
     pub(super) id: WidgetId,
+    /// What of it, if all of it is wider than the view: about the caret.
+    pub(super) part: Option<Across>,
     /// The scroll views that a later wish has moved: they stay as they are.
     pub(super) moved: Vec<WidgetId>,
 }
@@ -789,16 +791,24 @@ pub(super) fn show(content: &WinUiContent, wish: &Wish) -> Result<Option<Vec<Wid
     }
     let mut frame = widget.frame.get();
     let mut parent = widget.parent;
+    let whole = (0.0, frame.width);
+    let part = wish.part.unwrap_or(whole);
     for (id, around) in &up {
         if let Some(scroll) = around.control.as_scroll() {
             frame.y -= match scrolls.contains(id) {
                 true => scroll.show(frame.y, frame.height)?,
                 false => scroll.offset()?,
             };
+        } else if let (NativeParent::TableCell(key), Some(table)) =
+            (parent, around.control.as_table())
+        {
+            let (x, y) = table.show_cell(key, &frame, part);
+            (frame.x, frame.y) = (frame.x + x, frame.y + y);
         } else {
             frame.y += inside_at(around, parent).1;
         }
-        frame.y += around.frame.get().y;
+        let around_it = around.frame.get();
+        (frame.x, frame.y) = (frame.x + around_it.x, frame.y + around_it.y);
         parent = around.parent;
     }
     Ok(Some(scrolls))

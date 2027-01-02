@@ -506,7 +506,10 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
   moved.
 - **A `TextInput` or `SecureInput` is shown by our rule**, no further than it takes,
   when XAML asks for it (`BringIntoViewRequested`): after the focus, by Tab too, and
-  for an edit. A `TextArea` and a `NumberInput` are left to XAML.
+  for an edit. In a cell, the table scrolls too: up and down to the whole row, as
+  Tab does, and sideways to the field. One that is wider than the table's view fills
+  it, with the part that XAML names, about the caret, in view. A `TextArea` and a
+  `NumberInput` are left to XAML, and a table does not scroll sideways for them.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
 - **In a box that the core draws** (`FieldChrome`) a field has no box either, and no

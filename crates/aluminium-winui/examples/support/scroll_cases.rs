@@ -398,6 +398,55 @@ pub fn field() {
     check("the app ends well", done.is_ok(), done);
 }
 
+/// A field that is wider than the view, which scrolls up and down only: it is shown
+/// from top to bottom, and does not go sideways as one types at its far end.
+pub fn wide_field() {
+    fn view() -> View {
+        let handle = FocusHandle::new();
+        let asked = handle.clone();
+        interval(30, move || {
+            if WISH.swap(0, Ordering::SeqCst) != 0 {
+                asked.focus();
+            }
+        })
+        .detach();
+        let field = TextInput::new()
+            .control_style(ControlStyle::Native)
+            .width(600.0)
+            .height(32.0)
+            .focus_handle(&handle)
+            .test_id("field");
+        let rows = Column::new()
+            .child(plain("first").height(32.0))
+            .child(Column::new().height(300.0))
+            .child(field)
+            .child(Column::new().height(300.0));
+        let view = Column::new()
+            .height(VIEW as f32)
+            .child(Scroll::new(rows).test_id("view"));
+        Column::new().padding(20.0).child(view).into()
+    }
+    let window = Window::new("Content", view).size(320.0, 300.0);
+    let done = run(App::new().window(window), WinUiBackend::new(), |d| {
+        d.stands_at("the top", "first", "view", (0.0, 32.0));
+        WISH.store(1, Ordering::SeqCst);
+        d.until("the field has the focus", || d.focused() == "field");
+        d.is_still("field");
+        let is_shown = |what: &str| {
+            let (top, bottom) = d.within("field", "view");
+            check(what, top >= -1.0 && bottom <= VIEW + 1.0, (top, bottom));
+        };
+        is_shown("from top to bottom");
+        let left = || d.rect("field").left - d.rect("view").left;
+        check("from its left edge", left().abs() <= 1, left());
+        desk::type_text(&"m".repeat(50));
+        d.is_still("field");
+        is_shown("and while one types");
+        check("nothing goes sideways", left().abs() <= 1, left());
+    });
+    check("the app ends well", done.is_ok(), done);
+}
+
 /// The app wishes to see a row as soon as there is one.
 pub fn at_start() {
     WISH.store(1, Ordering::SeqCst);

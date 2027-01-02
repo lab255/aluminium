@@ -25,7 +25,7 @@ use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_core::{EventRevoker, Interface};
 
-use super::{lines, middle, Control, Made, Read, Tell};
+use super::{lines, middle, Across, Control, Made, Read, Tell};
 use crate::bindings::*;
 use crate::handler;
 use crate::xaml::{usable, Result};
@@ -117,12 +117,27 @@ pub fn make(id: WidgetId, tell: Tell) -> Result<Made<TextInput>> {
 /// points around its caret too, which scrolls further than needed. So the
 /// content shows it, by the core's rule, and XAML's scroll views do nothing.
 pub(super) fn shown_by_us(field: &impl Interface, tell: Tell) -> Result<EventRevoker> {
+    let to = field.cast::<IUIElement>()?;
+    let to = to.cast::<DependencyObject>()?.downgrade()?;
     (field.cast::<IUIElement>()?).BringIntoViewRequested(handler!(
         move |args: BringIntoViewRequestedEventArgs| {
             let _ = args.SetHandled(true);
-            tell.show();
+            let part = to.upgrade().and_then(|field| asked_for(args, &field).ok());
+            tell.show(part.unwrap_or_default());
         }
     ))
+}
+
+/// The part of `field` that XAML wishes to see: about the caret, or all of it.
+fn asked_for(args: &BringIntoViewRequestedEventArgs, field: &DependencyObject) -> Result<Across> {
+    let (of, part) = (args.TargetElement()?, args.TargetRect()?);
+    let way = of.cast::<IUIElement>()?;
+    let way = way.TransformToVisual(&field.cast::<UIElement>()?)?;
+    let at = way.cast::<IGeneralTransform>()?.TransformPoint(Point {
+        x: part.x,
+        y: part.y,
+    })?;
+    Ok((at.x, part.width))
 }
 
 /// A `TextArea`.

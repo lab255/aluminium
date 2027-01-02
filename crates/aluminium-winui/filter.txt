@@ -122,7 +122,7 @@ Windows.Storage.Streams.IBuffer::{Length}
 Microsoft.UI.Xaml.IUIElementOverrides
 Microsoft.UI.Xaml.IFrameworkElementOverrides
 Microsoft.UI.Xaml.Input.ProcessKeyboardAcceleratorEventArgs::{}
-Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs::{Handled}
+Microsoft.UI.Xaml.BringIntoViewRequestedEventArgs::{Handled,TargetElement,TargetRect}
 Microsoft.UI.Composition.AnimationPropertyInfo::{}
 Microsoft.UI.Xaml.Automation.Peers.IAutomationPeerOverrides
 Microsoft.UI.Xaml.Automation.Peers.AutomationPeer::{CreateInstance}
