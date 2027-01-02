@@ -472,12 +472,11 @@ modal`, `content/modals.rs`):
 ## 5. `TextInput` and `Scroll`
 
 Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
-`scroll-focus` and `behind`, and by `kinds_probe text`.
+`scroll-focus`, `scroll-field` and `behind`, and by `kinds_probe text`.
 
 - **What gets the focus is scrolled into view**, the least way, from Tab (XAML does it)
   and from the app (the content does it). What is in view already stays where it is,
   and so does what the user holds a press on.
-
 - **Each edit is told in its place.** `TextChanging` comes in the call that
   changes the text, also for a write by UI Automation, so that an edit stands in
   the queue before what the user does next, in this field or another one.
@@ -508,6 +507,12 @@ Tested by `content_probe text`, `text-compose`, `scroll`, `scroll-start`,
 - **Wishes to show a widget** are carried out in the order they were made. One
   that waits for its view to be loaded is void in each view that a later one has
   moved.
+- **A `TextInput` or `SecureInput` is shown by our rule**, no further than it takes,
+  when XAML asks for it (`BringIntoViewRequested`): after the focus, by Tab too, and
+  for an edit. In a cell, the table scrolls too: up and down to the whole row, as
+  Tab does, and sideways to the field. One that is wider than the table's view fills
+  it, with the part that XAML names, about the caret, in view. A `TextArea` and a
+  `NumberInput` are left to XAML, and a table does not scroll sideways for them.
 - Without its box (`Borderless`) the field keeps the width of its border, so that
   the text stays in its place, and its colours are transparent.
 - **In a box that the core draws** (`FieldChrome`) a field has no box either, and no

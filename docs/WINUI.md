@@ -231,6 +231,8 @@ table colours of your own they have those.
   closes the menu and does what it does without one, as with the controls of Win32.
 - A finger that starts on a control in a table's cell does not scroll the table, as with
   the table of Win32. Screen readers are not told which way a column is sorted.
+- A table scrolls sideways to a `TextInput` or a `SecureInput` in a cell that gets the
+  focus, not to a `TextArea` or a `NumberInput`.
 - A calendar takes 300 x 352 points and never less: a smaller width that your app asks
   for has no effect. Where there is less room, it is cut at the right and at the bottom.
 - A calendar shows the years 1 to 9999, in the Gregorian calendar.
