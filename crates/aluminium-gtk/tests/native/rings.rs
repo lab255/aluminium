@@ -15,7 +15,7 @@ use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
     (
@@ -101,8 +101,12 @@ fn times_out() {
         driver.key(Key::Tab, Modifiers::NONE);
         driver.pump(Duration::from_millis(300));
         assert!(driver.ring().is_some(), "a key shows it");
-        driver.run_for(Duration::from_millis(3500));
-        assert_eq!(driver.ring(), None, "3 seconds later");
+        // GTK counts whole seconds, and GLib may take up to one more.
+        let end = Instant::now() + Duration::from_secs(6);
+        while driver.ring().is_some() {
+            assert!(Instant::now() < end, "3 seconds later");
+            driver.run_for(Duration::from_millis(100));
+        }
     }
 }
 
