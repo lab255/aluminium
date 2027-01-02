@@ -647,6 +647,8 @@ pub fn scenarios() -> Vec<Scenario> {
         form(),
         radio_click_focus(),
         segment_click_focus(),
+        radio_press_cut("radio-press-cut-bottom", Cut::Bottom),
+        radio_press_cut("radio-press-cut-top", Cut::Top),
         window_resize_and_close(),
         text_styles(),
         images(),
@@ -1209,6 +1211,73 @@ fn as_the_system_does(went: bool) -> String {
         "not yet"
     };
     text.to_string()
+}
+
+/// What a [`radio_press_cut`] group has out of sight.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Top,
+    Bottom,
+}
+
+/// A press on a row of a radio group of which a scroll view hides two rows: the
+/// group gets the focus, where a press gives it, and stays where it is under the
+/// pointer, which comes up on the row it went down on.
+fn radio_press_cut(name: &str, cut: Cut) -> Scenario {
+    const VIEW: f32 = 200.0;
+    const ROWS: [&str; 6] = ["Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6"];
+    let app = move || {
+        window("Press on a part", move || {
+            let picked = signal(5 * usize::from(cut == Cut::Bottom));
+            // From one row to the next.
+            let row = use_theme().with(|t| match t.idiom.platform {
+                aluminium_core::Platform::Windows => 28.0,
+                aluminium_core::Platform::Linux => 25.0,
+                _ => 24.0,
+            });
+            let group = RadioGroup::new(ROWS)
+                .bind(picked)
+                .control_style(ControlStyle::Themed)
+                .test_id("group");
+            // Four rows of the group are in sight, or come after it.
+            let rest = VIEW - 4.0 * row;
+            let space = || Surface::new().height(rest - 30.0);
+            let handle = FocusHandle::new();
+            let stop = Surface::new()
+                .height(30.0)
+                .focus_handle(&handle)
+                .test_id("stop");
+            let page = Column::new();
+            let page = match cut {
+                Cut::Bottom => page.child(stop).child(space()).child(group),
+                Cut::Top => page.child(group).child(space()).child(stop),
+            };
+            Column::new()
+                .gap(12.0)
+                .padding(16.0)
+                .child(Scroll::new(page).height(VIEW))
+                .child(Button::new("Show").on_click(move || handle.scroll_to_visible()))
+                .child(Text::dynamic(move || {
+                    format!("picked {}", ROWS[picked.get()])
+                }))
+                .into()
+        })
+    };
+    let primary = PointerPress::new(PointerButton::Primary);
+    // The last row in sight, or the first: two rows from its like out of sight.
+    let (y, row) = match cut {
+        Cut::Bottom => (16.0 + VIEW - 14.0, "picked Row 4"),
+        Cut::Top => (16.0 + 14.0, "picked Row 3"),
+    };
+    Scenario::new(name, app)
+        .click("Show")
+        .expect_scrolled_into_view(Locator::test_id("stop"), true)
+        .pointer_down(30.0, y, primary)
+        // As long as a slow click, and as a scroll that is animated.
+        .wait(600)
+        .pointer_up(30.0, y, primary)
+        .expect_shown(row)
+        .expect_scrolled_into_view(Locator::test_id("stop"), true)
 }
 
 /// Whether a click gives a control that is not for text the focus on the system
@@ -5046,6 +5115,8 @@ mod tests {
             "table-sort",
             "radio-click-focus",
             "segment-click-focus",
+            "radio-press-cut-bottom",
+            "radio-press-cut-top",
         ] {
             let all = scenarios();
             let scenario = all.iter().find(|s| s.name == name).expect(name);

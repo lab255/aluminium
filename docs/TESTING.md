@@ -13,7 +13,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
-| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native goldens gate on macOS and Linux, Windows reports only (WS-7 Phase E) |
+| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native goldens gate on macOS, Linux and Windows |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -993,11 +993,10 @@ the window server).
 
 The native goldens (`tests/visual/baselines/macos-26/`, `ubuntu-26.04/`,
 `windows-2025/`: `<scene>.png` and `<scene>.layout.txt`) gate the
-`native` job on macOS and Linux: a scene whose layout or pixels differ, a
-scene with no golden, and a golden of no scene fail it. Windows is compared
-and reported but does not fail until its captures have been stable for a
-wave. A field's place in a layout is its box, also where the platform's editor in it
-is smaller, as on Windows. A change that is meant:
+`native` job on macOS, Linux and Windows: a scene whose layout or pixels differ,
+a scene with no golden, and a golden of no scene fail it. A field's place in a
+layout is its box, also where the platform's editor in it is smaller, as on
+Windows. A change that is meant:
 
 1. Push. The native jobs fail on the differences and upload their reports
    as `visual-<image>` (baseline, capture and difference mask per scene,

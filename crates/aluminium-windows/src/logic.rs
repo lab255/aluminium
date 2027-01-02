@@ -1440,15 +1440,21 @@ pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -
     }
 }
 
-/// Whether the pointer is held on what `around` lists, a window and those
-/// it is in from the inside out: `capture`, the window that has it, is one.
-/// What gets the focus then stays where it is, under the pointer.
+/// Whether the pointer is held on a window, on one that it is in, or on one in it
+/// (a row of a radio group that the press gives the focus). `around` lists the
+/// window and those it is in, from the inside out, and `held` the same of the window
+/// that has the capture, if any. What gets the focus then stays where it is, under
+/// the pointer.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn held_on<W: PartialEq>(
-    capture: Option<W>,
+    held: impl IntoIterator<Item = W>,
     around: impl IntoIterator<Item = W>,
 ) -> bool {
-    capture.is_some_and(|capture| around.into_iter().any(|window| window == capture))
+    let (mut held, mut around) = (held.into_iter(), around.into_iter());
+    let (Some(capture), Some(window)) = (held.next(), around.next()) else {
+        return false;
+    };
+    capture == window || held.any(|w| w == window) || around.any(|w| w == capture)
 }
 
 #[cfg(test)]
@@ -1460,13 +1466,18 @@ mod reveal_tests {
         // A slider in a draggable square in a scroll view in a window.
         let around = ["slider", "square", "scroll", "window"];
         // Held on it, or on what it is in, at every message of a drag.
-        assert!(held_on(Some("slider"), around));
-        assert!(held_on(Some("square"), around));
+        assert!(held_on(around, around));
+        assert!(held_on(["square", "scroll", "window"], around));
+        // Held on a part of it.
+        assert!(held_on(
+            ["thumb", "slider", "square", "scroll", "window"],
+            around
+        ));
         // Not held, or let go of: a release, a cancellation and a lost
         // capture all leave no window with it.
-        assert!(!held_on(None, around));
+        assert!(!held_on([], around));
         // Held on something else.
-        assert!(!held_on(Some("button"), around));
+        assert!(!held_on(["button", "scroll", "window"], around));
     }
 
     #[test]
