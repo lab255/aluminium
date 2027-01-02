@@ -1,7 +1,8 @@
 //! For `content_probe`: when the focus ring shows. `ring-sidebar` and
 //! `ring-list` are the cases every backend has
 //! (`aluminium-core/tests/common/ring_rule.rs`), `ring-said` is
-//! `Prop::FocusRing`, `ring-page` a key that brings the next page.
+//! `Prop::FocusRing`, `ring-page` a key that brings the next page,
+//! `ring-close` one that closes a dialog whose app moves the focus then.
 
 use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
@@ -57,10 +58,18 @@ pub fn rows(side: bool) {
 pub fn page() {
     for name in ["Button", "Surface"] {
         for key in [Key::Enter, Key::Space] {
-            let mut d = start(ring_pages::app());
+            let mut d = start(ring_pages::app(FocusRingVisibility::Platform));
             ring_pages::check_next_page(&mut d, name, key);
             check(&format!("{name}, {key:?}"), true, ());
         }
+    }
+}
+
+pub fn close() {
+    for key in [Key::Escape, Key::Enter, Key::Space] {
+        let mut d = start(ring_pages::closing_app(FocusRingVisibility::Platform));
+        ring_pages::check_close(&mut d, key);
+        check(&format!("{key:?}"), true, ());
     }
 }
 
