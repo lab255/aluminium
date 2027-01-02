@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Key, Modifiers, Prop, TextEdit, TextTabKey, TextTabPress, WidgetId,
+    Event, Key, Modifiers, Prop, ScrollBars, TextEdit, TextTabKey, TextTabPress, WidgetId,
 };
 use aluminium_windows::line::Edit;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
@@ -62,6 +62,8 @@ pub struct TextInput {
 #[derive(Default)]
 struct Area {
     tab_key: Cell<TextTabKey>,
+    /// As the app asked for them.
+    bars: Cell<ScrollBars>,
 }
 
 /// An edit in the queue.
@@ -168,7 +170,9 @@ impl Control for TextInput {
             // The bar over the text is the only one: `Classic` is `Auto` then,
             // as the capabilities say, and a change to `Overlay` or back shows
             // what was there.
-            Prop::ScrollBars(_) if self.area.is_some() => {}
+            Prop::ScrollBars(bars) if self.area.is_some() => {
+                (self.area.iter()).for_each(|area| area.bars.set(bars.known()));
+            }
             Prop::Placeholder(text) => {
                 (self.field.cast::<ITextBox>()?).SetPlaceholderText(&text)?;
             }
@@ -186,6 +190,7 @@ impl Control for TextInput {
     fn read(&self) -> Result<Read> {
         Ok(Read {
             text: Some(self.lines(&self.field.cast::<ITextBox>()?.Text()?).into()),
+            scroll_bars: self.area.as_ref().map(|area| area.bars.get()),
             ..Read::default()
         })
     }

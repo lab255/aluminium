@@ -4,18 +4,19 @@
 #![allow(non_snake_case)]
 
 use aluminium_core::protocol::{AccessibilityAction, AccessibilityActions};
-use windows_core::{IInspectable, IUnknownImpl, Interface, HRESULT, HSTRING};
+use windows_core::{IInspectable, IUnknownImpl, Interface, Param, HRESULT, HSTRING};
 use windows_reference::IReference;
 
 use super::reading::read;
 use super::{Peer, Peer_Impl, NOT_ENABLED};
 use crate::bindings::*;
 use crate::kinds::states::{Said, Toggle};
+use crate::xaml::others::{for_others, raise, raise_children};
 use crate::xaml::{boxed, Result};
 
 /// `UIA_E_INVALIDOPERATION`.
 pub(crate) const INVALID_OPERATION: HRESULT = HRESULT(0x8013_1509_u32 as i32);
-pub(super) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
+pub(crate) const INVALID_ARGUMENT: HRESULT = HRESULT(0x8007_0057_u32 as i32);
 
 /// The option of a group that a panel draws: an element of its own, as a
 /// radio button is, though the group has the focus and the keys.
@@ -261,99 +262,106 @@ pub(crate) fn known_peer(element: &UIElement) -> Option<AutomationPeer> {
 }
 
 /// `panel` said `was` and says `now`: tell assistive technology.
-pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) -> Result<()> {
+pub(crate) fn tell(panel: &UIElement, was: &Said, now: &Said) {
     if was == now {
-        return Ok(());
+        return;
     }
     let Some(peer) = known_peer(panel) else {
-        return Ok(());
+        return;
     };
     if let (Some(was), Some(now)) = (was.toggle, now.toggle) {
         if was != now {
             // As the enum: XAML tells nobody of a plain number.
             let state = |toggle| IReference::from(toggle_state(Some(toggle)));
-            peer.RaisePropertyChangedEvent(
-                &TogglePatternIdentifiers::ToggleStateProperty()?,
-                &state(was),
-                &state(now),
-            )?;
+            let property = TogglePatternIdentifiers::ToggleStateProperty();
+            tell_change(&peer, property, &state(was), &state(now));
         }
     }
     if let (Some(was), Some(now)) = (was.range, now.range) {
         type Range = RangeValuePatternIdentifiers;
         // The limits first: a client may hold the value against them.
         for (property, was, now) in [
-            (Range::MinimumProperty()?, was.min, now.min),
-            (Range::MaximumProperty()?, was.max, now.max),
-            (Range::SmallChangeProperty()?, was.small, now.small),
-            (Range::LargeChangeProperty()?, was.large, now.large),
-            (Range::ValueProperty()?, was.value, now.value),
+            (Range::MinimumProperty(), was.min, now.min),
+            (Range::MaximumProperty(), was.max, now.max),
+            (Range::SmallChangeProperty(), was.small, now.small),
+            (Range::LargeChangeProperty(), was.large, now.large),
+            (Range::ValueProperty(), was.value, now.value),
         ] {
             if was != now {
                 let (was, now) = (IReference::from(was), IReference::from(now));
-                peer.RaisePropertyChangedEvent(&property, &was, &now)?;
+                tell_change(&peer, property, &was, &now);
             }
         }
     }
     if was.text != now.text {
         let words = |said: &Said| boxed(said.text.as_deref().unwrap_or_default());
-        peer.RaisePropertyChangedEvent(
-            &ValuePatternIdentifiers::ValueProperty()?,
-            &words(was),
-            &words(now),
-        )?;
+        let property = ValuePatternIdentifiers::ValueProperty();
+        tell_change(&peer, property, &words(was), &words(now));
     }
     let selected = |said: &Said| said.selected == Some(true);
     if selected(was) != selected(now) {
         match now.actions.contains(AccessibilityActions::EXTEND) {
-            true => tell_one_of_several(&peer, selected(now))?,
-            false => tell_selected(&peer, selected(now))?,
+            true => tell_one_of_several(&peer, selected(now)),
+            false => tell_selected(&peer, selected(now)),
         }
     }
-    Ok(())
+}
+
+/// `property` of `peer` is another now.
+fn tell_change(
+    peer: &AutomationPeer,
+    property: Result<AutomationProperty>,
+    was: impl Param<IInspectable>,
+    now: impl Param<IInspectable>,
+) {
+    for_others(property.and_then(|property| peer.RaisePropertyChangedEvent(&property, was, now)));
 }
 
 /// It is selected beside others, or no more.
-fn tell_one_of_several(peer: &AutomationPeer, on: bool) -> Result<()> {
-    tell_is_selected(peer, on)?;
-    peer.RaiseAutomationEvent(match on {
-        true => AutomationEvents::SelectionItemPatternOnElementAddedToSelection,
-        false => AutomationEvents::SelectionItemPatternOnElementRemovedFromSelection,
-    })
+fn tell_one_of_several(peer: &AutomationPeer, on: bool) {
+    tell_is_selected(peer, on);
+    raise(
+        peer,
+        match on {
+            true => AutomationEvents::SelectionItemPatternOnElementAddedToSelection,
+            false => AutomationEvents::SelectionItemPatternOnElementRemovedFromSelection,
+        },
+    );
 }
 
-fn tell_is_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
-    peer.RaisePropertyChangedEvent(
-        &SelectionItemPatternIdentifiers::IsSelectedProperty()?,
+fn tell_is_selected(peer: &AutomationPeer, on: bool) {
+    let property = SelectionItemPatternIdentifiers::IsSelectedProperty();
+    tell_change(
+        peer,
+        property,
         &IReference::from(!on),
         &IReference::from(on),
-    )
+    );
 }
 
 /// It is the chosen one now, or no more.
-pub(crate) fn tell_selected(peer: &AutomationPeer, on: bool) -> Result<()> {
-    tell_is_selected(peer, on)?;
-    match on {
-        true => peer.RaiseAutomationEvent(AutomationEvents::SelectionItemPatternOnElementSelected),
-        false => Ok(()),
+pub(crate) fn tell_selected(peer: &AutomationPeer, on: bool) {
+    tell_is_selected(peer, on);
+    if on {
+        raise(
+            peer,
+            AutomationEvents::SelectionItemPatternOnElementSelected,
+        );
     }
 }
 
 /// Another of `options` is chosen.
-pub(crate) fn tell_chosen(options: &[UIElement], was: usize, now: usize) -> Result<()> {
+pub(crate) fn tell_chosen(options: &[UIElement], was: usize, now: usize) {
     for (at, on) in [(was, false), (now, true)] {
         if let Some(peer) = options.get(at).and_then(known_peer) {
-            tell_selected(&peer, on)?;
+            tell_selected(&peer, on);
         }
     }
-    Ok(())
 }
 
 /// The options of the group are others now.
-pub(crate) fn tell_options(group: &UIElement) -> Result<()> {
-    match known_peer(group) {
-        Some(peer) => peer
-            .RaiseStructureChangedEvent(AutomationStructureChangeType::ChildrenInvalidated, None),
-        None => Ok(()),
+pub(crate) fn tell_options(group: &UIElement) {
+    if let Some(peer) = known_peer(group) {
+        raise_children(&peer);
     }
 }

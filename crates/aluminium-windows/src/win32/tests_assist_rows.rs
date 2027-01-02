@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use aluminium_core::components::content::{Cell as Content, Table, TableColumn};
+use aluminium_core::components::content::{Cell as Content, Table, TableColumn, TableColumnWidth};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind};
@@ -18,9 +18,10 @@ use super::tests_refused_changes::{element, send};
 use super::Win32Content;
 
 use windows::core::Interface;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::BM_CLICK;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindow, BM_CLICK, GW_CHILD};
 
 /// The rows in `keys`, of which `off` is disabled; `said` has what the app is
 /// told.
@@ -110,6 +111,158 @@ impl On {
         let pressed = self.driver.take_events().into_iter().filter_map(of);
         (pressed.collect(), self.said.get_untracked())
     }
+}
+
+/// The first of three columns sorts, and the last one is wider than the window.
+fn three_columns(header: bool) -> View {
+    let text = |n: &u32| Content::text(format!("Machine {n}"));
+    let share = |n: &u32| Content::text(format!("{n}%"));
+    let far = TableColumn::new("far", "Far", |_: &u32| Content::text("x"));
+    Table::new(|| (0..5).collect(), |n: &u32| *n)
+        .column(TableColumn::new("name", "Name", text).sort_by(u32::cmp))
+        .column(TableColumn::new("cpu", "CPU", share))
+        .column(far.width(TableColumnWidth::Fixed(900.0.into())))
+        .header(header)
+        .into()
+}
+
+/// A column's title is a part of the table, and what a client gets for a cell and for
+/// the table. One that sorts is pressed as by a click.
+#[test]
+fn a_cell_has_the_title_of_its_column() {
+    let _serial = serial();
+    let mut driver = start(window(|| three_columns(true)));
+    driver.pump(SETTLE);
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let root = element(driver.hwnd(id).unwrap(), None);
+    // SAFETY: plain calls on live objects (here and below).
+    let name = |element: &IUIAutomationElement| unsafe { element.CurrentName() }.unwrap();
+    let kind = |element: &IUIAutomationElement| unsafe { element.CurrentControlType() }.unwrap();
+    let all = |found: IUIAutomationElementArray| -> Vec<IUIAutomationElement> {
+        let count = unsafe { found.Length() }.unwrap();
+        (0..count)
+            .map(|n| unsafe { found.GetElement(n) }.unwrap())
+            .collect()
+    };
+    let names = |all: &[IUIAutomationElement]| -> Vec<String> {
+        all.iter().map(|one| name(one).to_string()).collect()
+    };
+    let table: IUIAutomationTablePattern =
+        unsafe { root.GetCurrentPatternAs(UIA_TablePatternId) }.unwrap();
+    let grid: IUIAutomationGridPattern =
+        unsafe { root.GetCurrentPatternAs(UIA_GridPatternId) }.unwrap();
+    let titles = || all(unsafe { table.GetCurrentColumnHeaders() }.unwrap());
+    let of_cell = |column: i32| {
+        let cell = unsafe { grid.GetItem(1, column) }.unwrap();
+        let cell: IUIAutomationTableItemPattern =
+            unsafe { cell.GetCurrentPatternAs(UIA_TableItemPatternId) }.unwrap();
+        names(&all(unsafe { cell.GetCurrentColumnHeaderItems() }.unwrap()))
+    };
+    let heads = titles();
+    assert_eq!(names(&heads), ["Name", "CPU", "Far"]);
+    assert_eq!([of_cell(0), of_cell(1)], [["Name"], ["CPU"]]);
+
+    // Where they are, and the way to them.
+    let client: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.unwrap();
+    let walker = unsafe { client.ControlViewWalker() }.unwrap();
+    let header = unsafe { walker.GetFirstChildElement(&root) }.unwrap();
+    assert_eq!(kind(&header), UIA_HeaderControlTypeId);
+    let row = unsafe { walker.GetNextSiblingElement(&header) }.unwrap();
+    assert_eq!(name(&row), "Machine 0");
+    let back = unsafe { walker.GetPreviousSiblingElement(&row) }.unwrap();
+    assert!(unsafe { client.CompareElements(&back, &header) }
+        .unwrap()
+        .as_bool());
+    let mut next = unsafe { walker.GetFirstChildElement(&header) };
+    for head in &heads {
+        let on = next.unwrap();
+        assert_eq!(kind(&on), UIA_HeaderItemControlTypeId);
+        assert!(unsafe { client.CompareElements(&on, head) }
+            .unwrap()
+            .as_bool());
+        next = unsafe { walker.GetNextSiblingElement(&on) };
+    }
+    let place = |of: &IUIAutomationElement| unsafe { of.CurrentBoundingRectangle() }.unwrap();
+    let (around, over, cpu) = (place(&root), place(&header), place(&heads[1]));
+    assert!(over.top >= around.top && (over.bottom - place(&row).top).abs() <= 1);
+    assert!(place(&heads[2]).right <= around.right, "one that is cut");
+    let middle = POINT {
+        x: (cpu.left + cpu.right) / 2,
+        y: (cpu.top + cpu.bottom) / 2,
+    };
+    let found = unsafe { client.ElementFromPoint(middle) }.unwrap();
+    assert_eq!(name(&found), "CPU");
+
+    // One that sorts is pressed, and the other has no press.
+    let press = |of: &IUIAutomationElement| unsafe {
+        of.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+    };
+    assert!(press(&heads[1]).is_err());
+    driver.take_events();
+    unsafe { press(&heads[0]).unwrap().Invoke() }.expect("it is taken");
+    driver.pump(SETTLE);
+    let sorts = |event: &Event| matches!(event, Event::SortRequested { id: on, .. } if *on == id);
+    assert_eq!(driver.take_events().iter().filter(|e| sorts(e)).count(), 1);
+}
+
+#[test]
+fn a_table_without_a_header_has_no_titles() {
+    let _serial = serial();
+    let mut driver = start(window(|| three_columns(false)));
+    driver.pump(SETTLE);
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let root = element(driver.hwnd(id).unwrap(), None);
+    // SAFETY: plain calls on live objects.
+    unsafe {
+        let table: IUIAutomationTablePattern =
+            root.GetCurrentPatternAs(UIA_TablePatternId).unwrap();
+        let titles = table.GetCurrentColumnHeaders().unwrap();
+        assert_eq!(titles.Length(), Ok(0));
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let walker = client.ControlViewWalker().unwrap();
+        let first = walker.GetFirstChildElement(&root).unwrap();
+        assert_eq!(first.CurrentName().unwrap(), "Machine 0");
+    }
+}
+
+/// What the app calls a table, and the rows that are selected as another is added by a
+/// client that gives it the focus first. The body is not among what a client walks to.
+#[test]
+fn a_table_has_its_name_and_keeps_its_selection() {
+    let _serial = serial();
+    let chosen = signal(vec![]);
+    let mut driver = start(window(move || {
+        Table::new(|| (0..5).collect(), |n: &u32| *n)
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |n: &u32| {
+                Content::text(format!("Machine {n}"))
+            }))
+            .multi_selection(chosen)
+            .into()
+    }));
+    driver.pump(SETTLE);
+    let id = nth(&driver, WidgetKind::Table, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: plain calls on live objects (here and below).
+    let name = |element: &IUIAutomationElement| unsafe { element.CurrentName() }.unwrap();
+    assert_eq!(name(&element(hwnd, None)), "Machines");
+    let body = unsafe { GetWindow(hwnd, GW_CHILD) }.expect("the body");
+    let shown = unsafe { element(body, None).CurrentIsControlElement() };
+    assert_eq!(shown.map(|shown| shown.as_bool()), Ok(false));
+    let item = |n: u32| -> IUIAutomationSelectionItemPattern {
+        let row = element(hwnd, Some(&format!("Machine {n}")));
+        unsafe { row.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.unwrap()
+    };
+    unsafe { item(1).Select() }.expect("it is taken");
+    driver.pump(SETTLE);
+    unsafe { item(3).AddToSelection() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get_untracked(), [1, 3]);
+    unsafe { item(1).RemoveFromSelection() }.expect("it is taken");
+    driver.pump(SETTLE);
+    assert_eq!(chosen.get_untracked(), [3]);
 }
 
 /// Row `index` of table `id` is asked for; the message that says so, to be sent.

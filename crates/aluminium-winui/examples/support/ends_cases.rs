@@ -662,17 +662,19 @@ impl Backend for Keeping {
 
 /// With a table as a backend with native ones gets it: its cells measure
 /// themselves for a column that fits them. The core keeps what is mounted
-/// when the app ends. The content has no such kind, so that is at once.
+/// when the app ends, which is at once: it has a split view too, as if the
+/// content had said that it has that kind.
 fn measuring() -> View {
     VIEWS.set(Runtime::measurer());
     KEPT.with_borrow(|core| {
         let core = core.as_ref().expect("the core");
         let mut capabilities = core.capabilities();
-        capabilities.tables = true;
+        capabilities.split_views = true;
         core.set_capabilities(capabilities);
     });
     let rows = || vec!["a row".to_string()];
     let column = TableColumn::new("name", "Name", |row: &String| Cell::text(row.clone()));
+    let pane = |name: &'static str| Pane::new(plain(name));
     Column::new()
         .padding(20.0)
         .child(plain("one"))
@@ -680,6 +682,7 @@ fn measuring() -> View {
             Table::new(rows, |row: &String| row.clone())
                 .column(column.width(TableColumnWidth::Fit)),
         )
+        .child(SplitView::new().pane(pane("left")).pane(pane("right")))
         .into()
 }
 
@@ -745,7 +748,7 @@ pub fn kept_core() {
     let done = Backend::run(backend, UiCore::new(window_of(measuring)));
     let refused = done
         .as_ref()
-        .is_err_and(|e| e.to_string().contains("Table"));
-    check("the table is refused", refused, done);
+        .is_err_and(|e| e.to_string().contains("SplitView"));
+    check("the split view is refused", refused, done);
     still_kept();
 }

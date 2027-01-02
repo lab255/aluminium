@@ -166,11 +166,11 @@ impl WinUiTestDriver {
         Ok((window, (frame.x + x, frame.y + y)))
     }
 
-    /// How far down each scroll view in `window` is.
+    /// How far down each scroll view and each table in `window` is.
     pub(super) fn scrolled(&self, window: WindowId) -> Vec<(WidgetId, f32)> {
         let all = self.content.widgets_in(window).into_iter();
         let mut all: Vec<_> = all
-            .filter(|(_, widget)| widget.kind == WidgetKind::Scroll)
+            .filter(|(_, widget)| matches!(widget.kind, WidgetKind::Scroll | WidgetKind::Table))
             .map(|(id, widget)| (id, widget.scrolled()))
             .collect();
         all.sort_by_key(|(id, _)| *id);
@@ -233,22 +233,21 @@ impl WinUiTestDriver {
         sized.then_some(ControlSize::Regular)
     }
 
-    /// The bars are over the content, and come and go by themselves, however
-    /// the app asks for them: `Auto`.
+    /// The bars a scroll view or a text area shows: `Classic` if it has one
+    /// that stays. Else the ones over the content, as the app asked for them
+    /// (`Auto` or `Overlay`, which look the same).
     pub fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars> {
         let widget = self.content.widget(id)?;
-        match widget.kind {
-            WidgetKind::Scroll => {
-                let view = widget.element.cast::<IScrollViewer>().ok()?;
-                let bar = view.VerticalScrollBarVisibility().ok()?;
-                Some(match bar {
-                    ScrollBarVisibility::Visible => ScrollBars::Classic,
-                    _ => ScrollBars::Auto,
-                })
+        let asked = widget.control.read().ok()?.scroll_bars?;
+        if let Ok(view) = widget.element.cast::<IScrollViewer>() {
+            if view.VerticalScrollBarVisibility().ok()? == ScrollBarVisibility::Visible {
+                return Some(ScrollBars::Classic);
             }
-            WidgetKind::TextArea => Some(ScrollBars::Auto),
-            _ => None,
         }
+        Some(match asked {
+            ScrollBars::Classic => ScrollBars::Auto,
+            asked => asked,
+        })
     }
 
     /// What is in `window`, each widget with what it is in, by XAML's tree: a

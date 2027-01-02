@@ -276,6 +276,7 @@ pub(super) fn destroyed(shared: &Win32Content, id: WidgetId) {
         st.cell_fills.remove(&id.0);
     }
     if let Some(table) = removed {
+        uia::disconnect(table.body);
         uia::disconnect(table.hwnd);
         if !table.body.0.is_null() {
             // SAFETY: the body is a live child of the table being destroyed.

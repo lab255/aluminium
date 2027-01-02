@@ -1,0 +1,56 @@
+name: Scenarios on WinUI
+on:
+  push:
+    branches: ["probe/w-bars"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  winui:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1 | Out-Null
+      - shell: pwsh
+        run: .github/scripts/let-programs-come-to-front.ps1 | Out-Null
+      - name: Build and run
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: winui
+        run: |
+          stage=target/winui-conformance
+          cargo build -q --locked -p aluminium-winui-sdk --bins && target/debug/winui-sdk.exe stage "$stage" x64 en-us > /dev/null
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          put() {
+            cargo test -q --locked --no-run -p aluminium-testkit --features winui --test conformance --message-format json > built.json || return 1
+            cp "$(jq -r 'select(.target.name? == "conformance") | .executable // empty' built.json)" "$stage/conformance.exe"
+            MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest 'crates\aluminium-winui\runtime\app.manifest' 'examples\counter-rs\app.manifest' '-outputresource:target\winui-conformance\conformance.exe;1' > /dev/null
+          }
+          bad=0
+          put || { echo "no build"; exit 1; }
+          if "$stage/conformance.exe" > out.txt 2>&1; then echo "PASS whole"; else echo "FAIL whole"; bad=1; fi
+          grep -E "^conformance on|^conformance [a-z0-9-]+ \.\.\. (FAILED|unexpected)" out.txt | cut -c1-90
+          # each part undone by itself: scroll-bars is red, and at that part
+          undone() { # name, file, sed script, what the failure names
+            cp "$2" keep.rs; sed -i "$3" "$2"
+            if cmp -s keep.rs "$2"; then echo "FAIL $1: nothing undone"; bad=1; return; fi
+            if put; then
+              if "$stage/conformance.exe" scroll-bars > out.txt 2>&1; then echo "FAIL $1: still green"; bad=1
+              elif grep -qE "$4" out.txt; then echo "PASS $1: red at its part"
+              else echo "FAIL $1: red elsewhere"; bad=1; fi
+            else echo "FAIL $1: no build"; bad=1; fi
+            cp keep.rs "$2"; touch "$2"
+          }
+          undone least-height crates/aluminium-winui/src/xaml/text.rs '/WidgetKind::TextArea => base.with_min/d' 'TextArea: frame is'
+          undone bars-of-scroll crates/aluminium-winui/src/kinds/scroll.rs '/self.bars.set/d' 'Scroll: scroll_bars is'
+          undone bars-of-area crates/aluminium-winui/src/kinds/text_input.rs 's/area.bars.set(bars.known())/{ let _ = (area, bars); }/' 'TextArea: scroll_bars is'
+          exit $bad
+      - name: Delete Microsoft's files
+        if: always()
+        shell: bash
+        run: rm -rf target

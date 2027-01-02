@@ -293,6 +293,7 @@ fn role(widget: &Widget, peer: &IAutomationPeerOverrides) -> Result<Option<Role>
         T::Group => Role::Group,
         T::Separator => Role::Separator,
         T::Hyperlink => Role::Link,
+        T::DataGrid => Role::Table,
         T::List => Role::List,
         T::ListItem => Role::ListItem,
         T::RadioButton => Role::RadioButton,
