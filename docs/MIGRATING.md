@@ -29,6 +29,8 @@ sideways, the mouse and the keys select as before.
 
 The open choices of a `Select` scroll by a finger too. A tap chooses as before.
 
+A tap on something that still swings only stops it, and is told to nobody.
+
 ## Only `Down` and `Up` have a click count
 
 `click_count` of a pointer event is 0 for `Move` and `Cancel` now, on every backend. On
