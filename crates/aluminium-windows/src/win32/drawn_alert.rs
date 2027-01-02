@@ -938,13 +938,13 @@ fn clip_to(hwnd: HWND, at: Area, viewport: Area) {
 
 /// Scroll drawn alert `popup`'s upper part to `to` (clamped), its parts
 /// moved there.
-fn scroll_to(shared: &Rc<Shared>, popup: HWND, to: i32) {
+fn scroll_to(shared: &Rc<Shared>, popup: HWND, to: i32) -> bool {
     let changed = {
         let Ok(mut alerts) = shared.alerts.try_borrow_mut() else {
-            return;
+            return false;
         };
         let Some(d) = alerts.drawn.iter_mut().find(|d| d.popup == popup) else {
-            return;
+            return false;
         };
         let to = to.clamp(0, d.layout.overflow);
         std::mem::replace(&mut d.scroll, to) != to
@@ -952,6 +952,7 @@ fn scroll_to(shared: &Rc<Shared>, popup: HWND, to: i32) {
     if changed {
         place(shared, popup, false);
     }
+    changed
 }
 
 /// Scroll so that the check box shows whole, if it does not.
@@ -1908,10 +1909,18 @@ fn message(
         }
         WM_ERASEBKGND => Some(1),
         WM_GESTURENOTIFY | WM_GESTURE => {
-            let now = with_drawn(shared, hwnd, |d| (d.scroll, d.layout.overflow > 0));
-            let (scroll, more) = now?;
-            let by = super::pan::in_popup(hwnd, msg, lparam, || more)?;
-            scroll_to(shared, hwnd, scroll + by);
+            let now = with_drawn(shared, hwnd, |d| {
+                (d.scroll, d.layout.overflow > 0, d.layout.viewport)
+            });
+            let (scroll, more, view) = now?;
+            // Not the buttons below it, which stay where they are.
+            let under = |at: POINT| super::pan::Under {
+                more,
+                scrolls: (view.x..view.right()).contains(&at.x)
+                    && (view.y..view.bottom()).contains(&at.y),
+            };
+            let scroll = |by| Some(scroll_to(shared, hwnd, scroll + by));
+            super::pan::in_popup(hwnd, msg, lparam, under, scroll)?;
             result(hwnd, 0)
         }
         WM_MOUSEWHEEL => {
