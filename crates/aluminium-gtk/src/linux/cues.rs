@@ -183,6 +183,21 @@ pub(super) fn menu_closed(shared: &Shared, window: WindowId) {
     });
 }
 
+/// A test driver clicks something in `window` without a press of the pointer:
+/// it counts as one.
+pub(super) fn clicked(shared: &Shared, window: WindowId) {
+    with(shared, window, |cues, window| cues.pressed(window));
+}
+
+/// The window that `widget` is in.
+pub(super) fn window_of(shared: &Shared, widget: &gtk4::Widget) -> Option<WindowId> {
+    let root = widget.root()?;
+    let state = shared.state.borrow();
+    let mut windows = state.windows.iter();
+    let found = windows.find(|(_, entry)| entry.window.upcast_ref::<gtk4::Root>() == &root);
+    found.map(|(id, _)| *id)
+}
+
 /// A focused surface of `window` took the key that is down.
 pub(super) fn used(shared: &Shared, window: WindowId) {
     with(shared, window, |cues, window| {
