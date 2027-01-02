@@ -7,6 +7,7 @@
 use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::inspect::NativeAction;
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::WidgetId;
 use std::time::{Duration, Instant};
 
 use super::ring_rule::{find, Rings, EMPTY};
@@ -58,7 +59,8 @@ pub fn check_next_page(d: &mut impl Rings, name: &str, key: Key) {
     assert_eq!(d.ring(), Some(first), "{name}, {key:?}: the next page");
 }
 
-/// A dialog whose app moves the focus to a field as it closes.
+/// A dialog whose app moves the focus to a field as it closes, which takes
+/// Return and Space for itself.
 pub fn closing_app() -> App {
     let window = || {
         let field = FocusHandle::new();
@@ -75,7 +77,12 @@ pub fn closing_app() -> App {
             .padding(16.0)
             .gap(12.0)
             .child(open.focusable(false).on_click(ask))
-            .child(surface.a11y_label("Field").focus_handle(&field))
+            .child(
+                surface
+                    .a11y_label("Field")
+                    .focus_handle(&field)
+                    .on_key_press(|key, _| matches!(key, Key::Enter | Key::Space)),
+            )
             .into()
     };
     App::new().window(Window::new("Close", window).size(600.0, 420.0))
@@ -85,6 +92,56 @@ pub fn closing_app() -> App {
 /// its button: the app moves the focus, but that key does not count.
 /// `d`: a new driver of [`closing_app`].
 pub fn check_close(d: &mut impl Rings, key: Key) {
+    let field = open_then(d, key, |d| d.key(key, Modifiers::NONE));
+    assert_eq!(d.ring(), None, "{key:?}: it closed the dialog");
+    // The next one counts again.
+    d.key(Key::Tab, Modifiers::NONE);
+    d.key(Key::Tab, Modifiers::SHIFT);
+    d.pump(Duration::from_millis(250));
+    assert_eq!(d.focus(), Some(field));
+    assert_eq!(d.ring(), Some(field), "{key:?}: Tab");
+}
+
+/// What the keyboard says of a key.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Down,
+    /// Held, it comes again.
+    Repeat,
+    Up,
+}
+
+/// As [`check_close`], with `key` held on, which the field takes then: it is
+/// still the key that closed the dialog. `key` has to close it as it goes down.
+#[allow(dead_code)]
+pub fn check_held<D: Rings>(d: &mut D, key: Key, send: impl Fn(&mut D, Key, Part)) {
+    let field = open_then(d, key, |d| send(d, key, Part::Down));
+    for part in [Part::Repeat, Part::Repeat, Part::Up] {
+        send(d, key, part);
+        d.pump(Duration::from_millis(100));
+        assert_eq!(d.focus(), Some(field), "{key:?}, {part:?}");
+        assert_eq!(d.ring(), None, "{key:?}, {part:?}: it closed the dialog");
+    }
+    // Pressed again, it counts.
+    d.key(Key::Enter, Modifiers::NONE);
+    d.pump(Duration::from_millis(250));
+    assert_eq!(d.ring(), Some(field), "{key:?}: Return in the field");
+    // And a press, and then the repeats of one that closed nothing.
+    d.click(EMPTY);
+    d.perform(field, NativeAction::Focus);
+    d.pump(Duration::from_millis(250));
+    assert_eq!(d.ring(), None, "{key:?}: no key was used");
+    send(d, Key::Tab, Part::Down);
+    send(d, Key::Tab, Part::Repeat);
+    send(d, Key::Tab, Part::Up);
+    d.pump(Duration::from_millis(250));
+    assert_eq!(d.ring(), d.focus(), "{key:?}: Tab, held");
+}
+
+/// Open the dialog with the pointer, `close` it, and wait for the field to have
+/// the focus.
+fn open_then<D: Rings>(d: &mut D, key: Key, close: impl FnOnce(&mut D)) -> WidgetId {
     let id = find(d, "Open").expect("it");
     let r = d.in_window(id);
     d.click((r.x + r.width / 2.0, r.y + r.height / 2.0));
@@ -94,7 +151,7 @@ pub fn check_close(d: &mut impl Rings, key: Key) {
         d.perform(button, NativeAction::Focus);
         d.pump(Duration::from_millis(250));
     }
-    d.key(key, Modifiers::NONE);
+    close(d);
     let field = find(d, "Field").expect("the field");
     let end = Instant::now() + Duration::from_secs(5);
     while d.focus() != Some(field) || find(d, "Cancel").is_some() {
@@ -102,10 +159,5 @@ pub fn check_close(d: &mut impl Rings, key: Key) {
         d.pump(Duration::from_millis(100));
     }
     d.pump(Duration::from_millis(250));
-    assert_eq!(d.ring(), None, "{key:?}: it closed the dialog");
-    // The next one counts again.
-    d.key(Key::Tab, Modifiers::NONE);
-    d.key(Key::Tab, Modifiers::SHIFT);
-    d.pump(Duration::from_millis(250));
-    assert_eq!(d.ring(), d.focus(), "{key:?}: Tab");
+    field
 }
