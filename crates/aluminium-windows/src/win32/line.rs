@@ -47,7 +47,7 @@ pub use crate::logic::{
 };
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY};
 use windows::Win32::UI::WindowsAndMessaging::MSG;
 
 /// The wall-clock time in the user's zone.
@@ -332,6 +332,13 @@ pub enum Focused {
     NotNow,
 }
 
+/// A key-down: of which key, and whether that was down already.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Stroke {
+    pub(super) key: VIRTUAL_KEY,
+    pub(super) repeated: bool,
+}
+
 /// What is left to do for a key that waits for the core ([`Shell::emit_key`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Rest {
@@ -341,7 +348,7 @@ pub enum Rest {
     StepsThenUntaken,
     /// What the window does with a key of a web page's (`keyboard::page_key`),
     /// if the page can still have the focus.
-    OfPage,
+    OfPage(Stroke),
 }
 
 /// Where the focus comes into the content ([`Content::enter`]).
@@ -525,10 +532,11 @@ impl Shell {
         &self,
         window: WindowId,
         widget: WidgetId,
-        (key, modifiers): (Key, Modifiers),
+        pressed: (Key, Modifiers),
+        stroke: Stroke,
         leaves: bool,
     ) -> bool {
-        super::keyboard::page_key(self.shared(), (window, widget), (key, modifiers), leaves)
+        super::keyboard::page_key(self.shared(), (window, widget), pressed, stroke, leaves)
     }
 
     /// Ask for a turn, with nothing to tell.

@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use aluminium_core::protocol::WindowId;
 use aluminium_core::SurfaceCounts;
 
+use super::line::Stroke;
 use super::state::Shared;
 use super::window::focus_cues_shown;
 use super::window::is_pointer_press;
@@ -56,7 +57,7 @@ thread_local! {
 /// do not count either: what has the focus then gets them by accident.
 #[derive(Clone, Copy)]
 struct Down {
-    key: usize,
+    key: VIRTUAL_KEY,
     /// What the core had closed when it went down.
     before: u64,
     /// It closed an alert or a menu, or went down where this module sees no
@@ -67,12 +68,17 @@ struct Down {
 /// Bit 30 of a key-down's `lParam`: the key was down already.
 const REPEATED: isize = 1 << 30;
 
-impl Down {
-    fn follow(shared: &Shared, msg: &MSG) {
-        if !matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
-            return;
+impl Stroke {
+    fn of(msg: &MSG) -> Self {
+        Stroke {
+            key: VIRTUAL_KEY(msg.wParam.0 as u16),
+            repeated: msg.lParam.0 & REPEATED != 0,
         }
-        let (key, repeated) = (msg.wParam.0, msg.lParam.0 & REPEATED != 0);
+    }
+}
+
+impl Down {
+    fn follow(shared: &Shared, Stroke { key, repeated }: Stroke) {
         if repeated && DOWN.get().is_some_and(|down| down.key == key) {
             return;
         }
@@ -82,13 +88,15 @@ impl Down {
             closed: repeated,
         }));
     }
+
+    fn has_closed(self, shared: &Shared) -> bool {
+        self.closed || self.before != shared.core.surface_counts().closed
+    }
 }
 
 /// Whether the key that is down has closed a surface.
 pub(super) fn has_closed(shared: &Shared) -> bool {
-    let now = shared.core.surface_counts().closed;
-    DOWN.get()
-        .is_some_and(|down| down.closed || down.before != now)
+    DOWN.get().is_some_and(|down| down.has_closed(shared))
 }
 
 /// What a key did that neither the focus nor the core tells.
@@ -172,6 +180,8 @@ pub(super) struct KeyPress<'a> {
     window: HWND,
     surfaces: SurfaceCounts,
     escape: bool,
+    /// The key itself: another one may have its turn before this one is done.
+    down: Option<Down>,
     outer: Option<Did>,
 }
 
@@ -180,25 +190,21 @@ impl<'a> KeyPress<'a> {
         if !(WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) {
             return None;
         }
-        Down::follow(shared, msg);
+        if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            Down::follow(shared, Stroke::of(msg));
+        }
         let escape = VIRTUAL_KEY(msg.wParam.0 as u16) == VK_ESCAPE;
-        Some(Self::new(shared, msg.hwnd, escape))
+        Some(Self::begin(shared, msg.hwnd, escape))
     }
 
     /// For a key whose message went to another program, a page's browser, as its
     /// turn comes in `window`.
-    pub(super) fn begin(shared: &'a Shared, window: HWND, escape: bool) -> Self {
-        // What an earlier key closed is not this one's doing. Its repeats, if they
-        // come here, count as those of a key that went down elsewhere.
-        DOWN.set(Some(Down {
-            key: 0,
-            before: shared.core.surface_counts().closed,
-            closed: false,
-        }));
-        Self::new(shared, window, escape)
+    pub(super) fn of_page(shared: &'a Shared, window: HWND, stroke: Stroke) -> Self {
+        Down::follow(shared, stroke);
+        Self::begin(shared, window, stroke.key == VK_ESCAPE)
     }
 
-    fn new(shared: &'a Shared, window: HWND, escape: bool) -> Self {
+    fn begin(shared: &'a Shared, window: HWND, escape: bool) -> Self {
         KeyPress {
             shared,
             // SAFETY: a plain query.
@@ -206,6 +212,7 @@ impl<'a> KeyPress<'a> {
             window,
             surfaces: shared.core.surface_counts(),
             escape,
+            down: DOWN.get(),
             outer: KEY.replace(Some(Did::default())),
         }
     }
@@ -218,13 +225,14 @@ impl Drop for KeyPress<'_> {
         let focus = unsafe { GetFocus() };
         let surfaces = self.shared.core.surface_counts();
         let opened = surfaces.opened != self.surfaces.opened;
+        let down = self.down.map(|down| Down {
+            closed: down.closed || did.closed,
+            ..down
+        });
         if did.closed {
-            DOWN.set(DOWN.get().map(|down| Down {
-                closed: true,
-                ..down
-            }));
+            DOWN.set(down);
         }
-        let closed = did.closed || has_closed(self.shared);
+        let closed = did.closed || down.is_some_and(|down| down.has_closed(self.shared));
         let moved = did.used || focus != self.focus;
         // Escape only ever closes (a search field, too).
         if opened || (moved && !closed && !self.escape) {

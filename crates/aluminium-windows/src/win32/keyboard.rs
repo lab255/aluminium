@@ -21,7 +21,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
 use super::dispatch::{dispatch_event, tell, when_told};
-use super::line::{Content, Deliver, InUse, KeyStep, Offered, Rest};
+use super::line::{Content, Deliver, InUse, KeyStep, Offered, Rest, Stroke};
 use super::modals::Began;
 use super::util::key;
 use super::window::{message_key, modifiers_now};
@@ -219,6 +219,7 @@ pub(super) fn page_key(
     shared: &Rc<Shared>,
     (window, page): (WindowId, WidgetId),
     (key, modifiers): (Key, Modifiers),
+    stroke: Stroke,
     leaves: bool,
 ) -> bool {
     let Some(root) = root_of(shared, window) else {
@@ -231,7 +232,7 @@ pub(super) fn page_key(
             || leaves);
     if apps {
         let pressed = (key, modifiers);
-        let waiting = Waiting::now(shared, (window, page), None, pressed, Rest::OfPage);
+        let waiting = Waiting::now(shared, (window, page), None, pressed, Rest::OfPage(stroke));
         super::dispatch::queue_key(shared, waiting);
     }
     apps
@@ -275,11 +276,12 @@ pub(super) struct Waiting {
 }
 
 impl Waiting {
-    /// The key, if a page had it: the window it is for, and whether it is
-    /// Escape.
-    pub(super) fn of_page(&self, shared: &Shared) -> Option<(HWND, bool)> {
-        let root = matches!(self.rest, Rest::OfPage).then(|| root_of(shared, self.window));
-        Some((root.flatten()?, self.key == Key::Escape))
+    /// The key, if a page had it, and the window it is for.
+    pub(super) fn of_page(&self, shared: &Shared) -> Option<(HWND, Stroke)> {
+        match self.rest {
+            Rest::OfPage(stroke) => Some((root_of(shared, self.window)?, stroke)),
+            _ => None,
+        }
     }
 
     /// What there is to tell with the key.
@@ -346,7 +348,7 @@ pub(super) fn take_up(shared: &Rc<Shared>, content: &dyn Content, waiting: Waiti
     };
     // What the key does comes before what was queued after it.
     let after = shared.pending.take();
-    if rest == Rest::OfPage {
+    if let Rest::OfPage(_) = rest {
         if content.can_focus(widget) == Ok(true) {
             do_page_key(shared, content, (window, root), widget, (key, modifiers));
         }

@@ -85,7 +85,7 @@ input { position: absolute; left: 10px; top: 10px; width: 120px; height: 24px; }
   onload = () => say("loaded");
 </script></body></html>"#;
 
-fn url(name: &str) -> String {
+pub(super) fn url(name: &str) -> String {
     let path = pages().join(name).display().to_string();
     format!("file:///{}", path.replace('\\', "/"))
 }
