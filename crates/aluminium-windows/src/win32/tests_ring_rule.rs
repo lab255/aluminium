@@ -12,7 +12,7 @@ use aluminium_core::protocol::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_SPACE, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F15, VK_SPACE, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
 
 use super::drawn_alert::parts_of;
@@ -21,7 +21,7 @@ use super::ring_rule::{app, check, check_arrows, check_said, saying_app, Over, R
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_buttons::click_on;
 use super::tests_drawn_alerts::{ask, drawn, key, launch, save, wait, NEXT};
-use super::tests_drawn_menus::{shown, to_front};
+use super::tests_drawn_menus::{key_event, shown, to_front};
 use super::window::focus_cues_shown;
 
 impl Rings for Win32TestDriver {
@@ -72,6 +72,17 @@ impl Rings for Win32TestDriver {
     }
 }
 
+/// A key pressed on the keyboard, not by the driver, that means nothing here.
+/// Windows then has a key as the session's last input, as after another
+/// program's use, and its dialog code would show the ring for a press of the
+/// pointer. The driver's own input never counts for that.
+fn a_real_key(driver: &mut Win32TestDriver) {
+    for up in [false, true] {
+        key_event(VK_F15, up);
+    }
+    driver.pump(SETTLE);
+}
+
 fn rows(app: App) -> Option<Win32TestDriver> {
     if super::palette::high_contrast() {
         return None;
@@ -80,6 +91,7 @@ fn rows(app: App) -> Option<Win32TestDriver> {
     driver.set_system_appearance(Some(Appearance::Light));
     driver.pump(SETTLE);
     to_front(&mut driver);
+    a_real_key(&mut driver);
     Some(driver)
 }
 
@@ -89,9 +101,11 @@ fn all(side: bool) {
         return;
     };
     check_arrows(&mut driver, side);
-    for over in [Over::Dialog, Over::Popover, Over::Menu] {
-        check(&mut driver, side, over);
-    }
+    let wrong: Vec<String> = [Over::Dialog, Over::Popover, Over::Menu]
+        .into_iter()
+        .flat_map(|over| check(&mut driver, side, over))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -133,6 +147,7 @@ fn a_drawn_alert_hands_the_ring_on_as_it_was_used_last() {
     let button = nth(&driver, WidgetKind::Button, 0);
     let field = nth(&driver, WidgetKind::TextInput, 0);
     let window = driver.window_hwnd(MAIN).unwrap();
+    a_real_key(&mut driver);
     // With the pointer or Space, Tab or a press or nothing inside, Escape or
     // Space on its button.
     for (n, (by_key, inside, close, in_it, after)) in [
@@ -203,6 +218,7 @@ fn a_tables_ring_follows_what_was_used_last() {
     let window = Window::new("Table", view).size(320.0, 240.0);
     let mut driver = start(App::new().window(window));
     to_front(&mut driver);
+    a_real_key(&mut driver);
     let table = nth(&driver, WidgetKind::Table, 0);
     let ringed = |driver: &Win32TestDriver| super::table::tests::shows_ring(driver, table);
     let click = |driver: &mut Win32TestDriver, button| {
@@ -232,4 +248,26 @@ fn a_tables_ring_follows_what_was_used_last() {
     driver.key(Key::ArrowDown, Modifiers::NONE);
     driver.pump(SETTLE);
     assert!(ringed(&driver), "an arrow");
+}
+
+/// The ring of a window goes by what it saw itself: not by what Windows
+/// remembers of the session, and not by what its controls ask for.
+#[test]
+fn nothing_but_the_windows_own_input_brings_the_ring() {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
+    let _serial = serial();
+    let Some(mut driver) = rows(app()) else {
+        return;
+    };
+    let window = driver.window_hwnd(MAIN).unwrap();
+    assert!(!focus_cues_shown(window), "a new window");
+    // Initialize, which goes by the last input; clear the hidden focus, and
+    // with it the hidden underlines.
+    for what in [3, 2 | (1 << 16), 2 | (3 << 16)] {
+        // SAFETY: a plain message to a live window of this thread.
+        unsafe { SendMessageW(window, WM_CHANGEUISTATE, Some(WPARAM(what)), None) };
+        assert!(!focus_cues_shown(window), "{what:#x}");
+    }
+    driver.key(Key::Tab, Modifiers::NONE);
+    assert!(focus_cues_shown(window), "Tab");
 }

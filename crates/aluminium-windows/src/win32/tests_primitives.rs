@@ -1545,21 +1545,7 @@ fn luma(p: u32) -> i32 {
 
 /// Show or hide `window`'s keyboard focus cues, as Tab or a click would.
 pub(super) fn focus_cues(driver: &mut super::driver::Win32TestDriver, shown: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CHANGEUISTATE};
-    const UIS_SET: usize = 1;
-    const UIS_CLEAR: usize = 2;
-    const UISF_HIDEFOCUS: usize = 1;
-    let top = driver.window_hwnd(W).unwrap();
-    let action = if shown { UIS_CLEAR } else { UIS_SET };
-    // SAFETY: a plain notification to a live window of this thread.
-    unsafe {
-        SendMessageW(
-            top,
-            WM_CHANGEUISTATE,
-            Some(WPARAM(action | (UISF_HIDEFOCUS << 16))),
-            None,
-        );
-    }
+    super::cues::set(driver.window_hwnd(W).unwrap(), shown);
     driver.pump(SETTLE);
 }
 
