@@ -2196,9 +2196,13 @@ is round it. Known limit: where that scrolls, a finger that goes straight down i
 text area does not select from line to line. A double tap still selects a word, a pull
 sideways in its line, and the mouse and Shift with the arrow keys across lines. The open
 choices of a native `Select` scroll by a finger too, by whole choices, if there are more
-than the list shows; a pull chooses nothing and leaves the list open, and a tap that ends
-a swing chooses nothing (`select_list.rs`). Choices that are all in view leave the finger
-to Windows, which chooses where it lifts. A Mac has no touch screen.
+than the list shows; a pull chooses nothing and leaves the list open (`select_list.rs`). Choices that are all in view leave the finger
+to Windows, which chooses where it lifts. A finger that lands on what still swings, or on
+something inside that, only ends the swing: no `Down` is told of it, nothing is pressed,
+chosen or opened, and it may pull on from there. What does not swing takes it as always: a
+pane beside, the page round an inner one, a table's header, an alert's buttons under its
+text. The mouse and a pen press during a swing as at rest (`pan.rs`). A Mac has no touch
+screen.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
