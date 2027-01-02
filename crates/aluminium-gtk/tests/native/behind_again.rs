@@ -1376,7 +1376,7 @@ fn a_drag_over_cells_ends() {
         release(&mut driver);
         let phases = |driver: &GtkTestDriver| -> Vec<_> {
             let of = |e| match e {
-                Event::Pointer(p) => Some((p.phase, p.button)),
+                Event::Pointer(p) => Some((p.phase, p.button, p.click_count)),
                 _ => None,
             };
             driver.events().into_iter().filter_map(of).collect()
@@ -1384,7 +1384,7 @@ fn a_drag_over_cells_ends() {
         let first = Some(PointerButton::Primary);
         let (told, told_app) = match by {
             OtherButton => (
-                vec![(Down, first), (Move, first), (Up, first)],
+                vec![(Down, first, 1), (Move, first, 0), (Up, first, 1)],
                 vec![
                     "Press(Primary)",
                     "Move { held: Some(Primary) }",
@@ -1392,7 +1392,7 @@ fn a_drag_over_cells_ends() {
                 ],
             ),
             _ => (
-                vec![(Down, first), (Cancel, first)],
+                vec![(Down, first, 1), (Cancel, first, 0)],
                 vec!["Press(Primary)", "Release(Primary)"],
             ),
         };
@@ -1406,7 +1406,9 @@ fn a_drag_over_cells_ends() {
         driver.pump(SETTLE);
         driver.clear_events();
         drag(&mut driver, &grid, (x, y), &[]);
-        assert_eq!(phases(&driver), [(Down, first), (Up, first)], "{by:?}");
+        let next = phases(&driver).into_iter().map(|told| (told.0, told.1));
+        let next: Vec<_> = next.collect();
+        assert_eq!(next, [(Down, first), (Up, first)], "{by:?}");
     }
 }
 

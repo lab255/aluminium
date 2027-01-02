@@ -815,7 +815,7 @@ fn a_drag_over_cells_ends() {
         driver.pump(SETTLE);
         let phases = |driver: &mut MacosTestDriver| -> Vec<_> {
             let of = |e| match e {
-                Event::Pointer(p) => Some((p.phase, p.button)),
+                Event::Pointer(p) => Some((p.phase, p.button, p.click_count)),
                 _ => None,
             };
             let events = driver.take_cells_events(id).unwrap();
@@ -823,7 +823,7 @@ fn a_drag_over_cells_ends() {
         };
         let (told, told_app) = match by {
             OtherButton => (
-                vec![(Down, first), (Move, first), (Up, first)],
+                vec![(Down, first, 1), (Move, first, 0), (Up, first, 1)],
                 vec![
                     "Press(Primary)",
                     "Move { held: Some(Primary) }",
@@ -831,7 +831,7 @@ fn a_drag_over_cells_ends() {
                 ],
             ),
             _ => (
-                vec![(Down, first), (Cancel, first)],
+                vec![(Down, first, 1), (Cancel, first, 0)],
                 vec!["Press(Primary)", "Release(Primary)"],
             ),
         };
@@ -847,7 +847,9 @@ fn a_drag_over_cells_ends() {
         }
         driver.pump(SETTLE);
         click(&mut driver, (x, y));
-        assert_eq!(phases(&mut driver), [(Down, first), (Up, first)], "{by:?}");
+        let next = phases(&mut driver).into_iter().map(|told| (told.0, told.1));
+        let next: Vec<_> = next.collect();
+        assert_eq!(next, [(Down, first), (Up, first)], "{by:?}");
     }
 }
 
