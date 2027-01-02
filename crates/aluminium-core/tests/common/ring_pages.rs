@@ -152,6 +152,21 @@ pub fn check_held<D: Rings>(d: &mut D, key: Key, send: impl Fn(&mut D, Key, Part
     assert_eq!(d.ring(), d.focus(), "{key:?}: Tab, held");
 }
 
+/// The same where a button clicks only as `key` is let go: held, it closes
+/// nothing yet.
+#[allow(dead_code)]
+pub fn check_let_go<D: Rings>(d: &mut D, key: Key, send: impl Fn(&mut D, Key, Part)) {
+    open_then(d, key, |d| {
+        for part in [Part::Down, Part::Repeat, Part::Repeat] {
+            send(d, key, part);
+            d.pump(Duration::from_millis(100));
+            assert!(find(d, "Cancel").is_some(), "{key:?}, {part:?}: it is open");
+        }
+        send(d, key, Part::Up);
+    });
+    assert_eq!(d.ring(), None, "{key:?}: it closed the dialog");
+}
+
 /// Open the dialog with the pointer, `close` it, and wait for the field to have
 /// the focus.
 fn open_then<D: Rings>(d: &mut D, key: Key, close: impl FnOnce(&mut D)) -> WidgetId {

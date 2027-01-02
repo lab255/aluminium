@@ -5,6 +5,7 @@
 //! `ring-close` one that closes a dialog whose app moves the focus then, and
 //! `ring-held` that one held on.
 
+use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::protocol::{Appearance, FocusRingVisibility, Rect, WidgetId};
 use aluminium_winui::WinUiTestDriver;
 use windows::core::w;
@@ -40,7 +41,15 @@ impl Rings for WinUiTestDriver {
         if (key, modifiers) == (Key::F(10), Modifiers::SHIFT) {
             // SAFETY: plain queries.
             desk::keys_to(unsafe { GetAncestor(GetFocus(), GA_ROOT) });
-            return desk::key_with(VK_F10, Some(VK_SHIFT));
+            desk::key_with(VK_F10, Some(VK_SHIFT));
+            // It comes when Windows sends it on, and a driver with nothing to
+            // do does not wait for it.
+            let end = Instant::now() + Duration::from_secs(5);
+            while !self.menu_is_open() && Instant::now() < end {
+                self.pump(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return settle(self);
         }
         self.key_press(MAIN, key, modifiers).expect("the key");
     }
@@ -109,11 +118,12 @@ fn part_of_a_key(d: &mut WinUiTestDriver, key: Key, part: Part) {
 }
 
 pub fn held() {
-    for key in [Key::Escape, Key::Enter] {
-        let mut d = start(ring_pages::closing_app(FocusRingVisibility::Platform));
-        ring_pages::check_held(&mut d, key, part_of_a_key);
-        check(&format!("{key:?}"), true, ());
-    }
+    let start = || start(ring_pages::closing_app(FocusRingVisibility::Platform));
+    ring_pages::check_held(&mut start(), Key::Escape, part_of_a_key);
+    check("Escape", true, ());
+    // XAML's buttons click as the key goes up.
+    ring_pages::check_let_go(&mut start(), Key::Enter, part_of_a_key);
+    check("Enter", true, ());
 }
 
 pub fn said() {
