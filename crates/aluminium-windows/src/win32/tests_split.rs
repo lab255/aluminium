@@ -224,3 +224,47 @@ fn pixels(driver: &mut Win32TestDriver) -> impl Fn(i32, i32) -> [u8; 4] {
         shot.rgba[at * 4..at * 4 + 4].try_into().unwrap()
     }
 }
+
+/// Each move of the pointer moves the divider, also two of the same length one after the
+/// other: the surface went with the first, and has the second at the same place in it.
+#[test]
+fn a_divider_follows_each_move_of_the_same_length() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Split", || {
+                SplitView::new()
+                    .pane(Pane::new(Text::new("list")).size(200.0))
+                    .pane(Pane::new(Text::new("content")))
+                    .test_id("split")
+                    .into()
+            })
+            .size(600.0, 300.0),
+        ),
+    );
+    driver.simulate_scale(W, 1.0).unwrap();
+    driver.pump(SETTLE);
+    let divider = nth(&driver, WidgetKind::Surface, 0);
+    let divider = driver.hwnd(divider).unwrap();
+    let begin = screen_rect(divider);
+    let (x, y) = (begin.left + 3, (begin.top + begin.bottom) / 2);
+    // With nothing pumped between them, as Windows sends a move of its own once a window
+    // under the pointer has moved.
+    let mouse = |message: u32, x: i32| {
+        let r = screen_rect(divider);
+        let at = LPARAM(((y - r.top) as isize) << 16 | ((x - r.left) as isize & 0xFFFF));
+        // SAFETY: the pointer, and a message to a live window of this thread.
+        unsafe {
+            SetCursorPos(x, y).unwrap();
+            SendMessageW(divider, message, Some(WPARAM(1)), Some(at));
+        }
+    };
+    mouse(WM_LBUTTONDOWN, x);
+    for by in [10, 20, 30, 40, 50, 60] {
+        mouse(WM_MOUSEMOVE, x + by);
+        assert_eq!(screen_rect(divider).left - begin.left, by);
+    }
+    mouse(WM_LBUTTONUP, x + 60);
+    driver.pump(SETTLE);
+    assert_eq!(screen_rect(divider).left - begin.left, 60);
+}

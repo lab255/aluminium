@@ -483,6 +483,29 @@ fn modifiers_of(wparam: WPARAM) -> Modifiers {
     m
 }
 
+/// Where a mouse message is, pixels: in the window, and on the screen. A window that goes
+/// with the pointer, as the divider of a split view, has it at the same place in itself
+/// each time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Place {
+    client: (i32, i32),
+    screen: (i32, i32),
+}
+
+impl Place {
+    fn of(hwnd: HWND, lparam: LPARAM) -> Self {
+        let client = (signed_x(lparam), signed_y(lparam));
+        let mut at = [POINT {
+            x: client.0,
+            y: client.1,
+        }];
+        // SAFETY: a live window, and a point to write to.
+        unsafe { MapWindowPoints(Some(hwnd), None, &mut at) };
+        let screen = (at[0].x, at[0].y);
+        Self { client, screen }
+    }
+}
+
 /// A mouse message's client position in logical points.
 fn position_of(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
     // SAFETY: plain query on a live window.
@@ -723,6 +746,7 @@ fn take_press(
     lparam: LPARAM,
     began: Began,
 ) -> Option<LRESULT> {
+    let place = Place::of(hwnd, lparam);
     let (clickable, mask, busy) = {
         let st = shared.state.borrow();
         let w = st.widgets.get(&id.0)?;
@@ -762,14 +786,13 @@ fn take_press(
             };
             // SAFETY: plain query of the message being processed.
             let time = unsafe { GetMessageTime() } as u32;
-            let point = (signed_x(lparam), signed_y(lparam));
-            w.last_move = Some(point);
+            w.last_move = Some(place);
             let code = match button {
                 PointerButton::Primary => 0,
                 PointerButton::Secondary => 1,
                 _ => 2,
             };
-            w.clicks.press(time, point, code, limits)
+            w.clicks.press(time, place.client, code, limits)
         } else {
             0
         }
@@ -899,13 +922,13 @@ fn pointer_move(
     lparam: LPARAM,
 ) {
     let at = position_of(hwnd, lparam);
+    let seen = Some(Place::of(hwnd, lparam));
     let buttons = MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2;
     let report = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
-        let seen = Some((signed_x(lparam), signed_y(lparam)));
         if std::mem::replace(&mut w.last_move, seen) == seen {
             // Windows repeats WM_MOUSEMOVE for a pointer that did not move
             // (a window appearing under it, a capture change, a synthetic

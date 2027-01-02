@@ -2189,7 +2189,8 @@ Win32 backend relies on that. For tables, lists, scroll views, text areas, open 
 and alerts drawn in the window it asks for the
 pulls in the directions that there is more in (`fingers.rs`): Windows then sends
 either the pull, with its swing, or the mouse messages once the finger has shown
-that it is none. A native slider, a log view, a split view's divider, a web
+that it is none. So a finger drags the divider of a split view, a surface, also where
+the page round it scrolls up and down. A native slider, a log view, a web
 view, a cell grid and a scroll indicator keep the finger, and a text area a pull
 sideways, which selects. One that shows all its lines leaves a pull up or down to what
 is round it. Known limit: where that scrolls, a finger that goes straight down in such a

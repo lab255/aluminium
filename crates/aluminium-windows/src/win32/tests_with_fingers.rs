@@ -20,6 +20,7 @@ use aluminium_core::components::content::{
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Pane, SplitView};
 
 use super::drawn_alert::parts_of;
 use super::driver::Win32TestDriver;
@@ -835,6 +836,64 @@ fn a_finger_ends_the_swing_of_a_table() {
         assert_eq!(now, ended, "{lands}");
         if by != 0 {
             assert!(now >= before + 30.0, "{before} {now}");
+        }
+    }
+}
+
+/// A finger drags the divider of a split view, beside a pane that scrolls, just pulled or
+/// not, and also where the page round it scrolls: the pane follows it, and nothing
+/// scrolls.
+#[test]
+fn a_finger_drags_a_divider() {
+    let _serial = serial();
+    for in_page in [false, true] {
+        let sizes = Rc::new(RefCell::new(Vec::<f32>::new()));
+        let told = sizes.clone();
+        let mut driver = start(window(move || {
+            let told = told.clone();
+            let rows = (0..60).map(|n| Text::new(format!("row {n}")));
+            let rows = rows.fold(Column::new(), |all, row| all.child(row));
+            let split = SplitView::new()
+                .pane(Pane::new(Scroll::new(rows)).size(200.0))
+                .pane(Pane::new(Text::new("content")))
+                .on_change(move |change| told.borrow_mut().push(change.sizes[0]));
+            let split = Column::new().height(200.0).child(split);
+            match in_page {
+                true => {
+                    let below = Text::new("below").height(900.0);
+                    Scroll::new(Column::new().child(split).child(below)).into()
+                }
+                false => split.into(),
+            }
+        }));
+        in_front(&mut driver);
+        let pane = nth(&driver, WidgetKind::Scroll, usize::from(in_page));
+        let view = driver.hwnd(pane).unwrap();
+        // On the line, which is next to the pane.
+        let line = |view| POINT {
+            x: screen_rect(view).right + 1,
+            y: middle(view).y,
+        };
+        let tops = |driver: &Win32TestDriver| -> Vec<i32> {
+            let all = (0..=usize::from(in_page)).map(|n| nth(driver, WidgetKind::Scroll, n));
+            all.map(|id| scrolled(driver, id)).collect()
+        };
+        for pulled in [false, true] {
+            if pulled {
+                let from = middle(view);
+                pull(&mut driver, from, (0, -60));
+                assert!(scrolled(&driver, pane) >= 20);
+            }
+            let what = format!("in a page: {in_page}, pulled before: {pulled}");
+            let (before, width) = (tops(&driver), screen_rect(view));
+            let size = sizes.borrow().last().copied().unwrap_or(200.0);
+            let from = line(view);
+            pull(&mut driver, from, (60, 0));
+            let wider = screen_rect(view).right - width.right;
+            assert!((55..=65).contains(&wider), "{what}: {wider}");
+            let last = sizes.borrow().last().copied().expect("a change");
+            assert!(last > size, "{what}: {size} {last}");
+            assert_eq!(tops(&driver), before, "{what}");
         }
     }
 }
