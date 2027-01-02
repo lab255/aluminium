@@ -132,6 +132,17 @@ fn the_ring_is_on_the_next_page_that_a_key_brings() {
     }
 }
 
+/// A key that closes a dialog, whose app moves the focus then.
+#[test]
+fn a_key_that_closes_a_dialog_brings_no_ring_to_where_the_app_goes() {
+    let _serial = serial();
+    for key in [Key::Escape, Key::Enter, Key::Space] {
+        if let Some(mut driver) = rows(ring_pages::closing_app()) {
+            ring_pages::check_close(&mut driver, key);
+        }
+    }
+}
+
 /// `Prop::FocusRing`, of a surface and of a list, whose row has the ring.
 #[test]
 fn a_surface_has_the_ring_that_the_app_says() {
