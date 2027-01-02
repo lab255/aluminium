@@ -16,4 +16,3 @@ web-download-limit: step 1 expectation — WebView2 still handles downloads itse
 
 # Where WinUI's controls differ.
 control-sizes: step 0 mismatch #1.control_size — WinUI's controls have one size, so a Small button stays Regular (Capabilities report it) (owner WS-5)
-color-picker-low-window: step 6 mismatch #15.frame,#22.text — XAML scrolls a field that gets the focus two points further into view than the core does (owner WS-5)

@@ -105,6 +105,9 @@ mod windows_only {
     use crate::xaml::usable::{Class, Says, Usable};
     use crate::xaml::Result;
 
+    /// A part of a widget, from its left edge: where it begins, and how wide it is.
+    pub type Across = (f32, f32);
+
     /// Where a kind's reports go. It must only take them down: a kind calls
     /// it from inside XAML's events.
     ///
@@ -124,6 +127,7 @@ mod windows_only {
         let_go: LetGo,
         covered: InFront,
         came: InFront,
+        to_show: Rc<dyn Fn(Across)>,
         drawn: Rc<dyn Drawn>,
         selected: Rc<Cell<Option<bool>>>,
     }
@@ -198,6 +202,7 @@ mod windows_only {
                 let_go: Rc::new(|_| ()),
                 covered: Rc::new(|_| false),
                 came: Rc::new(|_| false),
+                to_show: Rc::new(|_| ()),
                 drawn: Rc::new(Alone),
                 selected: Rc::default(),
             }
@@ -327,6 +332,17 @@ mod windows_only {
         pub fn when_let_go(mut self, let_go: impl Fn(&PointerRoutedEventArgs) + 'static) -> Self {
             self.let_go = Rc::new(let_go);
             self
+        }
+
+        /// `to_show`: scroll the widget into view, as the app's wish does, and of
+        /// one that is wider than the view this part.
+        pub fn when_to_show(mut self, to_show: impl Fn(Across) + 'static) -> Self {
+            self.to_show = Rc::new(to_show);
+            self
+        }
+
+        pub(super) fn show(&self, part: Across) {
+            (self.to_show)(part)
         }
 
         /// `covered`: the pointer, which XAML says has left, is still over the

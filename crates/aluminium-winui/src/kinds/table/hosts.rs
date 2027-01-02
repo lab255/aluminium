@@ -16,12 +16,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{AccessibilityRole, CellKey, RowAlign, RowId};
+use aluminium_core::protocol::{self, AccessibilityRole, CellKey, RowAlign, RowId};
 use windows_core::Interface;
 
 use super::plan::{self, Dress};
 use super::windows_only::Table;
 use crate::bindings::*;
+use crate::kinds::Across;
 use crate::xaml::panel::{self, Parts};
 use crate::xaml::Result;
 
@@ -155,6 +156,41 @@ impl Table {
         let host = all.iter().find(|host| host.key == key);
         let (x, y) = host.map_or(AWAY, |host| host.at.get());
         (x as f32, y as f32)
+    }
+
+    /// Scroll so far that the widget at `frame` in cell `key` is in view: up and down
+    /// its row, if that fits, as Tab does, and sideways the widget, or `part` of it, if
+    /// it does not fit. Returns where the cell is then, which shows in a later turn.
+    pub(crate) fn show_cell(
+        &self,
+        key: CellKey,
+        frame: &protocol::Rect,
+        part: Across,
+    ) -> (f32, f32) {
+        let dress = self.dress.borrow();
+        let Some(dress) = dress.as_ref() else {
+            return self.cell_origin(key);
+        };
+        let mut state = self.state.borrow_mut();
+        let Some((across, down)) = plan::to_show(&state, dress, key, frame, part) else {
+            drop(state);
+            return self.cell_origin(key);
+        };
+        if down != 0.0 {
+            let to = state.offset() + down;
+            state.scroll_to_offset(to);
+        }
+        if across != 0.0 {
+            let to = state.sideways() + across;
+            state.scroll_sideways_to(to);
+        }
+        let at = plan::cell_at(&state, dress, key);
+        drop(state);
+        if (across, down) != (0.0, 0.0) {
+            self.scroll.stop();
+            self.changed();
+        }
+        at.map_or_else(|| self.cell_origin(key), |(x, y)| (x as f32, y as f32))
     }
 
     /// How far its rows are scrolled, from the top of the table.
