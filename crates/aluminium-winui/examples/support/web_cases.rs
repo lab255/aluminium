@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_A, VK_DOWN, VK_F, VK_F10, VK_F6, VK_MENU, VK_V, VK_X,
+    VK_A, VK_DOWN, VK_F, VK_F10, VK_F4, VK_F6, VK_MENU, VK_V, VK_X,
 };
 
 use super::*;
@@ -68,6 +68,12 @@ fn pages() -> PathBuf {
         std::fs::write(dir.join(format!("{name}.html")), page(name, color)).unwrap();
     }
     std::fs::write(dir.join("edit.html"), EDITED).unwrap();
+    let cancels = r#"addEventListener("keydown", (e) => e.preventDefault(), true); onload ="#;
+    std::fs::write(
+        dir.join("cancels.html"),
+        EDITED.replace("onload =", cancels),
+    )
+    .unwrap();
     dir
 }
 
@@ -686,6 +692,64 @@ pub fn keys_page() {
         d.page_says("clicked after", at);
     });
     check("the app ends well", done.is_ok(), done);
+}
+
+/// The window stays open when it is asked to close.
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+fn closing(keys: WebKeys) -> View {
+    on_close_requested(|| {
+        say("asked to close");
+        match KEEP.load(Ordering::SeqCst) {
+            true => CloseDecision::Cancel,
+            false => CloseDecision::Close,
+        }
+    });
+    let address = url("cancels.html");
+    web_with(&WebViewHandle::new(), move || address.clone(), keys).into()
+}
+
+/// Alt+F4 asks the window to close, once, though the page cancels every key.
+fn closes(d: &Driver) {
+    // A driver that gives up must not leave the app standing.
+    struct Kept;
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            KEEP.store(false, Ordering::SeqCst);
+        }
+    }
+    KEEP.store(true, Ordering::SeqCst);
+    let _kept = Kept;
+    d.page_says("edit loaded", 0);
+    d.settle();
+    desk::click(d.in_page(60.0, 22.0));
+    d.settle();
+    let at = d.mark();
+    d.key(VK_V);
+    d.page_says("edit key [vKeyV]", at);
+    for press in ["Alt+F4", "Alt+F4 again"] {
+        let at = d.mark();
+        d.key_with(VK_F4, VK_MENU);
+        let asked = || {
+            (d.since(at).iter())
+                .filter(|s| *s == "asked to close")
+                .count()
+        };
+        d.until("the window is asked", || asked() > 0);
+        // A second one would come behind it.
+        std::thread::sleep(Duration::from_millis(500));
+        check(&format!("{press} asks once"), asked() == 1, asked());
+    }
+}
+
+/// With the app's shortcuts first in the page.
+pub fn closes_app_first() {
+    drive(|| closing(WebKeys::AppFirst), closes);
+}
+
+/// With the page's keys first.
+pub fn closes_page_first() {
+    drive(|| closing(WebKeys::PageFirst), closes);
 }
 
 /// F6 goes where Tab would go from the page, and with Shift back.

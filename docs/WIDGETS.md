@@ -1905,8 +1905,8 @@ WebView::new("https://example.com")
     Ctrl+W and Ctrl+Q, and Alt and Alt with a letter for the menu bar. WebView2
     does not say whether the page used a key. F10 reaches the menu bar if the page
     leaves it unused, but not in the WinUI preview. Once F6 has led out of the page
-    all of them work again. Put what must work in the page into the page too, and have it tell
-    your app with a message.
+    all of them work again. Alt+F4 closes the window from any page. Put what must
+    work in the page into the page too, and have it tell your app with a message.
   * On **macOS and Linux** only those stop working that the page uses: it cancels
     the key (`preventDefault`) or edits with it. Your app gets the others after the
     page.
