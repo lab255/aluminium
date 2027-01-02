@@ -591,20 +591,32 @@ fn leaves_page(shared: &Rc<Shared>, window: WindowId, key: Key, modifiers: Modif
         return false;
     }
     let at = || native_focus(shared, window).map(|(widget, _)| widget);
-    let from = at();
-    // WebKit's view has stops of its own, which the user has no use for. Once
-    // round, and nothing else here takes the focus.
-    loop {
-        let before = at();
+    let Some(from) = at() else {
+        return false;
+    };
+    // WebKit's view has stops of its own, which the user has no use for.
+    let left = gets_out(from.clone(), || {
         leave(shared, window, scope.as_ref(), modifiers.is_empty());
-        if page().is_none_or(|(now, _)| now != id) {
-            return true;
-        }
-        let now = at();
-        if now == from || now == before {
+        page().filter(|(now, _)| *now == id).and_then(|_| at())
+    });
+    // The page has the key then, where it was pressed.
+    if !left && at().as_ref() != Some(&from) {
+        from.grab_focus();
+    }
+    left
+}
+
+/// Whether `step` after `step` leads out of where `from` is (`None`). Not if it
+/// comes to a stop a second time, `from` or any other: it goes round in there.
+fn gets_out<T: PartialEq>(from: T, mut step: impl FnMut() -> Option<T>) -> bool {
+    let mut passed = vec![from];
+    while let Some(now) = step() {
+        if passed.contains(&now) {
             return false;
         }
+        passed.push(now);
     }
+    true
 }
 
 /// GTK's focus widget in `window`, and the core's widget it is in.
@@ -907,5 +919,23 @@ pub(super) fn refresh_defaults(shared: &Shared) {
             })
         };
         window.set_default_widget(default.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gets_out;
+
+    #[test]
+    fn a_round_without_the_first_stop_ends_too() {
+        let go = |stops: &[Option<char>]| {
+            let mut stops = stops.iter().copied();
+            gets_out('a', || stops.next().expect("it goes on and on"))
+        };
+        assert!(go(&[None]));
+        assert!(go(&[Some('b'), Some('c'), None]));
+        assert!(!go(&[Some('a')]), "it does not move");
+        assert!(!go(&[Some('b'), Some('a')]), "round");
+        assert!(!go(&[Some('b'), Some('c'), Some('b')]), "round, without a");
     }
 }

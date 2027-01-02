@@ -206,6 +206,10 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     let content = shared.content();
     // A command that a page's key starts is told after the key, so the key
     // lasts until the queue is empty, as one whose message is being delivered.
+    // No press of the pointer comes in between, whose say on the focus visual
+    // this would undo: `process_message` empties the queue before it follows a
+    // press, and nothing in here runs a loop of messages (an alert, a file
+    // dialog and a menu wait for a message of their own).
     let mut pages_key = None;
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();

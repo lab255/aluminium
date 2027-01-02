@@ -213,8 +213,8 @@ fn steps(
 /// `key` comes to the page of a web view that has the focus. Whether the app
 /// has it: an enabled command, F6 to the toolbar, or the menu bar's F10 or Alt
 /// and a title's letter, or if it `leaves` the page for another stop, but
-/// nothing that one types or edits with. It is done in its turn, as the browser waits for the answer and no other program may
-/// be called until then.
+/// nothing that one types or edits with. It is done in its turn, as the browser
+/// waits for the answer and no other program may be called until then.
 pub(super) fn page_key(
     shared: &Rc<Shared>,
     (window, page): (WindowId, WidgetId),

@@ -23,6 +23,7 @@ use super::tests_web_view::{file_url, pages, runtime, Pages, WAIT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F6, VK_F8, VK_MENU, VK_RETURN, VK_SHIFT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
 
 const W: WindowId = WindowId(1);
 
@@ -404,6 +405,25 @@ fn the_ring_follows_the_keys_of_a_page() {
     k.press(Some(VK_CONTROL), letter('K'));
     assert_ne!(k.driver.focused(), Some(k.page), "the dialog has the focus");
     assert!(shows(), "a key opened the dialog");
+    tap(&mut k.driver, VK_ESCAPE);
+    k.driver.run_for(SETTLE);
+
+    // A press that comes while the key waits is later than all the key does.
+    k.enter_page();
+    super::tests_primitives::focus_cues(&mut k.driver, true);
+    let shell = k.driver.session().shared.shell.clone();
+    let key = (Key::Character('k'), Modifiers::CONTROL);
+    assert!(shell.page_key(W, k.page, key, false));
+    let press = MSG {
+        hwnd: root,
+        message: WM_LBUTTONDOWN,
+        ..Default::default()
+    };
+    super::process_message(&shell.shared, &press);
+    k.driver.run_for(SETTLE);
+    // The button of the dialog that the key opened.
+    nth(&k.driver, WidgetKind::Button, 3);
+    assert!(!shows(), "the pointer was used last");
     tap(&mut k.driver, VK_ESCAPE);
     k.driver.run_for(SETTLE);
 
