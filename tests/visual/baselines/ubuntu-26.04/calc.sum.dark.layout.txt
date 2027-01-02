@@ -42,5 +42,5 @@ window 1 "Calculator" 300x420
       Label #39 "." [28,21 8x16]
     Surface #40 [153,339 65x57]
       Label #41 "⌫" [22,21 20x16]
-    Surface #42 [224,339 64x57]
+    Surface #42 [224,339 64x57] focused
       Label #43 "=" [25,21 13x16]

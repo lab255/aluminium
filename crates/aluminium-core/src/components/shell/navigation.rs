@@ -1486,6 +1486,21 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         .into()
 }
 
+/// A press gives the tab the focus where the backend does not, as GTK's own tabs
+/// take it.
+fn focused_by_press(tab: Surface, handle: &crate::FocusHandle) -> Surface {
+    use crate::protocol::{PointerButton, PointerMask, PointerPhase};
+    if !crate::controls::pressed_control_needs_focus(AccessibilityRole::RadioButton) {
+        return tab;
+    }
+    let handle = handle.clone();
+    tab.on_pointer_events(PointerMask::PRESS, move |event| {
+        if event.phase == PointerPhase::Down && event.button == Some(PointerButton::Primary) {
+            handle.focus();
+        }
+    })
+}
+
 /// A tab bar: one tab per entry of `tabs`, with the theme's `underline`
 /// under the current one when it draws one. Left and Right (Up and Down
 /// too) move to the previous or next tab, select it and focus it, as
@@ -1575,6 +1590,7 @@ fn bar_strip<K: PartialEq + Clone + 'static>(
             |c| c.tab,
             state,
         );
+        let surface = focused_by_press(surface, &handles[index]);
         row = row.child(slot_tagged(surface, tags::TAB));
     }
     // One choice of several, as the segmented strip is and as AppKit's

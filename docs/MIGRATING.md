@@ -23,6 +23,35 @@ An app that selects by words after a double click takes the count from `Down` an
 it for the drag. `CellGrid` and the library's own controls do that already. `Cancel` has
 no modifiers either, whatever keys are held: the WinUI preview gave them.
 
+## On GNOME a click gives a drawn control the focus
+
+A click on a button, a checkbox, a slider, a drop-down or a tab that the kit draws now
+gives it the focus, as GTK's own controls take it. (A switch still takes none.) So
+a button beside a text field or an editor, such as Bold or Insert, takes the focus
+from it, as it does on Windows, and what the user types next does not go into the
+text. Give the focus back in the click:
+
+```rust
+let editor = FocusHandle::new();
+let back = editor.clone();
+Row::new()
+    .child(Button::new("Bold").on_click(move || {
+        make_bold();
+        back.focus();
+    }))
+    .child(TextArea::new().bind(text).focus_handle(&editor))
+```
+
+In TypeScript it is the handle's `focus()` (`handle: createHandle()`), in React the
+ref's. The text keeps its caret and its selection. On macOS the click does not
+take the focus, and the same code does no harm.
+
+Return goes with the focus, as on Windows: after a click on the `7` of a calculator it
+presses `7` again, and not the window's default button, `=`. Shortcuts such as a
+digit's are the window's and work as before.
+
+`docs/WIDGETS.md` says what a click gives the focus on each system.
+
 ## Tab goes through one row of a table on Windows
 
 With the drawn Windows backend Tab went from a table through the controls in the cells

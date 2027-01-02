@@ -23,6 +23,10 @@ use super::common::{driver, find_text, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "focus::a_field_that_is_given_the_focus_it_has_keeps_its_selection",
+        a_field_that_is_given_the_focus_it_has_keeps_its_selection,
+    ),
+    (
         "focus::keys_stay_inside_the_topmost_modal_surface",
         keys_stay_inside_the_topmost_modal_surface,
     ),
@@ -1456,4 +1460,37 @@ fn tab_from_a_field_stays_in_the_modal_surface() {
             assert_eq!(at, to, "from {from}, forward {forward}, date {with_date}");
         }
     }
+}
+
+/// A button beside a field gives it the focus back, as an app's Bold does: on
+/// macOS the field has it all along, and what is selected in it stays so.
+fn a_field_that_is_given_the_focus_it_has_keeps_its_selection() {
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = heard.clone();
+    let mut driver = driver(App::new().window(Window::new("Back", move || {
+        let (handle, hears) = (FocusHandle::new(), hears.clone());
+        let back = handle.clone();
+        Column::new()
+            .child(Button::new("Bold").on_click(move || back.focus()))
+            .child(
+                TextInput::new()
+                    .on_focus(move |has| hears.borrow_mut().push(has))
+                    .focus_handle(&handle),
+            )
+            .into()
+    })));
+    let window = make_key(&mut driver, WindowId(1));
+    let field = only(&driver, WidgetKind::TextInput);
+    driver.perform(field, NativeAction::SetText("one two".into()));
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = || {
+        let first = window.firstResponder().unwrap();
+        first.downcast::<NSTextView>().expect("the field editor")
+    };
+    editor().setSelectedRange(NSRange::new(4, 3));
+    driver.perform(only(&driver, WidgetKind::Button), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(editor().selectedRange(), NSRange::new(4, 3));
+    assert_eq!(*heard.borrow(), [true]);
 }
