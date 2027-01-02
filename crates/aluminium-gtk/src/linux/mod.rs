@@ -975,6 +975,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     for id in after.focus {
         focus::request(shared, id);
+        cues::focus_asked(shared, id);
     }
     // The toolbar can take the focus again before it is given back, and is
     // insensitive once it is set aside.

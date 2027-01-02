@@ -16,7 +16,7 @@ use std::time::Duration;
 pub const MAIN: WindowId = WindowId(1);
 const SETTLE: Duration = Duration::from_millis(250);
 /// Where nothing is: a press there closes a menu or a popover.
-const EMPTY: (f32, f32) = (560.0, 380.0);
+pub const EMPTY: (f32, f32) = (560.0, 380.0);
 
 /// What a backend's driver has under a name of its own.
 pub trait Rings: BackendTestDriver {
@@ -119,7 +119,7 @@ fn quiet(title: &str, f: impl Fn() + 'static) -> Surface {
     surface.focusable(false).on_click(f)
 }
 
-fn find(d: &impl Rings, text: &str) -> Option<WidgetId> {
+pub fn find(d: &impl Rings, text: &str) -> Option<WidgetId> {
     d.ids().into_iter().find(|id| {
         d.snapshot(*id).is_some_and(|s| {
             s.text.as_deref() == Some(text) || s.a11y_label.as_deref() == Some(text)
