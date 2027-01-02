@@ -1049,7 +1049,12 @@ jobs:
         working-directory: crates/aluminium-macos
         run: |
           chmod +x ../../conformance-bin/appkit_native
-          ../../conformance-bin/appkit_native
+          # Set aside here, not on macOS 26: now and then (about once in 100
+          # to 500 of its drags) the slider takes a press that the test made,
+          # and ends the drag at once without asking for the next event. Why
+          # is not known yet. docs/TESTING.md, "Oldest macOS".
+          ../../conformance-bin/appkit_native \
+            --skip behind_again::a_drag_is_over_when_the_dialog_goes_too
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
