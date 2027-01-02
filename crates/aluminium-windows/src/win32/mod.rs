@@ -126,6 +126,9 @@ mod pointer;
 mod procs;
 mod radio_paint;
 #[cfg(test)]
+#[path = "../../../aluminium-core/tests/common/ring_pages.rs"]
+mod ring_pages;
+#[cfg(test)]
 #[path = "../../../aluminium-core/tests/common/ring_rule.rs"]
 mod ring_rule;
 mod ring_window;
